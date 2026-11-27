@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,23 +33,37 @@ import (
 )
 
 const (
-	defaultUpstreamURL     = "https://registry.npmjs.org"
-	defaultListenAddr      = ":4873"
-	defaultUpstreamTimeout = 30 * time.Second
-	defaultPackumentTTL    = 30 * time.Second
-	maxPackumentBytes      = 16 << 20 // 16 MiB cap on upstream packument JSON
+	defaultUpstreamURL       = "https://registry.npmjs.org"
+	defaultListenAddr        = "127.0.0.1:4873"
+	defaultUpstreamTimeout   = 30 * time.Second
+	defaultPackumentTTL      = 30 * time.Second
+	defaultMaxPackumentBytes = 32 << 20 // 32 MiB cap on upstream packument JSON
+	defaultAbbreviatedAccept = "application/vnd.npm.install-v1+json, application/json;q=0.9"
+)
+
+// FailMode controls proxy behavior when fetching a predecessor version's baseline fails.
+type FailMode string
+
+const (
+	FailClosed FailMode = "closed"
+	FailOpen   FailMode = "open"
 )
 
 // Config configures a capgate npm registry proxy Server.
 type Config struct {
-	UpstreamURL     string
-	ListenAddr      string
-	PublicBaseURL   string
-	Store           *store.Store
-	Engine          *policy.Engine
-	OSVClient       *osv.Client
-	UpstreamTimeout time.Duration
-	TarballLimits   tarball.Limits
+	UpstreamURL       string
+	ListenAddr        string
+	PublicBaseURL     string
+	Store             *store.Store
+	Engine            *policy.Engine
+	OSVClient         *osv.Client
+	UpstreamTimeout   time.Duration
+	PackumentTTL      time.Duration
+	MaxPackumentBytes int64
+	TarballLimits     tarball.Limits
+	FailMode          FailMode
+	TrustProxyHeaders bool
+	Logger            *slog.Logger
 }
 
 // MetricsSnapshot holds atomic counters exposed via GET /metrics.
@@ -60,6 +76,7 @@ type MetricsSnapshot struct {
 	Quarantines        int64 `json:"quarantines"`
 	UpstreamFetches    int64 `json:"upstream_fetches"`
 	SingleflightShared int64 `json:"singleflight_shared"`
+	PrevFetchErrors    int64 `json:"prev_fetch_errors"`
 }
 
 // QuarantineResponse is the structured 403 JSON payload returned when a
@@ -85,6 +102,7 @@ type metricsCounters struct {
 	quarantines        atomic.Int64
 	upstreamFetches    atomic.Int64
 	singleflightShared atomic.Int64
+	prevFetchErrors    atomic.Int64
 }
 
 type cachedPackument struct {
@@ -108,13 +126,19 @@ func (e *httpStatusError) Error() string {
 
 // Server is the capgate npm registry proxy implementing http.Handler.
 type Server struct {
-	cfg        Config
-	httpClient *http.Client
-	sf         singleflight.Group
-	metrics    metricsCounters
+	cfg           Config
+	upstreamOrigin string
+	httpClient    *http.Client
+	sf            singleflight.Group
+	metrics       metricsCounters
+	logger        *slog.Logger
 
 	srvMu   sync.Mutex
 	httpSrv *http.Server
+
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
 
 	packMu    sync.RWMutex
 	packCache map[string]cachedPackument
@@ -133,6 +157,10 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.UpstreamURL == "" {
 		cfg.UpstreamURL = defaultUpstreamURL
 	}
+	parsedUpstream, err := url.Parse(cfg.UpstreamURL)
+	if err != nil || parsedUpstream.Scheme == "" || parsedUpstream.Host == "" {
+		return nil, fmt.Errorf("proxy: invalid UpstreamURL %q", cfg.UpstreamURL)
+	}
 	cfg.ListenAddr = strings.TrimSpace(cfg.ListenAddr)
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = defaultListenAddr
@@ -140,6 +168,19 @@ func NewServer(cfg Config) (*Server, error) {
 	cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/")
 	if cfg.UpstreamTimeout <= 0 {
 		cfg.UpstreamTimeout = defaultUpstreamTimeout
+	}
+	if cfg.PackumentTTL <= 0 {
+		cfg.PackumentTTL = defaultPackumentTTL
+	}
+	if cfg.MaxPackumentBytes <= 0 {
+		cfg.MaxPackumentBytes = defaultMaxPackumentBytes
+	}
+	switch cfg.FailMode {
+	case "":
+		cfg.FailMode = FailClosed
+	case FailClosed, FailOpen:
+	default:
+		return nil, fmt.Errorf("proxy: invalid FailMode %q (want closed or open)", cfg.FailMode)
 	}
 	if cfg.TarballLimits.MaxCompressedBytes <= 0 &&
 		cfg.TarballLimits.MaxUncompressedBytes <= 0 &&
@@ -152,12 +193,19 @@ func NewServer(cfg Config) (*Server, error) {
 		opts.OSVClient = cfg.OSVClient
 		cfg.Engine = policy.NewEngine(opts)
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 
 	s := &Server{
-		cfg: cfg,
+		cfg:            cfg,
+		upstreamOrigin: strings.ToLower(parsedUpstream.Scheme) + "://" + strings.ToLower(parsedUpstream.Host),
 		httpClient: &http.Client{
 			Timeout: cfg.UpstreamTimeout,
 		},
+		logger:      logger,
+		stopCh:      make(chan struct{}),
 		packCache:   make(map[string]cachedPackument),
 		quarantined: make(map[string]string),
 	}
@@ -186,11 +234,21 @@ func (s *Server) seedQuarantineFromAudit() {
 	}
 }
 
-// Start starts the HTTP server on cfg.ListenAddr and blocks until shutdown.
+// Start listens on cfg.ListenAddr and serves requests until Shutdown.
 // It returns nil on graceful Shutdown.
 func (s *Server) Start() error {
+	ln, err := net.Listen("tcp", s.cfg.ListenAddr)
+	if err != nil {
+		return err
+	}
+	return s.StartListener(ln)
+}
+
+// StartListener serves requests on an existing net.Listener and starts the
+// background packument TTL sweeper until Shutdown is called.
+func (s *Server) StartListener(ln net.Listener) error {
 	srv := &http.Server{
-		Addr:              s.cfg.ListenAddr,
+		Addr:              ln.Addr().String(),
 		Handler:           s,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -200,23 +258,61 @@ func (s *Server) Start() error {
 	s.httpSrv = srv
 	s.srvMu.Unlock()
 
-	err := srv.ListenAndServe()
+	s.wg.Add(1)
+	go s.sweepLoop()
+
+	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
 
-// Shutdown gracefully shuts down the HTTP server using ctx.
+// Shutdown gracefully shuts down the HTTP server and background sweeper using ctx.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+	})
+
 	s.srvMu.Lock()
 	srv := s.httpSrv
 	s.srvMu.Unlock()
 
-	if srv == nil {
-		return nil
+	var err error
+	if srv != nil {
+		err = srv.Shutdown(ctx)
 	}
-	return srv.Shutdown(ctx)
+	s.wg.Wait()
+	return err
+}
+
+func (s *Server) sweepLoop() {
+	defer s.wg.Done()
+	interval := s.cfg.PackumentTTL
+	if interval < 50*time.Millisecond {
+		interval = 50 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			s.sweepExpiredPackuments()
+		}
+	}
+}
+
+func (s *Server) sweepExpiredPackuments() {
+	now := time.Now()
+	s.packMu.Lock()
+	for k, v := range s.packCache {
+		if now.After(v.expiresAt) {
+			delete(s.packCache, k)
+		}
+	}
+	s.packMu.Unlock()
 }
 
 // Metrics returns a point-in-time snapshot of proxy counters.
@@ -230,6 +326,7 @@ func (s *Server) Metrics() MetricsSnapshot {
 		Quarantines:        s.metrics.quarantines.Load(),
 		UpstreamFetches:    s.metrics.upstreamFetches.Load(),
 		SingleflightShared: s.metrics.singleflightShared.Load(),
+		PrevFetchErrors:    s.metrics.prevFetchErrors.Load(),
 	}
 }
 
@@ -246,6 +343,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		return
 	case "/metrics":
+		if wantsPrometheusMetrics(r) {
+			s.writePrometheusMetrics(w, r)
+			return
+		}
 		writeJSON(w, http.StatusOK, s.Metrics())
 		return
 	}
@@ -323,7 +424,8 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		upstreamURL += "?" + r.URL.RawQuery
 	}
 
-	rawBody, contentType, err := s.fetchUpstreamBytes(r.Context(), upstreamURL, r.Header, maxPackumentBytes)
+	headers := cloneHeadersWithDefaultAccept(r.Header)
+	rawBody, contentType, err := s.fetchUpstreamBytes(r.Context(), upstreamURL, headers, s.cfg.MaxPackumentBytes)
 	if err != nil {
 		s.writeUpstreamError(w, err)
 		return
@@ -336,8 +438,6 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		return
 	}
 
-	// Cache parsed packument metadata for subsequent tarball fetches (skip partial/abbreviated queries?
-	// No: abbreviated npm packuments still contain versions[v].dist.{tarball,integrity,shasum}!).
 	s.putPackumentCache(pkg, meta)
 
 	if contentType == "" {
@@ -365,7 +465,12 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 
 	// Fast-path CAS check before singleflight when we can identify the stored SHA-512.
 	if cachedSHA := s.lookupCachedSHA512(pkg, vm); cachedSHA != "" {
-		if res, hit, err := s.tryServeFromCAS(r.Context(), pkg, vm, cachedSHA, meta); err == nil && hit {
+		res, hit, err := s.tryServeFromCAS(r.Context(), pkg, vm, cachedSHA, meta)
+		if err != nil {
+			s.writeUpstreamError(w, err)
+			return
+		}
+		if hit {
 			s.metrics.cacheHits.Add(1)
 			s.incrementDecisionMetric(res.decision.Decision)
 			s.writeTarballResponse(w, r, res)
@@ -430,7 +535,17 @@ func (s *Server) tryServeFromCAS(
 	}
 
 	start := time.Now()
-	prevFP := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta)
+	prevFP, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta)
+	if err != nil {
+		s.logger.Warn("predecessor baseline fetch failed", "pkg", pkg, "version", vm.version, "fail_mode", s.cfg.FailMode, "error", err)
+		if s.cfg.FailMode == FailClosed {
+			return tarballEvalResult{}, false, &httpStatusError{
+				code: http.StatusServiceUnavailable,
+				msg:  fmt.Sprintf("predecessor baseline unavailable for %s@%s (fail-closed): %v", pkg, vm.version, err),
+			}
+		}
+		prevFP = nil
+	}
 	fpCopy := *fp
 	delta := ComputeFullDelta(prevFP, &fpCopy)
 	delta.LatencyMs = elapsedMs(start)
@@ -458,7 +573,9 @@ func (s *Server) fetchAndEvaluateTarball(
 ) (tarballEvalResult, error) {
 	// Re-check CAS inside singleflight in case another caller populated it right before.
 	if cachedSHA := s.lookupCachedSHA512(pkg, vm); cachedSHA != "" {
-		if res, hit, err := s.tryServeFromCAS(ctx, pkg, vm, cachedSHA, meta); err == nil && hit {
+		if res, hit, err := s.tryServeFromCAS(ctx, pkg, vm, cachedSHA, meta); err != nil {
+			return tarballEvalResult{}, err
+		} else if hit {
 			return res, nil
 		}
 	}
@@ -510,7 +627,17 @@ func (s *Server) fetchAndEvaluateTarball(
 	)
 	fp.PublishedAt = vm.publishedAt
 
-	prevFP := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta)
+	prevFP, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta)
+	if err != nil {
+		s.logger.Warn("predecessor baseline fetch failed", "pkg", pkg, "version", vm.version, "fail_mode", s.cfg.FailMode, "error", err)
+		if s.cfg.FailMode == FailClosed {
+			return tarballEvalResult{}, &httpStatusError{
+				code: http.StatusServiceUnavailable,
+				msg:  fmt.Sprintf("predecessor baseline unavailable for %s@%s (fail-closed): %v", pkg, vm.version, err),
+			}
+		}
+		prevFP = nil
+	}
 	delta := ComputeFullDelta(prevFP, &fp)
 	delta.LatencyMs = elapsedMs(start)
 
@@ -553,67 +680,74 @@ func (s *Server) ensurePrevFingerprint(
 	pkg string,
 	targetVer string,
 	meta *packumentMeta,
-) *model.Fingerprint {
+) (*model.Fingerprint, error) {
 	if meta != nil {
 		if prevMeta, ok := findPreviousVersion(pkg, targetVer, meta.versions, s.isVersionQuarantined); ok {
 			if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
 				if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil {
-					return prevFP
+					return prevFP, nil
 				}
 			}
-			// Lazily fetch & fingerprint immediate previous version from upstream.
-			if prevMeta.tarballURL != "" {
-				key := fmt.Sprintf("prev:%s@%s", pkg, prevMeta.version)
-				val, err, _ := s.sf.Do(key, func() (any, error) {
-					if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
-						if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil {
-							return prevFP, nil
-						}
-					}
-					maxComp := s.cfg.TarballLimits.MaxCompressedBytes
-					if maxComp <= 0 {
-						maxComp = tarball.DefaultMaxCompressedBytes
-					}
-					s.metrics.upstreamFetches.Add(1)
-					tgzBytes, _, err := s.fetchUpstreamBytes(ctx, prevMeta.tarballURL, nil, maxComp)
-					if err != nil {
-						return (*model.Fingerprint)(nil), err
-					}
-					sha512Hex, err := verifyTarballIntegrity(tgzBytes, prevMeta)
-					if err != nil {
-						return (*model.Fingerprint)(nil), err
-					}
-					res, err := tarball.InspectBytes(tgzBytes, s.cfg.TarballLimits)
-					if err != nil {
-						return (*model.Fingerprint)(nil), err
-					}
-					hasGyp := res.HasBindingGyp || res.PackageJSON.Gypfile
-					fp := capability.BuildFingerprint(
-						pkg,
-						prevMeta.version,
-						sha512Hex,
-						res.PackageJSON.Scripts,
-						hasGyp,
-						res.SourceFiles,
-						res.MCPArtifacts,
-					)
-					fp.PublishedAt = prevMeta.publishedAt
-					_ = s.cfg.Store.PutFingerprint(fp)
-					return &fp, nil
-				})
-				if err == nil {
-					if fp, ok := val.(*model.Fingerprint); ok && fp != nil {
-						return fp
+			if prevMeta.tarballURL == "" {
+				s.metrics.prevFetchErrors.Add(1)
+				return nil, fmt.Errorf("missing upstream tarball URL for predecessor %s@%s", pkg, prevMeta.version)
+			}
+			key := fmt.Sprintf("prev:%s@%s", pkg, prevMeta.version)
+			val, err, _ := s.sf.Do(key, func() (any, error) {
+				if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
+					if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil {
+						return prevFP, nil
 					}
 				}
+				maxComp := s.cfg.TarballLimits.MaxCompressedBytes
+				if maxComp <= 0 {
+					maxComp = tarball.DefaultMaxCompressedBytes
+				}
+				s.metrics.upstreamFetches.Add(1)
+				tgzBytes, _, err := s.fetchUpstreamBytes(ctx, prevMeta.tarballURL, nil, maxComp)
+				if err != nil {
+					return (*model.Fingerprint)(nil), err
+				}
+				sha512Hex, err := verifyTarballIntegrity(tgzBytes, prevMeta)
+				if err != nil {
+					return (*model.Fingerprint)(nil), err
+				}
+				res, err := tarball.InspectBytes(tgzBytes, s.cfg.TarballLimits)
+				if err != nil {
+					return (*model.Fingerprint)(nil), err
+				}
+				hasGyp := res.HasBindingGyp || res.PackageJSON.Gypfile
+				fp := capability.BuildFingerprint(
+					pkg,
+					prevMeta.version,
+					sha512Hex,
+					res.PackageJSON.Scripts,
+					hasGyp,
+					res.SourceFiles,
+					res.MCPArtifacts,
+				)
+				fp.PublishedAt = prevMeta.publishedAt
+				_ = s.cfg.Store.PutFingerprint(fp)
+				return &fp, nil
+			})
+			if err != nil {
+				s.metrics.prevFetchErrors.Add(1)
+				return nil, fmt.Errorf("fetch predecessor %s@%s: %w", pkg, prevMeta.version, err)
 			}
+			if fp, ok := val.(*model.Fingerprint); ok && fp != nil {
+				return fp, nil
+			}
+			s.metrics.prevFetchErrors.Add(1)
+			return nil, fmt.Errorf("empty predecessor fingerprint for %s@%s", pkg, prevMeta.version)
 		}
 	}
 
 	if prevFP, err := s.cfg.Store.GetPrevFingerprint(pkg, targetVer); err == nil {
-		return prevFP
+		return prevFP, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
 	}
-	return nil
+	return nil, nil
 }
 
 // ComputeFullDelta computes the capability delta between an optional prev
@@ -708,7 +842,8 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 			return meta, nil
 		}
 		upstreamURL := s.cfg.UpstreamURL + "/" + pkg
-		rawBody, _, err := s.fetchUpstreamBytes(ctx, upstreamURL, reqHeaders, maxPackumentBytes)
+		headers := cloneHeadersWithDefaultAccept(reqHeaders)
+		rawBody, _, err := s.fetchUpstreamBytes(ctx, upstreamURL, headers, s.cfg.MaxPackumentBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -754,7 +889,7 @@ func (s *Server) putPackumentCache(pkg string, meta *packumentMeta) {
 	}
 	s.packCache[pkg] = cachedPackument{
 		meta:      meta,
-		expiresAt: time.Now().Add(defaultPackumentTTL),
+		expiresAt: time.Now().Add(s.cfg.PackumentTTL),
 	}
 }
 
@@ -817,8 +952,9 @@ func (s *Server) fetchUpstreamBytes(
 		}
 	}
 
+	sameOrigin := s.isSameUpstreamOrigin(targetURL)
 	for k, vals := range inHeaders {
-		if shouldSkipForwardHeader(k) {
+		if shouldSkipForwardHeader(k, sameOrigin) {
 			continue
 		}
 		for _, v := range vals {
@@ -826,7 +962,7 @@ func (s *Server) fetchUpstreamBytes(
 		}
 	}
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "capgate-proxy/1.0")
+		req.Header.Set("User-Agent", "capgate-proxy/0.2")
 	}
 
 	resp, err := s.httpClient.Do(req)
@@ -870,14 +1006,76 @@ func (s *Server) fetchUpstreamBytes(
 	return data, resp.Header.Get("Content-Type"), nil
 }
 
-func shouldSkipForwardHeader(name string) bool {
+func (s *Server) isSameUpstreamOrigin(targetURL string) bool {
+	u, err := url.Parse(targetURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return false
+	}
+	origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	return origin == s.upstreamOrigin
+}
+
+func cloneHeadersWithDefaultAccept(in http.Header) http.Header {
+	out := make(http.Header, len(in)+1)
+	for k, vals := range in {
+		out[k] = append([]string(nil), vals...)
+	}
+	if out.Get("Accept") == "" {
+		out.Set("Accept", defaultAbbreviatedAccept)
+	}
+	return out
+}
+
+func shouldSkipForwardHeader(name string, sameOrigin bool) bool {
 	switch strings.ToLower(name) {
 	case "host", "connection", "keep-alive", "proxy-authenticate",
 		"proxy-authorization", "te", "trailers", "transfer-encoding",
-		"upgrade", "content-length", "accept-encoding":
+		"upgrade", "content-length", "accept-encoding", "cookie":
 		return true
+	case "authorization", "npm-auth-type":
+		return !sameOrigin
 	default:
 		return false
+	}
+}
+
+func wantsPrometheusMetrics(r *http.Request) bool {
+	if strings.EqualFold(r.URL.Query().Get("format"), "prometheus") {
+		return true
+	}
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	return strings.Contains(accept, "text/plain") || strings.Contains(accept, "application/openmetrics-text")
+}
+
+func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) {
+	m := s.Metrics()
+	var b strings.Builder
+	b.WriteString("# HELP capgate_requests_total Total registry requests served.\n")
+	b.WriteString("# TYPE capgate_requests_total counter\n")
+	fmt.Fprintf(&b, "capgate_requests_total %d\n", m.RequestsTotal)
+	b.WriteString("# HELP capgate_cache_hits_total Total CAS tarball cache hits.\n")
+	b.WriteString("# TYPE capgate_cache_hits_total counter\n")
+	fmt.Fprintf(&b, "capgate_cache_hits_total %d\n", m.CacheHits)
+	b.WriteString("# HELP capgate_decisions_total Policy decisions emitted by verdict.\n")
+	b.WriteString("# TYPE capgate_decisions_total counter\n")
+	fmt.Fprintf(&b, "capgate_decisions_total{decision=\"ALLOW_FAST_LANE\"} %d\n", m.FastLaneAllows)
+	fmt.Fprintf(&b, "capgate_decisions_total{decision=\"ALLOW_WARN\"} %d\n", m.Warns)
+	fmt.Fprintf(&b, "capgate_decisions_total{decision=\"ALLOW_APPROVED\"} %d\n", m.Approvals)
+	fmt.Fprintf(&b, "capgate_decisions_total{decision=\"QUARANTINE\"} %d\n", m.Quarantines)
+	b.WriteString("# HELP capgate_upstream_fetches_total Upstream tarball fetches initiated.\n")
+	b.WriteString("# TYPE capgate_upstream_fetches_total counter\n")
+	fmt.Fprintf(&b, "capgate_upstream_fetches_total %d\n", m.UpstreamFetches)
+	b.WriteString("# HELP capgate_singleflight_shared_total Requests coalesced onto an in-flight singleflight call.\n")
+	b.WriteString("# TYPE capgate_singleflight_shared_total counter\n")
+	fmt.Fprintf(&b, "capgate_singleflight_shared_total %d\n", m.SingleflightShared)
+	b.WriteString("# HELP capgate_prev_fetch_errors_total Predecessor baseline fetch failures.\n")
+	b.WriteString("# TYPE capgate_prev_fetch_errors_total counter\n")
+	fmt.Fprintf(&b, "capgate_prev_fetch_errors_total %d\n", m.PrevFetchErrors)
+
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, b.String())
 	}
 }
 
@@ -889,10 +1087,12 @@ func (s *Server) resolveBaseURL(r *http.Request) string {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		first, _, _ := strings.Cut(proto, ",")
-		if p := strings.TrimSpace(first); p != "" {
-			scheme = p
+	if s.cfg.TrustProxyHeaders {
+		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+			first, _, _ := strings.Cut(proto, ",")
+			if p := strings.TrimSpace(first); p != "" {
+				scheme = p
+			}
 		}
 	}
 	host := r.Host

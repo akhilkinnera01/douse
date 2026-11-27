@@ -733,3 +733,299 @@ func TestStartAndGracefulShutdown(t *testing.T) {
 		t.Fatalf("Start returned error: %v", err)
 	}
 }
+
+func TestDefaultsAndFailModeValidation(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewServer(Config{Store: st})
+	if err != nil {
+		t.Fatalf("NewServer default: %v", err)
+	}
+	if srv.cfg.ListenAddr != "127.0.0.1:4873" {
+		t.Fatalf("default ListenAddr = %q, want 127.0.0.1:4873", srv.cfg.ListenAddr)
+	}
+	if srv.cfg.FailMode != FailClosed {
+		t.Fatalf("default FailMode = %q, want closed", srv.cfg.FailMode)
+	}
+	if srv.cfg.TrustProxyHeaders {
+		t.Fatalf("default TrustProxyHeaders = true, want false")
+	}
+
+	if _, err := NewServer(Config{Store: st, FailMode: "bogus"}); err == nil {
+		t.Fatalf("expected error on invalid FailMode")
+	}
+}
+
+func TestFailClosedVsFailOpenOnBrokenPredecessor(t *testing.T) {
+	reg := newMockRegistry()
+	defer reg.close()
+
+	v101 := buildTestTarball(t, "unstable-prev", "1.0.1", nil, map[string]string{
+		"index.js": "export const ok = true;\n",
+	})
+	// 1.0.0 points to a missing tarball path -> 404 from upstream when fetching v_prev.
+	reg.addPackage(&mockPackage{
+		name:   "unstable-prev",
+		latest: "1.0.1",
+		versions: map[string]mockVersion{
+			"1.0.0": {tarballPath: "/unstable-prev/-/missing-1.0.0.tgz", tgzBytes: v101},
+			"1.0.1": {tarballPath: "/unstable-prev/-/unstable-prev-1.0.1.tgz", tgzBytes: v101},
+		},
+	})
+	// Override mock handler so missing-1.0.0.tgz returns 404.
+	orig := reg.srv.Config.Handler
+	reg.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "missing-1.0.0.tgz") {
+			http.NotFound(w, r)
+			return
+		}
+		orig.ServeHTTP(w, r)
+	})
+
+	// FailClosed (default) -> 503 Service Unavailable and PrevFetchErrors == 1.
+	stClosed, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvClosed, err := NewServer(Config{
+		UpstreamURL: reg.srv.URL,
+		Store:       stClosed,
+		FailMode:    FailClosed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsClosed := httptest.NewServer(srvClosed)
+	defer tsClosed.Close()
+
+	resp, err := http.Get(tsClosed.URL + "/unstable-prev/-/unstable-prev-1.0.1.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("FailClosed status = %d, want 503", resp.StatusCode)
+	}
+	if m := srvClosed.Metrics(); m.PrevFetchErrors != 1 {
+		t.Fatalf("PrevFetchErrors = %d, want 1", m.PrevFetchErrors)
+	}
+
+	// FailOpen -> logs and evaluates with prevFP = nil -> 200 OK for benign 1.0.1.
+	stOpen, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvOpen, err := NewServer(Config{
+		UpstreamURL: reg.srv.URL,
+		Store:       stOpen,
+		FailMode:    FailOpen,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsOpen := httptest.NewServer(srvOpen)
+	defer tsOpen.Close()
+
+	respOpen, err := http.Get(tsOpen.URL + "/unstable-prev/-/unstable-prev-1.0.1.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	respOpen.Body.Close()
+	if respOpen.StatusCode != http.StatusOK {
+		t.Fatalf("FailOpen status = %d, want 200", respOpen.StatusCode)
+	}
+}
+
+func TestHeaderHardeningAndTrustProxyHeaders(t *testing.T) {
+	var cdnGotAuth atomic.Value
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnGotAuth.Store(r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer cdn.Close()
+
+	var regGotAuth, regGotCookie, regGotAccept atomic.Value
+	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		regGotAuth.Store(r.Header.Get("Authorization"))
+		regGotCookie.Store(r.Header.Get("Cookie"))
+		regGotAccept.Store(r.Header.Get("Accept"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"name":"hdr-pkg","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/hdr-pkg/-/hdr-pkg-1.0.0.tgz"}}}}`)
+	}))
+	defer reg.Close()
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvUntrusted, err := NewServer(Config{
+		UpstreamURL: reg.URL,
+		Store:       st,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cross-origin request must strip Authorization and Cookie.
+	if _, _, err := srvUntrusted.fetchUpstreamBytes(context.Background(), cdn.URL+"/file.tgz", http.Header{
+		"Authorization": []string{"Bearer secret"},
+		"Cookie":        []string{"sid=abc"},
+	}, 1024); err != nil {
+		t.Fatalf("cross-origin fetch failed: %v", err)
+	}
+	if got := cdnGotAuth.Load(); got != "" {
+		t.Fatalf("cross-origin Authorization leaked: %v", got)
+	}
+
+	// Same-origin packument request forwards Authorization, strips Cookie, sets abbreviated Accept,
+	// and ignores X-Forwarded-Proto when TrustProxyHeaders is false.
+	tsUntrusted := httptest.NewServer(srvUntrusted)
+	defer tsUntrusted.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, tsUntrusted.URL+"/hdr-pkg", nil)
+	req.Header.Set("Authorization", "Bearer reg-token")
+	req.Header.Set("Cookie", "session=xyz")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&doc)
+	resp.Body.Close()
+
+	if regGotAuth.Load() != "Bearer reg-token" {
+		t.Fatalf("same-origin Authorization = %v, want Bearer reg-token", regGotAuth.Load())
+	}
+	if regGotCookie.Load() != "" {
+		t.Fatalf("Cookie should be stripped, got %v", regGotCookie.Load())
+	}
+	if accept, _ := regGotAccept.Load().(string); !strings.Contains(accept, "application/vnd.npm.install-v1+json") {
+		t.Fatalf("expected abbreviated npm Accept header, got %q", accept)
+	}
+	tb := doc["versions"].(map[string]any)["1.0.0"].(map[string]any)["dist"].(map[string]any)["tarball"].(string)
+	if !strings.HasPrefix(tb, "http://") {
+		t.Fatalf("X-Forwarded-Proto should be ignored when TrustProxyHeaders=false, got %q", tb)
+	}
+
+	// With TrustProxyHeaders=true, X-Forwarded-Proto https is honored.
+	srvTrusted, err := NewServer(Config{
+		UpstreamURL:       reg.URL,
+		Store:             st,
+		TrustProxyHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsTrusted := httptest.NewServer(srvTrusted)
+	defer tsTrusted.Close()
+
+	req2, _ := http.NewRequest(http.MethodGet, tsTrusted.URL+"/hdr-pkg", nil)
+	req2.Header.Set("X-Forwarded-Proto", "https")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc2 map[string]any
+	_ = json.NewDecoder(resp2.Body).Decode(&doc2)
+	resp2.Body.Close()
+	tb2 := doc2["versions"].(map[string]any)["1.0.0"].(map[string]any)["dist"].(map[string]any)["tarball"].(string)
+	if !strings.HasPrefix(tb2, "https://") {
+		t.Fatalf("expected https tarball URL when TrustProxyHeaders=true, got %q", tb2)
+	}
+}
+
+func TestPackumentSweeperAndPrometheusMetrics(t *testing.T) {
+	reg := newMockRegistry()
+	defer reg.close()
+
+	tgz := buildTestTarball(t, "sweep-pkg", "1.0.0", nil, map[string]string{"index.js": "export const a = 1;\n"})
+	reg.addPackage(&mockPackage{
+		name:   "sweep-pkg",
+		latest: "1.0.0",
+		versions: map[string]mockVersion{
+			"1.0.0": {tarballPath: "/sweep-pkg/-/sweep-pkg-1.0.0.tgz", tgzBytes: tgz},
+		},
+	})
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{
+		UpstreamURL:  reg.srv.URL,
+		Store:        st,
+		PackumentTTL: 60 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseURL := "http://" + ln.Addr().String()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.StartListener(ln)
+	}()
+
+	// Populate packCache via packument request.
+	resp, err := http.Get(baseURL + "/sweep-pkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	srv.packMu.RLock()
+	initialCount := len(srv.packCache)
+	srv.packMu.RUnlock()
+	if initialCount != 1 {
+		t.Fatalf("packCache len = %d, want 1", initialCount)
+	}
+
+	// Wait for TTL + sweeper tick to evict expired entry.
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.packMu.RLock()
+		n := len(srv.packCache)
+		srv.packMu.RUnlock()
+		if n == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	srv.packMu.RLock()
+	afterSweep := len(srv.packCache)
+	srv.packMu.RUnlock()
+	if afterSweep != 0 {
+		t.Fatalf("expected sweeper to evict expired packCache entry, len=%d", afterSweep)
+	}
+
+	// Verify Prometheus metrics format.
+	mResp, err := http.Get(baseURL + "/metrics?format=prometheus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBody, _ := io.ReadAll(mResp.Body)
+	mResp.Body.Close()
+	if !strings.Contains(mResp.Header.Get("Content-Type"), "text/plain") {
+		t.Fatalf("prometheus content-type = %q", mResp.Header.Get("Content-Type"))
+	}
+	if !strings.Contains(string(mBody), "capgate_requests_total 1") {
+		t.Fatalf("unexpected prometheus body:\n%s", mBody)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("StartListener returned error: %v", err)
+	}
+}
