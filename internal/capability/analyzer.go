@@ -1,0 +1,905 @@
+// Package capability performs static capability extraction, fingerprinting,
+// and version-to-version security delta analysis for npm packages.
+package capability
+
+import (
+	"bytes"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/akhilkinnera/capgate/internal/lexer"
+	"github.com/akhilkinnera/capgate/internal/model"
+)
+
+const (
+	maxSnippetLen     = 160
+	entropyThreshold  = 4.5
+	entropyMinLen     = 40
+	minifiedBlobBytes = 10 * 1024
+	minifiedMaxLines  = 3
+)
+
+var secretPathSubstrings = []string{
+	".ssh",
+	".aws",
+	".npmrc",
+	".claude",
+	".cursor",
+	"mcp.json",
+	"id_rsa",
+}
+
+var secretEnvSubstrings = []string{
+	"GITHUB_TOKEN",
+	"NPM_TOKEN",
+	"AWS_SECRET",
+}
+
+var netEgressModules = map[string]bool{
+	"http":       true,
+	"https":      true,
+	"node:http":  true,
+	"node:https": true,
+	"net":        true,
+	"node:net":   true,
+	"dns":        true,
+	"node:dns":   true,
+	"dgram":      true,
+	"node:dgram": true,
+	"undici":     true,
+}
+
+var codeExecModules = map[string]bool{
+	"child_process":      true,
+	"node:child_process": true,
+	"vm":                 true,
+	"node:vm":            true,
+}
+
+var lifecycleScripts = []string{
+	"preinstall",
+	"install",
+	"postinstall",
+	"prepare",
+}
+
+var globalObjects = map[string]bool{
+	"globalThis": true,
+	"window":     true,
+	"global":     true,
+	"self":       true,
+}
+
+// AnalyzeSource lexes and inspects a single JS/TS/MJS/CJS source file, returning
+// pinned capability evidence, the combined capability bitmask, and any extracted
+// MCP tool-registration artifacts.
+func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact) {
+	tokens := lexer.ExtractTokens(filename, src)
+	lines := buildLineOffsets(src)
+
+	var (
+		evidence []model.Evidence
+		caps     model.Capability
+	)
+
+	addEvidence := func(capBit model.Capability, line int, reason string) {
+		caps |= capBit
+		evidence = append(evidence, model.Evidence{
+			Capability: capBit,
+			CapName:    capBit.String(),
+			File:       filename,
+			Line:       line,
+			Snippet:    snippetAtLine(src, lines, line),
+			Reason:     reason,
+		})
+	}
+
+	// Track local module bindings (e.g. const myOS = require("os"), import { homedir } from "os").
+	osAliases := map[string]bool{"os": true}
+	osFnAliases := map[string]bool{}
+	vmAliases := map[string]bool{"vm": true}
+	collectModuleBindings(tokens, osAliases, osFnAliases, vmAliases)
+
+	// 1. Imports & require(...) checks (NetEgress and CodeExec).
+	hasDynamicRequire := false
+	hasStaticCodeExec := false
+	for _, imp := range extractImports(tokens) {
+		if imp.isDynamic && imp.module == "" {
+			hasDynamicRequire = true
+			continue
+		}
+		if isNetEgressModule(imp.module) {
+			addEvidence(model.CapNetEgress, imp.line, fmt.Sprintf("imports/requires network module %q", imp.module))
+		}
+		if codeExecModules[imp.module] {
+			hasStaticCodeExec = true
+			addEvidence(model.CapCodeExec, imp.line, fmt.Sprintf("imports/requires execution module %q", imp.module))
+		}
+	}
+
+	// 2. Unified member access chains (covers dot access, bracket access, and mixed chains).
+	chains := extractMemberChains(tokens)
+	for _, ch := range chains {
+		if matched, reason := matchEnvAccessChain(ch, osAliases); matched {
+			addEvidence(model.CapEnvAccess, ch.line, reason)
+		}
+		if matched, reason := matchNetEgressChain(ch); matched {
+			addEvidence(model.CapNetEgress, ch.line, reason)
+		}
+		if matched, reason := matchCodeExecChain(ch, vmAliases); matched {
+			hasStaticCodeExec = true
+			addEvidence(model.CapCodeExec, ch.line, reason)
+		}
+	}
+
+	// 3. Direct identifier calls/references, destructuring, and string/secret checks.
+	var base64Calls []base64Call
+	hasEvalOrExecInFile := hasStaticCodeExec
+
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+
+		// String literals / template parts: secret paths + high Shannon entropy.
+		if tok.IsStringLiteral() || tok.Kind == lexer.TokenTemplateHead || tok.Kind == lexer.TokenTemplateMiddle || tok.Kind == lexer.TokenTemplateTail {
+			if pat, ok := matchSecretString(tok.Value); ok {
+				addEvidence(model.CapSecretPaths, tok.Line, fmt.Sprintf("references sensitive path/token %q", pat))
+			}
+			if tok.Kind == lexer.TokenString || tok.Kind == lexer.TokenTemplate {
+				if utf8.RuneCountInString(tok.Value) >= entropyMinLen {
+					ent := lexer.ShannonEntropy(tok.Value)
+					if ent >= entropyThreshold {
+						addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("high-entropy string literal (%.2f bits/char, len=%d)", ent, utf8.RuneCountInString(tok.Value)))
+					}
+				}
+			}
+			continue
+		}
+
+		if tok.Kind != lexer.TokenIdent && tok.Kind != lexer.TokenKeyword {
+			continue
+		}
+
+		// Secret env identifiers (e.g. process.env.GITHUB_TOKEN).
+		if tok.Kind == lexer.TokenIdent {
+			if pat, ok := matchSecretIdent(tok.Value); ok {
+				addEvidence(model.CapSecretPaths, tok.Line, fmt.Sprintf("references sensitive credential identifier %q", pat))
+			}
+		}
+
+		// Destructured env from process: `const { env } = process`
+		if isDestructuredProcessEnv(tokens, i) {
+			addEvidence(model.CapEnvAccess, tok.Line, "destructures env from process")
+		}
+
+		// Destructured os.homedir() / os.userInfo() call.
+		if osFnAliases[tok.Value] && isBareCall(tokens, i) {
+			addEvidence(model.CapEnvAccess, tok.Line, fmt.Sprintf("calls os.%s()", tok.Value))
+		}
+
+		// Bare fetch(...) call (excluding arbitrary obj.fetch()).
+		if tok.Value == "fetch" && isBareCall(tokens, i) {
+			addEvidence(model.CapNetEgress, tok.Line, "calls global fetch()")
+		}
+
+		// XMLHttpRequest / WebSocket usage (skipping `typeof X` feature checks).
+		if (tok.Value == "XMLHttpRequest" || tok.Value == "WebSocket") && !isTypeofOperand(tokens, i) && !isMemberPropName(tokens, i) {
+			addEvidence(model.CapNetEgress, tok.Line, fmt.Sprintf("uses %s network API", tok.Value))
+		}
+
+		// Bare eval(...) or indirect (0, eval)(...).
+		if tok.Value == "eval" && (isBareCall(tokens, i) || isIndirectEval(tokens, i)) {
+			hasEvalOrExecInFile = true
+			addEvidence(model.CapCodeExec, tok.Line, "invokes eval()")
+		}
+
+		// new Function(...)
+		if tok.Value == "Function" && i > 0 && tokens[i-1].Kind == lexer.TokenKeyword && tokens[i-1].Value == "new" &&
+			i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
+			hasEvalOrExecInFile = true
+			addEvidence(model.CapCodeExec, tok.Line, "constructs dynamic function via new Function()")
+		}
+
+		// Base64 decode call detection: Buffer.from(..., "base64") or atob(...).
+		if bc, ok := matchBase64Call(tokens, i); ok {
+			base64Calls = append(base64Calls, bc)
+		}
+	}
+
+	// 4. Base64 decoding paired with exec / eval / dynamic or same-statement require.
+	if len(base64Calls) > 0 {
+		for _, bc := range base64Calls {
+			if hasEvalOrExecInFile || hasDynamicRequire || bc.nearExecOrRequire {
+				addEvidence(model.CapObfuscation, bc.line, fmt.Sprintf("base64 decoding (%s) paired with execution or dynamic require", bc.kind))
+			}
+		}
+	}
+
+	// 5. Heavily minified single-line blob (> 10KB on <= 3 lines with short identifiers).
+	if len(src) > minifiedBlobBytes && countSourceLines(src) <= minifiedMaxLines && hasShortIdentifiers(tokens) {
+		addEvidence(model.CapObfuscation, 1, fmt.Sprintf("minified single-line blob (%d bytes on %d lines with short identifiers)", len(src), countSourceLines(src)))
+	}
+
+	artifacts := extractMCPArtifacts(filename, tokens)
+	return evidence, caps, artifacts
+}
+
+// BuildFingerprint constructs a complete static Fingerprint for an npm package
+// version from its metadata, lifecycle scripts, binding.gyp presence, source
+// files, and any pre-extracted non-code MCP artifacts (such as SKILL.md).
+func BuildFingerprint(
+	pkg, ver, sha512 string,
+	scripts map[string]string,
+	hasBindingGyp bool,
+	files map[string][]byte,
+	extraArtifacts []model.MCPArtifact,
+) model.Fingerprint {
+	fp := model.Fingerprint{
+		Package:       pkg,
+		Version:       ver,
+		SHA512:        sha512,
+		HasBindingGyp: hasBindingGyp,
+		FileCount:     len(files),
+		AnalyzedAt:    time.Now().UTC(),
+	}
+
+	if len(scripts) > 0 {
+		fp.Scripts = make(map[string]string, len(scripts))
+		for k, v := range scripts {
+			fp.Scripts[k] = v
+		}
+	}
+
+	// Inspect npm install lifecycle hooks.
+	for _, hook := range lifecycleScripts {
+		if cmd := strings.TrimSpace(scripts[hook]); cmd != "" {
+			fp.Capabilities |= model.CapInstallHook
+			fp.Evidence = append(fp.Evidence, model.Evidence{
+				Capability: model.CapInstallHook,
+				CapName:    model.CapInstallHook.String(),
+				File:       "package.json",
+				Line:       1,
+				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+				Reason:     fmt.Sprintf("defines npm lifecycle script %q", hook),
+			})
+		}
+	}
+
+	// Phantom Gyp native build detection.
+	if hasBindingGyp {
+		fp.Capabilities |= model.CapPhantomGyp
+		fp.Evidence = append(fp.Evidence, model.Evidence{
+			Capability: model.CapPhantomGyp,
+			CapName:    model.CapPhantomGyp.String(),
+			File:       "binding.gyp",
+			Line:       1,
+			Snippet:    "binding.gyp",
+			Reason:     "package includes binding.gyp enabling native addon compilation during install",
+		})
+	}
+
+	// Analyze source files in deterministic sorted order.
+	filenames := make([]string, 0, len(files))
+	for name := range files {
+		filenames = append(filenames, name)
+	}
+	slices.Sort(filenames)
+
+	for _, name := range filenames {
+		content := files[name]
+		fp.TotalBytes += int64(len(content))
+		if !isAnalyzableScript(name, content) {
+			continue
+		}
+		ev, caps, arts := AnalyzeSource(name, content)
+		fp.Capabilities |= caps
+		fp.Evidence = append(fp.Evidence, ev...)
+		fp.MCPArtifacts = append(fp.MCPArtifacts, arts...)
+	}
+
+	if len(extraArtifacts) > 0 {
+		fp.MCPArtifacts = append(fp.MCPArtifacts, extraArtifacts...)
+	}
+
+	return fp
+}
+
+// ComputeDelta compares an optional previous version Fingerprint against next
+// and produces a DeltaReport with added/removed capabilities, newly introduced
+// evidence, and BehavioralCoupling detection.
+func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaReport {
+	report := model.DeltaReport{
+		Package:    next.Package,
+		NewVersion: next.Version,
+		NewSHA512:  next.SHA512,
+	}
+
+	if prev == nil {
+		report.Added = next.Capabilities
+		if len(next.Evidence) > 0 {
+			report.AddedEvidence = make([]model.Evidence, len(next.Evidence))
+			copy(report.AddedEvidence, next.Evidence)
+		}
+	} else {
+		report.PrevVersion = prev.Version
+		report.Added = next.Capabilities.Diff(prev.Capabilities)
+		report.Removed = prev.Capabilities.Diff(next.Capabilities)
+
+		type evKey struct {
+			cap     model.Capability
+			snippet string
+		}
+		prevSeen := make(map[evKey]bool, len(prev.Evidence))
+		for _, ev := range prev.Evidence {
+			prevSeen[evKey{cap: ev.Capability, snippet: ev.Snippet}] = true
+		}
+		for _, ev := range next.Evidence {
+			if report.Added.Has(ev.Capability) || !prevSeen[evKey{cap: ev.Capability, snippet: ev.Snippet}] {
+				report.AddedEvidence = append(report.AddedEvidence, ev)
+			}
+		}
+	}
+
+	const sourceCaps = model.CapEnvAccess | model.CapSecretPaths
+	const sinkCaps = model.CapNetEgress | model.CapCodeExec
+	if (report.Added.HasAny(sourceCaps) && next.Capabilities.HasAny(sinkCaps)) ||
+		(next.Capabilities.HasAny(sourceCaps) && report.Added.HasAny(sinkCaps)) {
+		report.BehavioralCoupling = true
+	}
+
+	return report
+}
+
+func isAnalyzableScript(filename string, content []byte) bool {
+	ext := strings.ToLower(filepath.Ext(filename))
+	switch ext {
+	case ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx":
+		return true
+	}
+	if ext == "" && bytes.HasPrefix(content, []byte("#!")) {
+		firstLine := content
+		if idx := bytes.IndexByte(content, '\n'); idx >= 0 {
+			firstLine = content[:idx]
+		}
+		lower := bytes.ToLower(firstLine)
+		return bytes.Contains(lower, []byte("node")) || bytes.Contains(lower, []byte("deno")) || bytes.Contains(lower, []byte("bun"))
+	}
+	return false
+}
+
+type importRef struct {
+	module    string
+	line      int
+	isDynamic bool
+}
+
+func extractImports(tokens []lexer.Token) []importRef {
+	var refs []importRef
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+
+		// CommonJS require(...) or obj.require(...) or obj["require"](...)
+		if tok.Kind == lexer.TokenIdent && tok.Value == "require" && i+1 < len(tokens) && tokens[i+1].Value == "(" {
+			if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+				refs = append(refs, importRef{module: mod, line: tok.Line})
+			} else if isNonEmptyCall(tokens, i+1) {
+				refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+			}
+			continue
+		}
+		if tok.Kind == lexer.TokenPunct && tok.Value == "[" &&
+			i+3 < len(tokens) && tokens[i+1].IsStringLiteral() && tokens[i+1].Value == "require" &&
+			tokens[i+2].Value == "]" && tokens[i+3].Value == "(" {
+			if mod, ok := extractFirstStringArg(tokens, i+3); ok {
+				refs = append(refs, importRef{module: mod, line: tok.Line})
+			} else if isNonEmptyCall(tokens, i+3) {
+				refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+			}
+			continue
+		}
+
+		// ES import / export ... from "mod", or side-effect import "mod", or dynamic import("mod").
+		if tok.Kind == lexer.TokenKeyword && tok.Value == "import" {
+			if i+1 < len(tokens) && tokens[i+1].Value == "(" {
+				if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+					refs = append(refs, importRef{module: mod, line: tok.Line})
+				}
+				continue
+			}
+			if i+1 < len(tokens) && tokens[i+1].IsStringLiteral() {
+				refs = append(refs, importRef{module: tokens[i+1].Value, line: tok.Line})
+				continue
+			}
+			// Scan forward until ';' or newline for `from "mod"`.
+			for j := i + 1; j < len(tokens) && j < i+32; j++ {
+				if tokens[j].Value == ";" {
+					break
+				}
+				if tokens[j].Kind == lexer.TokenIdent && tokens[j].Value == "from" &&
+					j+1 < len(tokens) && tokens[j+1].IsStringLiteral() {
+					refs = append(refs, importRef{module: tokens[j+1].Value, line: tokens[j+1].Line})
+					break
+				}
+			}
+		}
+
+		if tok.Kind == lexer.TokenKeyword && tok.Value == "export" {
+			if i+1 < len(tokens) && (tokens[i+1].Value == "*" || tokens[i+1].Value == "{" || tokens[i+1].Value == "type") {
+				for j := i + 1; j < len(tokens) && j < i+128; j++ {
+					if tokens[j].Value == ";" {
+						break
+					}
+					if tokens[j].Kind == lexer.TokenIdent && tokens[j].Value == "from" &&
+						j+1 < len(tokens) && tokens[j+1].IsStringLiteral() {
+						refs = append(refs, importRef{module: tokens[j+1].Value, line: tokens[j+1].Line})
+						break
+					}
+				}
+			}
+		}
+	}
+	return refs
+}
+
+func extractFirstStringArg(tokens []lexer.Token, openParenIdx int) (string, bool) {
+	j := openParenIdx + 1
+	parenDepth := 0
+	for j < len(tokens) && tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "(" {
+		parenDepth++
+		j++
+	}
+	if j >= len(tokens) || !tokens[j].IsStringLiteral() {
+		return "", false
+	}
+	val := tokens[j].Value
+	j++
+	for parenDepth > 0 {
+		if j >= len(tokens) || tokens[j].Value != ")" {
+			return "", false
+		}
+		parenDepth--
+		j++
+	}
+	if j < len(tokens) && (tokens[j].Value == ")" || tokens[j].Value == ",") {
+		return val, true
+	}
+	return "", false
+}
+
+func isNonEmptyCall(tokens []lexer.Token, openParenIdx int) bool {
+	return openParenIdx+1 < len(tokens) && tokens[openParenIdx+1].Value != ")"
+}
+
+func collectModuleBindings(tokens []lexer.Token, osAliases, osFnAliases, vmAliases map[string]bool) {
+	for i := 0; i < len(tokens); i++ {
+		// `const alias = require("os"|"vm")`
+		if tokens[i].Kind == lexer.TokenIdent && i+4 < len(tokens) &&
+			tokens[i+1].Value == "=" &&
+			tokens[i+2].Value == "require" && tokens[i+3].Value == "(" {
+			if mod, ok := extractFirstStringArg(tokens, i+3); ok {
+				switch mod {
+				case "os", "node:os":
+					osAliases[tokens[i].Value] = true
+				case "vm", "node:vm":
+					vmAliases[tokens[i].Value] = true
+				}
+			}
+		}
+
+		// `const { homedir, userInfo } = require("os")`
+		if tokens[i].Value == "{" {
+			closeBrace := findMatchingBrace(tokens, i)
+			if closeBrace > i && closeBrace+3 < len(tokens) &&
+				tokens[closeBrace+1].Value == "=" &&
+				tokens[closeBrace+2].Value == "require" &&
+				tokens[closeBrace+3].Value == "(" {
+				if mod, ok := extractFirstStringArg(tokens, closeBrace+3); ok && (mod == "os" || mod == "node:os") {
+					recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
+				}
+			}
+		}
+
+		// `import os from "os"` / `import * as os from "os"` / `import { homedir } from "os"`
+		if tokens[i].Kind == lexer.TokenKeyword && tokens[i].Value == "import" {
+			for j := i + 1; j < len(tokens) && j < i+32; j++ {
+				if tokens[j].Value == ";" {
+					break
+				}
+				if tokens[j].Value == "from" && j+1 < len(tokens) && tokens[j+1].IsStringLiteral() {
+					mod := tokens[j+1].Value
+					spec := tokens[i+1 : j]
+					switch mod {
+					case "os", "node:os":
+						if len(spec) == 1 && spec[0].Kind == lexer.TokenIdent {
+							osAliases[spec[0].Value] = true
+						} else if len(spec) == 3 && spec[0].Value == "*" && spec[1].Value == "as" && spec[2].Kind == lexer.TokenIdent {
+							osAliases[spec[2].Value] = true
+						} else if len(spec) >= 2 && spec[0].Value == "{" {
+							recordOSDestructuredNames(spec[1:len(spec)-1], osFnAliases)
+						}
+					case "vm", "node:vm":
+						if len(spec) == 1 && spec[0].Kind == lexer.TokenIdent {
+							vmAliases[spec[0].Value] = true
+						} else if len(spec) == 3 && spec[0].Value == "*" && spec[1].Value == "as" && spec[2].Kind == lexer.TokenIdent {
+							vmAliases[spec[2].Value] = true
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+}
+
+func recordOSDestructuredNames(spec []lexer.Token, osFnAliases map[string]bool) {
+	for k := 0; k < len(spec); k++ {
+		if spec[k].Kind == lexer.TokenIdent && (spec[k].Value == "homedir" || spec[k].Value == "userInfo") {
+			if k+2 < len(spec) && spec[k+1].Value == ":" && spec[k+2].Kind == lexer.TokenIdent {
+				osFnAliases[spec[k+2].Value] = true
+				k += 2
+			} else {
+				osFnAliases[spec[k].Value] = true
+			}
+		}
+	}
+}
+
+type memberChain struct {
+	parts    []string
+	called   bool // true if immediately followed by '('
+	line     int
+	hasBrack bool
+}
+
+func extractMemberChains(tokens []lexer.Token) []memberChain {
+	var chains []memberChain
+	i := 0
+	for i < len(tokens) {
+		tok := tokens[i]
+		if tok.Kind != lexer.TokenIdent && !(tok.Kind == lexer.TokenKeyword && tok.Value == "this") {
+			i++
+			continue
+		}
+		parts := []string{tok.Value}
+		startLine := tok.Line
+		hasBrack := false
+		j := i + 1
+		for j < len(tokens) {
+			if tokens[j].Kind == lexer.TokenPunct && (tokens[j].Value == "." || tokens[j].Value == "?.") &&
+				j+1 < len(tokens) && (tokens[j+1].Kind == lexer.TokenIdent || tokens[j+1].Kind == lexer.TokenKeyword) {
+				parts = append(parts, tokens[j+1].Value)
+				j += 2
+				continue
+			}
+			brackIdx := j
+			if tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "?." &&
+				j+1 < len(tokens) && tokens[j+1].Value == "[" {
+				brackIdx = j + 1
+			}
+			if tokens[brackIdx].Kind == lexer.TokenPunct && tokens[brackIdx].Value == "[" {
+				if prop, nextIdx, ok := matchConstBracket(tokens, brackIdx); ok {
+					parts = append(parts, prop)
+					hasBrack = true
+					j = nextIdx
+					continue
+				}
+			}
+			break
+		}
+		if len(parts) >= 2 {
+			called := j < len(tokens) && tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "("
+			chains = append(chains, memberChain{
+				parts:    parts,
+				called:   called,
+				line:     startLine,
+				hasBrack: hasBrack,
+			})
+		}
+		i = j
+	}
+	return chains
+}
+
+func matchConstBracket(tokens []lexer.Token, openIdx int) (string, int, bool) {
+	j := openIdx + 1
+	parenDepth := 0
+	for j < len(tokens) && tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "(" {
+		parenDepth++
+		j++
+	}
+	if j >= len(tokens) || !tokens[j].IsStringLiteral() {
+		return "", 0, false
+	}
+	prop := tokens[j].Value
+	j++
+	for parenDepth > 0 {
+		if j >= len(tokens) || tokens[j].Value != ")" {
+			return "", 0, false
+		}
+		parenDepth--
+		j++
+	}
+	if j >= len(tokens) || tokens[j].Value != "]" {
+		return "", 0, false
+	}
+	return prop, j + 1, true
+}
+
+func matchEnvAccessChain(ch memberChain, osAliases map[string]bool) (bool, string) {
+	p := ch.parts
+	// Strip leading global object if present (e.g. globalThis.process.env).
+	if len(p) >= 3 && globalObjects[p[0]] {
+		p = p[1:]
+	}
+	if len(p) >= 2 && p[0] == "process" && p[1] == "env" {
+		if ch.hasBrack {
+			return true, `computed bracket access to process["env"]`
+		}
+		return true, "accesses process.env"
+	}
+	if len(p) >= 2 && p[0] == "Deno" && p[1] == "env" {
+		return true, "accesses Deno.env"
+	}
+	if len(p) == 2 && osAliases[p[0]] && (p[1] == "homedir" || p[1] == "userInfo") && ch.called {
+		return true, fmt.Sprintf("calls os.%s()", p[1])
+	}
+	return false, ""
+}
+
+func matchNetEgressChain(ch memberChain) (bool, string) {
+	p := ch.parts
+	if len(p) >= 2 && globalObjects[p[0]] {
+		switch p[1] {
+		case "fetch", "XMLHttpRequest", "WebSocket":
+			return true, fmt.Sprintf("accesses %s.%s", p[0], p[1])
+		}
+	}
+	return false, ""
+}
+
+func matchCodeExecChain(ch memberChain, vmAliases map[string]bool) (bool, string) {
+	p := ch.parts
+	if len(p) >= 2 && globalObjects[p[0]] {
+		if p[1] == "eval" || p[1] == "Function" {
+			return true, fmt.Sprintf("accesses %s.%s", p[0], p[1])
+		}
+	}
+	if len(p) >= 2 && p[0] == "WebAssembly" && (p[1] == "instantiate" || p[1] == "instantiateStreaming" || p[1] == "compile") {
+		return true, fmt.Sprintf("uses WebAssembly.%s", p[1])
+	}
+	if len(p) >= 2 && vmAliases[p[0]] {
+		switch p[1] {
+		case "runInNewContext", "runInThisContext", "runInContext", "compileFunction", "Script":
+			return true, fmt.Sprintf("invokes vm.%s", p[1])
+		}
+	}
+	return false, ""
+}
+
+func isNetEgressModule(mod string) bool {
+	if netEgressModules[mod] {
+		return true
+	}
+	return strings.HasPrefix(mod, "undici/")
+}
+
+func matchSecretString(val string) (string, bool) {
+	lower := strings.ToLower(val)
+	for _, pat := range secretPathSubstrings {
+		if strings.Contains(lower, pat) {
+			return pat, true
+		}
+	}
+	for _, pat := range secretEnvSubstrings {
+		if strings.Contains(val, pat) {
+			return pat, true
+		}
+	}
+	return "", false
+}
+
+func matchSecretIdent(ident string) (string, bool) {
+	for _, pat := range secretEnvSubstrings {
+		if strings.Contains(ident, pat) {
+			return pat, true
+		}
+	}
+	return "", false
+}
+
+func isDestructuredProcessEnv(tokens []lexer.Token, idx int) bool {
+	if tokens[idx].Value != "env" {
+		return false
+	}
+	// Look forward for `} = process` or `} = globalThis.process`.
+	for j := idx + 1; j < len(tokens) && j < idx+12; j++ {
+		if tokens[j].Value == "}" {
+			if j+2 < len(tokens) && tokens[j+1].Value == "=" && tokens[j+2].Value == "process" {
+				return true
+			}
+			return false
+		}
+		if tokens[j].Value == ";" || tokens[j].Value == "{" {
+			return false
+		}
+	}
+	return false
+}
+
+func isBareCall(tokens []lexer.Token, idx int) bool {
+	if idx+1 >= len(tokens) || tokens[idx+1].Value != "(" {
+		return false
+	}
+	if idx > 0 && (tokens[idx-1].Value == "." || tokens[idx-1].Value == "?.") {
+		return false
+	}
+	return true
+}
+
+func isIndirectEval(tokens []lexer.Token, idx int) bool {
+	// `(0, eval)(...)`
+	if idx >= 3 && tokens[idx-1].Value == "," && tokens[idx+1].Value == ")" &&
+		idx+2 < len(tokens) && tokens[idx+2].Value == "(" {
+		return true
+	}
+	return false
+}
+
+func isTypeofOperand(tokens []lexer.Token, idx int) bool {
+	return idx > 0 && tokens[idx-1].Kind == lexer.TokenKeyword && tokens[idx-1].Value == "typeof"
+}
+
+func isMemberPropName(tokens []lexer.Token, idx int) bool {
+	return idx > 0 && (tokens[idx-1].Value == "." || tokens[idx-1].Value == "?.")
+}
+
+type base64Call struct {
+	kind              string
+	line              int
+	nearExecOrRequire bool
+}
+
+func matchBase64Call(tokens []lexer.Token, idx int) (base64Call, bool) {
+	tok := tokens[idx]
+
+	// atob(...)
+	if tok.Value == "atob" && idx+1 < len(tokens) && tokens[idx+1].Value == "(" {
+		return base64Call{
+			kind:              "atob",
+			line:              tok.Line,
+			nearExecOrRequire: hasExecOrRequireInStmt(tokens, idx),
+		}, true
+	}
+
+	// Buffer.from(..., "base64") or Buffer["from"](..., "base64")
+	if tok.Value == "Buffer" && idx+3 < len(tokens) {
+		openParen := -1
+		if tokens[idx+1].Value == "." && tokens[idx+2].Value == "from" && tokens[idx+3].Value == "(" {
+			openParen = idx + 3
+		} else if tokens[idx+1].Value == "[" && tokens[idx+2].IsStringLiteral() && tokens[idx+2].Value == "from" &&
+			idx+4 < len(tokens) && tokens[idx+3].Value == "]" && tokens[idx+4].Value == "(" {
+			openParen = idx + 4
+		}
+		if openParen > 0 {
+			args, closeParen := splitCallArgs(tokens, openParen)
+			if closeParen > openParen && len(args) >= 2 {
+				if enc, ok := extractSingleString(args[1]); ok {
+					lower := strings.ToLower(enc)
+					if lower == "base64" || lower == "base64url" {
+						return base64Call{
+							kind:              "Buffer.from",
+							line:              tok.Line,
+							nearExecOrRequire: hasExecOrRequireInStmt(tokens, idx),
+						}, true
+					}
+				}
+			}
+		}
+	}
+
+	return base64Call{}, false
+}
+
+// hasExecOrRequireInStmt checks the enclosing statement (same line or bounded
+// token window around idx) for eval/Function/require/exec/spawn calls.
+func hasExecOrRequireInStmt(tokens []lexer.Token, idx int) bool {
+	start := idx
+	for start > 0 && idx-start < 24 {
+		prev := tokens[start-1]
+		if prev.Value == ";" || prev.Value == "{" {
+			break
+		}
+		start--
+	}
+	end := idx
+	for end+1 < len(tokens) && end-idx < 24 {
+		next := tokens[end+1]
+		if next.Value == ";" {
+			break
+		}
+		end++
+	}
+	for k := start; k <= end; k++ {
+		if tokens[k].Kind == lexer.TokenIdent && k+1 < len(tokens) && tokens[k+1].Value == "(" {
+			switch tokens[k].Value {
+			case "eval", "Function", "require", "exec", "execSync", "spawn", "spawnSync":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func countSourceLines(src []byte) int {
+	if len(src) == 0 {
+		return 0
+	}
+	trimmed := bytes.TrimRight(src, "\r\n")
+	if len(trimmed) == 0 {
+		return 1
+	}
+	return bytes.Count(trimmed, []byte{'\n'}) + 1
+}
+
+func hasShortIdentifiers(tokens []lexer.Token) bool {
+	total := 0
+	short := 0
+	charSum := 0
+	for _, tok := range tokens {
+		if tok.Kind != lexer.TokenIdent {
+			continue
+		}
+		n := len(tok.Value)
+		total++
+		charSum += n
+		if n <= 2 {
+			short++
+		}
+	}
+	if total < 10 {
+		return false
+	}
+	avg := float64(charSum) / float64(total)
+	shortRatio := float64(short) / float64(total)
+	return avg <= 3.5 || shortRatio >= 0.5
+}
+
+func buildLineOffsets(src []byte) []int {
+	offsets := []int{0}
+	for i, b := range src {
+		if b == '\n' {
+			offsets = append(offsets, i+1)
+		}
+	}
+	return offsets
+}
+
+func snippetAtLine(src []byte, lineOffsets []int, line int) string {
+	if line < 1 || line > len(lineOffsets) {
+		return ""
+	}
+	start := lineOffsets[line-1]
+	end := len(src)
+	if line < len(lineOffsets) {
+		end = lineOffsets[line] - 1
+	}
+	if end > start && src[end-1] == '\r' {
+		end--
+	}
+	raw := strings.TrimSpace(string(src[start:end]))
+	return truncateSnippet(raw)
+}
+
+func truncateSnippet(s string) string {
+	if len(s) <= maxSnippetLen {
+		return s
+	}
+	cut := maxSnippetLen - 3
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
+}
