@@ -1,0 +1,298 @@
+package proxy
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type packumentMeta struct {
+	name      string
+	distTags  map[string]string
+	versions  map[string]versionMeta
+	rawBytes  []byte
+	fetchedAt time.Time
+}
+
+type versionMeta struct {
+	version     string
+	tarballURL  string
+	tarballFile string
+	integrity   string
+	shasum      string
+	publishedAt time.Time
+}
+
+// parseAndRewritePackument parses an upstream npm packument JSON payload,
+// extracts version/dist metadata, rewrites every versions[v].dist.tarball URL to
+// point to this proxy (<baseURL>/<pkg>/-/<tarball>), and rewrites dist-tags.latest
+// if it points to a quarantined version.
+func parseAndRewritePackument(
+	pkg string,
+	raw []byte,
+	baseURL string,
+	isQuarantined func(pkg, version, sha512 string) bool,
+) ([]byte, *packumentMeta, error) {
+	var doc map[string]any
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, nil, fmt.Errorf("proxy: decode packument for %s: %w", pkg, err)
+	}
+	if doc == nil {
+		return nil, nil, fmt.Errorf("proxy: empty packument for %s", pkg)
+	}
+
+	meta := &packumentMeta{
+		name:      pkg,
+		distTags:  make(map[string]string),
+		versions:  make(map[string]versionMeta),
+		fetchedAt: time.Now(),
+	}
+
+	// Parse optional publish timestamps from packument "time" map.
+	pubTimes := make(map[string]time.Time)
+	if timeRaw, ok := doc["time"].(map[string]any); ok {
+		for ver, tsAny := range timeRaw {
+			if tsStr, ok := tsAny.(string); ok {
+				if t, err := time.Parse(time.RFC3339, tsStr); err == nil {
+					pubTimes[ver] = t
+				}
+			}
+		}
+	}
+
+	// Parse and rewrite versions[v].dist.tarball.
+	if versionsMap, ok := doc["versions"].(map[string]any); ok {
+		for ver, verAny := range versionsMap {
+			verObj, ok := verAny.(map[string]any)
+			if !ok {
+				continue
+			}
+			vm := versionMeta{
+				version:     ver,
+				publishedAt: pubTimes[ver],
+			}
+			if distObj, ok := verObj["dist"].(map[string]any); ok {
+				if tb, ok := distObj["tarball"].(string); ok {
+					vm.tarballURL = tb
+					vm.tarballFile = tarballFilename(pkg, ver, tb)
+					distObj["tarball"] = buildProxyTarballURL(baseURL, pkg, vm.tarballFile)
+				} else {
+					vm.tarballFile = defaultTarballFilename(pkg, ver)
+					distObj["tarball"] = buildProxyTarballURL(baseURL, pkg, vm.tarballFile)
+				}
+				if integ, ok := distObj["integrity"].(string); ok {
+					vm.integrity = integ
+				}
+				if shasum, ok := distObj["shasum"].(string); ok {
+					vm.shasum = shasum
+				}
+			}
+			meta.versions[ver] = vm
+		}
+	}
+
+	// Parse dist-tags and rewrite latest if pointing to a known-quarantined version.
+	if distTagsObj, ok := doc["dist-tags"].(map[string]any); ok {
+		for tag, val := range distTagsObj {
+			if s, ok := val.(string); ok {
+				meta.distTags[tag] = s
+			}
+		}
+		if latest, ok := meta.distTags["latest"]; ok && latest != "" {
+			if isQuarantined != nil && isQuarantined(pkg, latest, "") {
+				if fallback := newestSafeVersion(pkg, meta.versions, isQuarantined); fallback != "" {
+					meta.distTags["latest"] = fallback
+					distTagsObj["latest"] = fallback
+				}
+			}
+		}
+	}
+
+	rewritten, err := json.Marshal(doc)
+	if err != nil {
+		return nil, nil, fmt.Errorf("proxy: encode rewritten packument for %s: %w", pkg, err)
+	}
+	meta.rawBytes = rewritten
+	return rewritten, meta, nil
+}
+
+func newestSafeVersion(pkg string, versions map[string]versionMeta, isQuarantined func(pkg, ver, sha512 string) bool) string {
+	candidates := make([]string, 0, len(versions))
+	for ver := range versions {
+		if isQuarantined != nil && isQuarantined(pkg, ver, "") {
+			continue
+		}
+		candidates = append(candidates, ver)
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return compareVersionPreference(candidates[i], candidates[j]) > 0
+	})
+	return candidates[0]
+}
+
+// findPreviousVersion returns the immediate predecessor version in meta.versions
+// strictly less than targetVer, skipping any known-quarantined versions.
+func findPreviousVersion(
+	pkg string,
+	targetVer string,
+	versions map[string]versionMeta,
+	isQuarantined func(pkg, ver, sha512 string) bool,
+) (versionMeta, bool) {
+	targetPre := isPrerelease(targetVer)
+	var stableCandidates []string
+	var preCandidates []string
+
+	for ver := range versions {
+		if ver == targetVer {
+			continue
+		}
+		if compareSemver(ver, targetVer) >= 0 {
+			continue
+		}
+		if isQuarantined != nil && isQuarantined(pkg, ver, "") {
+			continue
+		}
+		if isPrerelease(ver) {
+			preCandidates = append(preCandidates, ver)
+		} else {
+			stableCandidates = append(stableCandidates, ver)
+		}
+	}
+
+	var chosen string
+	if !targetPre && len(stableCandidates) > 0 {
+		sort.Slice(stableCandidates, func(i, j int) bool {
+			return compareSemver(stableCandidates[i], stableCandidates[j]) > 0
+		})
+		chosen = stableCandidates[0]
+	} else {
+		all := append(stableCandidates, preCandidates...)
+		if len(all) == 0 {
+			return versionMeta{}, false
+		}
+		sort.Slice(all, func(i, j int) bool {
+			return compareSemver(all[i], all[j]) > 0
+		})
+		chosen = all[0]
+	}
+
+	vm, ok := versions[chosen]
+	return vm, ok
+}
+
+func tarballFilename(pkg, ver, rawURL string) string {
+	if rawURL != "" {
+		if u, err := url.Parse(rawURL); err == nil && u.Path != "" {
+			base := path.Base(u.Path)
+			if base != "" && base != "." && base != "/" {
+				return base
+			}
+		}
+	}
+	return defaultTarballFilename(pkg, ver)
+}
+
+func defaultTarballFilename(pkg, ver string) string {
+	name := pkg
+	if _, unscoped, ok := strings.Cut(pkg, "/"); ok {
+		name = unscoped
+	}
+	return fmt.Sprintf("%s-%s.tgz", name, ver)
+}
+
+func buildProxyTarballURL(baseURL, pkg, filename string) string {
+	base := strings.TrimRight(baseURL, "/")
+	return fmt.Sprintf("%s/%s/-/%s", base, pkg, filename)
+}
+
+func compareVersionPreference(a, b string) int {
+	aPre := isPrerelease(a)
+	bPre := isPrerelease(b)
+	if aPre != bPre {
+		if !aPre {
+			return 1
+		}
+		return -1
+	}
+	return compareSemver(a, b)
+}
+
+func isPrerelease(v string) bool {
+	core, _, _ := strings.Cut(strings.TrimPrefix(v, "v"), "+")
+	_, pre, hasPre := strings.Cut(core, "-")
+	return hasPre && pre != ""
+}
+
+// compareSemver compares two semver-like version strings, returning >0 if a > b,
+// <0 if a < b, and 0 if equal.
+func compareSemver(a, b string) int {
+	aCore, aPre, _ := strings.Cut(strings.TrimPrefix(a, "v"), "-")
+	bCore, bPre, _ := strings.Cut(strings.TrimPrefix(b, "v"), "-")
+
+	aCore, _, _ = strings.Cut(aCore, "+")
+	bCore, _, _ = strings.Cut(bCore, "+")
+
+	aParts := strings.Split(aCore, ".")
+	bParts := strings.Split(bCore, ".")
+	maxLen := len(aParts)
+	if len(bParts) > maxLen {
+		maxLen = len(bParts)
+	}
+
+	for i := range maxLen {
+		var av, bv int
+		var aErr, bErr error
+		if i < len(aParts) {
+			av, aErr = strconv.Atoi(aParts[i])
+		}
+		if i < len(bParts) {
+			bv, bErr = strconv.Atoi(bParts[i])
+		}
+		if aErr != nil || bErr != nil {
+			var as, bs string
+			if i < len(aParts) {
+				as = aParts[i]
+			}
+			if i < len(bParts) {
+				bs = bParts[i]
+			}
+			if as != bs {
+				if as > bs {
+					return 1
+				}
+				return -1
+			}
+			continue
+		}
+		if av != bv {
+			if av > bv {
+				return 1
+			}
+			return -1
+		}
+	}
+
+	if aPre == "" && bPre != "" {
+		return 1
+	}
+	if aPre != "" && bPre == "" {
+		return -1
+	}
+	if aPre > bPre {
+		return 1
+	}
+	if aPre < bPre {
+		return -1
+	}
+	return 0
+}
