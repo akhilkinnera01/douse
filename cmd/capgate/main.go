@@ -9,7 +9,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
@@ -28,10 +31,26 @@ import (
 	"github.com/akhilkinnera/capgate/internal/tarball"
 )
 
-const version = "v0.1.0"
+const version = "v0.2.0"
+
+type exitCodeError struct {
+	code int
+	msg  string
+}
+
+func (e exitCodeError) Error() string {
+	return e.msg
+}
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		var ec exitCodeError
+		if errors.As(err, &ec) {
+			if ec.msg != "" {
+				fmt.Fprintf(os.Stderr, "capgate: %s\n", ec.msg)
+			}
+			os.Exit(ec.code)
+		}
 		fmt.Fprintf(os.Stderr, "capgate: %v\n", err)
 		os.Exit(1)
 	}
@@ -49,6 +68,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	switch sub {
 	case "start":
 		return runStart(rest, stdout, stderr)
+	case "run":
+		return runRun(rest, stdout, stderr)
 	case "inspect":
 		return runInspect(rest, stdout, stderr)
 	case "diff":
@@ -77,7 +98,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr :4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true] [--fail-mode closed|open] [--max-cache-mb 1024] [--max-audit-mb 10] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true] [--fail-mode closed|open] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json]
   capgate diff <prev.tgz> <new.tgz> [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--by user] [--reason "..."] [--data-dir ~/.capgate]
@@ -96,16 +118,29 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	addr := fs.String("addr", ":4873", "listen address")
+	addr := fs.String("addr", "127.0.0.1:4873", "listen address")
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 	enableOSV := fs.Bool("osv", true, "enable OSV emergency CVE lookup")
+	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
+	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
+	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
+	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
+	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
 
-	st, err := store.New(*dataDir)
+	logger, err := buildLogger(stderr, *logFormat)
+	if err != nil {
+		return err
+	}
+
+	st, err := store.NewWithOptions(*dataDir, store.Options{
+		MaxTarballCacheBytes: mbToOptionBytes(*maxCacheMB),
+		MaxAuditBytes:        mbToOptionBytes(*maxAuditMB),
+	})
 	if err != nil {
 		return err
 	}
@@ -119,17 +154,20 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	engine := policy.NewEngine(opts)
 
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL: *upstream,
-		ListenAddr:  *addr,
-		Store:       st,
-		Engine:      engine,
-		OSVClient:   osvClient,
+		UpstreamURL:       *upstream,
+		ListenAddr:        *addr,
+		Store:             st,
+		Engine:            engine,
+		OSVClient:         osvClient,
+		FailMode:          proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		TrustProxyHeaders: *trustProxy,
+		Logger:            logger,
 	})
 	if err != nil {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "capgate listening on %s -> %s (data-dir: %s, osv: %v)\n", *addr, *upstream, st.BaseDir(), *enableOSV)
+	fmt.Fprintf(stdout, "capgate listening on %s -> %s (data-dir: %s, osv: %v, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, *failMode)
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -147,6 +185,182 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 		return <-errCh
+	}
+}
+
+func runRun(args []string, stdout, stderr io.Writer) error {
+	defaultDataDir, err := store.DefaultDir()
+	if err != nil {
+		defaultDataDir = ".capgate"
+	}
+
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
+	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
+	enableOSV := fs.Bool("osv", true, "enable OSV emergency CVE lookup")
+	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
+	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
+	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
+	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
+	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
+
+	cmdArgs, err := splitFlagsAndCommand(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(cmdArgs) == 0 {
+		return errors.New("usage: capgate run [flags] -- <cmd> [args...]")
+	}
+
+	logger, err := buildLogger(stderr, *logFormat)
+	if err != nil {
+		return err
+	}
+
+	st, err := store.NewWithOptions(*dataDir, store.Options{
+		MaxTarballCacheBytes: mbToOptionBytes(*maxCacheMB),
+		MaxAuditBytes:        mbToOptionBytes(*maxAuditMB),
+	})
+	if err != nil {
+		return err
+	}
+
+	var osvClient *osv.Client
+	if *enableOSV {
+		osvClient = osv.NewClient(osv.Options{})
+	}
+	opts := policy.DefaultOptions()
+	opts.OSVClient = osvClient
+	engine := policy.NewEngine(opts)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("bind ephemeral loopback proxy: %w", err)
+	}
+	proxyURL := "http://" + ln.Addr().String()
+
+	srv, err := proxy.NewServer(proxy.Config{
+		UpstreamURL:   *upstream,
+		ListenAddr:    ln.Addr().String(),
+		PublicBaseURL: proxyURL,
+		Store:         st,
+		Engine:        engine,
+		OSVClient:     osvClient,
+		FailMode:      proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		Logger:        logger,
+	})
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+
+	srvErrCh := make(chan error, 1)
+	go func() {
+		srvErrCh <- srv.StartListener(ln)
+	}()
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	cmd := exec.CommandContext(sigCtx, cmdArgs[0], cmdArgs[1:]...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	env := os.Environ()
+	env = setEnvVar(env, "NPM_CONFIG_REGISTRY", proxyURL)
+	env = setEnvVar(env, "npm_config_registry", proxyURL)
+	if *ignoreScripts {
+		env = setEnvVar(env, "NPM_CONFIG_IGNORE_SCRIPTS", "true")
+		env = setEnvVar(env, "npm_config_ignore_scripts", "true")
+	}
+	cmd.Env = env
+
+	cmdErr := cmd.Run()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+	<-srvErrCh
+
+	m := srv.Metrics()
+	fmt.Fprintf(stderr, "[capgate] requests=%d fast_lane=%d warns=%d approved=%d quarantined=%d cache_hits=%d upstream=%d\n",
+		m.RequestsTotal, m.FastLaneAllows, m.Warns, m.Approvals, m.Quarantines, m.CacheHits, m.UpstreamFetches)
+
+	if cmdErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(cmdErr, &exitErr) {
+			return exitCodeError{code: exitErr.ExitCode()}
+		}
+		return cmdErr
+	}
+	return nil
+}
+
+func splitFlagsAndCommand(fs *flag.FlagSet, args []string) ([]string, error) {
+	splitIdx := len(args)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			splitIdx = i
+			if err := fs.Parse(args[:splitIdx]); err != nil {
+				return nil, err
+			}
+			return args[i+1:], nil
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			splitIdx = i
+			if err := fs.Parse(args[:splitIdx]); err != nil {
+				return nil, err
+			}
+			return args[i:], nil
+		}
+		name := strings.TrimLeft(arg, "-")
+		if strings.Contains(name, "=") {
+			continue
+		}
+		if fl := fs.Lookup(name); fl != nil {
+			if bf, ok := fl.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+				continue
+			}
+			if i+1 < len(args) {
+				i++
+			}
+		}
+	}
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	return fs.Args(), nil
+}
+
+func setEnvVar(env []string, key, val string) []string {
+	prefix := key + "="
+	for i, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			env[i] = prefix + val
+			return env
+		}
+	}
+	return append(env, prefix+val)
+}
+
+func mbToOptionBytes(mb int64) int64 {
+	if mb <= 0 {
+		return -1
+	}
+	return mb * (1 << 20)
+}
+
+func buildLogger(w io.Writer, format string) (*slog.Logger, error) {
+	opts := &slog.HandlerOptions{Level: slog.LevelInfo}
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "", "text":
+		return slog.New(slog.NewTextHandler(w, opts)), nil
+	case "json":
+		return slog.New(slog.NewJSONHandler(w, opts)), nil
+	default:
+		return nil, fmt.Errorf("invalid log-format %q (want text or json)", format)
 	}
 }
 

@@ -5,8 +5,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -229,5 +234,96 @@ func TestCLIBench(t *testing.T) {
 	if report.ConcurrencyWorkers != 10 || report.UpstreamCalls != 1 || report.SingleflightShared != 9 {
 		t.Fatalf("unexpected singleflight stats: workers=%d upstream=%d shared=%d",
 			report.ConcurrencyWorkers, report.UpstreamCalls, report.SingleflightShared)
+	}
+}
+
+func TestHelperChildProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_CAPGATE_CHILD") != "1" {
+		return
+	}
+	reg := os.Getenv("NPM_CONFIG_REGISTRY")
+	if !strings.HasPrefix(reg, "http://127.0.0.1:") {
+		fmt.Fprintf(os.Stderr, "unexpected NPM_CONFIG_REGISTRY=%q\n", reg)
+		os.Exit(2)
+	}
+	if os.Getenv("WANT_IGNORE_SCRIPTS") == "true" && os.Getenv("NPM_CONFIG_IGNORE_SCRIPTS") != "true" {
+		fmt.Fprintf(os.Stderr, "expected NPM_CONFIG_IGNORE_SCRIPTS=true, got %q\n", os.Getenv("NPM_CONFIG_IGNORE_SCRIPTS"))
+		os.Exit(3)
+	}
+	if os.Getenv("WANT_IGNORE_SCRIPTS") == "false" && os.Getenv("NPM_CONFIG_IGNORE_SCRIPTS") != "" {
+		fmt.Fprintf(os.Stderr, "expected NPM_CONFIG_IGNORE_SCRIPTS unset, got %q\n", os.Getenv("NPM_CONFIG_IGNORE_SCRIPTS"))
+		os.Exit(4)
+	}
+
+	resp, err := http.Get(reg + "/child-pkg")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "child GET packument failed: %v\n", err)
+		os.Exit(5)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "child GET status=%d\n", resp.StatusCode)
+		os.Exit(6)
+	}
+
+	if codeStr := os.Getenv("CHILD_EXIT_CODE"); codeStr != "" {
+		code, _ := strconv.Atoi(codeStr)
+		os.Exit(code)
+	}
+	os.Exit(0)
+}
+
+func TestCLIRunEphemeralWrapper(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"name":"child-pkg","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/child-pkg/-/child-pkg-1.0.0.tgz"}}}}`)
+	}))
+	defer upstream.Close()
+
+	dataDir := t.TempDir()
+	t.Setenv("GO_WANT_CAPGATE_CHILD", "1")
+	t.Setenv("WANT_IGNORE_SCRIPTS", "true")
+	t.Setenv("CHILD_EXIT_CODE", "")
+
+	var out, errBuf bytes.Buffer
+	err := run([]string{
+		"run",
+		"--upstream", upstream.URL,
+		"--data-dir", dataDir,
+		"--osv=false",
+		"--",
+		os.Args[0], "-test.run=^TestHelperChildProcess$",
+	}, &out, &errBuf)
+	if err != nil {
+		t.Fatalf("capgate run failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "[capgate] requests=1") {
+		t.Fatalf("expected summary line with requests=1 on stderr, got:\n%s", errBuf.String())
+	}
+
+	// Non-zero exit code propagation and --ignore-scripts=false.
+	t.Setenv("WANT_IGNORE_SCRIPTS", "false")
+	t.Setenv("NPM_CONFIG_IGNORE_SCRIPTS", "")
+	t.Setenv("CHILD_EXIT_CODE", "7")
+
+	out.Reset()
+	errBuf.Reset()
+	err = run([]string{
+		"run",
+		"--upstream", upstream.URL,
+		"--data-dir", dataDir,
+		"--osv=false",
+		"--ignore-scripts=false",
+		"--",
+		os.Args[0], "-test.run=^TestHelperChildProcess$",
+	}, &out, &errBuf)
+	var ec exitCodeError
+	if !errors.As(err, &ec) || ec.code != 7 {
+		t.Fatalf("expected exitCodeError{code:7}, got err=%v (stderr=%s)", err, errBuf.String())
+	}
+
+	// Missing command error.
+	if err := run([]string{"run", "--upstream", upstream.URL}, &out, &errBuf); err == nil {
+		t.Fatalf("expected error when command is missing")
 	}
 }
