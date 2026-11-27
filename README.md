@@ -105,7 +105,8 @@ make build
 capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr :4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true] [--fail-mode closed|open] [--max-cache-mb 1024] [--max-audit-mb 10] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true] [--fail-mode closed|open] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json]
   capgate diff <prev.tgz> <new.tgz> [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--by user] [--reason "..."] [--data-dir ~/.capgate]
@@ -115,33 +116,49 @@ Usage:
   capgate version
 ```
 
-### Local Developer Proxy (`~/.npmrc` or per-command)
+### Zero-Config Ephemeral Wrapper (`capgate run`, Recommended)
 
-Start the proxy on loopback:
+Run `npm`, `pnpm`, or `npx` through an isolated, per-command loopback proxy (`127.0.0.1:0`) without modifying `~/.npmrc`:
 
 ```bash
-./bin/capgate start --addr 127.0.0.1:4873
+# Automatically injects NPM_CONFIG_REGISTRY and NPM_CONFIG_IGNORE_SCRIPTS=true
+./bin/capgate run -- npm install lodash zod
+
+# Protect one-off npx MCP launches
+./bin/capgate run -- npx -y @modelcontextprotocol/server-filesystem@latest /path/to/dir
+```
+
+### Persistent Local Developer Proxy (`~/.npmrc` or per-command)
+
+Start the proxy on loopback (loopback `127.0.0.1:4873` is the default; supports `/-/ping`, `/-/v1/search`, `npm audit` passthrough, and Prometheus metrics via `/metrics?format=prometheus`):
+
+```bash
+./bin/capgate start --addr 127.0.0.1:4873 --fail-mode closed --max-cache-mb 1024
 ```
 
 Route npm/pnpm globally via `~/.npmrc`:
 
 ```ini
-registry=http://localhost:4873
+registry=http://127.0.0.1:4873
 ```
 
 Or per invocation without touching global config:
 
 ```bash
-npm install --registry=http://localhost:4873
+npm install --registry=http://127.0.0.1:4873
 ```
 
-### Wrapping Ephemeral MCP Servers (`npx`)
+### Docker & Remote Smoke Testing (GitHub Actions / Google Colab)
 
-Inspect MCP servers and bundled `SKILL.md` / `mcp.json` changes before `npx` runs `@latest`:
+Build and run the hardened non-root distroless container (`USER nonroot:nonroot`):
 
 ```bash
-NPM_CONFIG_REGISTRY=http://localhost:4873 npx -y @modelcontextprotocol/server-filesystem@latest /path/to/dir
+make docker
+docker run --rm -p 127.0.0.1:4873:4873 -v capgate-data:/var/lib/capgate capgate:local
 ```
+
+- **GitHub Actions (`.github/workflows/ci.yml`):** Runs `go vet`, `go test -race`, `capgate bench`, a live `capgate run -- npm install --ignore-scripts lodash zod` smoke test on an ephemeral Ubuntu runner, and `docker build`.
+- **Google Colab (`scripts/colab_benign_smoke.ipynb`):** Standalone notebook for remote benign npm compatibility testing off your workstation (do not mount Drive or run malware datasets on Colab).
 
 ### Local Tarball Inspection & Cross-Version Diffing
 

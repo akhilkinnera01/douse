@@ -1,0 +1,8 @@
+.git
+.worktrees
+.capgate
+bin
+*.test
+*.out
+coverage.out
+.DS_Store

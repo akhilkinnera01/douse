@@ -1,0 +1,56 @@
+name: capgate CI
+
+on:
+  push:
+    branches: [main, "feat/**", "docs/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: Vet and race tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Build and benchmark
+        run: |
+          make build
+          ./bin/capgate bench
+          ./bin/capgate version
+
+  live-benign-smoke:
+    runs-on: ubuntu-latest
+    needs: test-and-bench
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Ephemeral capgate run smoke test against registry.npmjs.org
+        run: |
+          make build
+          mkdir -p /tmp/capgate-smoke && cd /tmp/capgate-smoke
+          npm init -y
+          "${GITHUB_WORKSPACE}/bin/capgate" run --data-dir /tmp/capgate-data -- npm install --ignore-scripts lodash zod
+          "${GITHUB_WORKSPACE}/bin/capgate" audit --data-dir /tmp/capgate-data --limit 20
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build distroless non-root container image
+        run: docker build -t capgate:ci .
