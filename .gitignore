@@ -4,4 +4,5 @@ bin/
 *.out
 coverage.out
 .capgate/
+.worktrees/
 .DS_Store
