@@ -1,0 +1,667 @@
+// Package store implements a zero-CGO, concurrency-safe Content-Addressed
+// Store (CAS) for verified npm tarballs, static fingerprints, latest version
+// lookups, human approval records, and append-only audit logs.
+package store
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/akhilkinnera/capgate/internal/model"
+)
+
+// ErrNotFound is returned when a requested tarball, fingerprint, approval, or
+// index entry does not exist in the store.
+var ErrNotFound = errors.New("store: not found")
+
+const (
+	tarballsDirName     = "tarballs"
+	fingerprintsDirName = "fingerprints"
+	sha512DirName       = "sha512"
+	latestIndexFile     = "latest_index.json"
+	approvalsFile       = "approvals.json"
+	auditFile           = "audit.jsonl"
+)
+
+// Store is a filesystem-backed Content-Addressed Store rooted at baseDir.
+// All exported methods are safe for concurrent use.
+type Store struct {
+	mu      sync.RWMutex
+	baseDir string
+}
+
+// DefaultDir returns the default ~/.capgate directory path.
+func DefaultDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("store: resolve home directory: %w", err)
+	}
+	return filepath.Join(home, ".capgate"), nil
+}
+
+// New initializes a Store at baseDir, creating the required directory layout if
+// it does not yet exist.
+func New(baseDir string) (*Store, error) {
+	if strings.TrimSpace(baseDir) == "" {
+		return nil, errors.New("store: baseDir cannot be empty")
+	}
+	abs, err := filepath.Abs(baseDir)
+	if err != nil {
+		return nil, fmt.Errorf("store: resolve baseDir: %w", err)
+	}
+
+	for _, dir := range []string{
+		abs,
+		filepath.Join(abs, tarballsDirName, sha512DirName),
+		filepath.Join(abs, fingerprintsDirName, sha512DirName),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("store: create directory %s: %w", dir, err)
+		}
+	}
+
+	return &Store{baseDir: abs}, nil
+}
+
+// BaseDir returns the resolved root directory of the store.
+func (s *Store) BaseDir() string {
+	return s.baseDir
+}
+
+// TarballPath returns the CAS filesystem path for the given SHA-512 hex digest.
+func (s *Store) TarballPath(sha512Hex string) (string, error) {
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(s.baseDir, tarballsDirName, sha512DirName, norm[:2], norm+".tgz"), nil
+}
+
+// FingerprintPath returns the CAS filesystem path for a fingerprint JSON document.
+func (s *Store) FingerprintPath(sha512Hex string) (string, error) {
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(s.baseDir, fingerprintsDirName, sha512DirName, norm[:2], norm+".json"), nil
+}
+
+// PutTarball verifies that data matches sha512Hex and atomically persists it
+// at tarballs/sha512/<2hex>/<hex>.tgz.
+func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return "", err
+	}
+	if err := VerifySHA512Hex(data, norm); err != nil {
+		return "", err
+	}
+	path, err := s.TarballPath(norm)
+	if err != nil {
+		return "", err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	if err := writeFileAtomic(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("store: write tarball: %w", err)
+	}
+	return path, nil
+}
+
+// GetTarball retrieves the raw .tgz bytes for sha512Hex.
+func (s *Store) GetTarball(sha512Hex string) ([]byte, error) {
+	path, err := s.TarballPath(sha512Hex)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: read tarball: %w", err)
+	}
+	return data, nil
+}
+
+// HasTarball reports whether a tarball for sha512Hex exists in the CAS.
+func (s *Store) HasTarball(sha512Hex string) (bool, error) {
+	path, err := s.TarballPath(sha512Hex)
+	if err != nil {
+		return false, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	_, err = os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// PutFingerprint atomically persists fp at fingerprints/sha512/<2hex>/<hex>.json
+// and records pkg@version -> sha512 in latest_index.json when Package and Version are set.
+func (s *Store) PutFingerprint(fp model.Fingerprint) error {
+	norm, err := normalizeSHA512Hex(fp.SHA512)
+	if err != nil {
+		return err
+	}
+	fp.SHA512 = norm
+	if fp.AnalyzedAt.IsZero() {
+		fp.AnalyzedAt = time.Now().UTC()
+	}
+
+	path, err := s.FingerprintPath(norm)
+	if err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(fp, "", "  ")
+	if err != nil {
+		return fmt.Errorf("store: marshal fingerprint: %w", err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := writeFileAtomic(path, encoded, 0o644); err != nil {
+		return fmt.Errorf("store: write fingerprint: %w", err)
+	}
+
+	if fp.Package != "" && fp.Version != "" {
+		if err := s.setLatestLocked(fp.Package, fp.Version, norm); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GetFingerprint loads the stored Fingerprint for sha512Hex.
+func (s *Store) GetFingerprint(sha512Hex string) (*model.Fingerprint, error) {
+	path, err := s.FingerprintPath(sha512Hex)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.readFingerprintLocked(path)
+}
+
+// HasFingerprint reports whether a fingerprint for sha512Hex exists in the CAS.
+func (s *Store) HasFingerprint(sha512Hex string) (bool, error) {
+	path, err := s.FingerprintPath(sha512Hex)
+	if err != nil {
+		return false, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	_, err = os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) readFingerprintLocked(path string) (*model.Fingerprint, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: read fingerprint: %w", err)
+	}
+	var fp model.Fingerprint
+	if err := json.Unmarshal(data, &fp); err != nil {
+		return nil, fmt.Errorf("store: decode fingerprint: %w", err)
+	}
+	return &fp, nil
+}
+
+// SetLatest records pkg@version -> sha512Hex in latest_index.json.
+func (s *Store) SetLatest(pkg, version, sha512Hex string) error {
+	if strings.TrimSpace(pkg) == "" || strings.TrimSpace(version) == "" {
+		return errors.New("store: package and version are required")
+	}
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.setLatestLocked(pkg, version, norm)
+}
+
+func (s *Store) setLatestLocked(pkg, version, sha512Hex string) error {
+	idx, err := s.loadLatestIndexLocked()
+	if err != nil {
+		return err
+	}
+	idx[pkgVersionKey(pkg, version)] = sha512Hex
+	encoded, err := json.MarshalIndent(idx, "", "  ")
+	if err != nil {
+		return fmt.Errorf("store: marshal latest index: %w", err)
+	}
+	if err := writeFileAtomic(filepath.Join(s.baseDir, latestIndexFile), encoded, 0o644); err != nil {
+		return fmt.Errorf("store: write latest index: %w", err)
+	}
+	return nil
+}
+
+// GetVersionSHA512 looks up the SHA-512 hex digest for pkg@version in latest_index.json.
+func (s *Store) GetVersionSHA512(pkg, version string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	idx, err := s.loadLatestIndexLocked()
+	if err != nil {
+		return "", err
+	}
+	hash, ok := idx[pkgVersionKey(pkg, version)]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return hash, nil
+}
+
+// GetPrevFingerprint finds the most recent previously indexed version of pkg
+// (excluding currentVersion) and returns its stored Fingerprint.
+func (s *Store) GetPrevFingerprint(pkg, currentVersion string) (*model.Fingerprint, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	idx, err := s.loadLatestIndexLocked()
+	if err != nil {
+		return nil, err
+	}
+
+	type candidate struct {
+		version string
+		sha512  string
+	}
+	var matches []candidate
+	prefix := pkg + "@"
+	for k, hash := range idx {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		ver := strings.TrimPrefix(k, prefix)
+		if ver == "" || ver == currentVersion {
+			continue
+		}
+		matches = append(matches, candidate{version: ver, sha512: hash})
+	}
+	if len(matches) == 0 {
+		return nil, ErrNotFound
+	}
+
+	sort.Slice(matches, func(i, j int) bool {
+		return compareSemver(matches[i].version, matches[j].version) > 0
+	})
+
+	for _, m := range matches {
+		path, err := s.FingerprintPath(m.sha512)
+		if err != nil {
+			continue
+		}
+		fp, err := s.readFingerprintLocked(path)
+		if err == nil {
+			return fp, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (s *Store) loadLatestIndexLocked() (map[string]string, error) {
+	path := filepath.Join(s.baseDir, latestIndexFile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return make(map[string]string), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: read latest index: %w", err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return make(map[string]string), nil
+	}
+	var idx map[string]string
+	if err := json.Unmarshal(data, &idx); err != nil {
+		return nil, fmt.Errorf("store: decode latest index: %w", err)
+	}
+	if idx == nil {
+		idx = make(map[string]string)
+	}
+	return idx, nil
+}
+
+// PutApproval atomically persists an ApprovalRecord in approvals.json.
+func (s *Store) PutApproval(rec model.ApprovalRecord) error {
+	if strings.TrimSpace(rec.Package) == "" || strings.TrimSpace(rec.Version) == "" {
+		return errors.New("store: approval package and version are required")
+	}
+	norm, err := normalizeSHA512Hex(rec.SHA512)
+	if err != nil {
+		return err
+	}
+	rec.SHA512 = norm
+	if rec.ApprovedAt.IsZero() {
+		rec.ApprovedAt = time.Now().UTC()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	approvals, err := s.loadApprovalsLocked()
+	if err != nil {
+		return err
+	}
+	approvals[pkgVersionKey(rec.Package, rec.Version)] = rec
+
+	encoded, err := json.MarshalIndent(approvals, "", "  ")
+	if err != nil {
+		return fmt.Errorf("store: marshal approvals: %w", err)
+	}
+	if err := writeFileAtomic(filepath.Join(s.baseDir, approvalsFile), encoded, 0o644); err != nil {
+		return fmt.Errorf("store: write approvals: %w", err)
+	}
+	return nil
+}
+
+// GetApproval returns the stored ApprovalRecord for pkg@version, or ErrNotFound.
+func (s *Store) GetApproval(pkg, version string) (*model.ApprovalRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	approvals, err := s.loadApprovalsLocked()
+	if err != nil {
+		return nil, err
+	}
+	rec, ok := approvals[pkgVersionKey(pkg, version)]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &rec, nil
+}
+
+// DeleteApproval removes any approval for pkg@version atomically.
+func (s *Store) DeleteApproval(pkg, version string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	approvals, err := s.loadApprovalsLocked()
+	if err != nil {
+		return err
+	}
+	key := pkgVersionKey(pkg, version)
+	if _, ok := approvals[key]; !ok {
+		return ErrNotFound
+	}
+	delete(approvals, key)
+
+	encoded, err := json.MarshalIndent(approvals, "", "  ")
+	if err != nil {
+		return fmt.Errorf("store: marshal approvals: %w", err)
+	}
+	if err := writeFileAtomic(filepath.Join(s.baseDir, approvalsFile), encoded, 0o644); err != nil {
+		return fmt.Errorf("store: write approvals: %w", err)
+	}
+	return nil
+}
+
+// ListApprovals returns all stored approval records sorted by package and version.
+func (s *Store) ListApprovals() ([]model.ApprovalRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	approvals, err := s.loadApprovalsLocked()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.ApprovalRecord, 0, len(approvals))
+	for _, rec := range approvals {
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Package != out[j].Package {
+			return out[i].Package < out[j].Package
+		}
+		return out[i].Version < out[j].Version
+	})
+	return out, nil
+}
+
+func (s *Store) loadApprovalsLocked() (map[string]model.ApprovalRecord, error) {
+	path := filepath.Join(s.baseDir, approvalsFile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return make(map[string]model.ApprovalRecord), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: read approvals: %w", err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return make(map[string]model.ApprovalRecord), nil
+	}
+	var approvals map[string]model.ApprovalRecord
+	if err := json.Unmarshal(data, &approvals); err != nil {
+		return nil, fmt.Errorf("store: decode approvals: %w", err)
+	}
+	if approvals == nil {
+		approvals = make(map[string]model.ApprovalRecord)
+	}
+	return approvals, nil
+}
+
+// AppendAudit appends a single AuditEvent as a JSON line to audit.jsonl.
+func (s *Store) AppendAudit(ev model.AuditEvent) error {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	line, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("store: marshal audit event: %w", err)
+	}
+	line = append(line, '\n')
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	path := filepath.Join(s.baseDir, auditFile)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("store: open audit log: %w", err)
+	}
+	defer f.Close()
+
+	if _, err := f.Write(line); err != nil {
+		return fmt.Errorf("store: write audit event: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("store: sync audit log: %w", err)
+	}
+	return nil
+}
+
+// QueryAudit reads audit.jsonl and returns up to limit most recent AuditEvent
+// records in chronological order. If limit <= 0, all records are returned.
+func (s *Store) QueryAudit(limit int) ([]model.AuditEvent, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	path := filepath.Join(s.baseDir, auditFile)
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: open audit log: %w", err)
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+
+	var events []model.AuditEvent
+	for scanner.Scan() {
+		raw := bytes.TrimSpace(scanner.Bytes())
+		if len(raw) == 0 {
+			continue
+		}
+		var ev model.AuditEvent
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			return nil, fmt.Errorf("store: decode audit line: %w", err)
+		}
+		events = append(events, ev)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("store: scan audit log: %w", err)
+	}
+
+	if limit > 0 && len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	return events, nil
+}
+
+func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func pkgVersionKey(pkg, version string) string {
+	return pkg + "@" + version
+}
+
+// compareSemver compares two version strings (major.minor.patch with optional
+// prerelease), returning >0 if a > b, <0 if a < b, and 0 if equal.
+func compareSemver(a, b string) int {
+	aCore, aPre, _ := strings.Cut(strings.TrimPrefix(a, "v"), "-")
+	bCore, bPre, _ := strings.Cut(strings.TrimPrefix(b, "v"), "-")
+
+	aCore, _, _ = strings.Cut(aCore, "+")
+	bCore, _, _ = strings.Cut(bCore, "+")
+
+	aParts := strings.Split(aCore, ".")
+	bParts := strings.Split(bCore, ".")
+	maxLen := len(aParts)
+	if len(bParts) > maxLen {
+		maxLen = len(bParts)
+	}
+
+	for i := range maxLen {
+		var av, bv int
+		var aErr, bErr error
+		if i < len(aParts) {
+			av, aErr = strconv.Atoi(aParts[i])
+		}
+		if i < len(bParts) {
+			bv, bErr = strconv.Atoi(bParts[i])
+		}
+		if aErr != nil || bErr != nil {
+			var as, bs string
+			if i < len(aParts) {
+				as = aParts[i]
+			}
+			if i < len(bParts) {
+				bs = bParts[i]
+			}
+			if as != bs {
+				if as > bs {
+					return 1
+				}
+				return -1
+			}
+			continue
+		}
+		if av != bv {
+			if av > bv {
+				return 1
+			}
+			return -1
+		}
+	}
+
+	// Release version > prerelease version.
+	if aPre == "" && bPre != "" {
+		return 1
+	}
+	if aPre != "" && bPre == "" {
+		return -1
+	}
+	if aPre > bPre {
+		return 1
+	}
+	if aPre < bPre {
+		return -1
+	}
+	return 0
+}
