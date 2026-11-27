@@ -1,0 +1,185 @@
+package model
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Capability is a bitmask representing security-relevant primitives discovered
+// statically in an npm package version.
+type Capability uint32
+
+const (
+	CapEnvAccess Capability = 1 << iota
+	CapSecretPaths
+	CapNetEgress
+	CapCodeExec
+	CapInstallHook
+	CapPhantomGyp
+	CapObfuscation
+	CapMCPRugPull
+)
+
+var capabilityMeta = []struct {
+	bit  Capability
+	name string
+}{
+	{CapEnvAccess, "ENV_ACCESS"},
+	{CapSecretPaths, "SECRET_PATHS"},
+	{CapNetEgress, "NET_EGRESS"},
+	{CapCodeExec, "CODE_EXEC"},
+	{CapInstallHook, "INSTALL_HOOK"},
+	{CapPhantomGyp, "PHANTOM_GYP"},
+	{CapObfuscation, "OBFUSCATION"},
+	{CapMCPRugPull, "MCP_RUG_PULL"},
+}
+
+// Has reports whether all bits in flag are set in c.
+func (c Capability) Has(flag Capability) bool {
+	return c&flag == flag
+}
+
+// HasAny reports whether any bit in flag is set in c.
+func (c Capability) HasAny(flag Capability) bool {
+	return c&flag != 0
+}
+
+// Diff returns the capabilities present in c that are not present in prev.
+func (c Capability) Diff(prev Capability) Capability {
+	return c &^ prev
+}
+
+// List returns the ordered human-readable names of all set capabilities.
+func (c Capability) List() []string {
+	var out []string
+	for _, m := range capabilityMeta {
+		if c&m.bit != 0 {
+			out = append(out, m.name)
+		}
+	}
+	return out
+}
+
+// String formats the bitmask as a comma-separated list or "NONE".
+func (c Capability) String() string {
+	list := c.List()
+	if len(list) == 0 {
+		return "NONE"
+	}
+	return strings.Join(list, ",")
+}
+
+// ParseCapability parses a capability name (e.g. "ENV_ACCESS") into its bit.
+func ParseCapability(name string) (Capability, error) {
+	norm := strings.ToUpper(strings.TrimSpace(name))
+	for _, m := range capabilityMeta {
+		if m.name == norm {
+			return m.bit, nil
+		}
+	}
+	return 0, fmt.Errorf("unknown capability %q", name)
+}
+
+// Evidence pins a detected capability to a concrete file, line, and snippet.
+type Evidence struct {
+	Capability Capability `json:"capability"`
+	CapName    string     `json:"cap_name"`
+	File       string     `json:"file"`
+	Line       int        `json:"line"`
+	Snippet    string     `json:"snippet"`
+	Reason     string     `json:"reason"`
+}
+
+// MCPArtifact captures agent-facing instructions or MCP tool schemas bundled
+// in a package tarball so consecutive versions can be diffed for rug-pulls.
+type MCPArtifact struct {
+	Source  string   `json:"source"`
+	Path    string   `json:"path"`
+	Content string   `json:"content"`
+	URLs    []string `json:"urls,omitempty"`
+}
+
+// Fingerprint summarizes the static security footprint of a single package version.
+type Fingerprint struct {
+	Package       string            `json:"package"`
+	Version       string            `json:"version"`
+	SHA512        string            `json:"sha512"`
+	PublishedAt   time.Time         `json:"published_at,omitempty"`
+	Capabilities  Capability        `json:"capabilities"`
+	Evidence      []Evidence        `json:"evidence,omitempty"`
+	Scripts       map[string]string `json:"scripts,omitempty"`
+	HasBindingGyp bool              `json:"has_binding_gyp"`
+	MCPArtifacts  []MCPArtifact     `json:"mcp_artifacts,omitempty"`
+	FileCount     int               `json:"file_count"`
+	TotalBytes    int64             `json:"total_bytes"`
+	AnalyzedAt    time.Time         `json:"analyzed_at"`
+}
+
+// MCPDiffEntry describes a suspicious change in an MCP tool definition or
+// bundled agent skill/rules markdown file between two versions.
+type MCPDiffEntry struct {
+	Source     string   `json:"source"`
+	Kind       string   `json:"kind"`
+	Detail     string   `json:"detail"`
+	AddedLines []string `json:"added_lines,omitempty"`
+}
+
+// DeltaReport describes the capability and metadata delta between PrevVersion and NewVersion.
+type DeltaReport struct {
+	Package            string         `json:"package"`
+	PrevVersion        string         `json:"prev_version,omitempty"`
+	NewVersion         string         `json:"new_version"`
+	NewSHA512          string         `json:"new_sha512"`
+	Added              Capability     `json:"added"`
+	Removed            Capability     `json:"removed"`
+	AddedEvidence      []Evidence     `json:"added_evidence,omitempty"`
+	BehavioralCoupling bool           `json:"behavioral_coupling"`
+	MCPDiffs           []MCPDiffEntry `json:"mcp_diffs,omitempty"`
+	CVEList            []string       `json:"cve_list,omitempty"`
+	SlopsquatMatch     string         `json:"slopsquat_match,omitempty"`
+	SlopsquatDist      int            `json:"slopsquat_dist,omitempty"`
+	LatencyMs          float64        `json:"latency_ms"`
+}
+
+// DecisionKind represents the policy verdict for a package version request.
+type DecisionKind string
+
+const (
+	DecisionAllowFastLane DecisionKind = "ALLOW_FAST_LANE"
+	DecisionAllowApproved DecisionKind = "ALLOW_APPROVED"
+	DecisionAllowWarn     DecisionKind = "ALLOW_WARN"
+	DecisionQuarantine    DecisionKind = "QUARANTINE"
+)
+
+// PolicyDecision is the final verdict and forensic explanation produced by the policy engine.
+type PolicyDecision struct {
+	Decision      DecisionKind `json:"decision"`
+	Reason        string       `json:"reason"`
+	ForensicLines []string     `json:"forensic_lines,omitempty"`
+	Delta         DeltaReport  `json:"delta"`
+}
+
+// ApprovalRecord persists an explicit human approval bound to an exact tarball SHA-512.
+type ApprovalRecord struct {
+	Package    string    `json:"package"`
+	Version    string    `json:"version"`
+	SHA512     string    `json:"sha512"`
+	ApprovedBy string    `json:"approved_by"`
+	Reason     string    `json:"reason"`
+	ApprovedAt time.Time `json:"approved_at"`
+}
+
+// AuditEvent is an append-only structured log record written for every policy decision.
+type AuditEvent struct {
+	Timestamp   time.Time    `json:"timestamp"`
+	Package     string       `json:"package"`
+	PrevVersion string       `json:"prev_version,omitempty"`
+	NewVersion  string       `json:"new_version"`
+	SHA512      string       `json:"sha512"`
+	Decision    DecisionKind `json:"decision"`
+	AddedCaps   []string     `json:"added_caps,omitempty"`
+	Reason      string       `json:"reason"`
+	LatencyMs   float64      `json:"latency_ms"`
+	CacheHit    bool         `json:"cache_hit"`
+}

@@ -1,0 +1,7 @@
+capgate
+bin/
+*.test
+*.out
+coverage.out
+.capgate/
+.DS_Store
