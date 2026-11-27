@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/akhilkinnera/capgate/internal/eval"
 	"github.com/akhilkinnera/capgate/internal/model"
 	"github.com/akhilkinnera/capgate/internal/store"
 )
@@ -190,20 +191,43 @@ func TestCLIApproveAllowlistAuditBenchVersion(t *testing.T) {
 		t.Fatalf("unexpected audit JSON events: %+v", events)
 	}
 
-	// bench placeholder & version
-	out.Reset()
-	if err := run([]string{"bench"}, &out, &errBuf); err != nil {
-		t.Fatalf("bench failed: %v", err)
-	}
-	if !strings.Contains(out.String(), "bench harness not yet wired; run after eval merge") {
-		t.Fatalf("unexpected bench output: %q", out.String())
-	}
-
+	// version
 	out.Reset()
 	if err := run([]string{"version"}, &out, &errBuf); err != nil {
 		t.Fatalf("version failed: %v", err)
 	}
 	if !strings.Contains(out.String(), "capgate ") {
 		t.Fatalf("unexpected version output: %q", out.String())
+	}
+}
+
+func TestCLIBench(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"bench", "--concurrency", "10"}, &out, &errBuf); err != nil {
+		t.Fatalf("bench markdown failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	md := out.String()
+	if !strings.Contains(md, "# capgate Evaluation Report") || !strings.Contains(md, "10 concurrent workers") {
+		t.Fatalf("unexpected bench markdown output:\n%s", md)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"bench", "--concurrency", "10", "--json"}, &out, &errBuf); err != nil {
+		t.Fatalf("bench json failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	var report eval.Report
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal bench JSON: %v\n%s", err, out.String())
+	}
+	if report.TotalBenign != 10 || report.BenignFalsePositives != 0 {
+		t.Fatalf("unexpected benign stats: total=%d fp=%d", report.TotalBenign, report.BenignFalsePositives)
+	}
+	if report.TotalMalicious != 6 || report.MaliciousDetected != 6 {
+		t.Fatalf("unexpected malicious stats: total=%d detected=%d", report.TotalMalicious, report.MaliciousDetected)
+	}
+	if report.ConcurrencyWorkers != 10 || report.UpstreamCalls != 1 || report.SingleflightShared != 9 {
+		t.Fatalf("unexpected singleflight stats: workers=%d upstream=%d shared=%d",
+			report.ConcurrencyWorkers, report.UpstreamCalls, report.SingleflightShared)
 	}
 }
