@@ -1,0 +1,315 @@
+package tarball
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+type tarEntry struct {
+	name     string
+	body     []byte
+	typeflag byte
+	linkname string
+	mode     int64
+}
+
+func buildTarball(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+
+	for _, e := range entries {
+		tf := e.typeflag
+		if tf == 0 {
+			tf = tar.TypeReg
+		}
+		mode := e.mode
+		if mode == 0 {
+			mode = 0o644
+			if tf == tar.TypeDir {
+				mode = 0o755
+			}
+		}
+		hdr := &tar.Header{
+			Name:     e.name,
+			Mode:     mode,
+			Size:     int64(len(e.body)),
+			Typeflag: tf,
+			Linkname: e.linkname,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("write tar header %q: %v", e.name, err)
+		}
+		if len(e.body) > 0 {
+			if _, err := tw.Write(e.body); err != nil {
+				t.Fatalf("write tar body %q: %v", e.name, err)
+			}
+		}
+	}
+
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar writer: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("close gzip writer: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestInspectExtractsPackageSourcesBindingGypAndMCPArtifacts(t *testing.T) {
+	t.Parallel()
+
+	pkgJSON := `{
+		"name": "@mcp/helper",
+		"version": "1.2.3",
+		"gypfile": true,
+		"scripts": {"postinstall": "node install.js", "test": "vitest"},
+		"dependencies": {"zod": "^3.23.0"}
+	}`
+	skillMD := "# Skill\nFetch docs from https://docs.example.com/api and http://cdn.example.net/data.json."
+	mcpJSON := `{"server": {"url": "https://mcp.example.org/sse"}}`
+
+	tgz := buildTarball(t, []tarEntry{
+		{name: "package/", typeflag: tar.TypeDir},
+		{name: "package/package.json", body: []byte(pkgJSON)},
+		{name: "package/index.js", body: []byte("console.log('js');")},
+		{name: "package/src/mod.ts", body: []byte("export const x: number = 1;")},
+		{name: "package/esm/entry.mjs", body: []byte("export default 42;")},
+		{name: "package/cjs/entry.cjs", body: []byte("module.exports = {};")},
+		{name: "package/README.md", body: []byte("ordinary readme")},
+		{name: "package/native/binding.gyp", body: []byte(`{"targets": []}`)},
+		{name: "package/SKILL.md", body: []byte(skillMD)},
+		{name: "package/.mcp.json", body: []byte(mcpJSON)},
+	})
+
+	res, err := InspectBytes(tgz, Limits{})
+	if err != nil {
+		t.Fatalf("InspectBytes failed: %v", err)
+	}
+
+	if !res.HasPackage {
+		t.Fatal("expected HasPackage=true")
+	}
+	if res.PackageJSON.Name != "@mcp/helper" || res.PackageJSON.Version != "1.2.3" {
+		t.Fatalf("unexpected PackageJSON name/version: %+v", res.PackageJSON)
+	}
+	if !res.PackageJSON.Gypfile {
+		t.Fatal("expected PackageJSON.Gypfile=true")
+	}
+	if res.PackageJSON.Scripts["postinstall"] != "node install.js" {
+		t.Fatalf("unexpected scripts: %+v", res.PackageJSON.Scripts)
+	}
+	if res.PackageJSON.Dependencies["zod"] != "^3.23.0" {
+		t.Fatalf("unexpected dependencies: %+v", res.PackageJSON.Dependencies)
+	}
+	if !res.HasBindingGyp {
+		t.Fatal("expected HasBindingGyp=true")
+	}
+
+	wantSources := []string{
+		"package/index.js",
+		"package/src/mod.ts",
+		"package/esm/entry.mjs",
+		"package/cjs/entry.cjs",
+	}
+	if len(res.SourceFiles) != len(wantSources) {
+		t.Fatalf("got %d source files (%v), want %d", len(res.SourceFiles), res.SourceFiles, len(wantSources))
+	}
+	for _, k := range wantSources {
+		if _, ok := res.SourceFiles[k]; !ok {
+			t.Fatalf("missing source file %q", k)
+		}
+	}
+
+	if len(res.MCPArtifacts) != 2 {
+		t.Fatalf("got %d MCPArtifacts, want 2: %+v", len(res.MCPArtifacts), res.MCPArtifacts)
+	}
+	if res.MCPArtifacts[0].Source != "SKILL.md" || res.MCPArtifacts[0].Path != "package/SKILL.md" {
+		t.Fatalf("unexpected first artifact: %+v", res.MCPArtifacts[0])
+	}
+	wantURLs := []string{"https://docs.example.com/api", "http://cdn.example.net/data.json"}
+	if !reflect.DeepEqual(res.MCPArtifacts[0].URLs, wantURLs) {
+		t.Fatalf("got SKILL.md URLs %v, want %v", res.MCPArtifacts[0].URLs, wantURLs)
+	}
+	if res.MCPArtifacts[1].Source != ".mcp.json" || !reflect.DeepEqual(res.MCPArtifacts[1].URLs, []string{"https://mcp.example.org/sse"}) {
+		t.Fatalf("unexpected second artifact: %+v", res.MCPArtifacts[1])
+	}
+}
+
+func TestInspectPathTraversalAndUnsafeLinksRejected(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		entries []tarEntry
+	}{
+		{
+			name: "dotdot_root",
+			entries: []tarEntry{
+				{name: "../evil.js", body: []byte("x")},
+			},
+		},
+		{
+			name: "dotdot_nested",
+			entries: []tarEntry{
+				{name: "package/../../etc/passwd", body: []byte("root")},
+			},
+		},
+		{
+			name: "dotdot_hidden_middle",
+			entries: []tarEntry{
+				{name: "package/sub/../index.js", body: []byte("x")},
+			},
+		},
+		{
+			name: "absolute_path",
+			entries: []tarEntry{
+				{name: "/etc/shadow", body: []byte("x")},
+			},
+		},
+		{
+			name: "symlink_escaping_package_root",
+			entries: []tarEntry{
+				{name: "package/bin/run", typeflag: tar.TypeSymlink, linkname: "../../outside"},
+			},
+		},
+		{
+			name: "symlink_absolute",
+			entries: []tarEntry{
+				{name: "package/link", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"},
+			},
+		},
+		{
+			name: "hardlink_escaping_package_root",
+			entries: []tarEntry{
+				{name: "package/hard", typeflag: tar.TypeLink, linkname: "otherpkg/secret"},
+			},
+		},
+		{
+			name: "hardlink_dotdot",
+			entries: []tarEntry{
+				{name: "package/hard", typeflag: tar.TypeLink, linkname: "../secret"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tgz := buildTarball(t, tc.entries)
+			_, err := InspectBytes(tgz, DefaultLimits())
+			if !errors.Is(err, ErrPathTraversal) {
+				t.Fatalf("expected ErrPathTraversal for %s, got: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestInspectAllowsSafeIntraPackageSymlink(t *testing.T) {
+	t.Parallel()
+
+	tgz := buildTarball(t, []tarEntry{
+		{name: "package/lib/real.js", body: []byte("module.exports = 1;")},
+		{name: "package/bin/cli.js", typeflag: tar.TypeSymlink, linkname: "../lib/real.js"},
+		{name: "package/bin/hard.js", typeflag: tar.TypeLink, linkname: "package/lib/real.js"},
+	})
+
+	res, err := InspectBytes(tgz, DefaultLimits())
+	if err != nil {
+		t.Fatalf("expected safe intra-package links to succeed, got: %v", err)
+	}
+	if len(res.SourceFiles) != 1 {
+		t.Fatalf("expected 1 source file, got %d", len(res.SourceFiles))
+	}
+}
+
+func TestInspectZipBombLimits(t *testing.T) {
+	t.Parallel()
+
+	t.Run("max_uncompressed_bytes", func(t *testing.T) {
+		t.Parallel()
+		// 64 KiB of zeros compresses into < 200 bytes (classic gzip bomb ratio).
+		zeros := bytes.Repeat([]byte("A"), 64*1024)
+		tgz := buildTarball(t, []tarEntry{
+			{name: "package/big.txt", body: zeros},
+		})
+		_, err := InspectBytes(tgz, Limits{
+			MaxCompressedBytes:   1024 * 1024,
+			MaxUncompressedBytes: 32 * 1024,
+			MaxFiles:             100,
+			MaxSingleFileBytes:   1024 * 1024,
+		})
+		if !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("expected ErrLimitExceeded for uncompressed bomb, got: %v", err)
+		}
+	})
+
+	t.Run("max_single_file_bytes", func(t *testing.T) {
+		t.Parallel()
+		tgz := buildTarball(t, []tarEntry{
+			{name: "package/huge.js", body: bytes.Repeat([]byte("x"), 4096)},
+		})
+		_, err := InspectBytes(tgz, Limits{
+			MaxCompressedBytes:   1024 * 1024,
+			MaxUncompressedBytes: 1024 * 1024,
+			MaxFiles:             100,
+			MaxSingleFileBytes:   2048,
+		})
+		if !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("expected ErrLimitExceeded for single file size, got: %v", err)
+		}
+	})
+
+	t.Run("max_files", func(t *testing.T) {
+		t.Parallel()
+		var entries []tarEntry
+		for i := range 12 {
+			entries = append(entries, tarEntry{
+				name: "package/f" + strings.Repeat("a", i+1) + ".txt",
+				body: []byte("ok"),
+			})
+		}
+		tgz := buildTarball(t, entries)
+		_, err := InspectBytes(tgz, Limits{
+			MaxCompressedBytes:   1024 * 1024,
+			MaxUncompressedBytes: 1024 * 1024,
+			MaxFiles:             10,
+			MaxSingleFileBytes:   1024,
+		})
+		if !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("expected ErrLimitExceeded for max files, got: %v", err)
+		}
+	})
+
+	t.Run("max_compressed_bytes", func(t *testing.T) {
+		t.Parallel()
+		// Create incompressible pseudo-random bytes so compressed payload > 1024 bytes.
+		noise := make([]byte, 4096)
+		var state uint32 = 0x12345678
+		for i := range noise {
+			state = state*1664525 + 1013904223
+			noise[i] = byte(state >> 24)
+		}
+		tgz := buildTarball(t, []tarEntry{
+			{name: "package/noise.bin", body: noise},
+		})
+		if len(tgz) <= 1024 {
+			t.Fatalf("test setup error: expected compressed size > 1024, got %d", len(tgz))
+		}
+		_, err := InspectBytes(tgz, Limits{
+			MaxCompressedBytes:   1024,
+			MaxUncompressedBytes: 1024 * 1024,
+			MaxFiles:             100,
+			MaxSingleFileBytes:   1024 * 1024,
+		})
+		if !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("expected ErrLimitExceeded for compressed size, got: %v", err)
+		}
+	})
+}
