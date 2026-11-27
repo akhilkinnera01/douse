@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera/capgate/internal/capability"
+	"github.com/akhilkinnera/capgate/internal/eval"
 	"github.com/akhilkinnera/capgate/internal/model"
 	"github.com/akhilkinnera/capgate/internal/osv"
 	"github.com/akhilkinnera/capgate/internal/policy"
@@ -59,8 +60,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "audit":
 		return runAudit(rest, stdout, stderr)
 	case "bench":
-		fmt.Fprintln(stdout, "bench harness not yet wired; run after eval merge")
-		return nil
+		return runBench(rest, stdout, stderr)
 	case "version", "-v", "--version":
 		fmt.Fprintf(stdout, "capgate %s\n", version)
 		return nil
@@ -83,7 +83,7 @@ Usage:
   capgate approve <pkg>@<ver> --sha512 <hex> [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--json] [--data-dir ~/.capgate]
-  capgate bench
+  capgate bench [--concurrency 50] [--json]
   capgate version
 `)
 }
@@ -411,6 +411,29 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 			ev.Reason,
 		)
 	}
+	return nil
+}
+
+func runBench(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	concurrency := fs.Int("concurrency", 50, "number of concurrent singleflight workers")
+	jsonOut := fs.Bool("json", false, "output JSON")
+
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return err
+	}
+
+	report, err := eval.Run(eval.Options{Concurrency: *concurrency})
+	if err != nil {
+		return err
+	}
+
+	if *jsonOut {
+		return writePrettyJSON(stdout, report)
+	}
+
+	fmt.Fprint(stdout, eval.FormatMarkdown(report))
 	return nil
 }
 
