@@ -132,7 +132,7 @@ stateDiagram-v2
 
 ### Local Developer Daemon (`~/.npmrc`)
 
-Run `capgate serve` on loopback (e.g., `http://127.0.0.1:4873`) and point npm/pnpm at it:
+Run `capgate start --addr 127.0.0.1:4873` on loopback and point npm/pnpm at it:
 
 ```ini
 # ~/.npmrc
