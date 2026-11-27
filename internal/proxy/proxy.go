@@ -38,6 +38,8 @@ const (
 	defaultUpstreamTimeout   = 30 * time.Second
 	defaultPackumentTTL      = 30 * time.Second
 	defaultMaxPackumentBytes = 32 << 20 // 32 MiB cap on upstream packument JSON
+	maxPassthroughReqBytes   = 4 << 20  // 4 MiB cap on audit request bodies
+	maxPassthroughRespBytes  = 16 << 20 // 16 MiB cap on audit/search responses
 	defaultAbbreviatedAccept = "application/vnd.npm.install-v1+json, application/json;q=0.9"
 )
 
@@ -330,14 +332,21 @@ func (s *Server) Metrics() MetricsSnapshot {
 	}
 }
 
-// ServeHTTP dispatches /healthz, /metrics, packument requests, and tarball requests.
+// ServeHTTP dispatches /healthz, /metrics, npm ping/search/audit passthrough,
+// packument requests, and tarball requests.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	rawPath := r.URL.Path
+
+	if r.Method == http.MethodPost && isAuditPassthroughPath(rawPath) {
+		s.handleAuditPassthrough(w, r, rawPath)
 		return
 	}
 
-	rawPath := r.URL.Path
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeJSONError(w, http.StatusMethodNotAllowed, "capgate is a read-only security proxy; publish directly to the upstream registry")
+		return
+	}
+
 	switch rawPath {
 	case "/healthz":
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -348,6 +357,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, s.Metrics())
+		return
+	case "/-/ping":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = io.WriteString(w, "{}")
+		}
+		return
+	case "/-/v1/search":
+		s.handleSearchPassthrough(w, r)
 		return
 	}
 
@@ -363,6 +382,102 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.handlePackument(w, r, route.pkg)
+}
+
+func isAuditPassthroughPath(p string) bool {
+	switch p {
+	case "/-/npm/v1/security/advisories/bulk",
+		"/-/npm/v1/security/audits",
+		"/-/npm/v1/security/audits/quick":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) handleSearchPassthrough(w http.ResponseWriter, r *http.Request) {
+	targetURL := s.cfg.UpstreamURL + "/-/v1/search"
+	if r.URL.RawQuery != "" {
+		targetURL += "?" + r.URL.RawQuery
+	}
+	data, ct, err := s.fetchUpstreamBytes(r.Context(), targetURL, r.Header, maxPassthroughReqBytes)
+	if err != nil {
+		s.writeUpstreamError(w, err)
+		return
+	}
+	if ct == "" {
+		ct = "application/json"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(data)
+	}
+}
+
+func (s *Server) handleAuditPassthrough(w http.ResponseWriter, r *http.Request, rawPath string) {
+	reqBody, err := io.ReadAll(io.LimitReader(r.Body, maxPassthroughReqBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("read audit request body: %v", err))
+		return
+	}
+	if int64(len(reqBody)) > maxPassthroughReqBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("audit request body exceeds %d byte limit", maxPassthroughReqBytes))
+		return
+	}
+
+	targetURL := s.cfg.UpstreamURL + rawPath
+	if r.URL.RawQuery != "" {
+		targetURL += "?" + r.URL.RawQuery
+	}
+
+	reqCtx, cancel := context.WithTimeout(r.Context(), s.cfg.UpstreamTimeout)
+	defer cancel()
+
+	upReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(reqBody))
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("build upstream audit request: %v", err))
+		return
+	}
+	for k, vals := range r.Header {
+		if shouldSkipForwardHeader(k, true) {
+			continue
+		}
+		for _, v := range vals {
+			upReq.Header.Add(k, v)
+		}
+	}
+	if ce := r.Header.Get("Content-Encoding"); ce != "" {
+		upReq.Header.Set("Content-Encoding", ce)
+	}
+	if upReq.Header.Get("User-Agent") == "" {
+		upReq.Header.Set("User-Agent", "capgate-proxy/0.2")
+	}
+
+	resp, err := s.httpClient.Do(upReq)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("upstream audit failed: %v", err))
+		return
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxPassthroughRespBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("read upstream audit response: %v", err))
+		return
+	}
+	if int64(len(respBody)) > maxPassthroughRespBytes {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("upstream audit response exceeds %d byte limit", maxPassthroughRespBytes))
+		return
+	}
+
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/json"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBody)
 }
 
 type registryRoute struct {

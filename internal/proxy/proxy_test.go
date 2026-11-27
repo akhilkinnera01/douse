@@ -1029,3 +1029,94 @@ func TestPackumentSweeperAndPrometheusMetrics(t *testing.T) {
 		t.Fatalf("StartListener returned error: %v", err)
 	}
 }
+
+func TestNpmPingAuditSearchPassthroughAndReadOnlyReject(t *testing.T) {
+	var seenAuditPath, seenAuditBody, seenSearchQuery atomic.Value
+	upstream := http.NewServeMux()
+	upstream.HandleFunc("/-/v1/search", func(w http.ResponseWriter, r *http.Request) {
+		seenSearchQuery.Store(r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"objects":[{"package":{"name":"zod"}}]}`)
+	})
+	upstream.HandleFunc("/-/npm/v1/security/advisories/bulk", func(w http.ResponseWriter, r *http.Request) {
+		seenAuditPath.Store(r.URL.Path)
+		body, _ := io.ReadAll(r.Body)
+		seenAuditBody.Store(string(body))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"lodash":[]}`)
+	})
+	upstream.HandleFunc("/-/npm/v1/security/audits/quick", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"actions":[],"advisories":{}}`)
+	})
+	upstreamSrv := httptest.NewServer(upstream)
+	defer upstreamSrv.Close()
+
+	_, _, ts := newTestProxy(t, upstreamSrv.URL)
+
+	// 1. GET /-/ping
+	pingResp, err := http.Get(ts.URL + "/-/ping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pingBody, _ := io.ReadAll(pingResp.Body)
+	pingResp.Body.Close()
+	if pingResp.StatusCode != http.StatusOK || strings.TrimSpace(string(pingBody)) != "{}" {
+		t.Fatalf("GET /-/ping = (%d, %q), want (200, {})", pingResp.StatusCode, pingBody)
+	}
+
+	// 2. GET /-/v1/search
+	searchResp, err := http.Get(ts.URL + "/-/v1/search?text=zod&size=5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchBody, _ := io.ReadAll(searchResp.Body)
+	searchResp.Body.Close()
+	if searchResp.StatusCode != http.StatusOK || !strings.Contains(string(searchBody), `"zod"`) {
+		t.Fatalf("GET /-/v1/search = (%d, %q)", searchResp.StatusCode, searchBody)
+	}
+	if seenSearchQuery.Load() != "text=zod&size=5" {
+		t.Fatalf("search query = %v", seenSearchQuery.Load())
+	}
+
+	// 3. POST /-/npm/v1/security/advisories/bulk
+	auditResp, err := http.Post(ts.URL+"/-/npm/v1/security/advisories/bulk", "application/json", strings.NewReader(`{"lodash":["4.17.21"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditBody, _ := io.ReadAll(auditResp.Body)
+	auditResp.Body.Close()
+	if auditResp.StatusCode != http.StatusOK || !strings.Contains(string(auditBody), `"lodash"`) {
+		t.Fatalf("POST bulk audit = (%d, %q)", auditResp.StatusCode, auditBody)
+	}
+	if seenAuditPath.Load() != "/-/npm/v1/security/advisories/bulk" {
+		t.Fatalf("seenAuditPath = %v", seenAuditPath.Load())
+	}
+	if seenAuditBody.Load() != `{"lodash":["4.17.21"]}` {
+		t.Fatalf("seenAuditBody = %v", seenAuditBody.Load())
+	}
+
+	// 4. Oversized audit body (> 4 MiB) -> 413 Request Entity Too Large
+	bigBody := bytes.NewReader(bytes.Repeat([]byte("a"), maxPassthroughReqBytes+64))
+	bigResp, err := http.Post(ts.URL+"/-/npm/v1/security/audits/quick", "application/json", bigBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigResp.Body.Close()
+	if bigResp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized audit status = %d, want 413", bigResp.StatusCode)
+	}
+
+	// 5. PUT publish -> 405 Method Not Allowed
+	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/evil-pkg", strings.NewReader(`{}`))
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putBody, _ := io.ReadAll(putResp.Body)
+	putResp.Body.Close()
+	if putResp.StatusCode != http.StatusMethodNotAllowed || !strings.Contains(string(putBody), "read-only security proxy") {
+		t.Fatalf("PUT publish = (%d, %q), want 405 read-only message", putResp.StatusCode, putBody)
+	}
+}
