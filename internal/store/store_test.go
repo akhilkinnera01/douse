@@ -1,0 +1,314 @@
+package store
+
+import (
+	"crypto/sha1"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/akhilkinnera/capgate/internal/model"
+)
+
+func TestVerifySRIAndHexHelpers(t *testing.T) {
+	t.Parallel()
+
+	payload := []byte("tarball-payload-bytes")
+	sum512 := sha512.Sum512(payload)
+	wantHex512 := hex.EncodeToString(sum512[:])
+	sri512 := "sha512-" + base64.StdEncoding.EncodeToString(sum512[:])
+
+	gotHex, err := VerifySRI(payload, sri512)
+	if err != nil {
+		t.Fatalf("VerifySRI sha512 failed: %v", err)
+	}
+	if gotHex != wantHex512 {
+		t.Fatalf("got hex %s, want %s", gotHex, wantHex512)
+	}
+
+	// Multi-token SRI (prefers strongest hash sha512).
+	sum1 := sha1.Sum(payload)
+	sriMulti := "sha1-" + base64.StdEncoding.EncodeToString(sum1[:]) + " " + sri512
+	gotHex, err = VerifySRI(payload, sriMulti)
+	if err != nil || gotHex != wantHex512 {
+		t.Fatalf("VerifySRI multi-token failed: got=%s err=%v", gotHex, err)
+	}
+
+	// Mismatch error on tampered payload.
+	if _, err := VerifySRI([]byte("tampered"), sri512); !errors.Is(err, ErrIntegrityMismatch) {
+		t.Fatalf("expected ErrIntegrityMismatch on tampered payload, got %v", err)
+	}
+
+	// Invalid/empty SRI.
+	if _, err := VerifySRI(payload, ""); !errors.Is(err, ErrIntegrityMismatch) {
+		t.Fatalf("expected ErrIntegrityMismatch on empty SRI, got %v", err)
+	}
+	if _, err := VerifySRI(payload, "md5-1234"); !errors.Is(err, ErrIntegrityMismatch) {
+		t.Fatalf("expected ErrIntegrityMismatch on unsupported algo, got %v", err)
+	}
+
+	// Hex helpers.
+	if err := VerifySHA512Hex(payload, wantHex512); err != nil {
+		t.Fatalf("VerifySHA512Hex failed: %v", err)
+	}
+	if err := VerifySHA512Hex([]byte("bad"), wantHex512); !errors.Is(err, ErrIntegrityMismatch) {
+		t.Fatalf("expected ErrIntegrityMismatch from VerifySHA512Hex, got %v", err)
+	}
+
+	wantHex1 := hex.EncodeToString(sum1[:])
+	if err := VerifySHA1Hex(payload, wantHex1); err != nil {
+		t.Fatalf("VerifySHA1Hex failed: %v", err)
+	}
+	if err := VerifySHA1Hex([]byte("bad"), wantHex1); !errors.Is(err, ErrIntegrityMismatch) {
+		t.Fatalf("expected ErrIntegrityMismatch from VerifySHA1Hex, got %v", err)
+	}
+}
+
+func TestStoreTarballFingerprintAndPrevLookup(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatalf("New store: %v", err)
+	}
+
+	tgz := []byte("fake-tgz-content-1")
+	hash1 := SHA512Hex(tgz)
+	storedPath, err := s.PutTarball(hash1, tgz)
+	if err != nil {
+		t.Fatalf("PutTarball: %v", err)
+	}
+	wantPath := filepath.Join(dir, "tarballs", "sha512", hash1[:2], hash1+".tgz")
+	if storedPath != wantPath {
+		t.Fatalf("tarball path = %s, want %s", storedPath, wantPath)
+	}
+
+	gotBytes, err := s.GetTarball(hash1)
+	if err != nil {
+		t.Fatalf("GetTarball: %v", err)
+	}
+	if string(gotBytes) != string(tgz) {
+		t.Fatalf("tarball content mismatch")
+	}
+
+	// Reject mismatched hash on PutTarball.
+	if _, err := s.PutTarball(hash1, []byte("wrong-bytes")); !errors.Is(err, ErrIntegrityMismatch) {
+		t.Fatalf("expected ErrIntegrityMismatch on CAS hash mismatch, got %v", err)
+	}
+
+	// Store two versions of a scoped package and verify GetPrevFingerprint.
+	fp1 := model.Fingerprint{
+		Package:      "@scope/pkg",
+		Version:      "1.0.0",
+		SHA512:       hash1,
+		Capabilities: model.CapEnvAccess,
+		FileCount:    3,
+		TotalBytes:   120,
+	}
+	if err := s.PutFingerprint(fp1); err != nil {
+		t.Fatalf("PutFingerprint v1: %v", err)
+	}
+
+	tgz2 := []byte("fake-tgz-content-2")
+	hash2 := SHA512Hex(tgz2)
+	fp2 := model.Fingerprint{
+		Package:      "@scope/pkg",
+		Version:      "1.1.0",
+		SHA512:       hash2,
+		Capabilities: model.CapEnvAccess | model.CapNetEgress,
+		FileCount:    4,
+		TotalBytes:   200,
+	}
+	if err := s.PutFingerprint(fp2); err != nil {
+		t.Fatalf("PutFingerprint v2: %v", err)
+	}
+
+	gotHash, err := s.GetVersionSHA512("@scope/pkg", "1.0.0")
+	if err != nil || gotHash != hash1 {
+		t.Fatalf("GetVersionSHA512 got=%s err=%v, want=%s", gotHash, err, hash1)
+	}
+
+	prev, err := s.GetPrevFingerprint("@scope/pkg", "1.2.0")
+	if err != nil {
+		t.Fatalf("GetPrevFingerprint: %v", err)
+	}
+	if prev.Version != "1.1.0" || prev.SHA512 != hash2 {
+		t.Fatalf("expected prev v1.1.0, got %+v", prev)
+	}
+
+	prevFrom110, err := s.GetPrevFingerprint("@scope/pkg", "1.1.0")
+	if err != nil {
+		t.Fatalf("GetPrevFingerprint excluding 1.1.0: %v", err)
+	}
+	if prevFrom110.Version != "1.0.0" || prevFrom110.SHA512 != hash1 {
+		t.Fatalf("expected prev v1.0.0, got %+v", prevFrom110)
+	}
+
+	if _, err := s.GetPrevFingerprint("unknown-pkg", "1.0.0"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown pkg, got %v", err)
+	}
+}
+
+func TestStoreAtomicApprovalsAndAudit(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatalf("New store: %v", err)
+	}
+
+	hash := SHA512Hex([]byte("approved-pkg"))
+	rec := model.ApprovalRecord{
+		Package:    "evil-helper",
+		Version:    "2.0.1",
+		SHA512:     hash,
+		ApprovedBy: "alice",
+		Reason:     "reviewed diff",
+	}
+	if err := s.PutApproval(rec); err != nil {
+		t.Fatalf("PutApproval: %v", err)
+	}
+
+	// Ensure no leftover temp files remain in baseDir.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == "" && len(e.Name()) > 4 && e.Name()[:5] == ".tmp-" {
+			t.Fatalf("unexpected leftover temp file: %s", e.Name())
+		}
+	}
+
+	// Re-open store from disk to verify persistence.
+	s2, err := New(dir)
+	if err != nil {
+		t.Fatalf("re-open store: %v", err)
+	}
+	got, err := s2.GetApproval("evil-helper", "2.0.1")
+	if err != nil {
+		t.Fatalf("GetApproval: %v", err)
+	}
+	if got.SHA512 != hash || got.ApprovedBy != "alice" || got.ApprovedAt.IsZero() {
+		t.Fatalf("unexpected approval record: %+v", got)
+	}
+
+	list, err := s2.ListApprovals()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListApprovals got=%v err=%v", list, err)
+	}
+
+	// Append and query audit events.
+	for i := range 5 {
+		err := s2.AppendAudit(model.AuditEvent{
+			Timestamp:  time.Now().UTC().Add(time.Duration(i) * time.Second),
+			Package:    "pkg",
+			NewVersion: fmt.Sprintf("1.0.%d", i),
+			SHA512:     hash,
+			Decision:   model.DecisionAllowFastLane,
+			Reason:     "clean",
+			LatencyMs:  1.5,
+		})
+		if err != nil {
+			t.Fatalf("AppendAudit %d: %v", i, err)
+		}
+	}
+
+	lastTwo, err := s2.QueryAudit(2)
+	if err != nil {
+		t.Fatalf("QueryAudit(2): %v", err)
+	}
+	if len(lastTwo) != 2 || lastTwo[0].NewVersion != "1.0.3" || lastTwo[1].NewVersion != "1.0.4" {
+		t.Fatalf("unexpected QueryAudit(2): %+v", lastTwo)
+	}
+
+	allEvents, err := s2.QueryAudit(0)
+	if err != nil || len(allEvents) != 5 {
+		t.Fatalf("QueryAudit(0) got len=%d err=%v", len(allEvents), err)
+	}
+}
+
+func TestStoreConcurrentReadsAndWrites(t *testing.T) {
+	t.Parallel()
+
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New store: %v", err)
+	}
+
+	const workers = 24
+	var wg sync.WaitGroup
+	wg.Add(workers)
+
+	for i := range workers {
+		go func(id int) {
+			defer wg.Done()
+			payload := []byte(fmt.Sprintf("tarball-%d", id))
+			hash := SHA512Hex(payload)
+
+			if _, err := s.PutTarball(hash, payload); err != nil {
+				t.Errorf("PutTarball %d: %v", id, err)
+			}
+			if _, err := s.GetTarball(hash); err != nil {
+				t.Errorf("GetTarball %d: %v", id, err)
+			}
+			if err := s.PutFingerprint(model.Fingerprint{
+				Package: fmt.Sprintf("pkg-%d", id%4),
+				Version: fmt.Sprintf("1.0.%d", id),
+				SHA512:  hash,
+			}); err != nil {
+				t.Errorf("PutFingerprint %d: %v", id, err)
+			}
+			if err := s.PutApproval(model.ApprovalRecord{
+				Package:    fmt.Sprintf("pkg-%d", id%4),
+				Version:    fmt.Sprintf("1.0.%d", id),
+				SHA512:     hash,
+				ApprovedBy: "tester",
+				Reason:     "concurrent test",
+			}); err != nil {
+				t.Errorf("PutApproval %d: %v", id, err)
+			}
+			if _, err := s.ListApprovals(); err != nil {
+				t.Errorf("ListApprovals %d: %v", id, err)
+			}
+			if err := s.AppendAudit(model.AuditEvent{
+				Package:    fmt.Sprintf("pkg-%d", id%4),
+				NewVersion: fmt.Sprintf("1.0.%d", id),
+				SHA512:     hash,
+				Decision:   model.DecisionAllowFastLane,
+				Reason:     "ok",
+			}); err != nil {
+				t.Errorf("AppendAudit %d: %v", id, err)
+			}
+			if _, err := s.QueryAudit(5); err != nil {
+				t.Errorf("QueryAudit %d: %v", id, err)
+			}
+		}(i)
+	}
+
+	wg.Wait()
+
+	approvals, err := s.ListApprovals()
+	if err != nil {
+		t.Fatalf("final ListApprovals: %v", err)
+	}
+	if len(approvals) != workers {
+		t.Fatalf("expected %d approvals, got %d", workers, len(approvals))
+	}
+
+	audit, err := s.QueryAudit(0)
+	if err != nil {
+		t.Fatalf("final QueryAudit: %v", err)
+	}
+	if len(audit) != workers {
+		t.Fatalf("expected %d audit events, got %d", workers, len(audit))
+	}
+}
