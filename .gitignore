@@ -1,4 +1,4 @@
-capgate
+/capgate
 bin/
 *.test
 *.out

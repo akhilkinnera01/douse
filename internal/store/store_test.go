@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"crypto/sha512"
 	"encoding/base64"
@@ -310,5 +311,106 @@ func TestStoreConcurrentReadsAndWrites(t *testing.T) {
 	}
 	if len(audit) != workers {
 		t.Fatalf("expected %d audit events, got %d", workers, len(audit))
+	}
+}
+
+func TestStoreTarballLRUEviction(t *testing.T) {
+	t.Parallel()
+
+	p1 := bytes.Repeat([]byte("a"), 128)
+	p2 := bytes.Repeat([]byte("b"), 128)
+	p3 := bytes.Repeat([]byte("c"), 128)
+	h1, h2, h3 := SHA512Hex(p1), SHA512Hex(p2), SHA512Hex(p3)
+
+	// Allow up to 2 tarballs (256 bytes) before LRU eviction kicks in.
+	s, err := NewWithOptions(t.TempDir(), Options{
+		MaxTarballCacheBytes: 260,
+	})
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+
+	if _, err := s.PutTarball(h1, p1); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if _, err := s.PutTarball(h2, p2); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+
+	// Touch p1 via GetTarball so p2 becomes the oldest (LRU) entry.
+	if _, err := s.GetTarball(h1); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+
+	if _, err := s.PutTarball(h3, p3); err != nil {
+		t.Fatal(err)
+	}
+
+	has1, _ := s.HasTarball(h1)
+	has2, _ := s.HasTarball(h2)
+	has3, _ := s.HasTarball(h3)
+	if !has1 || has2 || !has3 {
+		t.Fatalf("LRU eviction mismatch: has1=%v has2=%v has3=%v (want true, false, true)", has1, has2, has3)
+	}
+
+	stats, err := s.CacheStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.FileCount != 2 || stats.TotalBytes != 256 {
+		t.Fatalf("CacheStats = %+v, want FileCount=2 TotalBytes=256", stats)
+	}
+}
+
+func TestStoreAuditRotationAndQueryAcrossBackups(t *testing.T) {
+	t.Parallel()
+
+	s, err := NewWithOptions(t.TempDir(), Options{
+		MaxAuditBytes:   280,
+		MaxAuditBackups: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+
+	hash := SHA512Hex([]byte("sample"))
+	for i := range 12 {
+		err := s.AppendAudit(model.AuditEvent{
+			Timestamp:  time.Now().UTC().Add(time.Duration(i) * time.Second),
+			Package:    "rot-pkg",
+			NewVersion: fmt.Sprintf("1.0.%d", i),
+			SHA512:     hash,
+			Decision:   model.DecisionAllowFastLane,
+			Reason:     "zero-delta fast lane verification event",
+			LatencyMs:  0.5,
+		})
+		if err != nil {
+			t.Fatalf("AppendAudit %d: %v", i, err)
+		}
+	}
+
+	// Expect audit.jsonl, audit.jsonl.1, audit.jsonl.2 (and no .3).
+	if _, err := os.Stat(filepath.Join(s.BaseDir(), "audit.jsonl.1")); err != nil {
+		t.Fatalf("expected rotated audit.jsonl.1: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.BaseDir(), "audit.jsonl.2")); err != nil {
+		t.Fatalf("expected rotated audit.jsonl.2: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.BaseDir(), "audit.jsonl.3")); !os.IsNotExist(err) {
+		t.Fatalf("did not expect audit.jsonl.3 beyond MaxAuditBackups=2")
+	}
+
+	events, err := s.QueryAudit(0)
+	if err != nil {
+		t.Fatalf("QueryAudit(0): %v", err)
+	}
+	if len(events) < 3 {
+		t.Fatalf("expected events across rotated files, got %d", len(events))
+	}
+	if events[len(events)-1].NewVersion != "1.0.11" {
+		t.Fatalf("latest event = %s, want 1.0.11", events[len(events)-1].NewVersion)
 	}
 }

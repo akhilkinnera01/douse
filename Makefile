@@ -1,4 +1,4 @@
-.PHONY: all build test vet bench clean
+.PHONY: all build test vet bench docker clean
 
 BINARY := bin/capgate
 
@@ -16,6 +16,9 @@ vet:
 
 bench: build
 	./$(BINARY) bench
+
+docker:
+	docker build -t capgate:local .
 
 clean:
 	rm -rf bin coverage.out .capgate

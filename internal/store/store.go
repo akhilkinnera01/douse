@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,13 +32,48 @@ const (
 	latestIndexFile     = "latest_index.json"
 	approvalsFile       = "approvals.json"
 	auditFile           = "audit.jsonl"
+
+	// DefaultMaxTarballCacheBytes caps cached .tgz disk usage at 1 GiB before LRU eviction.
+	DefaultMaxTarballCacheBytes int64 = 1 << 30
+	// DefaultMaxAuditBytes caps active audit.jsonl size at 10 MiB before rotation.
+	DefaultMaxAuditBytes int64 = 10 << 20
+	// DefaultMaxAuditBackups retains 3 rotated audit log backups (audit.jsonl.1..3).
+	DefaultMaxAuditBackups = 3
 )
+
+// Options configures CAS tarball disk quotas and audit log rotation.
+// Zero values use defaults; negative values disable the corresponding limit.
+type Options struct {
+	MaxTarballCacheBytes int64
+	MaxAuditBytes        int64
+	MaxAuditBackups      int
+}
+
+func (o Options) withDefaults() Options {
+	if o.MaxTarballCacheBytes == 0 {
+		o.MaxTarballCacheBytes = DefaultMaxTarballCacheBytes
+	}
+	if o.MaxAuditBytes == 0 {
+		o.MaxAuditBytes = DefaultMaxAuditBytes
+	}
+	if o.MaxAuditBackups == 0 {
+		o.MaxAuditBackups = DefaultMaxAuditBackups
+	}
+	return o
+}
+
+// TarballStats summarizes current CAS tarball disk usage.
+type TarballStats struct {
+	FileCount  int   `json:"file_count"`
+	TotalBytes int64 `json:"total_bytes"`
+}
 
 // Store is a filesystem-backed Content-Addressed Store rooted at baseDir.
 // All exported methods are safe for concurrent use.
 type Store struct {
 	mu      sync.RWMutex
 	baseDir string
+	opts    Options
 }
 
 // DefaultDir returns the default ~/.capgate directory path.
@@ -49,9 +85,13 @@ func DefaultDir() (string, error) {
 	return filepath.Join(home, ".capgate"), nil
 }
 
-// New initializes a Store at baseDir, creating the required directory layout if
-// it does not yet exist.
+// New initializes a Store at baseDir with default disk quota and audit rotation options.
 func New(baseDir string) (*Store, error) {
+	return NewWithOptions(baseDir, Options{})
+}
+
+// NewWithOptions initializes a Store at baseDir with explicit quota and rotation options.
+func NewWithOptions(baseDir string, opts Options) (*Store, error) {
 	if strings.TrimSpace(baseDir) == "" {
 		return nil, errors.New("store: baseDir cannot be empty")
 	}
@@ -70,7 +110,10 @@ func New(baseDir string) (*Store, error) {
 		}
 	}
 
-	return &Store{baseDir: abs}, nil
+	return &Store{
+		baseDir: abs,
+		opts:    opts.withDefaults(),
+	}, nil
 }
 
 // BaseDir returns the resolved root directory of the store.
@@ -97,7 +140,7 @@ func (s *Store) FingerprintPath(sha512Hex string) (string, error) {
 }
 
 // PutTarball verifies that data matches sha512Hex and atomically persists it
-// at tarballs/sha512/<2hex>/<hex>.tgz.
+// at tarballs/sha512/<2hex>/<hex>.tgz, enforcing LRU disk quota eviction if configured.
 func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 	norm, err := normalizeSHA512Hex(sha512Hex)
 	if err != nil {
@@ -115,15 +158,22 @@ func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 	defer s.mu.Unlock()
 
 	if _, err := os.Stat(path); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
 		return path, nil
 	}
 	if err := writeFileAtomic(path, data, 0o644); err != nil {
 		return "", fmt.Errorf("store: write tarball: %w", err)
 	}
+	if s.opts.MaxTarballCacheBytes > 0 {
+		if err := s.evictTarballsLocked(path); err != nil {
+			return "", fmt.Errorf("store: evict tarballs: %w", err)
+		}
+	}
 	return path, nil
 }
 
-// GetTarball retrieves the raw .tgz bytes for sha512Hex.
+// GetTarball retrieves the raw .tgz bytes for sha512Hex and updates its LRU mtime.
 func (s *Store) GetTarball(sha512Hex string) ([]byte, error) {
 	path, err := s.TarballPath(sha512Hex)
 	if err != nil {
@@ -140,7 +190,93 @@ func (s *Store) GetTarball(sha512Hex string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: read tarball: %w", err)
 	}
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
 	return data, nil
+}
+
+// CacheStats returns the file count and total byte size of cached CAS tarballs.
+func (s *Store) CacheStats() (TarballStats, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	entries, total, err := s.scanTarballsLocked()
+	if err != nil {
+		return TarballStats{}, err
+	}
+	return TarballStats{
+		FileCount:  len(entries),
+		TotalBytes: total,
+	}, nil
+}
+
+type cachedTarballEntry struct {
+	path    string
+	size    int64
+	modTime time.Time
+}
+
+func (s *Store) scanTarballsLocked() ([]cachedTarballEntry, int64, error) {
+	root := filepath.Join(s.baseDir, tarballsDirName, sha512DirName)
+	var entries []cachedTarballEntry
+	var total int64
+
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".tgz") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		entries = append(entries, cachedTarballEntry{
+			path:    p,
+			size:    info.Size(),
+			modTime: info.ModTime(),
+		})
+		total += info.Size()
+		return nil
+	})
+	return entries, total, err
+}
+
+func (s *Store) evictTarballsLocked(keepPath string) error {
+	entries, total, err := s.scanTarballsLocked()
+	if err != nil {
+		return err
+	}
+	if total <= s.opts.MaxTarballCacheBytes {
+		return nil
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].modTime.Equal(entries[j].modTime) {
+			return entries[i].modTime.Before(entries[j].modTime)
+		}
+		return entries[i].path < entries[j].path
+	})
+
+	for _, e := range entries {
+		if total <= s.opts.MaxTarballCacheBytes {
+			break
+		}
+		if e.path == keepPath {
+			continue
+		}
+		if err := os.Remove(e.path); err == nil || errors.Is(err, os.ErrNotExist) {
+			total -= e.size
+		}
+	}
+	return nil
 }
 
 // HasTarball reports whether a tarball for sha512Hex exists in the CAS.
@@ -486,7 +622,8 @@ func (s *Store) loadApprovalsLocked() (map[string]model.ApprovalRecord, error) {
 	return approvals, nil
 }
 
-// AppendAudit appends a single AuditEvent as a JSON line to audit.jsonl.
+// AppendAudit appends a single AuditEvent as a JSON line to audit.jsonl,
+// rotating the log file when MaxAuditBytes would be exceeded.
 func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -501,6 +638,14 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	defer s.mu.Unlock()
 
 	path := filepath.Join(s.baseDir, auditFile)
+	if s.opts.MaxAuditBytes > 0 {
+		if info, err := os.Stat(path); err == nil && info.Size()+int64(len(line)) > s.opts.MaxAuditBytes {
+			if err := s.rotateAuditLocked(path); err != nil {
+				return fmt.Errorf("store: rotate audit log: %w", err)
+			}
+		}
+	}
+
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return fmt.Errorf("store: open audit log: %w", err)
@@ -516,19 +661,66 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	return nil
 }
 
-// QueryAudit reads audit.jsonl and returns up to limit most recent AuditEvent
-// records in chronological order. If limit <= 0, all records are returned.
+func (s *Store) rotateAuditLocked(activePath string) error {
+	backups := s.opts.MaxAuditBackups
+	if backups <= 0 {
+		return os.Remove(activePath)
+	}
+	oldest := fmt.Sprintf("%s.%d", activePath, backups)
+	if err := os.Remove(oldest); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for i := backups - 1; i >= 1; i-- {
+		src := fmt.Sprintf("%s.%d", activePath, i)
+		dst := fmt.Sprintf("%s.%d", activePath, i+1)
+		if err := os.Rename(src, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := os.Rename(activePath, activePath+".1"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// QueryAudit reads audit.jsonl (and rotated backups) and returns up to limit
+// most recent AuditEvent records in chronological order. If limit <= 0, all
+// records across retained files are returned.
 func (s *Store) QueryAudit(limit int) ([]model.AuditEvent, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	path := filepath.Join(s.baseDir, auditFile)
+	activePath := filepath.Join(s.baseDir, auditFile)
+	var files []string
+	if s.opts.MaxAuditBackups > 0 {
+		for i := s.opts.MaxAuditBackups; i >= 1; i-- {
+			files = append(files, fmt.Sprintf("%s.%d", activePath, i))
+		}
+	}
+	files = append(files, activePath)
+
+	var events []model.AuditEvent
+	for _, p := range files {
+		fileEvents, err := readAuditFile(p)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, fileEvents...)
+	}
+
+	if limit > 0 && len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	return events, nil
+}
+
+func readAuditFile(path string) ([]model.AuditEvent, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("store: open audit log: %w", err)
+		return nil, fmt.Errorf("store: open audit log %s: %w", path, err)
 	}
 	defer f.Close()
 
@@ -548,11 +740,7 @@ func (s *Store) QueryAudit(limit int) ([]model.AuditEvent, error) {
 		events = append(events, ev)
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("store: scan audit log: %w", err)
-	}
-
-	if limit > 0 && len(events) > limit {
-		events = events[len(events)-limit:]
+		return nil, fmt.Errorf("store: scan audit log %s: %w", path, err)
 	}
 	return events, nil
 }
