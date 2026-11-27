@@ -74,11 +74,12 @@ flowchart LR
 4. **Zero-Dep Lexer & Capability Analyzer (`internal/lexer`, `internal/capability`):** Strips `//` and `/* ... */` comments with accurate 1-based line tracking, preserves strings/template literals/regexes, performs constant folding across adjacent string concatenation (e.g., `"child_" + "process"`), detects computed bracket access (`process["env"]`, `globalThis["fetch"]`), measures Shannon entropy, and emits pinned `model.Evidence` structs plus `model.MCPArtifact` records.
 5. **MCP Diff & OSV Enrichment (`internal/mcpdiff`, `internal/osv`):** Diffs agent-facing artifacts (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `mcp.json`, and registered MCP tool descriptions) between `v_prev` and `v_new`, and queries `api.osv.dev` (`POST /v1/query`) with a 1.5s bounded timeout and fail-open TTL cache so offline or slow OSV responses never stall installs.
 6. **Content-Addressed Store & Audit Log (`internal/store`):** Pure Go, zero-CGO storage layout under a configurable `baseDir` (default `~/.capgate`):
-   - `tarballs/sha512/<2hex>/<hex>.tgz`
-   - `fingerprints/sha512/<2hex>/<hex>.json`
+   - `tarballs/sha512/<2hex>/<hex>.tgz` (bounded by configurable LRU disk quota `--max-cache-mb`, default `1024 MiB`)
+   - `fingerprints/sha512/<2hex>/<hex>.json` (retained across tarball LRU evictions so `ΔCap` baselines stay warm)
    - `latest_index.json` (`pkg@version` -> `sha512` hex for `v_prev` resolution)
    - `approvals.json` (atomic temp-file + `Sync()` + `os.Rename` persistence of `model.ApprovalRecord`)
-   - `audit.jsonl` (append-only newline-delimited `model.AuditEvent` stream)
+   - `audit.jsonl` (append-only newline-delimited `model.AuditEvent` stream with configurable size rotation `--max-audit-mb`, default `10 MiB`, retaining rotated `.1..3` backups)
+7. **Resilience & Observability (`internal/proxy`):** Background `packCache` TTL sweeper, explicit `--fail-mode closed|open` policy when predecessor baseline fetches fail (`503` vs. `prevFP=nil`), cross-origin `Authorization`/`Cookie` header stripping, `TrustProxyHeaders` gating for `X-Forwarded-Proto`, and Prometheus exposition at `GET /metrics?format=prometheus`.
 
 ---
 
@@ -130,9 +131,18 @@ stateDiagram-v2
 
 ## 3. Realistic Usage Patterns
 
+### Ephemeral Wrapper (`capgate run -- <cmd>`)
+
+For zero-config daily use without mutating `~/.npmrc` (and without interfering with `npm publish` or private registries), `capgate run` binds an ephemeral loopback listener (`127.0.0.1:0`), injects `NPM_CONFIG_REGISTRY` and `NPM_CONFIG_IGNORE_SCRIPTS=true`, runs the wrapped command, prints a decision summary, and shuts down cleanly while preserving the child exit code:
+
+```bash
+capgate run -- npm install lodash zod
+capgate run -- npx -y @org/tool-mcp@latest
+```
+
 ### Local Developer Daemon (`~/.npmrc`)
 
-Run `capgate start --addr 127.0.0.1:4873` on loopback and point npm/pnpm at it:
+Run `capgate start --addr 127.0.0.1:4873 --fail-mode closed` on loopback and point npm/pnpm at it (read-only passthrough is enabled for `/-/ping`, `/-/v1/search`, and `/-/npm/v1/security/*` audit endpoints, while `PUT`/`DELETE` publish calls return `405 Method Not Allowed`):
 
 ```ini
 # ~/.npmrc
