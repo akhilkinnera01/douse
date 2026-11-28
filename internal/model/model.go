@@ -20,6 +20,7 @@ const (
 	CapObfuscation
 	CapMCPRugPull
 	CapNativeBinary
+	CapDynamicReflection
 )
 
 var capabilityMeta = []struct {
@@ -35,6 +36,7 @@ var capabilityMeta = []struct {
 	{CapObfuscation, "OBFUSCATION"},
 	{CapMCPRugPull, "MCP_RUG_PULL"},
 	{CapNativeBinary, "NATIVE_BINARY"},
+	{CapDynamicReflection, "DYNAMIC_REFLECTION"},
 }
 
 // Has reports whether all bits in flag are set in c.

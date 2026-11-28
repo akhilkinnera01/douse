@@ -18,7 +18,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 3
+const AnalyzerVersion = 4
 
 const (
 	maxSnippetLen      = 160
@@ -202,6 +202,8 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 	// 3. Direct identifier calls/references, destructuring, and string/secret checks.
 	var base64Calls []base64Call
 	hasEvalOrExecInFile := hasStaticCodeExec
+	charCodeCalls := 0
+	charCodeFirstLine := 0
 
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
@@ -295,9 +297,27 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 			addEvidence(model.CapCodeExec, tok.Line, "invokes chained constructor.constructor() dynamic code execution")
 		}
 
-		// String.fromCharCode(...) with >= 6 numeric arguments (classic payload obfuscation).
-		if tok.Value == "fromCharCode" && isCharCodeFlood(tokens, i) {
-			addEvidence(model.CapObfuscation, tok.Line, "constructs string via String.fromCharCode() numeric sequence")
+		// Computed non-literal subscript on security-critical roots (globalThis[expr],
+		// global[expr], window[expr], self[expr], process[expr], module[expr]) excluding
+		// Symbol.* keys — closes fail-open dynamic reflection bypasses.
+		if reason, ok := matchDynamicRootSubscript(tokens, i); ok {
+			addEvidence(model.CapDynamicReflection, tok.Line, reason)
+		}
+
+		// String.fromCharCode(...) / fromCodePoint(...):
+		//  - >= 6 numeric args in one call -> CapObfuscation (classic flood)
+		//  - non-literal/computed args, spread/apply, or callback ref -> CapDynamicReflection | CapObfuscation
+		//  - >= 3 sparse calls across a file -> CapDynamicReflection | CapObfuscation
+		if tok.Value == "fromCharCode" || tok.Value == "fromCodePoint" {
+			charCodeCalls++
+			if charCodeFirstLine == 0 {
+				charCodeFirstLine = tok.Line
+			}
+			if isCharCodeFlood(tokens, i) {
+				addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("constructs string via String.%s() numeric sequence", tok.Value))
+			} else if isDynamicCharCodeUse(tokens, i) {
+				addEvidence(model.CapDynamicReflection|model.CapObfuscation, tok.Line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", tok.Value))
+			}
 		}
 
 		// Encoded decode call detection: Buffer.from(..., "base64"|"hex") or atob(...).
@@ -324,6 +344,12 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 				}
 			}
 		}
+	}
+
+	// 3b. Sparse String.fromCharCode/fromCodePoint accumulation across a file
+	// (defeats splitting a flood across >= 3 single-character calls).
+	if charCodeCalls >= 3 {
+		addEvidence(model.CapDynamicReflection|model.CapObfuscation, charCodeFirstLine, fmt.Sprintf("repeated String.fromCharCode/fromCodePoint calls (%d occurrences) reconstructing strings", charCodeCalls))
 	}
 
 	// 4. Base64/hex decoding paired with exec / eval / dynamic or same-statement require.
