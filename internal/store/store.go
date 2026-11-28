@@ -31,6 +31,7 @@ const (
 	sha512DirName       = "sha512"
 	latestIndexFile     = "latest_index.json"
 	approvalsFile       = "approvals.json"
+	decisionsFile       = "decisions.json"
 	auditFile           = "audit.jsonl"
 
 	// Strict owner-only permissions protect approvals, audit logs, and CAS artifacts on shared hosts.
@@ -78,6 +79,7 @@ type Store struct {
 	tarballMu  sync.RWMutex
 	indexMu    sync.RWMutex
 	approvalMu sync.RWMutex
+	decisionMu sync.RWMutex
 	auditMu    sync.RWMutex
 
 	cacheSizeKnown bool
@@ -477,15 +479,33 @@ func (s *Store) GetVersionSHA512(pkg, version string) (string, error) {
 	return hash, nil
 }
 
-// GetPrevFingerprint finds the most recent previously indexed version of pkg
-// (excluding currentVersion) and returns its stored Fingerprint.
+// GetPrevFingerprint finds the most recent strictly older previously indexed
+// version of pkg (compareSemver(ver, currentVersion) < 0) excluding any version
+// marked QUARANTINED or REVOKED in the durable decision ledger.
 func (s *Store) GetPrevFingerprint(pkg, currentVersion string) (*model.Fingerprint, error) {
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
+	return s.getPrevFingerprint(pkg, currentVersion, false)
+}
 
+// GetTrustedPrevFingerprint finds the most recent strictly older version of pkg
+// whose durable trust state is explicitly ADMITTED or APPROVED. Versions that
+// were only OBSERVED, QUARANTINED, or REVOKED are never returned as baselines.
+func (s *Store) GetTrustedPrevFingerprint(pkg, currentVersion string) (*model.Fingerprint, error) {
+	return s.getPrevFingerprint(pkg, currentVersion, true)
+}
+
+func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bool) (*model.Fingerprint, error) {
+	s.indexMu.RLock()
 	idx, err := s.loadLatestIndexLocked()
+	s.indexMu.RUnlock()
 	if err != nil {
 		return nil, err
+	}
+
+	s.decisionMu.RLock()
+	decisions, decErr := s.loadDecisionsLocked()
+	s.decisionMu.RUnlock()
+	if decErr != nil {
+		return nil, decErr
 	}
 
 	type candidate struct {
@@ -500,6 +520,20 @@ func (s *Store) GetPrevFingerprint(pkg, currentVersion string) (*model.Fingerpri
 		}
 		ver := strings.TrimPrefix(k, prefix)
 		if ver == "" || ver == currentVersion {
+			continue
+		}
+		// CG-02: Predecessor must be strictly older than currentVersion.
+		if currentVersion != "" && compareSemver(ver, currentVersion) >= 0 {
+			continue
+		}
+		if rec, ok := decisions[k]; ok {
+			if rec.State.IsDisallowedBaseline() {
+				continue
+			}
+			if requireTrusted && !rec.State.IsTrustedBaseline() {
+				continue
+			}
+		} else if requireTrusted {
 			continue
 		}
 		matches = append(matches, candidate{version: ver, sha512: hash})
@@ -701,7 +735,12 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 
 	// Always read the current chain head under the cross-process lock so
 	// multiple capgate processes sharing baseDir never fork audit.jsonl.
-	headHash := s.loadAuditHeadHashLocked()
+	// CG-05: Fail closed on any audit log read/parse error instead of silently
+	// resetting to genesisAuditHash.
+	headHash, err := s.loadAuditHeadHashLocked()
+	if err != nil {
+		return fmt.Errorf("store: load audit head hash: %w", err)
+	}
 
 	ev.PrevHash = headHash
 	entryHash, err := computeAuditEntryHash(ev)
@@ -741,12 +780,19 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	return nil
 }
 
-func (s *Store) loadAuditHeadHashLocked() string {
+func (s *Store) loadAuditHeadHashLocked() (string, error) {
 	events, err := s.queryAuditLocked(1)
-	if err == nil && len(events) > 0 && events[len(events)-1].EntryHash != "" {
-		return events[len(events)-1].EntryHash
+	if err != nil {
+		return "", err
 	}
-	return genesisAuditHash
+	if len(events) == 0 {
+		return genesisAuditHash, nil
+	}
+	last := events[len(events)-1]
+	if last.EntryHash != "" {
+		return last.EntryHash, nil
+	}
+	return genesisAuditHash, nil
 }
 
 func (s *Store) rotateAuditLocked(activePath string) error {

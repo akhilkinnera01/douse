@@ -183,6 +183,41 @@ type ApprovalRecord struct {
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 }
 
+// TrustState represents the explicit security lifecycle state of a package version.
+// Observing or fingerprinting an artifact (OBSERVED) never grants it authority to
+// serve as a trusted baseline for future ΔCap decisions.
+type TrustState string
+
+const (
+	TrustObserved    TrustState = "OBSERVED"
+	TrustAdmitted    TrustState = "ADMITTED"
+	TrustApproved    TrustState = "APPROVED"
+	TrustQuarantined TrustState = "QUARANTINED"
+	TrustRevoked     TrustState = "REVOKED"
+)
+
+// IsTrustedBaseline reports whether this trust state may act as a v_prev security baseline.
+func (s TrustState) IsTrustedBaseline() bool {
+	return s == TrustAdmitted || s == TrustApproved
+}
+
+// IsDisallowedBaseline reports whether this trust state is explicitly blocked from acting as a baseline.
+func (s TrustState) IsDisallowedBaseline() bool {
+	return s == TrustQuarantined || s == TrustRevoked
+}
+
+// DecisionRecord is durable security policy state stored independently of
+// audit.jsonl retention and rotation.
+type DecisionRecord struct {
+	Package     string     `json:"package"`
+	Version     string     `json:"version"`
+	SHA512      string     `json:"sha512"`
+	State       TrustState `json:"state"`
+	Quarantined bool       `json:"quarantined,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
 // IsExpired reports whether the approval record has passed its ExpiresAt deadline.
 func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 	if a == nil || a.ExpiresAt == nil || a.ExpiresAt.IsZero() {
