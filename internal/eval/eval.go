@@ -311,7 +311,11 @@ func evaluateTarball(
 	}
 	delta := capability.ComputeDelta(prevFP, nextFP)
 	if prevFP != nil {
-		delta.MCPDiffs = mcpdiff.DiffArtifacts(prevFP.MCPArtifacts, nextFP.MCPArtifacts)
+		if diffs := mcpdiff.DiffArtifacts(prevFP.MCPArtifacts, nextFP.MCPArtifacts); len(diffs) > 0 {
+			delta.MCPDiffs = diffs
+			delta.Added |= model.CapMCPRugPull
+			nextFP.Capabilities |= model.CapMCPRugPull
+		}
 	}
 	decision := engine.Evaluate(delta, nextFP, prevFP, nil, cves)
 	return nextFP, delta, decision, nil
