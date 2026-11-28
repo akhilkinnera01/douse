@@ -18,7 +18,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 5
+const AnalyzerVersion = 6
 
 const (
 	maxSnippetLen      = 160
@@ -202,7 +202,9 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 	// 3. Direct identifier calls/references, destructuring, and string/secret checks.
 	var base64Calls []base64Call
 	hasEvalOrExecInFile := hasStaticCodeExec
+	hasDynamicRootSubscript := false
 	charCodeCalls := 0
+	literalCharCodeCalls := 0
 	charCodeFirstLine := 0
 
 	for i := 0; i < len(tokens); i++ {
@@ -301,17 +303,21 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 		// global[expr], window[expr], self[expr], process[expr], module[expr]) excluding
 		// Symbol.* keys — closes fail-open dynamic reflection bypasses.
 		if reason, ok := matchDynamicRootSubscript(tokens, i); ok {
+			hasDynamicRootSubscript = true
 			addEvidence(model.CapDynamicReflection, tok.Line, reason)
 		}
 
 		// String.fromCharCode(...) / fromCodePoint(...):
 		//  - >= 6 numeric args in one call -> CapObfuscation (classic flood)
-		//  - non-literal/computed args, spread/apply, or callback ref -> CapDynamicReflection | CapObfuscation
-		//  - >= 3 sparse calls across a file -> CapDynamicReflection | CapObfuscation
+		//  - spread/apply, callback ref, .map(...) decoder, or arithmetic/XOR cipher -> CapDynamicReflection | CapObfuscation
+		//  - >= 3 sparse numeric-literal calls (or >= 3 calls paired with dynamic root reflection) -> CapDynamicReflection | CapObfuscation
 		if tok.Value == "fromCharCode" || tok.Value == "fromCodePoint" {
 			charCodeCalls++
 			if charCodeFirstLine == 0 {
 				charCodeFirstLine = tok.Line
+			}
+			if isLiteralCharCodeCall(tokens, i) {
+				literalCharCodeCalls++
 			}
 			if isCharCodeFlood(tokens, i) {
 				addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("constructs string via String.%s() numeric sequence", tok.Value))
@@ -347,8 +353,10 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 	}
 
 	// 3b. Sparse String.fromCharCode/fromCodePoint accumulation across a file
-	// (defeats splitting a flood across >= 3 single-character calls).
-	if charCodeCalls >= 3 {
+	// (defeats splitting a numeric char-code flood across >= 3 single-character calls
+	// or combining repeated charCode decoding with computed globalThis/process reflection,
+	// without false-positiving on ordinary scalar UTF-8/MIME/glob parsers).
+	if literalCharCodeCalls >= 3 || (charCodeCalls >= 3 && hasDynamicRootSubscript) {
 		addEvidence(model.CapDynamicReflection|model.CapObfuscation, charCodeFirstLine, fmt.Sprintf("repeated String.fromCharCode/fromCodePoint calls (%d occurrences) reconstructing strings", charCodeCalls))
 	}
 
@@ -703,6 +711,12 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 }
 
 func isAnalyzableScript(filename string, content []byte) bool {
+	lowerName := strings.ToLower(filename)
+	// TypeScript ambient declaration files (.d.ts/.d.mts/.d.cts) are compile-time
+	// type metadata only and never execute at runtime in Node/Deno/Bun.
+	if strings.HasSuffix(lowerName, ".d.ts") || strings.HasSuffix(lowerName, ".d.mts") || strings.HasSuffix(lowerName, ".d.cts") {
+		return false
+	}
 	ext := strings.ToLower(filepath.Ext(filename))
 	switch ext {
 	case ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx":

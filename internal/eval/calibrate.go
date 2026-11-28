@@ -15,13 +15,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/mcpdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/policy"
+	"github.com/akhilkinnera01/capgate/internal/proxy"
 	"github.com/akhilkinnera01/capgate/internal/store"
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
@@ -52,6 +52,7 @@ type CalibrateOptions struct {
 	PairsPerPkg    int
 	Profile        policy.Profile
 	RequestTimeout time.Duration
+	Concurrency    int
 }
 
 // CalibratePairResult records the outcome of evaluating one real consecutive
@@ -70,17 +71,20 @@ type CalibratePairResult struct {
 
 // CalibrateReport summarizes a real-world zero-execution calibration run.
 type CalibrateReport struct {
-	RegistryURL    string                `json:"registry_url"`
-	Profile        policy.Profile        `json:"profile"`
-	TotalPairs     int                   `json:"total_pairs"`
-	FastLaneCount  int                   `json:"fast_lane_count"`
-	WarnCount      int                   `json:"warn_count"`
-	QuarantineCount int                  `json:"quarantine_count"`
-	FalsePosRate   float64               `json:"false_positive_rate"`
-	P50InspectMs   float64               `json:"p50_inspect_ms"`
-	P95InspectMs   float64               `json:"p95_inspect_ms"`
-	Errors         []string              `json:"errors,omitempty"`
-	Pairs          []CalibratePairResult `json:"pairs"`
+	RegistryURL         string                `json:"registry_url"`
+	Profile             policy.Profile        `json:"profile"`
+	TotalPairs          int                   `json:"total_pairs"`
+	FastLaneCount       int                   `json:"fast_lane_count"`
+	WarnCount           int                   `json:"warn_count"`
+	QuarantineCount     int                   `json:"quarantine_count"`
+	FalsePosRate        float64               `json:"false_positive_rate"`
+	FPRClopperPearson95 [2]float64            `json:"fpr_clopper_pearson_95"`
+	FPRWilson95         [2]float64            `json:"fpr_wilson_95"`
+	P50InspectMs        float64               `json:"p50_inspect_ms"`
+	P95InspectMs        float64               `json:"p95_inspect_ms"`
+	P99InspectMs        float64               `json:"p99_inspect_ms"`
+	Errors              []string              `json:"errors,omitempty"`
+	Pairs               []CalibratePairResult `json:"pairs"`
 }
 
 type registryPackument struct {
@@ -116,6 +120,16 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+	concurrency := opts.Concurrency
+	if concurrency <= 0 {
+		concurrency = 8
+	}
+	if concurrency > len(pkgs) {
+		concurrency = len(pkgs)
+	}
+	if concurrency < 1 {
+		concurrency = 1
+	}
 	profOpts, err := policy.OptionsForProfile(opts.Profile)
 	if err != nil {
 		return CalibrateReport{}, err
@@ -127,94 +141,131 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 		return CalibrateReport{}, err
 	}
 
+	type pkgOutcome struct {
+		pairs  []CalibratePairResult
+		errors []string
+	}
+	outcomes := make([]pkgOutcome, len(pkgs))
+
+	workCh := make(chan int, len(pkgs))
+	for idx := range pkgs {
+		workCh <- idx
+	}
+	close(workCh)
+
+	var wg sync.WaitGroup
+	wg.Add(concurrency)
+	for range concurrency {
+		go func() {
+			defer wg.Done()
+			for idx := range workCh {
+				pkg := pkgs[idx]
+				var out pkgOutcome
+				pack, err := fetchPackument(ctx, client, regURL, pkg)
+				if err != nil {
+					out.errors = append(out.errors, fmt.Sprintf("%s: fetch packument: %v", pkg, err))
+					outcomes[idx] = out
+					continue
+				}
+
+				vers := selectRecentStableVersions(pack.Versions, pairsPerPkg+1)
+				if len(vers) < 2 {
+					out.errors = append(out.errors, fmt.Sprintf("%s: fewer than 2 stable versions available", pkg))
+					outcomes[idx] = out
+					continue
+				}
+
+				// Cache fingerprints per version so adjacent pairs reuse prevFP without re-downloading.
+				fpCache := make(map[string]model.Fingerprint, len(vers))
+				sizeCache := make(map[string]int, len(vers))
+				inspectMsCache := make(map[string]float64, len(vers))
+
+				fetchAndFP := func(ver string) (model.Fingerprint, int, float64, error) {
+					if fp, ok := fpCache[ver]; ok {
+						return fp, sizeCache[ver], inspectMsCache[ver], nil
+					}
+					rv := pack.Versions[ver]
+					if rv.Dist.Tarball == "" {
+						return model.Fingerprint{}, 0, 0, fmt.Errorf("missing tarball URL")
+					}
+					tgz, err := fetchTarballBytes(ctx, client, rv.Dist.Tarball, limits.MaxCompressedBytes)
+					if err != nil {
+						return model.Fingerprint{}, 0, 0, err
+					}
+					if rv.Dist.Integrity != "" {
+						if _, err := store.VerifySRI(tgz, rv.Dist.Integrity); err != nil {
+							return model.Fingerprint{}, 0, 0, err
+						}
+					} else if rv.Dist.Shasum != "" {
+						if err := store.VerifySHA1Hex(tgz, rv.Dist.Shasum); err != nil {
+							return model.Fingerprint{}, 0, 0, err
+						}
+					} else {
+						return model.Fingerprint{}, 0, 0, fmt.Errorf("missing dist.integrity and dist.shasum (fail-closed)")
+					}
+
+					start := time.Now()
+					fp, err := fingerprintFromTarball(pkg, ver, tgz, limits)
+					ms := elapsedMs(start)
+					if err != nil {
+						return model.Fingerprint{}, 0, 0, err
+					}
+					fpCache[ver] = fp
+					sizeCache[ver] = len(tgz)
+					inspectMsCache[ver] = ms
+					return fp, len(tgz), ms, nil
+				}
+
+				for i := 0; i+1 < len(vers); i++ {
+					prevVer := vers[i]
+					nextVer := vers[i+1]
+
+					prevFP, _, _, err := fetchAndFP(prevVer)
+					if err != nil {
+						out.errors = append(out.errors, fmt.Sprintf("%s@%s: %v", pkg, prevVer, err))
+						continue
+					}
+					nextFP, nextBytes, nextMs, err := fetchAndFP(nextVer)
+					if err != nil {
+						out.errors = append(out.errors, fmt.Sprintf("%s@%s: %v", pkg, nextVer, err))
+						continue
+					}
+
+					deltaStart := time.Now()
+					nextCopy := nextFP
+					delta := proxy.ComputeFullDelta(&prevFP, &nextCopy)
+					dec := engine.Evaluate(delta, nextCopy, &prevFP, nil, nil)
+					totalMs := nextMs + elapsedMs(deltaStart)
+
+					out.pairs = append(out.pairs, CalibratePairResult{
+						Package:     pkg,
+						PrevVersion: prevVer,
+						NewVersion:  nextVer,
+						Decision:    dec.Decision,
+						AddedCaps:   delta.Added.String(),
+						Reason:      dec.Reason,
+						Forensics:   dec.ForensicLines,
+						InspectMs:   totalMs,
+						TarballKB:   float64(nextBytes) / 1024.0,
+					})
+				}
+				outcomes[idx] = out
+			}
+		}()
+	}
+	wg.Wait()
+
 	report := CalibrateReport{
 		RegistryURL: regURL,
 		Profile:     profOpts.Profile,
 	}
 	var latencies []float64
-
-	for _, pkg := range pkgs {
-		pack, err := fetchPackument(ctx, client, regURL, pkg)
-		if err != nil {
-			report.Errors = append(report.Errors, fmt.Sprintf("%s: fetch packument: %v", pkg, err))
-			continue
-		}
-
-		vers := selectRecentStableVersions(pack.Versions, pairsPerPkg+1)
-		if len(vers) < 2 {
-			report.Errors = append(report.Errors, fmt.Sprintf("%s: fewer than 2 stable versions available", pkg))
-			continue
-		}
-
-		// Cache fingerprints per version so adjacent pairs reuse prevFP without re-downloading.
-		fpCache := make(map[string]model.Fingerprint, len(vers))
-		sizeCache := make(map[string]int, len(vers))
-		inspectMsCache := make(map[string]float64, len(vers))
-
-		fetchAndFP := func(ver string) (model.Fingerprint, int, float64, error) {
-			if fp, ok := fpCache[ver]; ok {
-				return fp, sizeCache[ver], inspectMsCache[ver], nil
-			}
-			rv := pack.Versions[ver]
-			if rv.Dist.Tarball == "" {
-				return model.Fingerprint{}, 0, 0, fmt.Errorf("missing tarball URL")
-			}
-			tgz, err := fetchTarballBytes(ctx, client, rv.Dist.Tarball, limits.MaxCompressedBytes)
-			if err != nil {
-				return model.Fingerprint{}, 0, 0, err
-			}
-			if rv.Dist.Integrity != "" {
-				if _, err := store.VerifySRI(tgz, rv.Dist.Integrity); err != nil {
-					return model.Fingerprint{}, 0, 0, err
-				}
-			} else if rv.Dist.Shasum != "" {
-				if err := store.VerifySHA1Hex(tgz, rv.Dist.Shasum); err != nil {
-					return model.Fingerprint{}, 0, 0, err
-				}
-			} else {
-				return model.Fingerprint{}, 0, 0, fmt.Errorf("missing dist.integrity and dist.shasum (fail-closed)")
-			}
-
-			start := time.Now()
-			fp, err := fingerprintFromTarball(pkg, ver, tgz, limits)
-			ms := elapsedMs(start)
-			if err != nil {
-				return model.Fingerprint{}, 0, 0, err
-			}
-			fpCache[ver] = fp
-			sizeCache[ver] = len(tgz)
-			inspectMsCache[ver] = ms
-			return fp, len(tgz), ms, nil
-		}
-
-		for i := 0; i+1 < len(vers); i++ {
-			prevVer := vers[i]
-			nextVer := vers[i+1]
-
-			prevFP, _, _, err := fetchAndFP(prevVer)
-			if err != nil {
-				report.Errors = append(report.Errors, fmt.Sprintf("%s@%s: %v", pkg, prevVer, err))
-				continue
-			}
-			nextFP, nextBytes, nextMs, err := fetchAndFP(nextVer)
-			if err != nil {
-				report.Errors = append(report.Errors, fmt.Sprintf("%s@%s: %v", pkg, nextVer, err))
-				continue
-			}
-
-			deltaStart := time.Now()
-			delta := capability.ComputeDelta(&prevFP, nextFP)
-			if diffs := mcpdiff.DiffArtifacts(prevFP.MCPArtifacts, nextFP.MCPArtifacts); len(diffs) > 0 {
-				delta.MCPDiffs = diffs
-				delta.Added |= model.CapMCPRugPull
-				nextFP.Capabilities |= model.CapMCPRugPull
-			}
-			dec := engine.Evaluate(delta, nextFP, &prevFP, nil, nil)
-			totalMs := nextMs + elapsedMs(deltaStart)
-
+	for _, out := range outcomes {
+		report.Errors = append(report.Errors, out.errors...)
+		for _, p := range out.pairs {
 			report.TotalPairs++
-			latencies = append(latencies, totalMs)
-			switch dec.Decision {
+			latencies = append(latencies, p.InspectMs)
+			switch p.Decision {
 			case model.DecisionAllowFastLane:
 				report.FastLaneCount++
 			case model.DecisionAllowWarn:
@@ -222,18 +273,7 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 			case model.DecisionQuarantine:
 				report.QuarantineCount++
 			}
-
-			report.Pairs = append(report.Pairs, CalibratePairResult{
-				Package:     pkg,
-				PrevVersion: prevVer,
-				NewVersion:  nextVer,
-				Decision:    dec.Decision,
-				AddedCaps:   delta.Added.String(),
-				Reason:      dec.Reason,
-				Forensics:   dec.ForensicLines,
-				InspectMs:   totalMs,
-				TarballKB:   float64(nextBytes) / 1024.0,
-			})
+			report.Pairs = append(report.Pairs, p)
 		}
 	}
 
@@ -241,8 +281,13 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 		return report, fmt.Errorf("eval: calibration evaluated 0 release pairs (%d errors)", len(report.Errors))
 	}
 	report.FalsePosRate = safeRate(report.QuarantineCount, report.TotalPairs)
+	cpLow, cpHigh := ClopperPearsonCI95(report.QuarantineCount, report.TotalPairs)
+	report.FPRClopperPearson95 = [2]float64{cpLow, cpHigh}
+	wLow, wHigh := WilsonCI95(report.QuarantineCount, report.TotalPairs)
+	report.FPRWilson95 = [2]float64{wLow, wHigh}
 	report.P50InspectMs = percentile(latencies, 0.50)
 	report.P95InspectMs = percentile(latencies, 0.95)
+	report.P99InspectMs = percentile(latencies, 0.99)
 	return report, nil
 }
 
@@ -309,10 +354,12 @@ func FormatCalibrationMarkdown(r CalibrateReport) string {
 	var b strings.Builder
 	b.WriteString("# capgate Real-World Adversarial Benign Calibration\n\n")
 	fmt.Fprintf(&b, "- **Registry:** `%s` | **Profile:** `%s`\n", r.RegistryURL, r.Profile)
-	fmt.Fprintf(&b, "- **Evaluated Release Pairs:** %d | **Fast-Lane:** %d | **Warn:** %d | **Quarantined (FP):** %d (**%.1f%% FPR**)\n",
-		r.TotalPairs, r.FastLaneCount, r.WarnCount, r.QuarantineCount, r.FalsePosRate*100)
-	fmt.Fprintf(&b, "- **Static Analysis Latency (Tarball + Lexer + ΔCap + Policy):** p50 = %.2f ms, p95 = %.2f ms\n\n",
-		r.P50InspectMs, r.P95InspectMs)
+	fmt.Fprintf(&b, "- **Evaluated Release Pairs:** %d | **Fast-Lane:** %d | **Warn:** %d | **Quarantined (FP):** %d (**%.2f%% FPR**; exact 95%% Clopper-Pearson CI `[%.2f%%, %.2f%%]`, Wilson 95%% CI `[%.2f%%, %.2f%%]`)\n",
+		r.TotalPairs, r.FastLaneCount, r.WarnCount, r.QuarantineCount, r.FalsePosRate*100,
+		r.FPRClopperPearson95[0]*100, r.FPRClopperPearson95[1]*100,
+		r.FPRWilson95[0]*100, r.FPRWilson95[1]*100)
+	fmt.Fprintf(&b, "- **Static Analysis Latency (Tarball + Lexer + ΔCap+ + Policy):** p50 = %.2f ms, p95 = %.2f ms, p99 = %.2f ms\n\n",
+		r.P50InspectMs, r.P95InspectMs, r.P99InspectMs)
 
 	b.WriteString("| Package | Release Pair | Size (KB) | Added Caps | Inspect (ms) | Decision |\n")
 	b.WriteString("| --- | --- | ---: | --- | ---: | --- |\n")
@@ -335,7 +382,7 @@ func fetchPackument(ctx context.Context, client *http.Client, regURL, pkg string
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.npm.install-v1+json, application/json;q=0.9")
-	req.Header.Set("User-Agent", "capgate-calibrate/0.3")
+	req.Header.Set("User-Agent", "capgate-calibrate/0.8")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -360,7 +407,7 @@ func fetchTarballBytes(ctx context.Context, client *http.Client, rawURL string, 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "capgate-calibrate/0.3")
+	req.Header.Set("User-Agent", "capgate-calibrate/0.8")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
