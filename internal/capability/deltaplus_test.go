@@ -197,3 +197,19 @@ func TestLifecycleScriptShellPayloadInspection(t *testing.T) {
 		t.Fatalf("expected suspicious egress webhook.site, got %+v", fp.SuspiciousEgress)
 	}
 }
+
+func TestPrepareScriptExcludedFromRegistryInstallHooks(t *testing.T) {
+	// Regression test for real-world npm calibration finding on uuid@14.0.0 -> 14.0.1 -> 14.0.3.
+	prev := capability.BuildFingerprint("uuid", "14.0.0", "sha-prev", map[string]string{
+		"prepare": "husky",
+	}, false, nil, nil)
+	next := capability.BuildFingerprint("uuid", "14.0.1", "sha-next", map[string]string{
+		"prepare": "lefthook install",
+	}, false, nil, nil)
+	delta := capability.ComputeDelta(&prev, next)
+	eng := policy.NewEngine(policy.DefaultOptions())
+	dec := eng.Evaluate(delta, next, &prev, nil, nil)
+	if dec.Decision != model.DecisionAllowFastLane {
+		t.Fatalf("registry tarball prepare script change must stay ALLOW_FAST_LANE, got %s (%s)", dec.Decision, dec.Reason)
+	}
+}
