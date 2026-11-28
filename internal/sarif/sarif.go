@@ -182,6 +182,24 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 		})
 	}
 
+	if len(dec.Delta.AddedNonRegistryDeps) > 0 {
+		addRule("CAPGATE014", "NonRegistryDependency", "Non-registry URL, git, or local file dependency introduced or modified")
+		for k, v := range dec.Delta.AddedNonRegistryDeps {
+			results = append(results, Result{
+				RuleID:  "CAPGATE014",
+				Level:   "error",
+				Message: Message{Text: fmt.Sprintf("Non-registry dependency %q set to %q (%s@%s)", k, v, dec.Delta.Package, dec.Delta.NewVersion)},
+				Locations: []Location{{
+					PhysicalLocation: PhysicalLocation{
+						ArtifactLocation: ArtifactLocation{URI: "package.json"},
+						Region:           &Region{StartLine: 1},
+					},
+				}},
+				PartialFingerprints: fpMap,
+			})
+		}
+	}
+
 	for _, md := range dec.Delta.MCPDiffs {
 		addRule("CAPGATE008", "MCPRugPull", "Suspicious mutation in bundled agent rules or MCP tool schema")
 		src := md.Source

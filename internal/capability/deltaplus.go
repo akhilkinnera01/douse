@@ -602,3 +602,64 @@ func appendUniqueSorted(dst []string, items ...string) []string {
 	slices.Sort(dst)
 	return dst
 }
+
+// normalizeCoupledFilePath canonicalizes a relative file path for cross-version
+// coupled-file set diffing (CG-03), masking bundler content-hash segments such as
+// `dist/chunk-A1B2C3D4.mjs` -> `dist/chunk-*.mjs` so benign Rollup/Vite/esbuild
+// rebuilds do not false-positive when chunk hashes rotate.
+func normalizeCoupledFilePath(raw string) string {
+	norm := strings.ReplaceAll(strings.TrimPrefix(strings.TrimSpace(raw), "./"), "\\", "/")
+	slash := strings.LastIndexByte(norm, '/')
+	dir := ""
+	base := norm
+	if slash >= 0 {
+		dir = norm[:slash+1]
+		base = norm[slash+1:]
+	}
+	dot := strings.IndexByte(base, '.')
+	stem := base
+	rest := ""
+	if dot >= 0 {
+		stem = base[:dot]
+		rest = base[dot:]
+	}
+	// Replace trailing `-<hash>` or `.<hash>` segments (len >= 6, hex or mixed alnum+digits).
+	for _, sep := range []byte{'-', '.'} {
+		if idx := strings.LastIndexByte(stem, sep); idx > 0 {
+			suffix := stem[idx+1:]
+			if looksLikeContentHash(suffix) {
+				stem = stem[:idx+1] + "*"
+				break
+			}
+		}
+	}
+	return dir + stem + rest
+}
+
+func looksLikeContentHash(s string) bool {
+	if len(s) < 6 || len(s) > 40 {
+		return false
+	}
+	digits := 0
+	letters := 0
+	hexOnly := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+			digits++
+		case c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
+			letters++
+		case (c >= 'g' && c <= 'z') || (c >= 'G' && c <= 'Z') || c == '_':
+			letters++
+			hexOnly = false
+		default:
+			return false
+		}
+	}
+	if hexOnly && ((len(s) >= 6 && digits > 0) || len(s) >= 8) {
+		return true
+	}
+	// Base62/Rollup chunk hashes (e.g. `Ck9x2P1a`): >=8 chars with both digits and letters.
+	return len(s) >= 8 && digits >= 2 && letters >= 2
+}

@@ -18,7 +18,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 4
+const AnalyzerVersion = 5
 
 const (
 	maxSnippetLen      = 160
@@ -633,25 +633,62 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 		if len(next.SuspiciousEgress) > 0 {
 			report.NewSuspiciousEgress = slices.Clone(next.SuspiciousEgress)
 		}
+		if len(next.NonRegistryDeps) > 0 {
+			report.AddedNonRegistryDeps = make(map[string]string, len(next.NonRegistryDeps))
+			for k, v := range next.NonRegistryDeps {
+				report.AddedNonRegistryDeps[k] = v
+			}
+		}
 	} else {
 		report.NewEgressHosts = diffStringSets(prev.EgressHosts, next.EgressHosts)
 		report.NewSuspiciousEgress = diffStringSets(prev.SuspiciousEgress, next.SuspiciousEgress)
 
-		// 2. Intra-file capability co-location delta (ΔFileCoupling):
-		// If prev had source and sink only in separate files (0 coupled files) and
-		// next introduces >= 1 file combining source + sink, flag FileCouplingAdded
-		// even when package-level ΔCap == 0.
-		prevCoupled := 0
-		for _, fc := range prev.FileCaps {
-			if fc.HasAny(sourceCaps) && fc.HasAny(sinkCaps) {
-				prevCoupled++
+		// CG-04: First-class non-registry dependency delta (addition or target URL/git mutation),
+		// independent of whether prev already held CapInstallHook | CapNetEgress.
+		if len(next.NonRegistryDeps) > 0 {
+			depKeys := make([]string, 0, len(next.NonRegistryDeps))
+			for k := range next.NonRegistryDeps {
+				depKeys = append(depKeys, k)
+			}
+			slices.Sort(depKeys)
+			for _, k := range depKeys {
+				nextSpec := next.NonRegistryDeps[k]
+				if prev.NonRegistryDeps[k] != nextSpec {
+					if report.AddedNonRegistryDeps == nil {
+						report.AddedNonRegistryDeps = make(map[string]string)
+					}
+					report.AddedNonRegistryDeps[k] = nextSpec
+					report.AddedEvidence = append(report.AddedEvidence, model.Evidence{
+						Capability: model.CapInstallHook,
+						CapName:    model.CapInstallHook.String(),
+						File:       "package.json",
+						Line:       1,
+						Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", k, nextSpec)),
+						Reason:     fmt.Sprintf("non-registry URL/git dependency %q introduced or modified", k),
+					})
+				}
 			}
 		}
-		if prevCoupled == 0 && len(next.FileCaps) > 0 {
+
+		// CG-03: Full per-file capability coupling set comparison (ΔFileCoupling):
+		// Compare normalized sets of coupled files (nextCoupled \ prevCoupled) so
+		// adding a newly coupled file (e.g. lib/stealer.js) is detected even when
+		// prev already had >= 1 coupled file (e.g. lib/http.js). Bundler content
+		// hashes in chunk filenames are normalized to prevent rename FPs.
+		if len(next.FileCaps) > 0 && (len(prev.FileCaps) > 0 || prev.Capabilities == 0) {
+			prevCoupled := make(map[string]bool)
+			for fname, fc := range prev.FileCaps {
+				if fc.HasAny(sourceCaps) && fc.HasAny(sinkCaps) {
+					prevCoupled[normalizeCoupledFilePath(fname)] = true
+				}
+			}
+			report.PrevCoupledCount = len(prevCoupled)
 			var newlyCoupled []string
 			for fname, fc := range next.FileCaps {
 				if fc.HasAny(sourceCaps) && fc.HasAny(sinkCaps) {
-					newlyCoupled = append(newlyCoupled, fname)
+					if !prevCoupled[normalizeCoupledFilePath(fname)] {
+						newlyCoupled = append(newlyCoupled, fname)
+					}
 				}
 			}
 			if len(newlyCoupled) > 0 {
@@ -1067,6 +1104,10 @@ func inspectRemoteDeps(fp *model.Fingerprint, section string, deps map[string]st
 	for _, name := range names {
 		spec := strings.TrimSpace(deps[name])
 		if isNonRegistryDepSpec(spec) {
+			if fp.NonRegistryDeps == nil {
+				fp.NonRegistryDeps = make(map[string]string)
+			}
+			fp.NonRegistryDeps[section+":"+name] = spec
 			fp.Capabilities |= model.CapInstallHook | model.CapNetEgress
 			fp.Evidence = append(fp.Evidence, model.Evidence{
 				Capability: model.CapInstallHook,

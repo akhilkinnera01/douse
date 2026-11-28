@@ -26,6 +26,8 @@ type Options struct {
 	QuarantineBrandNewWithInstallHook bool
 	QuarantineOnAnyAddedCapability    bool
 	QuarantineBrandNewWithAnyCap      bool
+	QuarantineNewEgressHosts          bool
+	AllowedEgressHosts                []string
 	BlockedPackages                   []string
 	DenyCapabilities                  model.Capability
 	MaxSlopsquatDistance              int
@@ -97,8 +99,23 @@ func (e *Engine) EvaluateWithContext(
 	if len(cves) == 0 && len(delta.CVEList) > 0 {
 		cves = delta.CVEList
 	} else if cves == nil && e.opts.OSVClient != nil && prev != nil && delta.Added == 0 {
-		if queried, err := e.opts.OSVClient.QueryNPM(ctx, next.Package, prev.Version); err == nil && len(queried) > 0 {
-			cves = queried
+		// Two-sided OSV verification: query both prev.Version and next.Version
+		// (fail-open) so we distinguish CVE_REMEDIATED vs CVE_PERSISTS vs CVE_INTRODUCED.
+		prevCVEs, prevErr := e.opts.OSVClient.QueryNPM(ctx, next.Package, prev.Version)
+		nextCVEs, nextErr := e.opts.OSVClient.QueryNPM(ctx, next.Package, next.Version)
+		if prevErr == nil && len(prevCVEs) > 0 {
+			cves = prevCVEs
+		}
+		if nextErr == nil && len(nextCVEs) > 0 {
+			delta.NewVersionCVEs = append([]string(nil), nextCVEs...)
+		}
+		switch {
+		case prevErr == nil && nextErr == nil && len(prevCVEs) > 0 && len(nextCVEs) == 0:
+			delta.CVEStatus = model.CVERemediated
+		case prevErr == nil && nextErr == nil && len(prevCVEs) > 0 && len(nextCVEs) > 0:
+			delta.CVEStatus = model.CVEPersists
+		case prevErr == nil && nextErr == nil && len(prevCVEs) == 0 && len(nextCVEs) > 0:
+			delta.CVEStatus = model.CVEIntroduced
 		}
 	}
 	if len(cves) > 0 && len(delta.CVEList) == 0 {
@@ -158,8 +175,8 @@ func (e *Engine) EvaluateWithContext(
 	}
 
 	// 3. Zero-delta Fast Lane (0-minute instant allow).
-	if delta.Added == 0 {
-		reason := buildFastLaneReason(prev, cves)
+	if delta.Added == 0 && !delta.FileCouplingAdded {
+		reason := buildFastLaneReason(prev, delta, cves)
 		return model.PolicyDecision{
 			Decision: model.DecisionAllowFastLane,
 			Reason:   reason,
@@ -167,10 +184,14 @@ func (e *Engine) EvaluateWithContext(
 		}
 	}
 
-	// 4. Benign single / non-coupled capability addition.
+	// 4. Benign single / non-coupled capability addition or balanced-mode structural refactor warning.
+	warnReason := fmt.Sprintf("non-coupled capability addition (%s); allowed with warning", delta.Added.String())
+	if delta.Added == 0 && delta.FileCouplingAdded {
+		warnReason = fmt.Sprintf("newly coupled file(s) on already-coupled package (%s); allowed with warning in balanced mode", strings.Join(delta.CoupledFilesAdded, ", "))
+	}
 	return model.PolicyDecision{
 		Decision:      model.DecisionAllowWarn,
-		Reason:        fmt.Sprintf("non-coupled capability addition (%s); allowed with warning", delta.Added.String()),
+		Reason:        warnReason,
 		ForensicLines: buildEvidenceLines(delta, next, false),
 		Delta:         delta,
 	}
@@ -214,10 +235,34 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 		reasons = append(reasons, "behavioral coupling detected (sensitive/env access paired with network egress or code execution)")
 	}
 	if delta.FileCouplingAdded {
-		reasons = append(reasons, fmt.Sprintf("intra-file capability shadowing coupling introduced (%s)", strings.Join(delta.CoupledFilesAdded, ", ")))
+		// First-ever intra-file coupling (PrevCoupledCount==0), any new coupled file
+		// under strict mode, or any new coupled file paired with new egress/secrets/
+		// obfuscation quarantines immediately. Pure internal CLI refactors on already-
+		// coupled packages (PrevCoupledCount>0, no new egress/secrets/obfuscation)
+		// emit ALLOW_WARN in balanced mode and QUARANTINE in strict mode.
+		hasEscalatingSignal := delta.PrevCoupledCount == 0 ||
+			e.opts.QuarantineOnAnyAddedCapability ||
+			len(delta.NewEgressHosts) > 0 ||
+			len(delta.NewSuspiciousEgress) > 0 ||
+			delta.Added.HasAny(model.CapSecretPaths|model.CapObfuscation)
+		if hasEscalatingSignal {
+			reasons = append(reasons, fmt.Sprintf("intra-file capability shadowing coupling introduced (%s)", strings.Join(delta.CoupledFilesAdded, ", ")))
+		}
 	}
 	if len(delta.NewSuspiciousEgress) > 0 {
 		reasons = append(reasons, fmt.Sprintf("suspicious static egress destination introduced (%s)", strings.Join(delta.NewSuspiciousEgress, ", ")))
+	}
+	if e.opts.QuarantineNewEgressHosts && len(delta.NewEgressHosts) > 0 {
+		if unapproved := unapprovedEgressHosts(delta.NewEgressHosts, e.opts.AllowedEgressHosts); len(unapproved) > 0 {
+			reasons = append(reasons, fmt.Sprintf("unapproved new external egress destination(s) introduced (%s)", strings.Join(unapproved, ", ")))
+		}
+	}
+	if len(delta.AddedNonRegistryDeps) > 0 {
+		keys := make([]string, 0, len(delta.AddedNonRegistryDeps))
+		for k := range delta.AddedNonRegistryDeps {
+			keys = append(keys, k)
+		}
+		reasons = append(reasons, fmt.Sprintf("non-registry URL/git dependency introduced or modified (%s)", strings.Join(sortedStrings(keys), ", ")))
 	}
 	if delta.Added.Has(model.CapInstallHook) {
 		reasons = append(reasons, "install lifecycle hook introduced")
@@ -262,17 +307,57 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	return reasons
 }
 
-func buildFastLaneReason(prev *model.Fingerprint, cves []string) string {
+func buildFastLaneReason(prev *model.Fingerprint, delta model.DeltaReport, cves []string) string {
 	var base string
 	if prev == nil {
 		base = "zero-delta fast lane: brand-new package introduces no sensitive capabilities"
 	} else {
 		base = fmt.Sprintf("zero-delta fast lane: no new capabilities added vs %s", prev.Version)
 	}
-	if len(cves) > 0 {
-		return fmt.Sprintf("%s (emergency CVE fix context: %s)", base, strings.Join(cves, ", "))
+	switch delta.CVEStatus {
+	case model.CVERemediated:
+		return fmt.Sprintf("%s (emergency CVE fix verified: %s)", base, strings.Join(cves, ", "))
+	case model.CVEPersists:
+		return fmt.Sprintf("%s (warning: CVE persists in %s: %s)", base, delta.NewVersion, strings.Join(delta.NewVersionCVEs, ", "))
+	case model.CVEIntroduced:
+		return fmt.Sprintf("%s (warning: known CVE in %s: %s)", base, delta.NewVersion, strings.Join(delta.NewVersionCVEs, ", "))
+	default:
+		if len(cves) > 0 {
+			return fmt.Sprintf("%s (emergency CVE fix context: %s)", base, strings.Join(cves, ", "))
+		}
+		return base
 	}
-	return base
+}
+
+func unapprovedEgressHosts(hosts, allowlist []string) []string {
+	var out []string
+	for _, h := range hosts {
+		nh := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+		if nh == "" || matchAllowedEgressHost(nh, allowlist) {
+			continue
+		}
+		out = append(out, nh)
+	}
+	return sortedStrings(out)
+}
+
+func matchAllowedEgressHost(host string, allowlist []string) bool {
+	for _, entry := range allowlist {
+		pat := strings.ToLower(strings.TrimSpace(entry))
+		if pat == "" {
+			continue
+		}
+		if strings.HasPrefix(pat, ".") {
+			if strings.HasSuffix(host, pat) || host == strings.TrimPrefix(pat, ".") {
+				return true
+			}
+			continue
+		}
+		if host == pat {
+			return true
+		}
+	}
+	return false
 }
 
 func buildEvidenceLines(delta model.DeltaReport, next model.Fingerprint, includeContext bool) []string {
@@ -352,4 +437,14 @@ func shortHash(h string) string {
 		return h
 	}
 	return h[:12]
+}
+
+func sortedStrings(in []string) []string {
+	out := append([]string(nil), in...)
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j] < out[j-1]; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
 }
