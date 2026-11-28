@@ -329,14 +329,20 @@ func fingerprintFromTarball(pkg, ver string, tgzBytes []byte, limits tarball.Lim
 	if ver == "" {
 		ver = res.PackageJSON.Version
 	}
-	fp := capability.BuildFingerprint(
+	fp := capability.BuildFingerprintWithExtras(
 		pkg,
 		ver,
 		sha,
 		res.PackageJSON.Scripts,
-		res.HasBindingGyp,
+		res.HasBindingGyp || res.PackageJSON.Gypfile,
 		res.SourceFiles,
 		res.MCPArtifacts,
+		capability.PackageExtras{
+			NativeBinaries:       res.NativeBinaries,
+			WasmModules:          res.WasmModules,
+			Dependencies:         res.PackageJSON.Dependencies,
+			OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		},
 	)
 	return fp, nil
 }

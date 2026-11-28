@@ -31,19 +31,41 @@ var secretPathSubstrings = []string{
 	".cursor",
 	"mcp.json",
 	"id_rsa",
+	"id_ed25519",
+	"id_ecdsa",
+	".kube/config",
+	".docker/config.json",
+	".netrc",
+	".gnupg",
+	".pypirc",
+	".git-credentials",
 }
 
 var secretEnvSubstrings = []string{
 	"GITHUB_TOKEN",
+	"GH_TOKEN",
 	"NPM_TOKEN",
+	"NODE_AUTH_TOKEN",
 	"AWS_SECRET",
+	"AWS_ACCESS_KEY_ID",
+	"AWS_SESSION_TOKEN",
+	"OPENAI_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"GEMINI_API_KEY",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+	"SLACK_TOKEN",
+	"STRIPE_SECRET",
 }
 
 var netEgressModules = map[string]bool{
 	"http":       true,
 	"https":      true,
+	"http2":      true,
+	"tls":        true,
 	"node:http":  true,
 	"node:https": true,
+	"node:http2": true,
+	"node:tls":   true,
 	"net":        true,
 	"node:net":   true,
 	"dns":        true,
@@ -51,20 +73,32 @@ var netEgressModules = map[string]bool{
 	"dgram":      true,
 	"node:dgram": true,
 	"undici":     true,
+	"axios":      true,
+	"node-fetch": true,
+	"got":        true,
+	"superagent": true,
+	"ky":         true,
 }
 
 var codeExecModules = map[string]bool{
-	"child_process":      true,
-	"node:child_process": true,
-	"vm":                 true,
-	"node:vm":            true,
+	"child_process":       true,
+	"node:child_process":  true,
+	"vm":                  true,
+	"node:vm":             true,
+	"worker_threads":      true,
+	"node:worker_threads": true,
+	"inspector":           true,
+	"node:inspector":      true,
 }
 
 var lifecycleScripts = []string{
 	"preinstall",
 	"install",
 	"postinstall",
+	"preprepare",
 	"prepare",
+	"postprepare",
+	"prepublish",
 }
 
 var globalObjects = map[string]bool{
@@ -196,11 +230,23 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 			addEvidence(model.CapCodeExec, tok.Line, "invokes eval()")
 		}
 
-		// new Function(...)
-		if tok.Value == "Function" && i > 0 && tokens[i-1].Kind == lexer.TokenKeyword && tokens[i-1].Value == "new" &&
-			i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
+		// new Function(...) or bare Function(...)
+		if tok.Value == "Function" && i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
+			if (i > 0 && tokens[i-1].Kind == lexer.TokenKeyword && tokens[i-1].Value == "new") || isBareCall(tokens, i) {
+				hasEvalOrExecInFile = true
+				addEvidence(model.CapCodeExec, tok.Line, "constructs dynamic function via Function()")
+			}
+		}
+
+		// Prototype-chain constructor.constructor(...) code execution bypass.
+		if tok.Value == "constructor" && isChainedConstructorCall(tokens, i) {
 			hasEvalOrExecInFile = true
-			addEvidence(model.CapCodeExec, tok.Line, "constructs dynamic function via new Function()")
+			addEvidence(model.CapCodeExec, tok.Line, "invokes chained constructor.constructor() dynamic code execution")
+		}
+
+		// String.fromCharCode(...) with >= 6 numeric arguments (classic payload obfuscation).
+		if tok.Value == "fromCharCode" && isCharCodeFlood(tokens, i) {
+			addEvidence(model.CapObfuscation, tok.Line, "constructs string via String.fromCharCode() numeric sequence")
 		}
 
 		// Base64 decode call detection: Buffer.from(..., "base64") or atob(...).
@@ -227,6 +273,16 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 	return evidence, caps, artifacts
 }
 
+// PackageExtras carries additional archive-level security signals extracted
+// from tarball inspection (precompiled native addons, WASM binaries, and
+// dependency maps for URL/git dependency smuggling detection).
+type PackageExtras struct {
+	NativeBinaries       []string
+	WasmModules          []string
+	Dependencies         map[string]string
+	OptionalDependencies map[string]string
+}
+
 // BuildFingerprint constructs a complete static Fingerprint for an npm package
 // version from its metadata, lifecycle scripts, binding.gyp presence, source
 // files, and any pre-extracted non-code MCP artifacts (such as SKILL.md).
@@ -236,6 +292,20 @@ func BuildFingerprint(
 	hasBindingGyp bool,
 	files map[string][]byte,
 	extraArtifacts []model.MCPArtifact,
+) model.Fingerprint {
+	return BuildFingerprintWithExtras(pkg, ver, sha512, scripts, hasBindingGyp, files, extraArtifacts, PackageExtras{})
+}
+
+// BuildFingerprintWithExtras constructs a Fingerprint including archive-level
+// extras such as prebuilt .node native binaries, .wasm modules, and remote
+// URL/git dependencies.
+func BuildFingerprintWithExtras(
+	pkg, ver, sha512 string,
+	scripts map[string]string,
+	hasBindingGyp bool,
+	files map[string][]byte,
+	extraArtifacts []model.MCPArtifact,
+	extras PackageExtras,
 ) model.Fingerprint {
 	fp := model.Fingerprint{
 		Package:       pkg,
@@ -280,6 +350,44 @@ func BuildFingerprint(
 			Reason:     "package includes binding.gyp enabling native addon compilation during install",
 		})
 	}
+
+	// Prebuilt native binary (.node) detection.
+	if len(extras.NativeBinaries) > 0 {
+		sortedBins := slices.Clone(extras.NativeBinaries)
+		slices.Sort(sortedBins)
+		fp.Capabilities |= model.CapNativeBinary
+		for _, binPath := range sortedBins {
+			fp.Evidence = append(fp.Evidence, model.Evidence{
+				Capability: model.CapNativeBinary,
+				CapName:    model.CapNativeBinary.String(),
+				File:       binPath,
+				Line:       1,
+				Snippet:    binPath,
+				Reason:     "package bundles precompiled native .node addon binary",
+			})
+		}
+	}
+
+	// Bundled WebAssembly (.wasm) binary detection.
+	if len(extras.WasmModules) > 0 {
+		sortedWasm := slices.Clone(extras.WasmModules)
+		slices.Sort(sortedWasm)
+		fp.Capabilities |= model.CapCodeExec
+		for _, wasmPath := range sortedWasm {
+			fp.Evidence = append(fp.Evidence, model.Evidence{
+				Capability: model.CapCodeExec,
+				CapName:    model.CapCodeExec.String(),
+				File:       wasmPath,
+				Line:       1,
+				Snippet:    wasmPath,
+				Reason:     "package bundles compiled WebAssembly (.wasm) binary",
+			})
+		}
+	}
+
+	// Remote URL or git dependency smuggling detection in package.json.
+	inspectRemoteDeps(&fp, "dependencies", extras.Dependencies)
+	inspectRemoteDeps(&fp, "optionalDependencies", extras.OptionalDependencies)
 
 	// Analyze source files in deterministic sorted order.
 	filenames := make([]string, 0, len(files))
@@ -662,9 +770,22 @@ func matchNetEgressChain(ch memberChain) (bool, string) {
 
 func matchCodeExecChain(ch memberChain, vmAliases map[string]bool) (bool, string) {
 	p := ch.parts
-	if len(p) >= 2 && globalObjects[p[0]] {
-		if p[1] == "eval" || p[1] == "Function" {
-			return true, fmt.Sprintf("accesses %s.%s", p[0], p[1])
+	if len(p) >= 3 && globalObjects[p[0]] {
+		p = p[1:]
+	}
+	if len(ch.parts) >= 2 && globalObjects[ch.parts[0]] {
+		if ch.parts[1] == "eval" || ch.parts[1] == "Function" {
+			return true, fmt.Sprintf("accesses %s.%s", ch.parts[0], ch.parts[1])
+		}
+	}
+	if len(p) >= 2 && p[0] == "process" {
+		switch p[1] {
+		case "binding", "dlopen", "_linkedBinding":
+			return true, fmt.Sprintf("invokes low-level process.%s", p[1])
+		case "mainModule":
+			if len(p) >= 3 && p[2] == "require" {
+				return true, "invokes process.mainModule.require"
+			}
 		}
 	}
 	if len(p) >= 2 && p[0] == "WebAssembly" && (p[1] == "instantiate" || p[1] == "instantiateStreaming" || p[1] == "compile") {
@@ -676,7 +797,82 @@ func matchCodeExecChain(ch memberChain, vmAliases map[string]bool) (bool, string
 			return true, fmt.Sprintf("invokes vm.%s", p[1])
 		}
 	}
+	if len(p) >= 2 && (p[0] == "Module" || p[0] == "module") {
+		switch p[1] {
+		case "_compile", "_load", "createRequire":
+			return true, fmt.Sprintf("invokes %s.%s", p[0], p[1])
+		}
+	}
+	// Detect chained .constructor.constructor (e.g. ({}).constructor.constructor("return process")()).
+	for i := 0; i+1 < len(p); i++ {
+		if p[i] == "constructor" && p[i+1] == "constructor" {
+			return true, "accesses chained constructor.constructor (dynamic Function)"
+		}
+	}
 	return false, ""
+}
+
+func isChainedConstructorCall(tokens []lexer.Token, idx int) bool {
+	// Matches `.constructor.constructor(` or `["constructor"]["constructor"](`
+	// when the root wasn't an identifier (e.g. `({}).constructor.constructor(...)` or `[].constructor.constructor(...)`).
+	if idx+3 >= len(tokens) {
+		return false
+	}
+	if tokens[idx+1].Value == "." && tokens[idx+2].Value == "constructor" && tokens[idx+3].Value == "(" {
+		return true
+	}
+	if tokens[idx+1].Value == "[" && tokens[idx+2].IsStringLiteral() && tokens[idx+2].Value == "constructor" &&
+		idx+4 < len(tokens) && tokens[idx+3].Value == "]" && tokens[idx+4].Value == "(" {
+		return true
+	}
+	return false
+}
+
+func isCharCodeFlood(tokens []lexer.Token, idx int) bool {
+	if idx+1 >= len(tokens) || tokens[idx+1].Value != "(" {
+		return false
+	}
+	args, closeParen := splitCallArgs(tokens, idx+1)
+	if closeParen < 0 || len(args) < 6 {
+		return false
+	}
+	numArgs := 0
+	for _, arg := range args {
+		if len(arg.tokens) == 1 && arg.tokens[0].Kind == lexer.TokenNumber {
+			numArgs++
+		}
+	}
+	return numArgs >= 6
+}
+
+func inspectRemoteDeps(fp *model.Fingerprint, section string, deps map[string]string) {
+	if len(deps) == 0 {
+		return
+	}
+	names := make([]string, 0, len(deps))
+	for name := range deps {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		spec := strings.TrimSpace(deps[name])
+		lower := strings.ToLower(spec)
+		if strings.HasPrefix(lower, "http://") ||
+			strings.HasPrefix(lower, "https://") ||
+			strings.HasPrefix(lower, "git+") ||
+			strings.HasPrefix(lower, "git://") ||
+			strings.HasPrefix(lower, "github:") {
+			fp.Capabilities |= model.CapInstallHook | model.CapNetEgress
+			fp.Evidence = append(fp.Evidence, model.Evidence{
+				Capability: model.CapInstallHook,
+				CapName:    model.CapInstallHook.String(),
+				File:       "package.json",
+				Line:       1,
+				Snippet:    truncateSnippet(fmt.Sprintf("%s.%s: %s", section, name, spec)),
+				Reason:     fmt.Sprintf("non-registry URL/git dependency %q bypasses registry integrity", name),
+			})
+		}
+	}
 }
 
 func isNetEgressModule(mod string) bool {
@@ -692,6 +888,9 @@ func matchSecretString(val string) (string, bool) {
 		if strings.Contains(lower, pat) {
 			return pat, true
 		}
+	}
+	if lower == ".env" || strings.HasSuffix(lower, "/.env") || strings.HasSuffix(lower, `\.env`) || strings.Contains(lower, "/.env.") {
+		return ".env", true
 	}
 	for _, pat := range secretEnvSubstrings {
 		if strings.Contains(val, pat) {
