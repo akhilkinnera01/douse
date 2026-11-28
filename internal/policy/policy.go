@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/akhilkinnera/capgate/internal/model"
-	"github.com/akhilkinnera/capgate/internal/osv"
+	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/osv"
 )
 
 const (

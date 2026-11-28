@@ -1,3 +1,3 @@
-module github.com/akhilkinnera/capgate
+module github.com/akhilkinnera01/capgate
 
 go 1.26

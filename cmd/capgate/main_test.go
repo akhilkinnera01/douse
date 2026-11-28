@@ -15,9 +15,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera/capgate/internal/eval"
-	"github.com/akhilkinnera/capgate/internal/model"
-	"github.com/akhilkinnera/capgate/internal/store"
+	"github.com/akhilkinnera01/capgate/internal/eval"
+	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/store"
 )
 
 func writeTempTarball(t *testing.T, dir, filename, pkg, ver string, scripts map[string]string, files map[string]string) (string, string) {
