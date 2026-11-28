@@ -91,6 +91,10 @@ var codeExecModules = map[string]bool{
 	"node:inspector":      true,
 }
 
+// npm install/prepare lifecycle hooks that can execute during dependency installation.
+// Note: "prepublish" is intentionally excluded — since npm 5+, prepublish never runs
+// when installing a registry dependency tarball (only on npm publish or bare local install),
+// and widely-used packages (e.g. function-bind@1.1.2) use "prepublish": "not-in-publish || ...".
 var lifecycleScripts = []string{
 	"preinstall",
 	"install",
@@ -98,7 +102,6 @@ var lifecycleScripts = []string{
 	"preprepare",
 	"prepare",
 	"postprepare",
-	"prepublish",
 }
 
 var globalObjects = map[string]bool{
