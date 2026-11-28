@@ -254,7 +254,7 @@ func TestCLIBench(t *testing.T) {
 	if report.TotalBenign != 10 || report.BenignFalsePositives != 0 {
 		t.Fatalf("unexpected benign stats: total=%d fp=%d", report.TotalBenign, report.BenignFalsePositives)
 	}
-	if report.TotalMalicious != 6 || report.MaliciousDetected != 6 {
+	if report.TotalMalicious != 11 || report.MaliciousDetected != 11 {
 		t.Fatalf("unexpected malicious stats: total=%d detected=%d", report.TotalMalicious, report.MaliciousDetected)
 	}
 	if report.ConcurrencyWorkers != 10 || report.UpstreamCalls != 1 || report.SingleflightShared != 9 {
