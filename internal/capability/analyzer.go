@@ -15,6 +15,11 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
+// AnalyzerVersion is incremented whenever static capability detection rules
+// change so cached fingerprints produced by older analyzer revisions are
+// automatically invalidated and re-analyzed.
+const AnalyzerVersion = 2
+
 const (
 	maxSnippetLen     = 160
 	entropyThreshold  = 4.5
@@ -311,12 +316,13 @@ func BuildFingerprintWithExtras(
 	extras PackageExtras,
 ) model.Fingerprint {
 	fp := model.Fingerprint{
-		Package:       pkg,
-		Version:       ver,
-		SHA512:        sha512,
-		HasBindingGyp: hasBindingGyp,
-		FileCount:     len(files),
-		AnalyzedAt:    time.Now().UTC(),
+		AnalyzerVersion: AnalyzerVersion,
+		Package:         pkg,
+		Version:         ver,
+		SHA512:          sha512,
+		HasBindingGyp:   hasBindingGyp,
+		FileCount:       len(files),
+		AnalyzedAt:      time.Now().UTC(),
 	}
 
 	if len(scripts) > 0 {
@@ -450,6 +456,26 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 		for _, ev := range next.Evidence {
 			if report.Added.Has(ev.Capability) || !prevSeen[evKey{cap: ev.Capability, snippet: ev.Snippet}] {
 				report.AddedEvidence = append(report.AddedEvidence, ev)
+			}
+		}
+
+		// Detect mutations to existing install/prepare lifecycle script bodies even
+		// when CapInstallHook was already set in prev.
+		for _, hook := range lifecycleScripts {
+			nextCmd := strings.TrimSpace(next.Scripts[hook])
+			prevCmd := strings.TrimSpace(prev.Scripts[hook])
+			if nextCmd != "" && nextCmd != prevCmd {
+				report.ScriptsChanged = append(report.ScriptsChanged, hook)
+				if !report.Added.Has(model.CapInstallHook) {
+					report.AddedEvidence = append(report.AddedEvidence, model.Evidence{
+						Capability: model.CapInstallHook,
+						CapName:    model.CapInstallHook.String(),
+						File:       "package.json",
+						Line:       1,
+						Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, nextCmd)),
+						Reason:     fmt.Sprintf("modified existing npm lifecycle script %q", hook),
+					})
+				}
 			}
 		}
 	}

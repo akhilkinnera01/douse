@@ -6,6 +6,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -568,7 +569,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		return
 	}
 
-	s.putPackumentCache(pkg, meta)
+	s.putPackumentCache(packCacheKey(pkg, r.Header), meta)
 
 	if contentType == "" {
 		contentType = "application/json"
@@ -661,9 +662,26 @@ func (s *Server) tryServeFromCAS(
 	if err != nil {
 		return tarballEvalResult{}, false, err
 	}
+	// Always verify the cached bytes against the current packument's authoritative
+	// integrity/shasum so fail-closed integrity holds identically on warm CAS hits.
+	verifiedSHA, err := verifyTarballIntegrity(tgzBytes, vm, s.cfg.FailMode == FailClosed)
+	if err != nil {
+		return tarballEvalResult{}, false, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("warm cache integrity verification failed for %s@%s: %v", pkg, vm.version, err),
+		}
+	}
+	if verifiedSHA != sha512Hex {
+		return tarballEvalResult{}, false, nil
+	}
+
 	fp, err := s.cfg.Store.GetFingerprint(sha512Hex)
 	if err != nil {
 		return tarballEvalResult{}, false, err
+	}
+	// Re-analyze if cached fingerprint was produced by an older analyzer revision.
+	if fp.AnalyzerVersion != capability.AnalyzerVersion {
+		return tarballEvalResult{}, false, nil
 	}
 
 	start := time.Now()
@@ -679,6 +697,11 @@ func (s *Server) tryServeFromCAS(
 		prevFP = nil
 	}
 	fpCopy := *fp
+	// Bind cached fingerprint identity to the requested package@version so two
+	// identities sharing a SHA-512 cannot evade blocklists or policy rules.
+	fpCopy.Package = pkg
+	fpCopy.Version = vm.version
+	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
 	delta.LatencyMs = elapsedMs(start)
 
@@ -834,11 +857,17 @@ func (s *Server) ensurePrevFingerprint(
 	targetVer string,
 	meta *packumentMeta,
 ) (*model.Fingerprint, error) {
+	isDisallowedBaseline := func(p, v, h string) bool {
+		return s.isVersionQuarantined(p, v, h) || s.cfg.Engine.IsBlocked(p, v)
+	}
 	if meta != nil {
-		if prevMeta, ok := findPreviousVersion(pkg, targetVer, meta.versions, s.isVersionQuarantined); ok {
+		if prevMeta, ok := findPreviousVersion(pkg, targetVer, meta.versions, isDisallowedBaseline); ok {
 			if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
-				if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil {
-					return prevFP, nil
+				if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
+					cp := *prevFP
+					cp.Package = pkg
+					cp.Version = prevMeta.version
+					return &cp, nil
 				}
 			}
 			if prevMeta.tarballURL == "" {
@@ -852,8 +881,11 @@ func (s *Server) ensurePrevFingerprint(
 			key := fmt.Sprintf("prev:%s@%s", pkg, prevMeta.version)
 			val, err, _ := s.sf.Do(key, func() (any, error) {
 				if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
-					if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil {
-						return prevFP, nil
+					if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
+						cp := *prevFP
+						cp.Package = pkg
+						cp.Version = prevMeta.version
+						return &cp, nil
 					}
 				}
 				sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
@@ -909,7 +941,9 @@ func (s *Server) ensurePrevFingerprint(
 	}
 
 	if prevFP, err := s.cfg.Store.GetPrevFingerprint(pkg, targetVer); err == nil {
-		return prevFP, nil
+		if prevFP.AnalyzerVersion == capability.AnalyzerVersion && !isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
+			return prevFP, nil
+		}
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
@@ -1001,13 +1035,26 @@ func findVersionByTarballFile(meta *packumentMeta, file string) (versionMeta, bo
 	return versionMeta{}, false
 }
 
+func packCacheKey(pkg string, headers http.Header) string {
+	if headers == nil {
+		return pkg
+	}
+	auth := strings.TrimSpace(headers.Get("Authorization"))
+	if auth == "" {
+		return pkg
+	}
+	sum := sha256.Sum256([]byte(auth))
+	return pkg + "|auth:" + hex.EncodeToString(sum[:8])
+}
+
 func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders http.Header) (*packumentMeta, error) {
-	if meta, ok := s.getPackumentCache(pkg); ok {
+	cacheKey := packCacheKey(pkg, reqHeaders)
+	if meta, ok := s.getPackumentCache(cacheKey); ok {
 		return meta, nil
 	}
 
-	val, err, _ := s.sf.Do("packument:"+pkg, func() (any, error) {
-		if meta, ok := s.getPackumentCache(pkg); ok {
+	val, err, _ := s.sf.Do("packument:"+cacheKey, func() (any, error) {
+		if meta, ok := s.getPackumentCache(cacheKey); ok {
 			return meta, nil
 		}
 		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
@@ -1023,7 +1070,7 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		if err != nil {
 			return nil, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}
 		}
-		s.putPackumentCache(pkg, meta)
+		s.putPackumentCache(cacheKey, meta)
 		return meta, nil
 	})
 	if err != nil {
