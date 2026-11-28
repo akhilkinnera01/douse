@@ -115,6 +115,7 @@ type Fingerprint struct {
 	FileCaps         map[string]Capability `json:"file_caps,omitempty"`
 	EgressHosts      []string              `json:"egress_hosts,omitempty"`
 	SuspiciousEgress []string              `json:"suspicious_egress,omitempty"`
+	NonRegistryDeps  map[string]string     `json:"non_registry_deps,omitempty"`
 	Evidence         []Evidence            `json:"evidence,omitempty"`
 	Scripts          map[string]string     `json:"scripts,omitempty"`
 	HasBindingGyp    bool                  `json:"has_binding_gyp"`
@@ -146,9 +147,10 @@ type DeltaReport struct {
 	BehavioralCoupling  bool           `json:"behavioral_coupling"`
 	FileCouplingAdded   bool           `json:"file_coupling_added,omitempty"`
 	CoupledFilesAdded   []string       `json:"coupled_files_added,omitempty"`
-	NewEgressHosts      []string       `json:"new_egress_hosts,omitempty"`
-	NewSuspiciousEgress []string       `json:"new_suspicious_egress,omitempty"`
-	MCPDiffs            []MCPDiffEntry `json:"mcp_diffs,omitempty"`
+	NewEgressHosts       []string          `json:"new_egress_hosts,omitempty"`
+	NewSuspiciousEgress  []string          `json:"new_suspicious_egress,omitempty"`
+	AddedNonRegistryDeps map[string]string `json:"added_non_registry_deps,omitempty"`
+	MCPDiffs             []MCPDiffEntry    `json:"mcp_diffs,omitempty"`
 	CVEList             []string       `json:"cve_list,omitempty"`
 	SlopsquatMatch      string         `json:"slopsquat_match,omitempty"`
 	SlopsquatDist       int            `json:"slopsquat_dist,omitempty"`
