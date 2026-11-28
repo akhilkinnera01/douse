@@ -595,6 +595,7 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	limit := fs.Int("limit", 20, "maximum number of recent events to display")
+	verify := fs.Bool("verify", false, "verify cryptographic SHA-256 hash chain across audit.jsonl")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 
@@ -605,6 +606,20 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 	st, err := store.New(*dataDir)
 	if err != nil {
 		return err
+	}
+
+	if *verify {
+		res, err := st.VerifyAuditChain()
+		if *jsonOut {
+			_ = writePrettyJSON(stdout, res)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Audit chain valid: %d events (%d chained, %d legacy, head=%s)\n",
+			res.TotalEvents, res.ChainedEvents, res.LegacyEvents, res.HeadHash)
+		return nil
 	}
 
 	events, err := st.QueryAudit(*limit)

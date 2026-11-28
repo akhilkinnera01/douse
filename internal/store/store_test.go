@@ -413,4 +413,64 @@ func TestStoreAuditRotationAndQueryAcrossBackups(t *testing.T) {
 	if events[len(events)-1].NewVersion != "1.0.11" {
 		t.Fatalf("latest event = %s, want 1.0.11", events[len(events)-1].NewVersion)
 	}
+	vr, err := s.VerifyAuditChain()
+	if err != nil || !vr.Valid || vr.ChainedEvents != len(events) {
+		t.Fatalf("VerifyAuditChain across rotated files failed: res=%+v err=%v", vr, err)
+	}
+}
+
+func TestStoreReadIntegrityVerificationAndAuditTamperDetection(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// 1. Corrupting a cached tarball on disk must be caught on GetTarball.
+	payload := []byte("verified-tarball-content")
+	hash := SHA512Hex(payload)
+	path, err := s.PutTarball(hash, payload)
+	if err != nil {
+		t.Fatalf("PutTarball: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("tampered-on-disk"), 0o600); err != nil {
+		t.Fatalf("tamper file: %v", err)
+	}
+	if _, err := s.GetTarball(hash); !errors.Is(err, ErrIntegrityMismatch) {
+		t.Fatalf("expected ErrIntegrityMismatch on disk-tampered tarball, got %v", err)
+	}
+
+	// 2. Hash-chained audit log passes verification when intact and fails if tampered.
+	for i := range 3 {
+		if err := s.AppendAudit(model.AuditEvent{
+			Package:    "audit-pkg",
+			NewVersion: fmt.Sprintf("1.0.%d", i),
+			SHA512:     hash,
+			Decision:   model.DecisionAllowFastLane,
+			Reason:     "clean",
+		}); err != nil {
+			t.Fatalf("AppendAudit %d: %v", i, err)
+		}
+	}
+
+	vr, err := s.VerifyAuditChain()
+	if err != nil || !vr.Valid || vr.ChainedEvents != 3 {
+		t.Fatalf("expected valid chain of 3 events, got res=%+v err=%v", vr, err)
+	}
+
+	// Tamper with audit.jsonl by rewriting ALLOW_FAST_LANE -> QUARANTINE.
+	auditPath := filepath.Join(dir, auditFile)
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := bytes.Replace(raw, []byte("ALLOW_FAST_LANE"), []byte("QUARANTINE"), 1)
+	if err := os.WriteFile(auditPath, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.VerifyAuditChain(); !errors.Is(err, ErrAuditTampered) {
+		t.Fatalf("expected ErrAuditTampered after editing audit.jsonl, got %v", err)
+	}
 }

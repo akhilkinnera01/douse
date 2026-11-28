@@ -173,6 +173,7 @@ type ApprovalRecord struct {
 }
 
 // AuditEvent is an append-only structured log record written for every policy decision.
+// PrevHash and EntryHash form a tamper-evident SHA-256 hash chain across entries.
 type AuditEvent struct {
 	Timestamp   time.Time    `json:"timestamp"`
 	Package     string       `json:"package"`
@@ -184,4 +185,6 @@ type AuditEvent struct {
 	Reason      string       `json:"reason"`
 	LatencyMs   float64      `json:"latency_ms"`
 	CacheHit    bool         `json:"cache_hit"`
+	PrevHash    string       `json:"prev_hash,omitempty"`
+	EntryHash   string       `json:"entry_hash,omitempty"`
 }
