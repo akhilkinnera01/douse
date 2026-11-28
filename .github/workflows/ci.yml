@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  test-and-bench:
+  test-fuzz-and-bench:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +22,11 @@ jobs:
         run: |
           go vet ./...
           go test -race -count=1 ./...
-      - name: Build and benchmark
+      - name: Native fuzz smoke tests (lexer and tarball parser)
+        run: |
+          go test -fuzz=FuzzExtractTokens -fuzztime=5s ./internal/lexer
+          go test -fuzz=FuzzInspectBytes -fuzztime=5s ./internal/tarball
+      - name: Build and offline adversarial benchmark
         run: |
           make build
           ./bin/capgate bench
@@ -30,7 +34,7 @@ jobs:
 
   live-benign-smoke:
     runs-on: ubuntu-latest
-    needs: test-and-bench
+    needs: test-fuzz-and-bench
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -40,17 +44,36 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Ephemeral capgate run smoke test against registry.npmjs.org
+      - name: Ephemeral strict-profile capgate run smoke test + audit chain verify
         run: |
           make build
           mkdir -p /tmp/capgate-smoke && cd /tmp/capgate-smoke
           npm init -y
-          "${GITHUB_WORKSPACE}/bin/capgate" run --data-dir /tmp/capgate-data -- npm install --ignore-scripts lodash zod
+          "${GITHUB_WORKSPACE}/bin/capgate" run --profile strict --data-dir /tmp/capgate-data -- npm install --ignore-scripts lodash zod axios
           "${GITHUB_WORKSPACE}/bin/capgate" audit --data-dir /tmp/capgate-data --limit 20
+          "${GITHUB_WORKSPACE}/bin/capgate" audit --data-dir /tmp/capgate-data --verify
 
-  docker-build:
+  docker-hardened-smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build distroless non-root container image
         run: docker build -t capgate:ci .
+      - name: Verify read-only cap-drop=ALL container runtime
+        run: |
+          docker volume create capgate-ci-data
+          docker run -d --name capgate-ci \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            --pids-limit=128 \
+            --memory=256m \
+            -p 127.0.0.1:4873:4873 \
+            -v capgate-ci-data:/var/lib/capgate \
+            capgate:ci
+          sleep 2
+          curl -fsS http://127.0.0.1:4873/healthz
+          curl -fsS http://127.0.0.1:4873/-/ping
+          curl -fsS "http://127.0.0.1:4873/metrics?format=prometheus"
+          docker rm -f capgate-ci
+          docker volume rm capgate-ci-data
