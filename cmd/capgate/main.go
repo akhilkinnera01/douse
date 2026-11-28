@@ -76,6 +76,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runDiff(rest, stdout, stderr)
 	case "approve":
 		return runApprove(rest, stdout, stderr)
+	case "revoke":
+		return runRevoke(rest, stdout, stderr)
 	case "allowlist":
 		return runAllowlist(rest, stdout, stderr)
 	case "audit":
@@ -98,13 +100,14 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true] [--fail-mode closed|open] [--max-cache-mb 1024] [--max-audit-mb 10] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true] [--fail-mode closed|open] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json]
-  capgate diff <prev.tgz> <new.tgz> [--json]
-  capgate approve <pkg>@<ver> --sha512 <hex> [--by user] [--reason "..."] [--data-dir ~/.capgate]
+  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json]
+  capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
+  capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
   capgate allowlist [--json] [--data-dir ~/.capgate]
-  capgate audit [--limit 20] [--json] [--data-dir ~/.capgate]
+  capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]
   capgate version
 `)
@@ -122,6 +125,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 	enableOSV := fs.Bool("osv", true, "enable OSV emergency CVE lookup")
+	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
+	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
@@ -152,9 +157,10 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	if *enableOSV {
 		osvClient = osv.NewClient(osv.Options{})
 	}
-	opts := policy.DefaultOptions()
-	opts.OSVClient = osvClient
-	engine := policy.NewEngine(opts)
+	engine, err := buildPolicyEngine(*profile, *policyPath, osvClient)
+	if err != nil {
+		return err
+	}
 
 	srv, err := proxy.NewServer(proxy.Config{
 		UpstreamURL:          *upstream,
@@ -205,6 +211,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 	enableOSV := fs.Bool("osv", true, "enable OSV emergency CVE lookup")
+	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
+	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
@@ -236,9 +244,10 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	if *enableOSV {
 		osvClient = osv.NewClient(osv.Options{})
 	}
-	opts := policy.DefaultOptions()
-	opts.OSVClient = osvClient
-	engine := policy.NewEngine(opts)
+	engine, err := buildPolicyEngine(*profile, *policyPath, osvClient)
+	if err != nil {
+		return err
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -440,6 +449,8 @@ func runInspect(args []string, stdout, stderr io.Writer) error {
 func runDiff(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
+	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	jsonOut := fs.Bool("json", false, "output JSON")
 
 	pos, err := parseInterspersedFlags(fs, args)
@@ -447,7 +458,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 2 {
-		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--json]")
+		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json]")
 	}
 
 	prevFP, err := inspectTarballFile(pos[0])
@@ -463,7 +474,10 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	delta := proxy.ComputeFullDelta(&prevFP, &nextFP)
 	delta.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
 
-	engine := policy.NewEngine(policy.DefaultOptions())
+	engine, err := buildPolicyEngine(*profile, *policyPath, nil)
+	if err != nil {
+		return err
+	}
 	decision := engine.Evaluate(delta, nextFP, &prevFP, nil, nil)
 
 	if *jsonOut {
@@ -504,6 +518,7 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	sha512Hex := fs.String("sha512", "", "exact SHA-512 hex digest of tarball")
+	ttl := fs.Duration("ttl", 0, "optional approval expiration duration (e.g. 24h, 72h)")
 	by := fs.String("by", currentUser(), "approving operator")
 	reason := fs.String("reason", "", "approval justification")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
@@ -513,7 +528,10 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 || strings.TrimSpace(*sha512Hex) == "" {
-		return errors.New("usage: capgate approve <pkg>@<ver> --sha512 <hex> [--by user] [--reason \"...\"] [--data-dir ~/.capgate]")
+		return errors.New("usage: capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason \"...\"] [--data-dir ~/.capgate]")
+	}
+	if *ttl < 0 {
+		return errors.New("ttl must be non-negative")
 	}
 
 	pkg, ver, err := parsePkgVersion(pos[0])
@@ -526,20 +544,80 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	now := time.Now().UTC()
+	var expiresAt *time.Time
+	if *ttl > 0 {
+		exp := now.Add(*ttl)
+		expiresAt = &exp
+	}
 	rec := model.ApprovalRecord{
 		Package:    pkg,
 		Version:    ver,
 		SHA512:     *sha512Hex,
 		ApprovedBy: *by,
 		Reason:     *reason,
-		ApprovedAt: time.Now().UTC(),
+		ApprovedAt: now,
+		ExpiresAt:  expiresAt,
 	}
 	if err := st.PutApproval(rec); err != nil {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "Approved %s@%s (sha512=%s, by=%s)\n", rec.Package, rec.Version, strings.ToLower(strings.TrimSpace(rec.SHA512)), rec.ApprovedBy)
+	if expiresAt != nil {
+		fmt.Fprintf(stdout, "Approved %s@%s (sha512=%s, by=%s, expires=%s)\n", rec.Package, rec.Version, strings.ToLower(strings.TrimSpace(rec.SHA512)), rec.ApprovedBy, expiresAt.Format(time.RFC3339))
+	} else {
+		fmt.Fprintf(stdout, "Approved %s@%s (sha512=%s, by=%s)\n", rec.Package, rec.Version, strings.ToLower(strings.TrimSpace(rec.SHA512)), rec.ApprovedBy)
+	}
 	return nil
+}
+
+func runRevoke(args []string, stdout, stderr io.Writer) error {
+	defaultDataDir, err := store.DefaultDir()
+	if err != nil {
+		defaultDataDir = ".capgate"
+	}
+
+	fs := flag.NewFlagSet("revoke", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]")
+	}
+
+	pkg, ver, err := parsePkgVersion(pos[0])
+	if err != nil {
+		return err
+	}
+	st, err := store.New(*dataDir)
+	if err != nil {
+		return err
+	}
+	if err := st.DeleteApproval(pkg, ver); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Revoked approval for %s@%s\n", pkg, ver)
+	return nil
+}
+
+func buildPolicyEngine(profileName, policyPath string, osvClient *osv.Client) (*policy.Engine, error) {
+	opts, err := policy.OptionsForProfile(policy.Profile(profileName))
+	if err != nil {
+		return nil, err
+	}
+	opts.OSVClient = osvClient
+	if strings.TrimSpace(policyPath) != "" {
+		opts, err = policy.LoadPolicyFile(policyPath, opts)
+		if err != nil {
+			return nil, err
+		}
+		opts.OSVClient = osvClient
+	}
+	return policy.NewEngine(opts), nil
 }
 
 func runAllowlist(args []string, stdout, stderr io.Writer) error {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/osv"
@@ -20,14 +21,22 @@ const (
 
 // Options configures policy Engine behavior.
 type Options struct {
+	Profile                           Profile
+	AuditOnly                         bool
 	QuarantineBrandNewWithInstallHook bool
+	QuarantineOnAnyAddedCapability    bool
+	QuarantineBrandNewWithAnyCap      bool
+	BlockedPackages                   []string
+	DenyCapabilities                  model.Capability
 	MaxSlopsquatDistance              int
 	OSVClient                         *osv.Client
+	Now                               func() time.Time
 }
 
 // DefaultOptions returns recommended production policy defaults.
 func DefaultOptions() Options {
 	return Options{
+		Profile:                           ProfileBalanced,
 		QuarantineBrandNewWithInstallHook: true,
 		MaxSlopsquatDistance:              defaultMaxSlopsquatDistance,
 	}
@@ -96,8 +105,26 @@ func (e *Engine) EvaluateWithContext(
 		delta.CVEList = append([]string(nil), cves...)
 	}
 
-	// 1. Exact SHA-512 human approval override.
-	if approvalMatches(approval, next) {
+	now := time.Now
+	if e.opts.Now != nil {
+		now = e.opts.Now
+	}
+
+	// 0. Explicit org blocklist always denies (cannot be bypassed by fast-lane,
+	//    audit-only, or stale SHA-512 approvals).
+	if pat, blocked := matchBlockedPackage(next.Package, next.Version, e.opts.BlockedPackages); blocked {
+		return model.PolicyDecision{
+			Decision: model.DecisionQuarantine,
+			Reason:   fmt.Sprintf("package matches policy blocklist pattern %q", pat),
+			ForensicLines: []string{
+				fmt.Sprintf("package.json:1 — explicitly blocked by policy (%q) [%s@%s]", pat, next.Package, next.Version),
+			},
+			Delta: delta,
+		}
+	}
+
+	// 1. Exact SHA-512 human approval override (honoring optional ExpiresAt TTL).
+	if approvalMatches(approval, next, now()) {
 		reason := fmt.Sprintf("approved via SHA-512 override (%s)", shortHash(next.SHA512))
 		if approval.ApprovedBy != "" {
 			reason = fmt.Sprintf("approved by %s via SHA-512 override (%s)", approval.ApprovedBy, shortHash(next.SHA512))
@@ -114,6 +141,14 @@ func (e *Engine) EvaluateWithContext(
 	if reasons := e.quarantineReasons(delta, next, prev); len(reasons) > 0 {
 		lines := buildEvidenceLines(delta, next, true)
 		lines = append(lines, fmt.Sprintf("capgate approve %s@%s --sha512 %s", next.Package, next.Version, next.SHA512))
+		if e.opts.AuditOnly {
+			return model.PolicyDecision{
+				Decision:      model.DecisionAllowWarn,
+				Reason:        "[audit-only] would quarantine: " + strings.Join(reasons, "; "),
+				ForensicLines: lines,
+				Delta:         delta,
+			}
+		}
 		return model.PolicyDecision{
 			Decision:      model.DecisionQuarantine,
 			Reason:        strings.Join(reasons, "; "),
@@ -141,8 +176,11 @@ func (e *Engine) EvaluateWithContext(
 	}
 }
 
-func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint) bool {
+func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint, now time.Time) bool {
 	if approval == nil || next.SHA512 == "" || approval.SHA512 == "" {
+		return false
+	}
+	if approval.ExpiresAt != nil && !approval.ExpiresAt.IsZero() && now.After(*approval.ExpiresAt) {
 		return false
 	}
 	if approval.SHA512 != next.SHA512 {
@@ -157,6 +195,9 @@ func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint) boo
 func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint) []string {
 	var reasons []string
 
+	if denied := next.Capabilities & e.opts.DenyCapabilities; denied != 0 {
+		reasons = append(reasons, fmt.Sprintf("policy denies capability (%s)", denied.String()))
+	}
 	if delta.BehavioralCoupling {
 		reasons = append(reasons, "behavioral coupling detected (sensitive/env access paired with network egress or code execution)")
 	}
@@ -186,6 +227,11 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 		if next.Capabilities.Has(model.CapEnvAccess|model.CapNetEgress) && !delta.BehavioralCoupling {
 			reasons = append(reasons, "brand-new package combines environment access with network egress")
 		}
+		if e.opts.QuarantineBrandNewWithAnyCap && next.Capabilities != 0 && len(reasons) == 0 {
+			reasons = append(reasons, fmt.Sprintf("strict policy: brand-new package declares sensitive capability (%s)", next.Capabilities.String()))
+		}
+	} else if e.opts.QuarantineOnAnyAddedCapability && delta.Added != 0 && len(reasons) == 0 {
+		reasons = append(reasons, fmt.Sprintf("strict policy: newly added capability (%s) requires SHA-512 approval", delta.Added.String()))
 	}
 
 	return reasons
