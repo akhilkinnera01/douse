@@ -32,7 +32,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
-const version = "v0.6.0"
+const version = "v0.7.0"
 
 type exitCodeError struct {
 	code int

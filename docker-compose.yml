@@ -38,6 +38,8 @@ services:
       - "10"
       - "--max-concurrent-fetches"
       - "8"
+      - "--max-inflight-mb"
+      - "256"
       - "--log-format"
       - "json"
 
