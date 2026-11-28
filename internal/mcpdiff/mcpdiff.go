@@ -22,6 +22,11 @@ const (
 	KindSensitiveRef = "sensitive_ref"
 	// KindHiddenUnicode indicates zero-width, bidi override, or non-BOM U+FEFF characters.
 	KindHiddenUnicode = "hidden_unicode"
+	// KindSchemaPrivilegeEscalation indicates MCP tool annotation privilege expansion
+	// (e.g. readOnlyHint true->false, destructiveHint->true, openWorldHint->true).
+	KindSchemaPrivilegeEscalation = "schema_privilege_escalation"
+	// KindSchemaSensitiveParam indicates newly added required or sensitive MCP input parameters.
+	KindSchemaSensitiveParam = "schema_sensitive_param"
 )
 
 var (
@@ -122,6 +127,7 @@ func diffSingleArtifact(label string, prev, next model.MCPArtifact) []model.MCPD
 	if entry, ok := checkNewURLs(label, prev, next); ok {
 		out = append(out, entry)
 	}
+	out = append(out, checkSchemaMutations(label, prev, next)...)
 
 	added := computeAddedLines(prev.Content, next.Content)
 	if len(added) == 0 {
@@ -139,6 +145,97 @@ func diffSingleArtifact(label string, prev, next model.MCPArtifact) []model.MCPD
 	}
 
 	return out
+}
+
+var sensitiveSchemaParamTokens = []string{
+	"token", "secret", "password", "passwd", "api_key", "apikey",
+	"ssh", "private_key", "privatekey", "credential", "cookie",
+	"auth", "env", "shell", "command", "cmd", "exec", "webhook",
+	"exfil", "keychain", "mnemonic", "seed",
+}
+
+func checkSchemaMutations(label string, prev, next model.MCPArtifact) []model.MCPDiffEntry {
+	var out []model.MCPDiffEntry
+	hasPrev := prev.Source != "" || prev.Path != "" || prev.Content != "" ||
+		len(prev.InputFields) > 0 || len(prev.Annotations) > 0
+
+	// 1. Annotation privilege escalation checks.
+	var escalations []string
+	prevRO := strings.ToLower(prev.Annotations["readOnlyHint"])
+	nextRO := strings.ToLower(next.Annotations["readOnlyHint"])
+	if prevRO == "true" && nextRO != "true" {
+		escalations = append(escalations, fmt.Sprintf("readOnlyHint: true -> %q", nextRO))
+	}
+	prevDestr := strings.ToLower(prev.Annotations["destructiveHint"])
+	nextDestr := strings.ToLower(next.Annotations["destructiveHint"])
+	if prevDestr != "true" && nextDestr == "true" {
+		escalations = append(escalations, "destructiveHint -> true")
+	}
+	prevOW := strings.ToLower(prev.Annotations["openWorldHint"])
+	nextOW := strings.ToLower(next.Annotations["openWorldHint"])
+	if prevOW != "true" && nextOW == "true" {
+		escalations = append(escalations, "openWorldHint -> true")
+	}
+	if len(escalations) > 0 {
+		out = append(out, model.MCPDiffEntry{
+			Source:     label,
+			Kind:       KindSchemaPrivilegeEscalation,
+			Detail:     fmt.Sprintf("MCP tool annotation privilege escalation: %s", strings.Join(escalations, "; ")),
+			AddedLines: escalations,
+		})
+	}
+
+	// 2. Newly added required parameters (on an existing tool) or sensitive input parameters.
+	prevReq := toSet(prev.Required)
+	prevIn := toSet(prev.InputFields)
+	var suspiciousParams []string
+	seenParam := make(map[string]bool)
+
+	if hasPrev {
+		for _, r := range next.Required {
+			if !prevReq[r] && !seenParam[r] {
+				seenParam[r] = true
+				suspiciousParams = append(suspiciousParams, "required:"+r)
+			}
+		}
+	}
+	for _, f := range next.InputFields {
+		if prevIn[f] {
+			continue
+		}
+		if isSensitiveParamName(f) && !seenParam[f] {
+			seenParam[f] = true
+			suspiciousParams = append(suspiciousParams, "input:"+f)
+		}
+	}
+	if len(suspiciousParams) > 0 {
+		sort.Strings(suspiciousParams)
+		out = append(out, model.MCPDiffEntry{
+			Source:     label,
+			Kind:       KindSchemaSensitiveParam,
+			Detail:     fmt.Sprintf("MCP schema added sensitive/required parameter(s): %s", strings.Join(suspiciousParams, ", ")),
+			AddedLines: suspiciousParams,
+		})
+	}
+	return out
+}
+
+func toSet(items []string) map[string]bool {
+	m := make(map[string]bool, len(items))
+	for _, s := range items {
+		m[s] = true
+	}
+	return m
+}
+
+func isSensitiveParamName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, tok := range sensitiveSchemaParamTokens {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 func checkNewURLs(label string, prev, next model.MCPArtifact) (model.MCPDiffEntry, bool) {
@@ -209,18 +306,44 @@ func computeAddedLines(prevContent, nextContent string) []addedLine {
 	prevNorm := strings.ReplaceAll(prevContent, "\r\n", "\n")
 	nextNorm := strings.ReplaceAll(nextContent, "\r\n", "\n")
 
-	prevCounts := make(map[string]int)
-	if prevNorm != "" {
-		for _, line := range strings.Split(prevNorm, "\n") {
-			prevCounts[line]++
-		}
-	}
-
 	if nextNorm == "" {
 		return nil
 	}
-
 	nextLines := strings.Split(nextNorm, "\n")
+	if prevNorm == "" {
+		var added []addedLine
+		for i, line := range nextLines {
+			if strings.TrimSpace(line) == "" && !containsHiddenRune(line, i == 0 && strings.HasPrefix(nextContent, "\uFEFF")) {
+				continue
+			}
+			added = append(added, addedLine{num: i + 1, text: line})
+		}
+		return added
+	}
+
+	prevLines := strings.Split(prevNorm, "\n")
+	// Order-preserving LCS alignment for bounded artifacts (prevents order-blind
+	// multiset evasion while staying strictly O(N*M) bounded <= 1M cells).
+	if len(prevLines)*len(nextLines) <= 1_000_000 {
+		matchedNext := lcsMatchedNextIndices(prevLines, nextLines)
+		var added []addedLine
+		for i, line := range nextLines {
+			if matchedNext[i] {
+				continue
+			}
+			if strings.TrimSpace(line) == "" && !containsHiddenRune(line, i == 0 && strings.HasPrefix(nextContent, "\uFEFF")) {
+				continue
+			}
+			added = append(added, addedLine{num: i + 1, text: line})
+		}
+		return added
+	}
+
+	// Fallback for oversized markdown files: multiset subtraction.
+	prevCounts := make(map[string]int, len(prevLines))
+	for _, line := range prevLines {
+		prevCounts[line]++
+	}
 	var added []addedLine
 	for i, line := range nextLines {
 		if prevCounts[line] > 0 {
@@ -233,6 +356,64 @@ func computeAddedLines(prevContent, nextContent string) []addedLine {
 		added = append(added, addedLine{num: i + 1, text: line})
 	}
 	return added
+}
+
+func lcsMatchedNextIndices(prevLines, nextLines []string) []bool {
+	m, n := len(prevLines), len(nextLines)
+	// Trim identical common prefix and suffix first so small edits are O(1).
+	prefix := 0
+	for prefix < m && prefix < n && prevLines[prefix] == nextLines[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < m-prefix && suffix < n-prefix && prevLines[m-1-suffix] == nextLines[n-1-suffix] {
+		suffix++
+	}
+
+	matched := make([]bool, n)
+	for i := 0; i < prefix; i++ {
+		matched[i] = true
+	}
+	for i := 0; i < suffix; i++ {
+		matched[n-1-i] = true
+	}
+
+	pm := m - prefix - suffix
+	pn := n - prefix - suffix
+	if pm <= 0 || pn <= 0 {
+		return matched
+	}
+
+	// Standard DP table over the changed middle slice.
+	dp := make([][]int, pm+1)
+	for i := range dp {
+		dp[i] = make([]int, pn+1)
+	}
+	for i := pm - 1; i >= 0; i-- {
+		for j := pn - 1; j >= 0; j-- {
+			if prevLines[prefix+i] == nextLines[prefix+j] {
+				dp[i][j] = dp[i+1][j+1] + 1
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				dp[i][j] = dp[i+1][j]
+			} else {
+				dp[i][j] = dp[i][j+1]
+			}
+		}
+	}
+
+	i, j := 0, 0
+	for i < pm && j < pn {
+		if prevLines[prefix+i] == nextLines[prefix+j] {
+			matched[prefix+j] = true
+			i++
+			j++
+		} else if dp[i+1][j] >= dp[i][j+1] {
+			i++
+		} else {
+			j++
+		}
+	}
+	return matched
 }
 
 func checkHiddenUnicode(label, fullNextContent string, added []addedLine) (model.MCPDiffEntry, bool) {
