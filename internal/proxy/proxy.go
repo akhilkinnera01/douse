@@ -758,6 +758,23 @@ func (s *Server) tryServeFromCAS(
 	return tarballEvalResult{decision: decision, data: tgzBytes}, true, nil
 }
 
+func validateTarballManifestIdentity(pkg, ver string, res *tarball.Result) error {
+	if res == nil || !res.HasPackage {
+		return errors.New("tarball missing required package.json manifest")
+	}
+	gotName := strings.TrimSpace(res.PackageJSON.Name)
+	wantName := strings.TrimSpace(pkg)
+	if gotName == "" || !strings.EqualFold(gotName, wantName) {
+		return fmt.Errorf("package.json name %q does not match requested package %q", gotName, wantName)
+	}
+	gotVer := strings.TrimPrefix(strings.TrimSpace(res.PackageJSON.Version), "v")
+	wantVer := strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	if gotVer == "" || gotVer != wantVer {
+		return fmt.Errorf("package.json version %q does not match requested version %q", res.PackageJSON.Version, ver)
+	}
+	return nil
+}
+
 func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) model.Fingerprint {
 	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
 		Package:              pkg,
@@ -838,6 +855,15 @@ func (s *Server) fetchAndEvaluateTarball(
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, vm.version, err),
+		}
+	}
+	if s.cfg.FailMode == FailClosed {
+		if err := validateTarballManifestIdentity(pkg, vm.version, res); err != nil {
+			release()
+			return tarballEvalResult{}, &httpStatusError{
+				code: http.StatusBadGateway,
+				msg:  fmt.Sprintf("manifest identity check failed for %s@%s: %v", pkg, vm.version, err),
+			}
 		}
 	}
 
@@ -951,12 +977,10 @@ func (s *Server) ensurePrevFingerprint(
 
 			// 3. CG-01: Never promote an unreviewed predecessor directly to a trusted
 			//    baseline. Verify whether prevMeta deserves trust via explicit approval,
-			//    standalone admission, or zero-escalation continuity from an older anchor.
-			var anchorMeta *versionMeta
-			if i+1 < len(candidates) {
-				am := candidates[i+1]
-				anchorMeta = &am
-			}
+			//    standalone admission, or zero-escalation continuity from a temporally
+			//    older anchor (preferring >=72h older when timestamps exist to defeat
+			//    rapid-fire multi-publish laundering attacks).
+			anchorMeta := selectContinuityAnchor(prevMeta, candidates[i+1:])
 			admitted, reason, err := s.verifyPredecessorTrust(ctx, pkg, fp, anchorMeta)
 			if err != nil {
 				s.metrics.prevFetchErrors.Add(1)
@@ -1076,6 +1100,11 @@ func (s *Server) fetchPredecessorFingerprint(
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
+		if s.cfg.FailMode == FailClosed {
+			if err := validateTarballManifestIdentity(pkg, prevMeta.version, res); err != nil {
+				return (*model.Fingerprint)(nil), fmt.Errorf("predecessor manifest identity mismatch for %s@%s: %w", pkg, prevMeta.version, err)
+			}
+		}
 		fp := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
 		fp.PublishedAt = prevMeta.publishedAt
 		_ = s.cfg.Store.PutFingerprint(fp)
@@ -1147,14 +1176,16 @@ func (s *Server) verifyPredecessorTrust(
 	if fp.Capabilities.Has(model.CapSecretPaths) {
 		return false, "references sensitive secret/credential paths", nil
 	}
-	if fp.Capabilities.Has(model.CapCodeExec | model.CapObfuscation) {
-		return false, "combines obfuscation with code execution", nil
-	}
 
-	// If predecessor has no high-risk source+sink coupling, admit cleanly.
-	hasSourceSink := fp.Capabilities.HasAny(model.CapEnvAccess|model.CapSecretPaths) &&
-		fp.Capabilities.HasAny(model.CapNetEgress|model.CapCodeExec)
-	if !hasSourceSink {
+	// Capabilities that legitimately persist across releases in major libraries
+	// (e.g. ENV+NET in axios, CODE_EXEC+OBFUSCATION in lodash/zod JIT/bundles,
+	// DYNAMIC_REFLECTION in legacy shims) require zero-delta continuity against
+	// an older anchor release before the unseen predecessor can be trusted.
+	needsContinuity := (fp.Capabilities.HasAny(model.CapEnvAccess|model.CapSecretPaths) &&
+		fp.Capabilities.HasAny(model.CapNetEgress|model.CapCodeExec)) ||
+		fp.Capabilities.Has(model.CapCodeExec|model.CapObfuscation) ||
+		fp.Capabilities.Has(model.CapDynamicReflection|model.CapObfuscation)
+	if !needsContinuity {
 		_ = s.cfg.Store.PutDecision(model.DecisionRecord{
 			Package: pkg,
 			Version: fp.Version,
@@ -1165,11 +1196,8 @@ func (s *Server) verifyPredecessorTrust(
 		return true, "", nil
 	}
 
-	// Predecessor combines ENV_ACCESS with NET_EGRESS/CODE_EXEC (could be a
-	// legitimate HTTP SDK like axios OR an attacker's double-published v1.0.1).
-	// Require zero-escalation continuity from an older anchor release.
 	if anchorMeta == nil {
-		return false, "unapproved brand-new predecessor combines environment access with network/exec without older anchor", nil
+		return false, "unapproved brand-new predecessor holds sensitive coupled capabilities without older anchor", nil
 	}
 	anchorFP, err := s.fetchPredecessorFingerprint(ctx, pkg, *anchorMeta)
 	if err != nil {
@@ -1192,6 +1220,30 @@ func (s *Server) verifyPredecessorTrust(
 		Reason:  fmt.Sprintf("predecessor verified zero-delta continuity vs %s", anchorFP.Version),
 	})
 	return true, "", nil
+}
+
+// selectContinuityAnchor chooses an older release to verify that an unseen
+// predecessor did not introduce sensitive capabilities in a rapid-fire burst.
+// When npm publish timestamps are available, it prefers the newest candidate
+// published at least 72h earlier than prevMeta (falling back to the oldest
+// candidate if all older releases are within 72h).
+func selectContinuityAnchor(prevMeta versionMeta, older []versionMeta) *versionMeta {
+	if len(older) == 0 {
+		return nil
+	}
+	if prevMeta.publishedAt.IsZero() {
+		am := older[0]
+		return &am
+	}
+	const minAnchorGap = 72 * time.Hour
+	for idx := range older {
+		if !older[idx].publishedAt.IsZero() && prevMeta.publishedAt.Sub(older[idx].publishedAt) >= minAnchorGap {
+			am := older[idx]
+			return &am
+		}
+	}
+	am := older[len(older)-1]
+	return &am
 }
 
 func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision model.PolicyDecision) {
