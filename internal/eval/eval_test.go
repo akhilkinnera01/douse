@@ -43,6 +43,15 @@ func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
 	if report.P50CachedMs <= 0 {
 		t.Errorf("P50CachedMs = %f, want > 0", report.P50CachedMs)
 	}
+	if report.ProxyIterations != 10 {
+		t.Errorf("ProxyIterations = %d, want 10", report.ProxyIterations)
+	}
+	if report.ProxyColdP50Ms <= 0 || report.ProxyColdP95Ms < report.ProxyColdP50Ms {
+		t.Errorf("unexpected ProxyCold latencies: p50=%f p95=%f", report.ProxyColdP50Ms, report.ProxyColdP95Ms)
+	}
+	if report.ProxyWarmP50Ms <= 0 || report.ProxyWarmP95Ms < report.ProxyWarmP50Ms {
+		t.Errorf("unexpected ProxyWarm latencies: p50=%f p95=%f", report.ProxyWarmP50Ms, report.ProxyWarmP95Ms)
+	}
 
 	if report.ConcurrencyWorkers != defaultConcurrency {
 		t.Errorf("ConcurrencyWorkers = %d, want %d", report.ConcurrencyWorkers, defaultConcurrency)
@@ -156,7 +165,9 @@ func TestRun_CustomConcurrencyAndMarkdown(t *testing.T) {
 
 	md := FormatMarkdown(report)
 	for _, needle := range []string{
-		"# capgate Evaluation Report",
+		"# capgate Offline Fixture Smoke & Latency Suite",
+		"Full-Stack Proxy (Cold",
+		"Full-Stack Proxy (Warm",
 		"Plain 72h Cooldown",
 		"Single-Version Static Scanner",
 		"capgate (Zero-Wait ΔCap)",

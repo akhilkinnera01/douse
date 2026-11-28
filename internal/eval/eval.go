@@ -4,8 +4,16 @@
 package eval
 
 import (
+	"context"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -17,6 +25,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/mcpdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/policy"
+	"github.com/akhilkinnera01/capgate/internal/proxy"
 	"github.com/akhilkinnera01/capgate/internal/singleflight"
 	"github.com/akhilkinnera01/capgate/internal/store"
 	"github.com/akhilkinnera01/capgate/internal/tarball"
@@ -57,7 +66,8 @@ type BaselineStats struct {
 	AttackRecall   float64
 }
 
-// Report contains the complete evaluation metrics, concurrency results, and per-case outcomes.
+// Report contains the complete offline fixture smoke metrics, latency tiers,
+// concurrency results, and per-case outcomes.
 type Report struct {
 	TotalBenign          int
 	BenignFalsePositives int
@@ -68,6 +78,11 @@ type Report struct {
 	P50ColdMs            float64
 	P95ColdMs            float64
 	P50CachedMs          float64
+	ProxyColdP50Ms       float64
+	ProxyColdP95Ms       float64
+	ProxyWarmP50Ms       float64
+	ProxyWarmP95Ms       float64
+	ProxyIterations      int
 	ConcurrencyWorkers   int
 	UpstreamCalls        int
 	SingleflightShared   int
@@ -176,9 +191,16 @@ func Run(opts Options) (Report, error) {
 		}
 		cachedDelta := capability.ComputeDelta(cachedPrev, *cachedNext)
 		if cachedPrev != nil {
-			cachedDelta.MCPDiffs = mcpdiff.DiffArtifacts(cachedPrev.MCPArtifacts, cachedNext.MCPArtifacts)
+			if diffs := mcpdiff.DiffArtifacts(cachedPrev.MCPArtifacts, cachedNext.MCPArtifacts); len(diffs) > 0 {
+				cachedDelta.MCPDiffs = diffs
+				cachedDelta.Added |= model.CapMCPRugPull
+				cachedNext.Capabilities |= model.CapMCPRugPull
+			}
 		}
-		_ = engine.Evaluate(cachedDelta, *cachedNext, cachedPrev, nil, f.spec.CVEs)
+		cachedDec := engine.Evaluate(cachedDelta, *cachedNext, cachedPrev, nil, f.spec.CVEs)
+		if cachedDec.Decision != decision.Decision {
+			return Report{}, fmt.Errorf("eval: cached decision mismatch for %s: cold=%s cached=%s", f.spec.Name, decision.Decision, cachedDec.Decision)
+		}
 		cachedMs := elapsedMs(cachedStart)
 		cachedLatencies = append(cachedLatencies, cachedMs)
 
@@ -229,6 +251,11 @@ func Run(opts Options) (Report, error) {
 		return Report{}, err
 	}
 
+	proxyColdP50, proxyColdP95, proxyWarmP50, proxyWarmP95, proxyIters, err := measureProxyLatencyTiers(fixtures)
+	if err != nil {
+		return Report{}, err
+	}
+
 	baselines := []BaselineStats{
 		buildBaselineStats("Plain 72h Cooldown", cooldownBenignFP, totalBenign, cooldownAttackDetected, totalMalicious),
 		buildBaselineStats("Single-Version Static Scanner", singleBenignFP, totalBenign, singleAttackDetected, totalMalicious),
@@ -245,6 +272,11 @@ func Run(opts Options) (Report, error) {
 		P50ColdMs:            percentile(coldLatencies, 0.50),
 		P95ColdMs:            percentile(coldLatencies, 0.95),
 		P50CachedMs:          percentile(cachedLatencies, 0.50),
+		ProxyColdP50Ms:       proxyColdP50,
+		ProxyColdP95Ms:       proxyColdP95,
+		ProxyWarmP50Ms:       proxyWarmP50,
+		ProxyWarmP95Ms:       proxyWarmP95,
+		ProxyIterations:      proxyIters,
 		ConcurrencyWorkers:   concurrency,
 		UpstreamCalls:        upstreamCalls,
 		SingleflightShared:   sharedCount,
@@ -253,20 +285,27 @@ func Run(opts Options) (Report, error) {
 	}, nil
 }
 
-// FormatMarkdown renders Report as a GitHub-flavored markdown evaluation summary.
+// FormatMarkdown renders Report as a GitHub-flavored markdown smoke & latency summary.
 func FormatMarkdown(r Report) string {
 	var b strings.Builder
 
-	b.WriteString("# capgate Evaluation Report\n\n")
+	b.WriteString("# capgate Offline Fixture Smoke & Latency Suite\n\n")
+	b.WriteString("> **Scope Note:** Runs 21 deterministic synthetic regression fixtures for CI smoke verification and latency tier profiling (not an independent malware benchmark; use `bench/datadog/` and `capgate calibrate` for real-world evaluation).\n\n")
 	b.WriteString("## Summary Metrics\n\n")
-	fmt.Fprintf(&b, "- **Benign Corpus:** %d updates | False Positives: %d (%.1f%% FPR)\n",
+	fmt.Fprintf(&b, "- **Synthetic Benign Fixtures:** %d updates | False Positives: %d (%.1f%% FPR)\n",
 		r.TotalBenign, r.BenignFalsePositives, r.FalsePositiveRate*100)
-	fmt.Fprintf(&b, "- **Malicious Corpus:** %d attacks | Detected: %d (%.1f%% Recall)\n",
+	fmt.Fprintf(&b, "- **Synthetic Attack Fixtures:** %d attacks | Detected: %d (%.1f%% Recall)\n",
 		r.TotalMalicious, r.MaliciousDetected, r.Recall*100)
-	fmt.Fprintf(&b, "- **Latency (Cold):** p50 = %.3f ms, p95 = %.3f ms\n", r.P50ColdMs, r.P95ColdMs)
-	fmt.Fprintf(&b, "- **Latency (Cached CAS):** p50 = %.3f ms\n", r.P50CachedMs)
 	fmt.Fprintf(&b, "- **Singleflight Coalescing (%d concurrent workers):** UpstreamCalls = %d, Shared = %d\n\n",
 		r.ConcurrencyWorkers, r.UpstreamCalls, r.SingleflightShared)
+
+	b.WriteString("## Latency Tiers (Analyzer-Only vs. Full-Stack HTTP Proxy)\n\n")
+	b.WriteString("| Tier | Scope | p50 (ms) | p95 (ms) |\n")
+	b.WriteString("| --- | --- | ---: | ---: |\n")
+	fmt.Fprintf(&b, "| **Analyzer-Only (Cold)** | In-memory gzip/tar + lexer + ΔCap+ + policy | %.3f | %.3f |\n", r.P50ColdMs, r.P95ColdMs)
+	fmt.Fprintf(&b, "| **Analyzer-Only (Cached CAS)** | CAS fingerprint load + ΔCap+ + policy (parity-verified) | %.3f | — |\n", r.P50CachedMs)
+	fmt.Fprintf(&b, "| **Full-Stack Proxy (Cold, N=%d)** | Loopback HTTP + packument rewrite + SRI + analysis + CAS write + hash-chained audit | %.3f | %.3f |\n", r.ProxyIterations, r.ProxyColdP50Ms, r.ProxyColdP95Ms)
+	fmt.Fprintf(&b, "| **Full-Stack Proxy (Warm, N=%d)** | Loopback HTTP + warm CAS hit + SRI + policy + hash-chained audit | %.3f | %.3f |\n\n", r.ProxyIterations, r.ProxyWarmP50Ms, r.ProxyWarmP95Ms)
 
 	b.WriteString("## Baseline Comparison\n\n")
 	b.WriteString("| Strategy | Benign FP | Benign FPR | Attacks Detected | Recall |\n")
@@ -472,4 +511,215 @@ func boolLabel(quarantined bool) string {
 		return "QUARANTINE"
 	}
 	return "ALLOW"
+}
+
+// measureProxyLatencyTiers benchmarks real full-stack HTTP proxy requests over
+// loopback (packument fetch/rewrite, authoritative SRI verification, streaming
+// tarball inspection, ΔCap+ evaluation, CAS persistence, and SHA-256 audit
+// chain append) for both cold-cache misses and warm-cache hits across the
+// benign fixtures.
+func measureProxyLatencyTiers(fixtures []builtFixture) (coldP50, coldP95, warmP50, warmP95 float64, count int, err error) {
+	type pkgEntry struct {
+		name    string
+		prevVer string
+		nextVer string
+		prevTgz []byte
+		nextTgz []byte
+	}
+	var benign []pkgEntry
+	for _, f := range fixtures {
+		if f.spec.ExpectedQuarantine || f.prevTgz == nil {
+			continue
+		}
+		benign = append(benign, pkgEntry{
+			name:    f.spec.Next.Name,
+			prevVer: f.spec.Prev.Version,
+			nextVer: f.spec.Next.Version,
+			prevTgz: f.prevTgz,
+			nextTgz: f.nextTgz,
+		})
+	}
+	if len(benign) == 0 {
+		return 0, 0, 0, 0, 0, nil
+	}
+
+	sriOf := func(b []byte) string {
+		sum := sha512.Sum512(b)
+		return "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+	}
+
+	byPkg := make(map[string]pkgEntry, len(benign))
+	tarballs := make(map[string][]byte, len(benign)*2)
+	for _, b := range benign {
+		byPkg[b.name] = b
+		tarballs[fmt.Sprintf("/%s/-/%s-%s.tgz", b.name, b.name, b.prevVer)] = b.prevTgz
+		tarballs[fmt.Sprintf("/%s/-/%s-%s.tgz", b.name, b.name, b.nextVer)] = b.nextTgz
+	}
+
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body, ok := tarballs[r.URL.Path]; ok {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(body)
+			return
+		}
+		pkg := strings.TrimPrefix(r.URL.Path, "/")
+		entry, ok := byPkg[pkg]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		now := time.Now().UTC()
+		doc := map[string]any{
+			"name": entry.name,
+			"dist-tags": map[string]string{
+				"latest": entry.nextVer,
+			},
+			"time": map[string]string{
+				entry.prevVer: now.Add(-14 * 24 * time.Hour).Format(time.RFC3339),
+				entry.nextVer: now.Format(time.RFC3339),
+			},
+			"versions": map[string]any{
+				entry.prevVer: map[string]any{
+					"name":    entry.name,
+					"version": entry.prevVer,
+					"dist": map[string]string{
+						"tarball":   fmt.Sprintf("%s/%s/-/%s-%s.tgz", upstream.URL, entry.name, entry.name, entry.prevVer),
+						"integrity": sriOf(entry.prevTgz),
+					},
+				},
+				entry.nextVer: map[string]any{
+					"name":    entry.name,
+					"version": entry.nextVer,
+					"dist": map[string]string{
+						"tarball":   fmt.Sprintf("%s/%s/-/%s-%s.tgz", upstream.URL, entry.name, entry.name, entry.nextVer),
+						"integrity": sriOf(entry.nextTgz),
+					},
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(doc)
+	}))
+	defer upstream.Close()
+
+	tmpDir, err := os.MkdirTemp("", "capgate-eval-proxy-*")
+	if err != nil {
+		return 0, 0, 0, 0, 0, fmt.Errorf("eval: create proxy temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	st, err := store.New(tmpDir)
+	if err != nil {
+		return 0, 0, 0, 0, 0, fmt.Errorf("eval: init proxy store: %w", err)
+	}
+	engine := policy.NewEngine(policy.DefaultOptions())
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, 0, 0, 0, 0, fmt.Errorf("eval: listen proxy: %w", err)
+	}
+	proxyURL := "http://" + ln.Addr().String()
+	srv, err := proxy.NewServer(proxy.Config{
+		UpstreamURL:          upstream.URL,
+		ListenAddr:           ln.Addr().String(),
+		PublicBaseURL:        proxyURL,
+		Store:                st,
+		Engine:               engine,
+		FailMode:             proxy.FailClosed,
+		AllowPrivateUpstream: true,
+	})
+	if err != nil {
+		_ = ln.Close()
+		return 0, 0, 0, 0, 0, fmt.Errorf("eval: new proxy server: %w", err)
+	}
+	srvErrCh := make(chan error, 1)
+	go func() {
+		srvErrCh <- srv.StartListener(ln)
+	}()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		<-srvErrCh
+	}()
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	fetchOK := func(url string) error {
+		resp, err := client.Get(url)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(io.Discard, resp.Body)
+		closeErr := resp.Body.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("GET %s returned HTTP %d", url, resp.StatusCode)
+		}
+		return nil
+	}
+
+	coldSamples := make([]float64, 0, len(benign))
+	warmSamples := make([]float64, 0, len(benign))
+	limits := tarball.DefaultLimits()
+
+	for _, b := range benign {
+		// Seed trusted predecessor directly in CAS (representing a previously admitted
+		// baseline) so v_next measures the real steady-state HTTP proxy update path.
+		prevFP, err := fingerprintFromTarball(b.name, b.prevVer, b.prevTgz, limits)
+		if err != nil {
+			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy seed fingerprint %s@%s: %w", b.name, b.prevVer, err)
+		}
+		if _, err := st.PutTarball(prevFP.SHA512, b.prevTgz); err != nil {
+			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy seed tarball %s@%s: %w", b.name, b.prevVer, err)
+		}
+		if err := st.PutFingerprint(prevFP); err != nil {
+			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy seed fp %s@%s: %w", b.name, b.prevVer, err)
+		}
+		if err := st.PutDecision(model.DecisionRecord{
+			Package:   b.name,
+			Version:   b.prevVer,
+			SHA512:    prevFP.SHA512,
+			State:     model.TrustAdmitted,
+			Reason:    "trusted evaluation baseline",
+			UpdatedAt: time.Now().UTC(),
+		}); err != nil {
+			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy seed decision %s@%s: %w", b.name, b.prevVer, err)
+		}
+
+		// Cold full-stack proxy request: packument fetch/rewrite + tarball fetch +
+		// SRI verify + gzip/tar/lexer/ΔCap+ + CAS write + SHA-256 audit append.
+		nextURL := fmt.Sprintf("%s/%s/-/%s-%s.tgz", proxyURL, b.name, b.name, b.nextVer)
+		coldStart := time.Now()
+		if err := fetchOK(fmt.Sprintf("%s/%s", proxyURL, b.name)); err != nil {
+			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy cold packument %s: %w", b.name, err)
+		}
+		if err := fetchOK(nextURL); err != nil {
+			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy cold %s@%s: %w", b.name, b.nextVer, err)
+		}
+		coldSamples = append(coldSamples, elapsedMs(coldStart))
+
+		// Warm full-stack proxy request: warm CAS hit + warm SRI verify + policy + audit append.
+		warmStart := time.Now()
+		if err := fetchOK(nextURL); err != nil {
+			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy warm %s@%s: %w", b.name, b.nextVer, err)
+		}
+		warmSamples = append(warmSamples, elapsedMs(warmStart))
+	}
+
+	if _, err := st.VerifyAuditChain(); err != nil {
+		return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy audit chain verify failed: %w", err)
+	}
+
+	return percentile(coldSamples, 0.50),
+		percentile(coldSamples, 0.95),
+		percentile(warmSamples, 0.50),
+		percentile(warmSamples, 0.95),
+		len(benign),
+		nil
 }
