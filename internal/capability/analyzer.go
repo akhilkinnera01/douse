@@ -21,8 +21,9 @@ import (
 const AnalyzerVersion = 2
 
 const (
-	maxSnippetLen     = 160
-	entropyThreshold  = 4.5
+	maxSnippetLen      = 160
+	maxEvidencePerFile = 200
+	entropyThreshold   = 4.5
 	entropyMinLen     = 40
 	minifiedBlobBytes = 10 * 1024
 	minifiedMaxLines  = 3
@@ -130,6 +131,9 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 
 	addEvidence := func(capBit model.Capability, line int, reason string) {
 		caps |= capBit
+		if len(evidence) >= maxEvidencePerFile {
+			return
+		}
 		evidence = append(evidence, model.Evidence{
 			Capability: capBit,
 			CapName:    capBit.String(),
@@ -1137,7 +1141,24 @@ func snippetAtLine(src []byte, lineOffsets []int, line int) string {
 	if end > start && src[end-1] == '\r' {
 		end--
 	}
+	// Trim leading whitespace before slicing so minified single-line files never
+	// allocate multi-megabyte strings just to keep 160 bytes.
+	for start < end && (src[start] == ' ' || src[start] == '\t') {
+		start++
+	}
+	const maxRawWindow = maxSnippetLen + 64
+	truncated := false
+	if end-start > maxRawWindow {
+		end = start + maxRawWindow
+		for end > start && !utf8.RuneStart(src[end]) {
+			end--
+		}
+		truncated = true
+	}
 	raw := strings.TrimSpace(string(src[start:end]))
+	if truncated && len(raw) <= maxSnippetLen {
+		return truncateSnippet(raw + "...")
+	}
 	return truncateSnippet(raw)
 }
 
