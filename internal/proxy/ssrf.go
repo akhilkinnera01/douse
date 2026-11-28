@@ -27,25 +27,22 @@ var (
 )
 
 type egressGuard struct {
-	allowLoopback    bool
-	allowPrivate     bool
-	allowHTTP        bool
-	upstreamHost     string
-	allowedHosts     []string
-	upstreamIsPublic bool
+	allowLoopback  bool
+	allowPrivate   bool
+	allowHTTP      bool
+	upstreamOrigin *url.URL
+	allowedHosts   []string
 }
 
 func newEgressGuard(upstream *url.URL, allowPrivate bool, extraAllowedHosts []string) *egressGuard {
 	uHost := strings.ToLower(upstream.Hostname())
 	isLoopbackHost := isLoopbackHostname(uHost)
-	isPrivateHost := isPrivateLiteralHost(uHost)
 
 	g := &egressGuard{
-		allowLoopback:    allowPrivate || isLoopbackHost,
-		allowPrivate:     allowPrivate,
-		allowHTTP:        allowPrivate || strings.EqualFold(upstream.Scheme, "http"),
-		upstreamHost:     uHost,
-		upstreamIsPublic: !isLoopbackHost && !isPrivateHost,
+		allowLoopback:  isLoopbackHost,
+		allowPrivate:   allowPrivate,
+		allowHTTP:      strings.EqualFold(upstream.Scheme, "http"),
+		upstreamOrigin: upstream,
 	}
 
 	seen := make(map[string]struct{})
@@ -80,7 +77,6 @@ func (g *egressGuard) newHTTPClient(timeout time.Duration) *http.Client {
 	}
 
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
@@ -106,11 +102,14 @@ func (g *egressGuard) newHTTPClient(timeout time.Duration) *http.Client {
 			if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
 				return fmt.Errorf("%w: refused HTTPS to %s redirect downgrade", ErrSSRFBlocked, req.URL.Scheme)
 			}
-			if err := g.validateURL(req.URL, false); err != nil {
+			// Enforce destination host allowlist on EVERY redirect hop.
+			if err := g.validateURL(req.URL, true); err != nil {
 				return err
 			}
-			// Strip sensitive headers on cross-origin redirect.
-			if !sameURLOrigin(prev.URL, req.URL) {
+			// Strip sensitive headers whenever the redirect target is not the
+			// configured upstream origin (prevents Go from re-attaching initial
+			// credentials across multi-hop redirects).
+			if !sameURLOrigin(g.upstreamOrigin, req.URL) {
 				req.Header.Del("Authorization")
 				req.Header.Del("Cookie")
 				req.Header.Del("Proxy-Authorization")
@@ -121,9 +120,8 @@ func (g *egressGuard) newHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// validateURL validates scheme, credentials, and host allowlist for an outbound URL.
-// When enforceHostAllowlist is true, the host must match the configured upstream
-// or allowed tarball CDN host list.
+// validateURL validates scheme, credentials, literal IP safety, and host
+// allowlist for an outbound URL.
 func (g *egressGuard) validateURL(u *url.URL, enforceHostAllowlist bool) error {
 	if u == nil {
 		return fmt.Errorf("%w: nil URL", ErrSSRFBlocked)
@@ -149,7 +147,6 @@ func (g *egressGuard) validateURL(u *url.URL, enforceHostAllowlist bool) error {
 		return fmt.Errorf("%w: empty target host", ErrSSRFBlocked)
 	}
 
-	// Reject literal disallowed IPs early before any dial occurs.
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if err := g.checkAddr(addr); err != nil {
 			return err
@@ -157,7 +154,7 @@ func (g *egressGuard) validateURL(u *url.URL, enforceHostAllowlist bool) error {
 	}
 
 	if enforceHostAllowlist && !g.hostAllowed(host) {
-		return fmt.Errorf("%w: tarball host %q is not in allowed upstream host list", ErrSSRFBlocked, host)
+		return fmt.Errorf("%w: target host %q is not in allowed upstream host list", ErrSSRFBlocked, host)
 	}
 
 	return nil
@@ -190,13 +187,10 @@ func (g *egressGuard) checkAddr(addr netip.Addr) error {
 	if addr.IsUnspecified() || addr.IsMulticast() {
 		return fmt.Errorf("%w: disallowed non-unicast IP %s", ErrSSRFBlocked, addr)
 	}
-	// Always block link-local / cloud metadata (169.254.0.0/16, fe80::/10) unless
-	// explicitly disabled with AllowPrivateUpstream.
+	// Cloud metadata / link-local ranges (169.254.0.0/16, fe80::/10) are ALWAYS
+	// blocked, even when --allow-private-upstream is enabled for internal RFC1918 registries.
 	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
-		if !g.allowPrivate {
-			return fmt.Errorf("%w: link-local/metadata IP %s is blocked", ErrSSRFBlocked, addr)
-		}
-		return nil
+		return fmt.Errorf("%w: link-local/metadata IP %s is always blocked", ErrSSRFBlocked, addr)
 	}
 	if addr.IsLoopback() {
 		if !g.allowLoopback {
@@ -236,15 +230,6 @@ func isLoopbackHostname(host string) bool {
 		return addr.Unmap().IsLoopback()
 	}
 	return false
-}
-
-func isPrivateLiteralHost(host string) bool {
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
-	}
-	u := addr.Unmap()
-	return u.IsPrivate() || u.IsLinkLocalUnicast() || cgnatPrefix.Contains(u)
 }
 
 func sameURLOrigin(a, b *url.URL) bool {

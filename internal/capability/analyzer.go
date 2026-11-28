@@ -504,6 +504,10 @@ func isAnalyzableScript(filename string, content []byte) bool {
 		lower := bytes.ToLower(firstLine)
 		return bytes.Contains(lower, []byte("node")) || bytes.Contains(lower, []byte("deno")) || bytes.Contains(lower, []byte("bun"))
 	}
+	// Extensionless files explicitly placed under bin/ (declared package.json bin targets).
+	if ext == "" && strings.Contains(strings.ToLower(filepath.ToSlash(filename)), "/bin/") && utf8.Valid(content) {
+		return true
+	}
 	return false
 }
 
@@ -842,16 +846,18 @@ func matchCodeExecChain(ch memberChain, vmAliases map[string]bool) (bool, string
 }
 
 func isChainedConstructorCall(tokens []lexer.Token, idx int) bool {
-	// Matches `.constructor.constructor(` or `["constructor"]["constructor"](`
-	// when the root wasn't an identifier (e.g. `({}).constructor.constructor(...)` or `[].constructor.constructor(...)`).
-	if idx+3 >= len(tokens) {
+	// Matches `.constructor.constructor` or `["constructor"]["constructor"]`
+	// even when assigned to a variable (`const F = ({}).constructor.constructor; F(...)`)
+	// without an immediate `(`.
+	if idx+2 >= len(tokens) {
 		return false
 	}
-	if tokens[idx+1].Value == "." && tokens[idx+2].Value == "constructor" && tokens[idx+3].Value == "(" {
+	if tokens[idx+1].Value == "." && tokens[idx+2].Value == "constructor" {
 		return true
 	}
-	if tokens[idx+1].Value == "[" && tokens[idx+2].IsStringLiteral() && tokens[idx+2].Value == "constructor" &&
-		idx+4 < len(tokens) && tokens[idx+3].Value == "]" && tokens[idx+4].Value == "(" {
+	if idx+3 < len(tokens) && tokens[idx+1].Value == "[" &&
+		tokens[idx+2].IsStringLiteral() && tokens[idx+2].Value == "constructor" &&
+		tokens[idx+3].Value == "]" {
 		return true
 	}
 	return false
@@ -885,12 +891,7 @@ func inspectRemoteDeps(fp *model.Fingerprint, section string, deps map[string]st
 	slices.Sort(names)
 	for _, name := range names {
 		spec := strings.TrimSpace(deps[name])
-		lower := strings.ToLower(spec)
-		if strings.HasPrefix(lower, "http://") ||
-			strings.HasPrefix(lower, "https://") ||
-			strings.HasPrefix(lower, "git+") ||
-			strings.HasPrefix(lower, "git://") ||
-			strings.HasPrefix(lower, "github:") {
+		if isNonRegistryDepSpec(spec) {
 			fp.Capabilities |= model.CapInstallHook | model.CapNetEgress
 			fp.Evidence = append(fp.Evidence, model.Evidence{
 				Capability: model.CapInstallHook,
@@ -902,6 +903,25 @@ func inspectRemoteDeps(fp *model.Fingerprint, section string, deps map[string]st
 			})
 		}
 	}
+}
+
+func isNonRegistryDepSpec(spec string) bool {
+	lower := strings.ToLower(strings.TrimSpace(spec))
+	if lower == "" {
+		return false
+	}
+	for _, prefix := range []string{"http://", "https://", "git+", "git://", "github:", "gitlab:", "bitbucket:", "gist:", "file:"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	// npm GitHub shorthand: `owner/repo` or `owner/repo#ref` (not `npm:@scope/pkg`, not semver).
+	if !strings.HasPrefix(lower, "npm:") && !strings.HasPrefix(lower, "@") && !strings.ContainsAny(lower, " ^~<>=|*") {
+		if owner, repo, ok := strings.Cut(lower, "/"); ok && owner != "" && repo != "" && !strings.Contains(repo, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 func isNetEgressModule(mod string) bool {

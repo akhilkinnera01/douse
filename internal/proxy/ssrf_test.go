@@ -80,6 +80,60 @@ func TestEgressGuardBlocksSSRFTargets(t *testing.T) {
 			t.Errorf("validateURL(%q) unexpectedly blocked: %v", raw, err)
 		}
 	}
+
+	// Even with AllowPrivateUpstream=true, cloud metadata (169.254.169.254 / fe80::1)
+	// and plaintext HTTP (when upstream is HTTPS) MUST remain blocked.
+	privGuard := newEgressGuard(upstream, true, nil)
+	if err := privGuard.checkAddr(netip.MustParseAddr("169.254.169.254")); !errors.Is(err, ErrSSRFBlocked) {
+		t.Errorf("AllowPrivateUpstream must still block 169.254.169.254, got %v", err)
+	}
+	if err := privGuard.checkAddr(netip.MustParseAddr("fe80::1")); !errors.Is(err, ErrSSRFBlocked) {
+		t.Errorf("AllowPrivateUpstream must still block fe80::1, got %v", err)
+	}
+	if err := privGuard.checkAddr(netip.MustParseAddr("10.1.2.3")); err != nil {
+		t.Errorf("AllowPrivateUpstream should permit RFC1918 10.1.2.3, got %v", err)
+	}
+	uHTTP, _ := url.Parse("http://registry.npmjs.org/pkg.tgz")
+	if err := privGuard.validateURL(uHTTP, true); !errors.Is(err, ErrSSRFBlocked) {
+		t.Errorf("AllowPrivateUpstream with HTTPS upstream must still block http://, got %v", err)
+	}
+}
+
+func TestProxyBlocksRedirectToDisallowedHost(t *testing.T) {
+	var reg *httptest.Server
+	reg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".tgz") {
+			http.Redirect(w, r, "http://evil.attacker.example/payload.tgz", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"name": "redir-pkg",
+			"dist-tags": {"latest": "1.0.0"},
+			"versions": {
+				"1.0.0": {
+					"name": "redir-pkg",
+					"version": "1.0.0",
+					"dist": {
+						"tarball": "`+reg.URL+`/redir-pkg/-/redir-pkg-1.0.0.tgz",
+						"shasum": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+					}
+				}
+			}
+		}`)
+	}))
+	defer reg.Close()
+
+	_, _, ts := newTestProxy(t, reg.URL)
+	resp, err := http.Get(ts.URL + "/redir-pkg/-/redir-pkg-1.0.0.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "SSRF guard") {
+		t.Fatalf("redirect to disallowed host status=%d body=%s, want 502 SSRF guard", resp.StatusCode, body)
+	}
 }
 
 func TestProxyRejectsSSRFPackumentTarballURL(t *testing.T) {
