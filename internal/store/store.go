@@ -33,6 +33,10 @@ const (
 	approvalsFile       = "approvals.json"
 	auditFile           = "audit.jsonl"
 
+	// Strict owner-only permissions protect approvals, audit logs, and CAS artifacts on shared hosts.
+	dirPerm  = 0o700
+	filePerm = 0o600
+
 	// DefaultMaxTarballCacheBytes caps cached .tgz disk usage at 1 GiB before LRU eviction.
 	DefaultMaxTarballCacheBytes int64 = 1 << 30
 	// DefaultMaxAuditBytes caps active audit.jsonl size at 10 MiB before rotation.
@@ -69,9 +73,18 @@ type TarballStats struct {
 }
 
 // Store is a filesystem-backed Content-Addressed Store rooted at baseDir.
-// All exported methods are safe for concurrent use.
+// All exported methods are safe for concurrent use with per-subsystem locking.
 type Store struct {
-	mu      sync.RWMutex
+	tarballMu  sync.RWMutex
+	indexMu    sync.RWMutex
+	approvalMu sync.RWMutex
+	auditMu    sync.RWMutex
+
+	cacheSizeKnown bool
+	cacheBytes     int64
+	auditHeadKnown bool
+	auditHeadHash  string
+
 	baseDir string
 	opts    Options
 }
@@ -105,9 +118,11 @@ func NewWithOptions(baseDir string, opts Options) (*Store, error) {
 		filepath.Join(abs, tarballsDirName, sha512DirName),
 		filepath.Join(abs, fingerprintsDirName, sha512DirName),
 	} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, dirPerm); err != nil {
 			return nil, fmt.Errorf("store: create directory %s: %w", dir, err)
 		}
+		// Best-effort tighten pre-existing directories to owner-only permissions.
+		_ = os.Chmod(dir, dirPerm)
 	}
 
 	return &Store{
@@ -154,51 +169,71 @@ func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 		return "", err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.tarballMu.Lock()
+	defer s.tarballMu.Unlock()
 
 	if _, err := os.Stat(path); err == nil {
 		now := time.Now()
 		_ = os.Chtimes(path, now, now)
 		return path, nil
 	}
-	if err := writeFileAtomic(path, data, 0o644); err != nil {
+	if err := writeFileAtomic(path, data, filePerm); err != nil {
 		return "", fmt.Errorf("store: write tarball: %w", err)
 	}
 	if s.opts.MaxTarballCacheBytes > 0 {
-		if err := s.evictTarballsLocked(path); err != nil {
-			return "", fmt.Errorf("store: evict tarballs: %w", err)
+		if !s.cacheSizeKnown {
+			if _, total, err := s.scanTarballsLocked(); err == nil {
+				s.cacheBytes = total
+				s.cacheSizeKnown = true
+			}
+		} else {
+			s.cacheBytes += int64(len(data))
+		}
+		if !s.cacheSizeKnown || s.cacheBytes > s.opts.MaxTarballCacheBytes {
+			if err := s.evictTarballsLocked(path); err != nil {
+				return "", fmt.Errorf("store: evict tarballs: %w", err)
+			}
 		}
 	}
 	return path, nil
 }
 
-// GetTarball retrieves the raw .tgz bytes for sha512Hex and updates its LRU mtime.
+// GetTarball retrieves the raw .tgz bytes for sha512Hex, verifies its SHA-512
+// integrity against disk corruption/tampering, and updates its LRU mtime.
 func (s *Store) GetTarball(sha512Hex string) ([]byte, error) {
-	path, err := s.TarballPath(sha512Hex)
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return nil, err
+	}
+	path, err := s.TarballPath(norm)
 	if err != nil {
 		return nil, err
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
+	s.tarballMu.RLock()
 	data, err := os.ReadFile(path)
+	if err == nil {
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+	}
+	s.tarballMu.RUnlock()
+
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("store: read tarball: %w", err)
 	}
-	now := time.Now()
-	_ = os.Chtimes(path, now, now)
+	if err := VerifySHA512Hex(data, norm); err != nil {
+		return nil, err
+	}
 	return data, nil
 }
 
 // CacheStats returns the file count and total byte size of cached CAS tarballs.
 func (s *Store) CacheStats() (TarballStats, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.tarballMu.RLock()
+	defer s.tarballMu.RUnlock()
 
 	entries, total, err := s.scanTarballsLocked()
 	if err != nil {
@@ -255,6 +290,8 @@ func (s *Store) evictTarballsLocked(keepPath string) error {
 		return err
 	}
 	if total <= s.opts.MaxTarballCacheBytes {
+		s.cacheBytes = total
+		s.cacheSizeKnown = true
 		return nil
 	}
 
@@ -276,6 +313,8 @@ func (s *Store) evictTarballsLocked(keepPath string) error {
 			total -= e.size
 		}
 	}
+	s.cacheBytes = total
+	s.cacheSizeKnown = true
 	return nil
 }
 
@@ -286,8 +325,8 @@ func (s *Store) HasTarball(sha512Hex string) (bool, error) {
 		return false, err
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.tarballMu.RLock()
+	defer s.tarballMu.RUnlock()
 
 	_, err = os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -320,10 +359,10 @@ func (s *Store) PutFingerprint(fp model.Fingerprint) error {
 		return fmt.Errorf("store: marshal fingerprint: %w", err)
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
 
-	if err := writeFileAtomic(path, encoded, 0o644); err != nil {
+	if err := writeFileAtomic(path, encoded, filePerm); err != nil {
 		return fmt.Errorf("store: write fingerprint: %w", err)
 	}
 
@@ -342,8 +381,8 @@ func (s *Store) GetFingerprint(sha512Hex string) (*model.Fingerprint, error) {
 		return nil, err
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
 
 	return s.readFingerprintLocked(path)
 }
@@ -355,8 +394,8 @@ func (s *Store) HasFingerprint(sha512Hex string) (bool, error) {
 		return false, err
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
 
 	_, err = os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -393,13 +432,20 @@ func (s *Store) SetLatest(pkg, version, sha512Hex string) error {
 		return err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
 
 	return s.setLatestLocked(pkg, version, norm)
 }
 
 func (s *Store) setLatestLocked(pkg, version, sha512Hex string) error {
+	targetPath := filepath.Join(s.baseDir, latestIndexFile)
+	unlock, err := acquireFileLock(targetPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	idx, err := s.loadLatestIndexLocked()
 	if err != nil {
 		return err
@@ -409,7 +455,7 @@ func (s *Store) setLatestLocked(pkg, version, sha512Hex string) error {
 	if err != nil {
 		return fmt.Errorf("store: marshal latest index: %w", err)
 	}
-	if err := writeFileAtomic(filepath.Join(s.baseDir, latestIndexFile), encoded, 0o644); err != nil {
+	if err := writeFileAtomic(targetPath, encoded, filePerm); err != nil {
 		return fmt.Errorf("store: write latest index: %w", err)
 	}
 	return nil
@@ -417,8 +463,8 @@ func (s *Store) setLatestLocked(pkg, version, sha512Hex string) error {
 
 // GetVersionSHA512 looks up the SHA-512 hex digest for pkg@version in latest_index.json.
 func (s *Store) GetVersionSHA512(pkg, version string) (string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
 
 	idx, err := s.loadLatestIndexLocked()
 	if err != nil {
@@ -434,8 +480,8 @@ func (s *Store) GetVersionSHA512(pkg, version string) (string, error) {
 // GetPrevFingerprint finds the most recent previously indexed version of pkg
 // (excluding currentVersion) and returns its stored Fingerprint.
 func (s *Store) GetPrevFingerprint(pkg, currentVersion string) (*model.Fingerprint, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
 
 	idx, err := s.loadLatestIndexLocked()
 	if err != nil {
@@ -518,8 +564,15 @@ func (s *Store) PutApproval(rec model.ApprovalRecord) error {
 		rec.ApprovedAt = time.Now().UTC()
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
+
+	targetPath := filepath.Join(s.baseDir, approvalsFile)
+	unlock, err := acquireFileLock(targetPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	approvals, err := s.loadApprovalsLocked()
 	if err != nil {
@@ -531,7 +584,7 @@ func (s *Store) PutApproval(rec model.ApprovalRecord) error {
 	if err != nil {
 		return fmt.Errorf("store: marshal approvals: %w", err)
 	}
-	if err := writeFileAtomic(filepath.Join(s.baseDir, approvalsFile), encoded, 0o644); err != nil {
+	if err := writeFileAtomic(targetPath, encoded, filePerm); err != nil {
 		return fmt.Errorf("store: write approvals: %w", err)
 	}
 	return nil
@@ -539,8 +592,8 @@ func (s *Store) PutApproval(rec model.ApprovalRecord) error {
 
 // GetApproval returns the stored ApprovalRecord for pkg@version, or ErrNotFound.
 func (s *Store) GetApproval(pkg, version string) (*model.ApprovalRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.approvalMu.RLock()
+	defer s.approvalMu.RUnlock()
 
 	approvals, err := s.loadApprovalsLocked()
 	if err != nil {
@@ -555,8 +608,15 @@ func (s *Store) GetApproval(pkg, version string) (*model.ApprovalRecord, error) 
 
 // DeleteApproval removes any approval for pkg@version atomically.
 func (s *Store) DeleteApproval(pkg, version string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
+
+	targetPath := filepath.Join(s.baseDir, approvalsFile)
+	unlock, err := acquireFileLock(targetPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	approvals, err := s.loadApprovalsLocked()
 	if err != nil {
@@ -572,7 +632,7 @@ func (s *Store) DeleteApproval(pkg, version string) error {
 	if err != nil {
 		return fmt.Errorf("store: marshal approvals: %w", err)
 	}
-	if err := writeFileAtomic(filepath.Join(s.baseDir, approvalsFile), encoded, 0o644); err != nil {
+	if err := writeFileAtomic(targetPath, encoded, filePerm); err != nil {
 		return fmt.Errorf("store: write approvals: %w", err)
 	}
 	return nil
@@ -580,8 +640,8 @@ func (s *Store) DeleteApproval(pkg, version string) error {
 
 // ListApprovals returns all stored approval records sorted by package and version.
 func (s *Store) ListApprovals() ([]model.ApprovalRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.approvalMu.RLock()
+	defer s.approvalMu.RUnlock()
 
 	approvals, err := s.loadApprovalsLocked()
 	if err != nil {
@@ -622,22 +682,40 @@ func (s *Store) loadApprovalsLocked() (map[string]model.ApprovalRecord, error) {
 	return approvals, nil
 }
 
-// AppendAudit appends a single AuditEvent as a JSON line to audit.jsonl,
-// rotating the log file when MaxAuditBytes would be exceeded.
+// AppendAudit appends a single AuditEvent as a hash-chained JSON line to
+// audit.jsonl, rotating the log file when MaxAuditBytes would be exceeded.
 func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
+
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+
+	path := filepath.Join(s.baseDir, auditFile)
+	unlock, err := acquireFileLock(path)
+	if err != nil {
+		return fmt.Errorf("store: lock audit log: %w", err)
+	}
+	defer unlock()
+
+	// Always read the current chain head under the cross-process lock so
+	// multiple capgate processes sharing baseDir never fork audit.jsonl.
+	headHash := s.loadAuditHeadHashLocked()
+
+	ev.PrevHash = headHash
+	entryHash, err := computeAuditEntryHash(ev)
+	if err != nil {
+		return fmt.Errorf("store: hash audit event: %w", err)
+	}
+	ev.EntryHash = entryHash
+
 	line, err := json.Marshal(ev)
 	if err != nil {
 		return fmt.Errorf("store: marshal audit event: %w", err)
 	}
 	line = append(line, '\n')
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	path := filepath.Join(s.baseDir, auditFile)
 	if s.opts.MaxAuditBytes > 0 {
 		if info, err := os.Stat(path); err == nil && info.Size()+int64(len(line)) > s.opts.MaxAuditBytes {
 			if err := s.rotateAuditLocked(path); err != nil {
@@ -646,7 +724,7 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 		}
 	}
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
 	if err != nil {
 		return fmt.Errorf("store: open audit log: %w", err)
 	}
@@ -658,7 +736,17 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	if err := f.Sync(); err != nil {
 		return fmt.Errorf("store: sync audit log: %w", err)
 	}
+	s.auditHeadHash = entryHash
+	s.auditHeadKnown = true
 	return nil
+}
+
+func (s *Store) loadAuditHeadHashLocked() string {
+	events, err := s.queryAuditLocked(1)
+	if err == nil && len(events) > 0 && events[len(events)-1].EntryHash != "" {
+		return events[len(events)-1].EntryHash
+	}
+	return genesisAuditHash
 }
 
 func (s *Store) rotateAuditLocked(activePath string) error {
@@ -687,9 +775,13 @@ func (s *Store) rotateAuditLocked(activePath string) error {
 // most recent AuditEvent records in chronological order. If limit <= 0, all
 // records across retained files are returned.
 func (s *Store) QueryAudit(limit int) ([]model.AuditEvent, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
 
+	return s.queryAuditLocked(limit)
+}
+
+func (s *Store) queryAuditLocked(limit int) ([]model.AuditEvent, error) {
 	activePath := filepath.Join(s.baseDir, auditFile)
 	var files []string
 	if s.opts.MaxAuditBackups > 0 {
@@ -747,7 +839,7 @@ func readAuditFile(path string) ([]model.AuditEvent, error) {
 
 func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return err
 	}
 

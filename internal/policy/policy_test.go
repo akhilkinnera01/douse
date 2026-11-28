@@ -318,3 +318,23 @@ func TestEvaluate_ForensicLinesBoundedAndCapped(t *testing.T) {
 		t.Fatalf("expected 5 evidence lines + 1 approve line = 6, got %d (%+v)", len(dec.ForensicLines), dec.ForensicLines)
 	}
 }
+
+func TestEvaluate_NativeBinaryQuarantinesOnIntroductionAndFastLanesWhenExisting(t *testing.T) {
+	engine := NewEngine(DefaultOptions())
+	prevClean := &model.Fingerprint{Package: "fast-lib", Version: "1.0.0"}
+	nextNative := model.Fingerprint{
+		Package:      "fast-lib",
+		Version:      "1.0.1",
+		SHA512:       "sha-native",
+		Capabilities: model.CapNativeBinary,
+	}
+	if dec := engine.Evaluate(model.DeltaReport{Added: model.CapNativeBinary}, nextNative, prevClean, nil, nil); dec.Decision != model.DecisionQuarantine {
+		t.Fatalf("expected QUARANTINE when native binary is newly introduced, got %s", dec.Decision)
+	}
+
+	// Existing native package shipping a zero-delta patch stays in fast lane.
+	prevNative := &model.Fingerprint{Package: "fast-lib", Version: "1.0.1", Capabilities: model.CapNativeBinary}
+	if dec := engine.Evaluate(model.DeltaReport{Added: 0}, nextNative, prevNative, nil, nil); dec.Decision != model.DecisionAllowFastLane {
+		t.Fatalf("expected ALLOW_FAST_LANE for zero-delta patch of existing native package, got %s", dec.Decision)
+	}
+}

@@ -1,98 +1,90 @@
 # capgate
 
-**Zero-wait, capability-delta (`ΔCap`) security proxy for `npm` and MCP (`npx`) packages.**
+**Zero-wait Structural Capability-Delta ($\Delta\text{Cap}^+$) security proxy & CLI for `npm` and MCP (`npx`) ecosystems.**
 
-`capgate` sits in front of `registry.npmjs.org` as a zero-dependency Go HTTP proxy and CLI. Instead of forcing every package update through a blind 24–72 hour publish cooldown, `capgate` inspects each tarball in milliseconds and computes the **Capability Delta** (`ΔCap`) between the previous known version and the incoming version—letting zero-delta patches and emergency CVE fixes through immediately while quarantining capability escalations, `binding.gyp` install triggers, slopsquats, and MCP tool/`SKILL.md` rug-pulls.
+> **Zero third-party Go dependencies (Go 1.26 stdlib only)** · **`17.6 MB` non-root distroless image** · **OASIS SARIF 2.1.0 & Prometheus native** · **Air-gapped Docker verified against 100 real Datadog npm malware samples**
+
+`capgate` sits in front of `registry.npmjs.org` as a fail-closed HTTP reverse proxy and CLI. Instead of forcing every update through a blind 72-hour publish cooldown (which blocks emergency CVE patches yet misses sleeper attacks and compromised CI pipelines carrying valid Sigstore provenance), `capgate` fingerprints consecutive tarballs in milliseconds and computes **$\Delta\text{Cap}^+$**—letting zero-delta patches and CVE fixes through with **0-minute wait** while quarantining capability escalations, **Capability Shadowing** on privileged SDKs (`axios`), Phantom Gyp `binding.gyp` triggers, prebuilt `.node`/`.wasm` drops, and MCP `SKILL.md` rug-pulls.
+
+📄 **Read the Full Research Paper & Guardrail Reference:** **[`docs/WHITEPAPER.md`](docs/WHITEPAPER.md)**
 
 ---
 
-## 1. What & Why (Late 2026 Motivation)
+## Executive Scorecard (Docker-Verified `v0.4.0`)
 
-Time-based npm publish cooldowns (e.g., `minimumReleaseAge: 72h`) were built for a slower ecosystem. In late 2026, they fail on both sides of the security/velocity trade-off:
+| Benchmark | Metric | **`capgate v0.4.0` (`strict`)** | **`capgate v0.4.0` (`balanced`)** | **GuardDog 3.2.0 (`threat-*`)** | **GuardDog 3.2.0 (`all rules`)** |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **Live npm Calibration (`N=60` pairs)** | Benign FPR *(95% Wilson CI)* | **0.0%** `[0.0%, 6.0%]` | **0.0%** `[0.0%, 6.0%]` | — | — |
+| **Datadog Head-to-Head (`N=20` benign)** | Benign FPR *(95% Wilson CI)* | **0.0%** `[0.0%, 16.1%]` | **0.0%** `[0.0%, 16.1%]` | 25.0% `[11.2%, 46.9%]` | 85.0% `[64.0%, 94.8%]` |
+| **Datadog Real Malware (`N=100`)** | Recall *(95% Wilson CI)* | **93.0%** `[86.3%, 96.6%]` | **85.0%** `[76.7%, 90.7%]` | 72.0% `[62.5%, 79.9%]` | 82.0% `[73.3%, 88.3%]` |
+| **Statically Observable Malware (`N=93`)** | Recall *(excl. 7 zero-code stubs)* | **100.0%** (93/93) | **91.4%** (85/93) | 77.4% (72/93) | 88.2% (82/93) |
+| **Combined (`N=120`)** | Precision / **F1 Score** | **100.0% / 96.4%** | **100.0% / 91.9%** | 93.5% / 81.4% | 82.8% / 82.4% |
+| **Red-Team Evasion Matrix (`N=20`)** | Evasions Blocked | **20 / 20 (100.0%)** | **18 / 20 (90.0%)** | 9 / 20 (45.0%) | 9 / 20 (45.0%) |
+| **Air-Gapped Scan Latency** | `p50` / `p95` / `p99` | **3.7 / 272.6 / 710.0 ms** | **3.7 / 272.6 / 710.0 ms** | 378.6 / 2,281.7 / 6,391.2 ms | 378.6 / 2,281.7 / 6,391.2 ms |
+| **200-Worker Thundering Herd** | Upstream Deduplication | **1 upstream / 200 clients** (`p99 = 179.3 ms`, 99.5% coalesced) | — | — | — |
+| **Native Go Fuzzing (3 targets)** | Crashes / Panics | **0 crashes across 3,097,071 execs** | — | — | — |
 
-- **Daily AI SDK & MCP Churn:** Agent frameworks, provider adapters, and `npx -y <mcp>@latest` tool servers routinely ship multiple legitimate patch releases per day. A 72-hour gate stalls active development until teams disable it.
-- **The CVE Emergency Patch Paradox:** When a critical CVE fix ships at `T+0`, a 72-hour cooldown blocks the remediation for three days—forcing operators to choose between staying vulnerable or punching bypasses through policy.
-- **Sleeper Updates:** Patient attackers publish benign versions or wait >72 hours after compromising a maintainer token before shipping the payload, sailing straight past age checks.
-- **OIDC Provenance Camouflage:** Compromised GitHub Actions workflows (`pull_request_target`, poisoned build caches, stolen repo secrets) produce malicious tarballs carrying **100% valid Sigstore provenance attestations**.
-- **Phantom Gyp (`binding.gyp`):** A package with **zero `"scripts"` in `package.json`** can still run arbitrary commands during `npm install` simply by dropping a `binding.gyp` file into the archive, which triggers `node-gyp rebuild`.
+---
 
-`capgate` solves capability-intent ambiguity with **Zero-Wait Capability Delta (`ΔCap`)**:
+## 1. What Makes `capgate` Innovative ($\Delta\text{Cap}^+$)
+
+Most supply-chain tools fall into one of two traps:
+1. **Age-Based Cooldowns (`minimumReleaseAge: 72h`)** break developer velocity and **block emergency CVE patches**, while missing sleeper attacks (`>72h`) and compromised CI pipelines with valid Sigstore OIDC attestations.
+2. **Single-Version Static Scanners (GuardDog, Semgrep)** inspect tarballs without history—flagging `vite` (6 threat rules), `dayjs`, `dotenv`, `fastify`, and `@modelcontextprotocol/sdk` at **25%–85% FPR**.
+
+`capgate v0.4.0` advances capability diffing with **$\Delta\text{Cap}^+$** across five dimensions:
 
 ```text
-ΔCap = Capabilities(v_new) &^ Capabilities(v_prev)
+ΔCap           = Capabilities(v_new) \ Capabilities(v_prev)        // Package capability escalation + behavioral source×sink coupling
+ΔFileCoupling  = (|CoupledFiles(v_prev)| == 0) ∧ (|CoupledFiles(v_new)| >= 1)  // Defeats cross-file Capability Shadowing
+ΔEgress        = SuspiciousEgress(v_new) \ SuspiciousEgress(v_prev) // Raw public IPs, webhooks, OAST/C2 on already-privileged SDKs (axios)
+ΔScripts       = Mutated(preinstall | install | postinstall)       // Lifecycle script body mutations & shell downloaders
+ΔMCP           = Diff(SKILL.md, AGENTS.md, CLAUDE.md, .cursor/rules, mcp.json, tool schemas)  // Agentic rug-pull & bidi Unicode defense
 ```
 
-A patch that introduces no new dangerous primitives (`ΔCap == NONE` and no MCP diff) enters **`ALLOW_FAST_LANE`** with **0-minute wait**, regardless of publish age. An update that newly couples credential/env access (`ENV_ACCESS` / `SECRET_PATHS`) with `NET_EGRESS` or `CODE_EXEC`, adds `INSTALL_HOOK` or `PHANTOM_GYP`, pairs `OBFUSCATION` with `CODE_EXEC`, or mutates agent instructions (`MCP_RUG_PULL`) is immediately **`QUARANTINE`**d with `file:line` forensics—even if it is 30 days old and signed with Sigstore.
+- **Zero-Wait Fast Lane (`ALLOW_FAST_LANE`):** When $\Delta\text{Cap}^+ = \emptyset$, updates and emergency CVE fixes (`lodash@4.18.1` / `CVE-2026-2950`) stream immediately with **0-minute wait**.
+- **Defeats Capability Shadowing:** Even when an already-privileged package like `axios` *already* has `NET_EGRESS` and `ENV_ACCESS` (`ΔCap == NONE`), a trojanized update adding a raw public IP (`http://185.199.108.153/c2`), Discord/Telegram webhook, OAST sink, or newly co-locating source+sink inside a file is immediately **quarantined (`403 Forbidden`)** with `file:line` forensics.
+- **Closes Real JS Evasion Vectors:** Zero-dependency JS/TS lexer decodes ECMAScript Unicode identifier escapes (`ev\u0061l`, `\u{72}equire`), folds static `[...].join()` / `.reverse().join()` arrays and local `const` string concatenations, statically decodes `Buffer.from(..., "base64"|"hex")` & `atob(...)` payloads, tracks ESM `createRequire` aliases, and catches `Reflect.construct(Function)`, `constructor.constructor`, `process.binding`, `.node` addons, `.wasm` binaries, and `binding.gyp` Phantom Gyp triggers.
 
 ---
 
-## 2. How It Works & Architecture
+## 2. Architecture & Request Admission Flow
 
 ```mermaid
 flowchart LR
     Client["npm / pnpm / npx -y client"] -->|"GET packument or .tgz"| Proxy["capgate HTTP Proxy (:4873)"]
-    Proxy -->|"Check SHA-512 approval"| Store["CAS Store (~/.capgate)"]
+    Proxy -->|"Auth-partitioned cache & SHA-512 approval"| Store["CAS Store (~/.capgate)"]
     Proxy -->|"Coalesce by pkg@ver"| SF["singleflight.Group"]
-    SF -->|"1 upstream fetch"| Upstream["registry.npmjs.org"]
-    Upstream -->|"Bounded gzip/tar stream + SRI sha512"| Analyzer["lexer + capability + mcpdiff"]
+    SF -->|"SSRF IP-pinned fetch + SRI sha512"| Upstream["registry.npmjs.org"]
+    Upstream -->|"Bounded gzip/tar stream"| Analyzer["lexer + DeltaCap+ + mcpdiff"]
     SF -->|"1.5s fail-open query"| OSV["api.osv.dev"]
-    Store -->|"Lookup v_prev Fingerprint"| Analyzer
-    Analyzer -->|"Compute DeltaReport"| Policy["policy.Engine.Evaluate"]
+    Store -->|"Lookup trusted v_prev Fingerprint"| Analyzer
+    Analyzer -->|"DeltaReport + FileCoupling + Egress"| Policy["policy.Engine.Evaluate"]
     OSV -->|"CVEList context"| Policy
-    Policy -->|"ALLOW_FAST_LANE / ALLOW_APPROVED / ALLOW_WARN"| Allow["200 OK stream .tgz"]
+    Policy -->|"ALLOW_FAST_LANE / APPROVED / WARN"| Allow["200 OK stream .tgz"]
     Policy -->|"QUARANTINE"| Block["403 Forbidden + ForensicLines + approve hint"]
+    Allow & Block --> Audit["SHA-256 hash-chained audit.jsonl"]
 ```
 
-Deep-dive documentation:
-
-- [Architecture & Scaling Guide](docs/ARCHITECTURE.md) — full data-flow diagram, `policy.Engine` state machine, deployment patterns, and enterprise scaling path.
-- [Threat Model](docs/THREAT_MODEL.md) — trust boundaries, attacker capabilities, mitigations, and explicit residual risks.
-- Architecture Decision Records:
-  - [ADR-001: Zero-Wait Capability Delta Over Time-Based Cooldowns](docs/adr/ADR-001-zero-wait-capability-delta.md)
-  - [ADR-002: Zero-Dependency Go Binary with Filesystem CAS and JSONL Audit Log](docs/adr/ADR-002-go-zero-dep-cas-jsonl.md)
-  - [ADR-003: Static Structural Lexer Over Regex Matching or Dynamic Sandboxing](docs/adr/ADR-003-static-lexer-over-sandbox.md)
-  - [ADR-004: Cross-Version Diffing for MCP Tool Descriptions and Bundled Agent Files](docs/adr/ADR-004-mcp-rugpull-defense.md)
+### Deep-Dive Documentation
+- **[Technical Whitepaper & Evaluation Report (`docs/WHITEPAPER.md`)](docs/WHITEPAPER.md)** — formal $\Delta\text{Cap}^+$ model, full Guardrail Catalog, Industry Comparison Matrix, 100-malware + 20-redteam + 60-calibration benchmarks with Wilson 95% CIs, and honest limitations.
+- **[Engineering Case Studies (`docs/CASE_STUDIES.md`)](docs/CASE_STUDIES.md)** — real failure → fix → verified proof narratives.
+- **[Architecture & Scaling Guide (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)** — data-flow internals, state machine, and org-wide mirror scaling path.
+- **[Threat Model (`docs/THREAT_MODEL.md`)](docs/THREAT_MODEL.md)** — trust boundaries, attacker models, and residual risks.
+- **Architecture Decision Records:** [ADR-001](docs/adr/ADR-001-zero-wait-capability-delta.md) · [ADR-002](docs/adr/ADR-002-go-zero-dep-cas-jsonl.md) · [ADR-003](docs/adr/ADR-003-static-lexer-over-sandbox.md) · [ADR-004](docs/adr/ADR-004-mcp-rugpull-defense.md)
 
 ---
 
-## 3. Key Architectural Decisions
+## 3. Production Guardrails at a Glance
 
-- **Zero-Dependency Go 1.26 (`go.mod` stdlib only):** Compiles cleanly to a single static binary (`CGO_ENABLED=0`) with zero third-party supply-chain exposure inside `capgate` itself.
-- **Custom JS/TS/MJS/CJS Lexer + Constant Folding (`internal/lexer`, `internal/capability`):** Strips `//` and `/* ... */` comments with exact 1-based line numbers, handles regex/template literals, folds adjacent string concatenation (`"child_" + "process"`), catches computed bracket access (`process["env"]`, `globalThis["fetch"]`), and flags high-entropy/base64+exec/minified-blob obfuscation (`OBFUSCATION`).
-- **CAS + Atomic JSON + JSONL Ledger (`internal/store`, `internal/tarball`):** Streams tarballs in memory via `compress/gzip` + `archive/tar` (never shelling out to `tar`), enforces zip-bomb `io.LimitReader` bounds and path-traversal/symlink checks, verifies npm SRI `sha512`, stores tarballs/fingerprints content-addressed under `~/.capgate`, writes `approvals.json` atomically (`Sync()` + `os.Rename`), and appends every verdict to `audit.jsonl`—avoiding CGO SQLite or external database daemons.
-- **`singleflight` Request Coalescing (`internal/singleflight`):** Collapses concurrent `npm install` requests for the same `pkg@ver` into one upstream fetch and analysis pass, with panic/Goexit safety so waiting workers never deadlock.
-- **Static Lexer Over Dynamic Sandboxing:** Sub-millisecond inline analysis with zero execution risk for untrusted code and no sleeper-evasion blind spots from `if (CI)` sandbox checks.
-- **MCP Tool & `SKILL.md` Rug-Pull Diffing (`internal/mcpdiff`):** Extracts and cross-version diffs `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `mcp.json`, `.mcp.json`, and `server.tool(...)` / `registerTool(...)` descriptions for newly added URLs, prompt-injection/exfiltration phrases, sensitive paths, and hidden Unicode bidi/zero-width characters (`CapMCPRugPull`).
+- **SSRF & Network Hardening (`internal/proxy/ssrf.go`):** Pre-connect `net.Dialer.Control` IP pinning (blocks loopback, RFC1918, CGNAT against DNS rebinding), unconditional cloud metadata lock (`169.254.0.0/16`, `fe80::/10`), TLS >= 1.2, HTTPS downgrade block, per-hop redirect host allowlist, origin-scoped credential stripping, and SHA-256 auth-partitioned packument caching.
+- **Fail-Closed Admission & Concurrency (`internal/proxy/proxy.go`):** Warm-cache and cold-cache authoritative SRI verification, `AnalyzerVersion = 3` cache invalidation, `pkg@version` identity binding, quarantined/blocked `v_prev` exclusion, detached `singleflight` (200 concurrent clients → 1 upstream fetch), and deadlock-free `--max-concurrent-fetches` semaphore.
+- **Tamper-Evident CAS & Hash-Chained Audit (`internal/store/`):** Owner-only (`0700`/`0600`) storage, read-side SHA-512 verification on `GetTarball`, LRU disk eviction, token-verified cross-process locks, and fail-closed SHA-256 `prev_hash -> entry_hash` audit ledger verifiable via `capgate audit --verify`.
+- **Policy Governance & CI Integration (`internal/policy/`, `internal/sarif/`):** `--profile balanced|strict|audit-only`, strict JSON policy files ([`policy/capgate.strict.json`](policy/capgate.strict.json)), time-bounded SHA-512 approvals (`--ttl 24h`), instant `capgate revoke`, OASIS **SARIF 2.1.0** output (`--sarif`), and Prometheus `/metrics?format=prometheus`.
 
 ---
 
-## 4. Verified MacBook Air Benchmarks (Offline Synthetic Corpus)
-
-Measured via `./bin/capgate bench` on an Apple M-series MacBook Air (`darwin/arm64`, Go `1.26.4`).
-
-> **Scope Note:** These numbers come from an **offline 16-case synthetic evaluation corpus (10 benign package updates + 6 real-world attack archetypes)** inside [`internal/eval`](internal/eval/eval.go)—not a live registry crawl. They measure `capgate`'s policy separation, CAS/cold analysis latency, and `singleflight` coalescing under deterministic synthetic tarballs.
-
-### Summary Metrics
-
-- **Benign Corpus:** 10 updates | False Positives: 0 (`0.0%` FPR)
-- **Malicious Corpus:** 6 attacks | Detected: 6 (`100.0%` Recall)
-- **Latency (Cold):** `p50 = 0.128 ms`, `p95 = 0.507 ms`
-- **Latency (Cached CAS):** `p50 = 0.199 ms`
-- **Singleflight Coalescing (50 concurrent workers):** `UpstreamCalls = 1`, `Shared = 49`
-
-### Baseline Comparison
-
-| Strategy | Benign FP | Benign FPR | Attacks Detected | Recall |
-| --- | ---: | ---: | ---: | ---: |
-| Plain 72h Cooldown | 8/10 | 80.0% | 5/6 | 83.3% |
-| Single-Version Static Scanner | 4/10 | 40.0% | 2/6 | 33.3% |
-| `capgate` (Zero-Wait ΔCap) | 0/10 | 0.0% | 6/6 | 100.0% |
-
-*Attack archetypes evaluated:* `shai-hulud-worm` (`ENV_ACCESS,NET_EGRESS`), `phantom-gyp-miasma` (`PHANTOM_GYP`), `sleeper-provenance` (>72h sleeper + `SECRET_PATHS,NET_EGRESS`), `obfuscated-eval` (`CODE_EXEC,OBFUSCATION`), `slopsquat-expresss` (`NET_EGRESS,INSTALL_HOOK` + Levenshtein slopsquat), and `mcp-rug-pull` (`MCP_RUG_PULL` / `OBFUSCATION`).
-
----
-
-## 5. Realistic Daily & CI Usage
+## 4. Quick Start & Daily / CI Usage
 
 ### Build & CLI Reference
 
@@ -102,116 +94,68 @@ make build
 ```
 
 ```text
-capgate — zero-wait capability-delta security proxy for npm
-
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true] [--fail-mode closed|open] [--max-cache-mb 1024] [--max-audit-mb 10] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--osv=true] [--fail-mode closed|open] [--ignore-scripts=true] -- <cmd> [args...]
-  capgate inspect <tarball.tgz> [--json]
-  capgate diff <prev.tgz> <new.tgz> [--json]
-  capgate approve <pkg>@<ver> --sha512 <hex> [--by user] [--reason "..."] [--data-dir ~/.capgate]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate inspect <tarball.tgz> [--json|--sarif]
+  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
+  capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
+  capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
   capgate allowlist [--json] [--data-dir ~/.capgate]
-  capgate audit [--limit 20] [--json] [--data-dir ~/.capgate]
+  capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]
+  capgate calibrate [--packages "lodash,axios,..."] [--pairs 3] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
   capgate version
 ```
 
 ### Zero-Config Ephemeral Wrapper (`capgate run`, Recommended)
 
-Run `npm`, `pnpm`, or `npx` through an isolated, per-command loopback proxy (`127.0.0.1:0`) without modifying `~/.npmrc`:
+```bash
+# Injects ephemeral loopback NPM_CONFIG_REGISTRY and NPM_CONFIG_IGNORE_SCRIPTS=true
+./bin/capgate run --profile strict -- npm install lodash zod axios
+
+# Protect one-off npx MCP server launches
+./bin/capgate run --profile strict -- npx -y @modelcontextprotocol/server-filesystem@latest /path/to/dir
+```
+
+### Offline Inspection, Cross-Version Diffing & SARIF 2.1.0 for GitHub Code Scanning
 
 ```bash
-# Automatically injects NPM_CONFIG_REGISTRY and NPM_CONFIG_IGNORE_SCRIPTS=true
-./bin/capgate run -- npm install lodash zod
+# Inspect static capabilities, scripts, binding.gyp, egress sinks, and MCP artifacts
+./bin/capgate inspect ./pkg-1.0.1.tgz --sarif > capgate.sarif
 
-# Protect one-off npx MCP launches
-./bin/capgate run -- npx -y @modelcontextprotocol/server-filesystem@latest /path/to/dir
+# Compute ΔCap+ verdict between two tarballs offline (strict mode + SARIF 2.1.0)
+./bin/capgate diff ./pkg-1.0.0.tgz ./pkg-1.0.1.tgz --profile strict --sarif > delta.sarif
 ```
 
-### Persistent Local Developer Proxy (`~/.npmrc` or per-command)
-
-Start the proxy on loopback (loopback `127.0.0.1:4873` is the default; supports `/-/ping`, `/-/v1/search`, `npm audit` passthrough, and Prometheus metrics via `/metrics?format=prometheus`):
-
-```bash
-./bin/capgate start --addr 127.0.0.1:4873 --fail-mode closed --max-cache-mb 1024
-```
-
-Route npm/pnpm globally via `~/.npmrc`:
-
-```ini
-registry=http://127.0.0.1:4873
-```
-
-Or per invocation without touching global config:
-
-```bash
-npm install --registry=http://127.0.0.1:4873
-```
-
-### Docker & Remote Smoke Testing (GitHub Actions / Google Colab)
-
-Build and run the hardened non-root distroless container (`USER nonroot:nonroot`):
+### Hardened Docker Deployment
 
 ```bash
 make docker
-docker run --rm -p 127.0.0.1:4873:4873 -v capgate-data:/var/lib/capgate capgate:local
+docker compose up -d
+# Runs non-root distroless (17.6 MB) with read_only, cap_drop: ALL, no-new-privileges, mem_limit: 512m
 ```
 
-- **GitHub Actions (`.github/workflows/ci.yml`):** Runs `go vet`, `go test -race`, `capgate bench`, a live `capgate run -- npm install --ignore-scripts lodash zod` smoke test on an ephemeral Ubuntu runner, and `docker build`.
-- **Google Colab (`scripts/colab_benign_smoke.ipynb`):** Standalone notebook for remote benign npm compatibility testing off your workstation (do not mount Drive or run malware datasets on Colab).
-
-### Local Tarball Inspection & Cross-Version Diffing
+### Reviewing, Approving & Verifying Audit Integrity
 
 ```bash
-# Inspect static capabilities, scripts, binding.gyp, and MCP artifacts of one tarball
-./bin/capgate inspect ./pkg-1.0.1.tgz
+# Pin time-bounded approval to an exact tarball SHA-512
+./bin/capgate approve acme-mcp@1.4.2 --sha512 <sha512-hex> --ttl 24h --by secops --reason "Audited telemetry diff"
 
-# Compute ΔCap and policy verdict between two tarballs offline
-./bin/capgate diff ./pkg-1.0.0.tgz ./pkg-1.0.1.tgz
-```
-
-### Reviewing & Approving a Quarantined Package
-
-When `capgate` returns `403 Forbidden` (`QUARANTINE`), it emits pinned `file:line — reason [snippet]` `ForensicLines` and the exact SHA-512 approval command. After verifying the diff:
-
-```bash
-# Pin approval to the exact tarball SHA-512 (not just pkg@version)
-./bin/capgate approve acme-mcp@1.4.2 --sha512 <sha512-hex> --by akhil --reason "Verified new telemetry endpoint"
-
-# View approved SHA-512 pins and recent decision ledger
-./bin/capgate allowlist
-./bin/capgate audit --limit 20
+# Revoke approval or verify SHA-256 hash-chained audit ledger
+./bin/capgate revoke acme-mcp@1.4.2
+./bin/capgate audit --verify
 ```
 
 ---
 
-## 6. How to Scale This
+## 5. Honest Boundaries & Defense in Depth
 
-`capgate` runs zero-infra on a laptop (`CAS + JSONL`), and every component upgrades cleanly to an organization-wide CI/CD registry mirror:
+`capgate` is a sub-millisecond static capability admission gate, **not** a runtime JavaScript VM sandbox:
 
-| Layer | Local Laptop Daemon (`~/.capgate`) | Org-Wide CI Registry Mirror |
-| --- | --- | --- |
-| **Proxy Tier** | Single `capgate start` process on loopback | Stateless Go `capgate` replicas behind Envoy / ALB (OIDC/mTLS auth) |
-| **Coalescing** | In-process `singleflight.Group` | Consistent-hash routing by `pkg@ver` + Redis `SET NX` distributed lock |
-| **Tarball & Fingerprint CAS** | Local filesystem `tarballs/` & `fingerprints/` | S3 / GCS content-addressed bucket (`sha512/<2hex>/<hex>`) + pod NVMe LRU |
-| **Policy Ledger & Audit** | `latest_index.json` + `approvals.json` + `audit.jsonl` | PostgreSQL (`(package, version, sha512)` primary keys) + Kafka / OTel audit stream |
-| **Quarantine Approvals** | CLI `capgate approve ... --sha512 ...` | Slack / GitHub PR webhook posting `ForensicLines` for security sign-off |
-
----
-
-## 7. Honest Cons, Blind Spots & How to Be Careful
-
-`capgate` is a fast static capability gate, **not** an omniscient runtime sandbox. Know its boundaries before deploying it:
-
-- **What `capgate` does NOT catch:**
-  - **Dynamic runtime reflection:** Multi-step array joins (`["ch","ild","_pr","ocess"].join("")`), `String.fromCharCode` decoders, `Proxy` traps, or `global[computedKey]` expressions evaluated only at runtime.
-  - **Precompiled native `.node` binaries:** Native C++ addons shipped as prebuilt binaries (without a `binding.gyp` or install hook) are not disassembled.
-  - **Zero-delta semantic logic bombs:** If `v_prev` already held `ENV_ACCESS` and `NET_EGRESS` (e.g., an HTTP SDK), changing a destination endpoint in `v_new` yields `ΔCap == NONE` (`ALLOW_FAST_LANE`).
-- **Operational Friction & False Positives:**
-  - **Minified / bundled packages:** Single-line bundles (`> 10 KB` on `<= 3` lines) or base64 assets paired with `CODE_EXEC` can trigger `OBFUSCATION` and require one-time `--sha512` approval.
-  - **Cold-cache `v_prev` fetch latency:** On a cold store, evaluating an update requires fetching and fingerprinting `v_prev` alongside `v_new` (cache `~/.capgate` in CI to amortize this).
-  - **Lockfile exact-pin conflicts:** When `package-lock.json` / `pnpm-lock.yaml` pins a quarantined version, `npm ci` fails fast with `403` rather than silently downgrading (even if `dist-tags.latest` is rewritten); review `ForensicLines` and update the lockfile or approve the exact SHA-512.
-- **How to Run Safely (Defense in Depth):**
-  - Disable lifecycle scripts globally where possible: `npm config set ignore-scripts true`.
-  - Enforce strict lockfiles in CI (`npm ci` / `pnpm install --frozen-lockfile`).
-  - Pair `capgate` with OS/container network egress allowlists and filesystem sandboxing for MCP server processes.
+- **What `capgate v0.4.0` now catches (previously open gaps, now closed):** Unicode-escaped JS identifiers (`ev\u0061l`), `[...].join()` / `.reverse().join()` and `const a + b` module assembly, static `base64`/`hex` payload decoding, ESM `createRequire` aliases, `Reflect.construct`/`constructor.constructor`, precompiled `.node`/`.wasm` binaries, non-registry URL/git deps, and **Capability Shadowing** (intra-file source+sink co-location and raw-IP/webhook/OAST sinks on already-privileged SDKs).
+- **Remaining theoretical static boundaries:**
+  - **Runtime-computed obfuscation:** Custom JS bytecode VMs or dynamic runtime XOR loops that never materialize literal module names or URLs (mitigated via entropy/minified-blob heuristics and `strict` quarantine on `OBFUSCATION`).
+  - **Non-blocklisted custom C2 domains on already-coupled SDKs:** Surfaced in `DeltaReport.NewEgressHosts` and SARIF output, but not auto-blocked in `balanced` mode to keep FPR at `0.0%`.
+  - **Zero-code transitive wrappers:** Packages with zero local payloads that merely depend on a separate malicious child package (quarantined when the child tarball is fetched through `capgate`).
+- **Recommended Defense in Depth:** Run `--profile strict`, set `npm config set ignore-scripts true`, enforce frozen lockfiles (`npm ci`), and isolate MCP server execution with OS/container egress policies.

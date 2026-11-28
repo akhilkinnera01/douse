@@ -20,18 +20,18 @@ func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
 	if report.TotalBenign != 10 {
 		t.Errorf("TotalBenign = %d, want 10", report.TotalBenign)
 	}
-	if report.TotalMalicious != 6 {
-		t.Errorf("TotalMalicious = %d, want 6", report.TotalMalicious)
+	if report.TotalMalicious != 11 {
+		t.Errorf("TotalMalicious = %d, want 11", report.TotalMalicious)
 	}
-	if len(report.Cases) != 16 {
-		t.Fatalf("len(Cases) = %d, want 16", len(report.Cases))
+	if len(report.Cases) != 21 {
+		t.Fatalf("len(Cases) = %d, want 21", len(report.Cases))
 	}
 
 	if report.BenignFalsePositives != 0 || report.FalsePositiveRate != 0 {
 		t.Errorf("capgate false positives = %d (rate %.3f), want 0", report.BenignFalsePositives, report.FalsePositiveRate)
 	}
-	if report.MaliciousDetected != 6 || report.Recall != 1.0 {
-		t.Errorf("capgate recall = %d/6 (%.3f), want 6/6 (1.0)", report.MaliciousDetected, report.Recall)
+	if report.MaliciousDetected != 11 || report.Recall != 1.0 {
+		t.Errorf("capgate recall = %d/11 (%.3f), want 11/11 (1.0)", report.MaliciousDetected, report.Recall)
 	}
 
 	if report.P50ColdMs <= 0 {
@@ -124,17 +124,17 @@ func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
 	}
 
 	cooldown := baselineByName["Plain 72h Cooldown"]
-	if cooldown.BenignFP == 0 || cooldown.AttackDetected != 5 {
+	if cooldown.BenignFP == 0 || cooldown.AttackDetected != 7 {
 		t.Errorf("unexpected Plain 72h Cooldown baseline: %+v", cooldown)
 	}
 
 	staticScan := baselineByName["Single-Version Static Scanner"]
-	if staticScan.BenignFP < 3 || staticScan.AttackDetected >= 6 {
+	if staticScan.BenignFP < 3 || staticScan.AttackDetected >= 11 {
 		t.Errorf("unexpected Single-Version Static Scanner baseline: %+v", staticScan)
 	}
 
 	capgateStats := baselineByName["capgate (Zero-Wait ΔCap)"]
-	if capgateStats.BenignFP != 0 || capgateStats.AttackDetected != 6 {
+	if capgateStats.BenignFP != 0 || capgateStats.AttackDetected != 11 {
 		t.Errorf("unexpected capgate baseline: %+v", capgateStats)
 	}
 }

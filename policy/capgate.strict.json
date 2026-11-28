@@ -1,0 +1,16 @@
+{
+  "profile": "strict",
+  "blocked_packages": [
+    "event-stream@3.3.6",
+    "ua-parser-js@0.7.29",
+    "coa@2.0.3",
+    "rc@1.2.9"
+  ],
+  "deny_capabilities": [
+    "PHANTOM_GYP",
+    "NATIVE_BINARY"
+  ],
+  "quarantine_on_any_added_capability": true,
+  "quarantine_brand_new_with_any_cap": true,
+  "max_slopsquat_distance": 2
+}
