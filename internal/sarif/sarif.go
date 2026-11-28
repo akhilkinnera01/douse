@@ -276,6 +276,8 @@ func ruleForCapability(c model.Capability) (string, string) {
 		return "CAPGATE003", "NetworkEgress"
 	case c.Has(model.CapObfuscation):
 		return "CAPGATE007", "Obfuscation"
+	case c.Has(model.CapDynamicReflection):
+		return "CAPGATE013", "DynamicReflection"
 	case c.Has(model.CapEnvAccess):
 		return "CAPGATE001", "EnvironmentAccess"
 	default:
