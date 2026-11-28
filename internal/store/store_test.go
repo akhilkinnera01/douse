@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
 func TestVerifySRIAndHexHelpers(t *testing.T) {

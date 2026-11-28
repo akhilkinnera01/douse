@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
 func TestDiffArtifacts_BenignUpdate(t *testing.T) {

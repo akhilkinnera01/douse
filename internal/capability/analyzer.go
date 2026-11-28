@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/akhilkinnera/capgate/internal/lexer"
-	"github.com/akhilkinnera/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
 const (

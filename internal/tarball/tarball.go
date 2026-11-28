@@ -14,7 +14,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/akhilkinnera/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
 const (
