@@ -15,9 +15,15 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
+// AnalyzerVersion is incremented whenever static capability detection rules
+// change so cached fingerprints produced by older analyzer revisions are
+// automatically invalidated and re-analyzed.
+const AnalyzerVersion = 3
+
 const (
-	maxSnippetLen     = 160
-	entropyThreshold  = 4.5
+	maxSnippetLen      = 160
+	maxEvidencePerFile = 200
+	entropyThreshold   = 4.5
 	entropyMinLen     = 40
 	minifiedBlobBytes = 10 * 1024
 	minifiedMaxLines  = 3
@@ -31,19 +37,50 @@ var secretPathSubstrings = []string{
 	".cursor",
 	"mcp.json",
 	"id_rsa",
+	"id_ed25519",
+	"id_ecdsa",
+	".kube/config",
+	".docker/config.json",
+	".netrc",
+	".gnupg",
+	".pypirc",
+	".git-credentials",
+	".bashrc",
+	".zshrc",
+	".profile",
+	".git/hooks",
+	"/etc/passwd",
+	"/etc/shadow",
+	"wallet.dat",
+	"login data",
+	"local state",
 }
 
 var secretEnvSubstrings = []string{
 	"GITHUB_TOKEN",
+	"GH_TOKEN",
 	"NPM_TOKEN",
+	"NODE_AUTH_TOKEN",
 	"AWS_SECRET",
+	"AWS_ACCESS_KEY_ID",
+	"AWS_SESSION_TOKEN",
+	"OPENAI_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"GEMINI_API_KEY",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+	"SLACK_TOKEN",
+	"STRIPE_SECRET",
 }
 
 var netEgressModules = map[string]bool{
 	"http":       true,
 	"https":      true,
+	"http2":      true,
+	"tls":        true,
 	"node:http":  true,
 	"node:https": true,
+	"node:http2": true,
+	"node:tls":   true,
 	"net":        true,
 	"node:net":   true,
 	"dns":        true,
@@ -51,20 +88,34 @@ var netEgressModules = map[string]bool{
 	"dgram":      true,
 	"node:dgram": true,
 	"undici":     true,
+	"axios":      true,
+	"node-fetch": true,
+	"got":        true,
+	"superagent": true,
+	"ky":         true,
 }
 
 var codeExecModules = map[string]bool{
-	"child_process":      true,
-	"node:child_process": true,
-	"vm":                 true,
-	"node:vm":            true,
+	"child_process":       true,
+	"node:child_process":  true,
+	"vm":                  true,
+	"node:vm":             true,
+	"worker_threads":      true,
+	"node:worker_threads": true,
+	"inspector":           true,
+	"node:inspector":      true,
 }
 
+// npm install lifecycle hooks that execute when installing a published registry tarball.
+// Note: "prepublish" (publish-only since npm 5+, e.g. function-bind@1.1.2) and
+// "preprepare"/"prepare"/"postprepare" (local repo & git-dep only per npm/arborist,
+// e.g. uuid@14.0.1/14.0.3 running husky/lefthook) never execute when installing a
+// tarball from an npm registry. Git/URL dependencies are independently blocked by
+// inspectRemoteDeps.
 var lifecycleScripts = []string{
 	"preinstall",
 	"install",
 	"postinstall",
-	"prepare",
 }
 
 var globalObjects = map[string]bool{
@@ -78,16 +129,26 @@ var globalObjects = map[string]bool{
 // pinned capability evidence, the combined capability bitmask, and any extracted
 // MCP tool-registration artifacts.
 func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact) {
-	tokens := lexer.ExtractTokens(filename, src)
+	ev, caps, arts, _, _ := analyzeSourceDetailed(filename, src)
+	return ev, caps, arts
+}
+
+func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
+	tokens := propagateConstStrings(lexer.ExtractTokens(filename, src))
 	lines := buildLineOffsets(src)
 
 	var (
-		evidence []model.Evidence
-		caps     model.Capability
+		evidence         []model.Evidence
+		caps             model.Capability
+		egressHosts      []string
+		suspiciousEgress []string
 	)
 
 	addEvidence := func(capBit model.Capability, line int, reason string) {
 		caps |= capBit
+		if len(evidence) >= maxEvidencePerFile {
+			return
+		}
 		evidence = append(evidence, model.Evidence{
 			Capability: capBit,
 			CapName:    capBit.String(),
@@ -98,16 +159,18 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 		})
 	}
 
-	// Track local module bindings (e.g. const myOS = require("os"), import { homedir } from "os").
+	// Track local module bindings (e.g. const myOS = require("os"), import { homedir } from "os")
+	// and createRequire aliases (`const req = createRequire(import.meta.url)`).
 	osAliases := map[string]bool{"os": true}
 	osFnAliases := map[string]bool{}
 	vmAliases := map[string]bool{"vm": true}
 	collectModuleBindings(tokens, osAliases, osFnAliases, vmAliases)
+	requireAliases := collectRequireAliases(tokens)
 
 	// 1. Imports & require(...) checks (NetEgress and CodeExec).
 	hasDynamicRequire := false
 	hasStaticCodeExec := false
-	for _, imp := range extractImports(tokens) {
+	for _, imp := range extractImports(tokens, requireAliases) {
 		if imp.isDynamic && imp.module == "" {
 			hasDynamicRequire = true
 			continue
@@ -143,10 +206,19 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
 
-		// String literals / template parts: secret paths + high Shannon entropy.
+		// String literals / template parts: secret paths, egress hosts, and high Shannon entropy.
 		if tok.IsStringLiteral() || tok.Kind == lexer.TokenTemplateHead || tok.Kind == lexer.TokenTemplateMiddle || tok.Kind == lexer.TokenTemplateTail {
 			if pat, ok := matchSecretString(tok.Value); ok {
 				addEvidence(model.CapSecretPaths, tok.Line, fmt.Sprintf("references sensitive path/token %q", pat))
+			}
+			if hosts, susp := extractEgressDestinations(tok.Value); len(hosts) > 0 || len(susp) > 0 {
+				egressHosts = appendUniqueSorted(egressHosts, hosts...)
+				if len(susp) > 0 {
+					suspiciousEgress = appendUniqueSorted(suspiciousEgress, susp...)
+					for _, s := range susp {
+						addEvidence(model.CapNetEgress, tok.Line, fmt.Sprintf("references suspicious egress sink %q", s))
+					}
+				}
 			}
 			if tok.Kind == lexer.TokenString || tok.Kind == lexer.TokenTemplate {
 				if utf8.RuneCountInString(tok.Value) >= entropyMinLen {
@@ -161,6 +233,11 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 
 		if tok.Kind != lexer.TokenIdent && tok.Kind != lexer.TokenKeyword {
 			continue
+		}
+
+		// Unicode-escaped JS identifiers (e.g. ev\u0061l, \u{72}equire) are a classic evasion signal.
+		if tok.EscapedIdent {
+			addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("uses Unicode escape sequence in identifier %q", tok.Value))
 		}
 
 		// Secret env identifiers (e.g. process.env.GITHUB_TOKEN).
@@ -196,24 +273,64 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 			addEvidence(model.CapCodeExec, tok.Line, "invokes eval()")
 		}
 
-		// new Function(...)
-		if tok.Value == "Function" && i > 0 && tokens[i-1].Kind == lexer.TokenKeyword && tokens[i-1].Value == "new" &&
-			i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
-			hasEvalOrExecInFile = true
-			addEvidence(model.CapCodeExec, tok.Line, "constructs dynamic function via new Function()")
+		// new Function(...) or bare Function(...)
+		if tok.Value == "Function" && i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
+			if (i > 0 && tokens[i-1].Kind == lexer.TokenKeyword && tokens[i-1].Value == "new") || isBareCall(tokens, i) {
+				hasEvalOrExecInFile = true
+				addEvidence(model.CapCodeExec, tok.Line, "constructs dynamic function via Function()")
+			}
 		}
 
-		// Base64 decode call detection: Buffer.from(..., "base64") or atob(...).
+		// Reflect.construct(Function, ...) / Reflect.apply(eval|Function, ...)
+		if tok.Value == "Reflect" {
+			if reason, ok := isReflectExecCall(tokens, i); ok {
+				hasEvalOrExecInFile = true
+				addEvidence(model.CapCodeExec, tok.Line, reason)
+			}
+		}
+
+		// Prototype-chain constructor.constructor(...) code execution bypass.
+		if tok.Value == "constructor" && isChainedConstructorCall(tokens, i) {
+			hasEvalOrExecInFile = true
+			addEvidence(model.CapCodeExec, tok.Line, "invokes chained constructor.constructor() dynamic code execution")
+		}
+
+		// String.fromCharCode(...) with >= 6 numeric arguments (classic payload obfuscation).
+		if tok.Value == "fromCharCode" && isCharCodeFlood(tokens, i) {
+			addEvidence(model.CapObfuscation, tok.Line, "constructs string via String.fromCharCode() numeric sequence")
+		}
+
+		// Encoded decode call detection: Buffer.from(..., "base64"|"hex") or atob(...).
 		if bc, ok := matchBase64Call(tokens, i); ok {
 			base64Calls = append(base64Calls, bc)
+			if bc.decoded != "" {
+				decCaps, decReasons, decHosts, decSusp := inspectDecodedPayload(bc.decoded)
+				if decCaps != 0 {
+					for _, r := range decReasons {
+						addEvidence(decCaps, bc.line, r)
+					}
+					if decCaps.Has(model.CapCodeExec) {
+						hasEvalOrExecInFile = true
+					}
+				}
+				if len(decHosts) > 0 {
+					egressHosts = appendUniqueSorted(egressHosts, decHosts...)
+				}
+				if len(decSusp) > 0 {
+					suspiciousEgress = appendUniqueSorted(suspiciousEgress, decSusp...)
+					for _, s := range decSusp {
+						addEvidence(model.CapNetEgress|model.CapObfuscation, bc.line, fmt.Sprintf("decoded %s payload references suspicious egress sink %q", bc.kind, s))
+					}
+				}
+			}
 		}
 	}
 
-	// 4. Base64 decoding paired with exec / eval / dynamic or same-statement require.
+	// 4. Base64/hex decoding paired with exec / eval / dynamic or same-statement require.
 	if len(base64Calls) > 0 {
 		for _, bc := range base64Calls {
 			if hasEvalOrExecInFile || hasDynamicRequire || bc.nearExecOrRequire {
-				addEvidence(model.CapObfuscation, bc.line, fmt.Sprintf("base64 decoding (%s) paired with execution or dynamic require", bc.kind))
+				addEvidence(model.CapObfuscation, bc.line, fmt.Sprintf("encoded decoding (%s) paired with execution or dynamic require", bc.kind))
 			}
 		}
 	}
@@ -224,7 +341,51 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 	}
 
 	artifacts := extractMCPArtifacts(filename, tokens)
-	return evidence, caps, artifacts
+	return evidence, caps, artifacts, egressHosts, suspiciousEgress
+}
+
+// PackageExtras carries additional archive-level security signals extracted
+// from tarball inspection (precompiled native addons, WASM binaries, and
+// dependency maps for URL/git dependency smuggling detection).
+type PackageExtras struct {
+	NativeBinaries       []string
+	WasmModules          []string
+	Dependencies         map[string]string
+	OptionalDependencies map[string]string
+}
+
+// FingerprintInput bundles all metadata and archive contents needed to build a Fingerprint.
+type FingerprintInput struct {
+	Package              string
+	Version              string
+	SHA512               string
+	Scripts              map[string]string
+	HasBindingGyp        bool
+	Files                map[string][]byte
+	ExtraArtifacts       []model.MCPArtifact
+	NativeBinaries       []string
+	WasmModules          []string
+	Dependencies         map[string]string
+	OptionalDependencies map[string]string
+}
+
+// BuildFingerprintFromInput constructs a static Fingerprint from a structured FingerprintInput.
+func BuildFingerprintFromInput(in FingerprintInput) model.Fingerprint {
+	return BuildFingerprintWithExtras(
+		in.Package,
+		in.Version,
+		in.SHA512,
+		in.Scripts,
+		in.HasBindingGyp,
+		in.Files,
+		in.ExtraArtifacts,
+		PackageExtras{
+			NativeBinaries:       in.NativeBinaries,
+			WasmModules:          in.WasmModules,
+			Dependencies:         in.Dependencies,
+			OptionalDependencies: in.OptionalDependencies,
+		},
+	)
 }
 
 // BuildFingerprint constructs a complete static Fingerprint for an npm package
@@ -237,13 +398,28 @@ func BuildFingerprint(
 	files map[string][]byte,
 	extraArtifacts []model.MCPArtifact,
 ) model.Fingerprint {
+	return BuildFingerprintWithExtras(pkg, ver, sha512, scripts, hasBindingGyp, files, extraArtifacts, PackageExtras{})
+}
+
+// BuildFingerprintWithExtras constructs a Fingerprint including archive-level
+// extras such as prebuilt .node native binaries, .wasm modules, and remote
+// URL/git dependencies.
+func BuildFingerprintWithExtras(
+	pkg, ver, sha512 string,
+	scripts map[string]string,
+	hasBindingGyp bool,
+	files map[string][]byte,
+	extraArtifacts []model.MCPArtifact,
+	extras PackageExtras,
+) model.Fingerprint {
 	fp := model.Fingerprint{
-		Package:       pkg,
-		Version:       ver,
-		SHA512:        sha512,
-		HasBindingGyp: hasBindingGyp,
-		FileCount:     len(files),
-		AnalyzedAt:    time.Now().UTC(),
+		AnalyzerVersion: AnalyzerVersion,
+		Package:         pkg,
+		Version:         ver,
+		SHA512:          sha512,
+		HasBindingGyp:   hasBindingGyp,
+		FileCount:       len(files),
+		AnalyzedAt:      time.Now().UTC(),
 	}
 
 	if len(scripts) > 0 {
@@ -253,7 +429,7 @@ func BuildFingerprint(
 		}
 	}
 
-	// Inspect npm install lifecycle hooks.
+	// Inspect npm install lifecycle hooks and their shell command payloads.
 	for _, hook := range lifecycleScripts {
 		if cmd := strings.TrimSpace(scripts[hook]); cmd != "" {
 			fp.Capabilities |= model.CapInstallHook
@@ -265,6 +441,11 @@ func BuildFingerprint(
 				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
 				Reason:     fmt.Sprintf("defines npm lifecycle script %q", hook),
 			})
+			scCaps, scEv, scHosts, scSusp := analyzeLifecycleScript(hook, cmd)
+			fp.Capabilities |= scCaps
+			fp.Evidence = append(fp.Evidence, scEv...)
+			fp.EgressHosts = appendUniqueSorted(fp.EgressHosts, scHosts...)
+			fp.SuspiciousEgress = appendUniqueSorted(fp.SuspiciousEgress, scSusp...)
 		}
 	}
 
@@ -281,6 +462,44 @@ func BuildFingerprint(
 		})
 	}
 
+	// Prebuilt native binary (.node) detection.
+	if len(extras.NativeBinaries) > 0 {
+		sortedBins := slices.Clone(extras.NativeBinaries)
+		slices.Sort(sortedBins)
+		fp.Capabilities |= model.CapNativeBinary
+		for _, binPath := range sortedBins {
+			fp.Evidence = append(fp.Evidence, model.Evidence{
+				Capability: model.CapNativeBinary,
+				CapName:    model.CapNativeBinary.String(),
+				File:       binPath,
+				Line:       1,
+				Snippet:    binPath,
+				Reason:     "package bundles precompiled native .node addon binary",
+			})
+		}
+	}
+
+	// Bundled WebAssembly (.wasm) binary detection.
+	if len(extras.WasmModules) > 0 {
+		sortedWasm := slices.Clone(extras.WasmModules)
+		slices.Sort(sortedWasm)
+		fp.Capabilities |= model.CapCodeExec
+		for _, wasmPath := range sortedWasm {
+			fp.Evidence = append(fp.Evidence, model.Evidence{
+				Capability: model.CapCodeExec,
+				CapName:    model.CapCodeExec.String(),
+				File:       wasmPath,
+				Line:       1,
+				Snippet:    wasmPath,
+				Reason:     "package bundles compiled WebAssembly (.wasm) binary",
+			})
+		}
+	}
+
+	// Remote URL or git dependency smuggling detection in package.json.
+	inspectRemoteDeps(&fp, "dependencies", extras.Dependencies)
+	inspectRemoteDeps(&fp, "optionalDependencies", extras.OptionalDependencies)
+
 	// Analyze source files in deterministic sorted order.
 	filenames := make([]string, 0, len(files))
 	for name := range files {
@@ -294,8 +513,16 @@ func BuildFingerprint(
 		if !isAnalyzableScript(name, content) {
 			continue
 		}
-		ev, caps, arts := AnalyzeSource(name, content)
+		ev, caps, arts, hosts, susp := analyzeSourceDetailed(name, content)
 		fp.Capabilities |= caps
+		if caps != 0 {
+			if fp.FileCaps == nil {
+				fp.FileCaps = make(map[string]model.Capability)
+			}
+			fp.FileCaps[name] = caps
+		}
+		fp.EgressHosts = appendUniqueSorted(fp.EgressHosts, hosts...)
+		fp.SuspiciousEgress = appendUniqueSorted(fp.SuspiciousEgress, susp...)
 		fp.Evidence = append(fp.Evidence, ev...)
 		fp.MCPArtifacts = append(fp.MCPArtifacts, arts...)
 	}
@@ -341,6 +568,26 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 				report.AddedEvidence = append(report.AddedEvidence, ev)
 			}
 		}
+
+		// Detect mutations to existing install/prepare lifecycle script bodies even
+		// when CapInstallHook was already set in prev.
+		for _, hook := range lifecycleScripts {
+			nextCmd := strings.TrimSpace(next.Scripts[hook])
+			prevCmd := strings.TrimSpace(prev.Scripts[hook])
+			if nextCmd != "" && nextCmd != prevCmd {
+				report.ScriptsChanged = append(report.ScriptsChanged, hook)
+				if !report.Added.Has(model.CapInstallHook) {
+					report.AddedEvidence = append(report.AddedEvidence, model.Evidence{
+						Capability: model.CapInstallHook,
+						CapName:    model.CapInstallHook.String(),
+						File:       "package.json",
+						Line:       1,
+						Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, nextCmd)),
+						Reason:     fmt.Sprintf("modified existing npm lifecycle script %q", hook),
+					})
+				}
+			}
+		}
 	}
 
 	const sourceCaps = model.CapEnvAccess | model.CapSecretPaths
@@ -348,6 +595,45 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 	if (report.Added.HasAny(sourceCaps) && next.Capabilities.HasAny(sinkCaps)) ||
 		(next.Capabilities.HasAny(sourceCaps) && report.Added.HasAny(sinkCaps)) {
 		report.BehavioralCoupling = true
+	}
+
+	// DeltaCap+ structural analysis to defeat Capability Shadowing on already-privileged
+	// packages (e.g. axios, SDKs):
+	// 1. Static egress host & suspicious sink delta (raw public IPs, webhooks, OAST/C2).
+	if prev == nil {
+		if len(next.EgressHosts) > 0 {
+			report.NewEgressHosts = slices.Clone(next.EgressHosts)
+		}
+		if len(next.SuspiciousEgress) > 0 {
+			report.NewSuspiciousEgress = slices.Clone(next.SuspiciousEgress)
+		}
+	} else {
+		report.NewEgressHosts = diffStringSets(prev.EgressHosts, next.EgressHosts)
+		report.NewSuspiciousEgress = diffStringSets(prev.SuspiciousEgress, next.SuspiciousEgress)
+
+		// 2. Intra-file capability co-location delta (ΔFileCoupling):
+		// If prev had source and sink only in separate files (0 coupled files) and
+		// next introduces >= 1 file combining source + sink, flag FileCouplingAdded
+		// even when package-level ΔCap == 0.
+		prevCoupled := 0
+		for _, fc := range prev.FileCaps {
+			if fc.HasAny(sourceCaps) && fc.HasAny(sinkCaps) {
+				prevCoupled++
+			}
+		}
+		if prevCoupled == 0 && len(next.FileCaps) > 0 {
+			var newlyCoupled []string
+			for fname, fc := range next.FileCaps {
+				if fc.HasAny(sourceCaps) && fc.HasAny(sinkCaps) {
+					newlyCoupled = append(newlyCoupled, fname)
+				}
+			}
+			if len(newlyCoupled) > 0 {
+				slices.Sort(newlyCoupled)
+				report.FileCouplingAdded = true
+				report.CoupledFilesAdded = newlyCoupled
+			}
+		}
 	}
 
 	return report
@@ -367,6 +653,10 @@ func isAnalyzableScript(filename string, content []byte) bool {
 		lower := bytes.ToLower(firstLine)
 		return bytes.Contains(lower, []byte("node")) || bytes.Contains(lower, []byte("deno")) || bytes.Contains(lower, []byte("bun"))
 	}
+	// Extensionless files explicitly placed under bin/ (declared package.json bin targets).
+	if ext == "" && strings.Contains(strings.ToLower(filepath.ToSlash(filename)), "/bin/") && utf8.Valid(content) {
+		return true
+	}
 	return false
 }
 
@@ -376,13 +666,13 @@ type importRef struct {
 	isDynamic bool
 }
 
-func extractImports(tokens []lexer.Token) []importRef {
+func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []importRef {
 	var refs []importRef
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
 
-		// CommonJS require(...) or obj.require(...) or obj["require"](...)
-		if tok.Kind == lexer.TokenIdent && tok.Value == "require" && i+1 < len(tokens) && tokens[i+1].Value == "(" {
+		// CommonJS require(...), createRequire aliases, obj.require(...), or obj["require"](...)
+		if tok.Kind == lexer.TokenIdent && (tok.Value == "require" || requireAliases[tok.Value]) && i+1 < len(tokens) && tokens[i+1].Value == "(" {
 			if mod, ok := extractFirstStringArg(tokens, i+1); ok {
 				refs = append(refs, importRef{module: mod, line: tok.Line})
 			} else if isNonEmptyCall(tokens, i+1) {
@@ -662,9 +952,22 @@ func matchNetEgressChain(ch memberChain) (bool, string) {
 
 func matchCodeExecChain(ch memberChain, vmAliases map[string]bool) (bool, string) {
 	p := ch.parts
-	if len(p) >= 2 && globalObjects[p[0]] {
-		if p[1] == "eval" || p[1] == "Function" {
-			return true, fmt.Sprintf("accesses %s.%s", p[0], p[1])
+	if len(p) >= 3 && globalObjects[p[0]] {
+		p = p[1:]
+	}
+	if len(ch.parts) >= 2 && globalObjects[ch.parts[0]] {
+		if ch.parts[1] == "eval" || ch.parts[1] == "Function" {
+			return true, fmt.Sprintf("accesses %s.%s", ch.parts[0], ch.parts[1])
+		}
+	}
+	if len(p) >= 2 && p[0] == "process" {
+		switch p[1] {
+		case "binding", "dlopen", "_linkedBinding":
+			return true, fmt.Sprintf("invokes low-level process.%s", p[1])
+		case "mainModule":
+			if len(p) >= 3 && p[2] == "require" {
+				return true, "invokes process.mainModule.require"
+			}
 		}
 	}
 	if len(p) >= 2 && p[0] == "WebAssembly" && (p[1] == "instantiate" || p[1] == "instantiateStreaming" || p[1] == "compile") {
@@ -676,7 +979,98 @@ func matchCodeExecChain(ch memberChain, vmAliases map[string]bool) (bool, string
 			return true, fmt.Sprintf("invokes vm.%s", p[1])
 		}
 	}
+	if len(p) >= 2 && (p[0] == "Module" || p[0] == "module") {
+		switch p[1] {
+		case "_compile", "_load", "createRequire":
+			return true, fmt.Sprintf("invokes %s.%s", p[0], p[1])
+		}
+	}
+	// Detect chained .constructor.constructor (e.g. ({}).constructor.constructor("return process")()).
+	for i := 0; i+1 < len(p); i++ {
+		if p[i] == "constructor" && p[i+1] == "constructor" {
+			return true, "accesses chained constructor.constructor (dynamic Function)"
+		}
+	}
 	return false, ""
+}
+
+func isChainedConstructorCall(tokens []lexer.Token, idx int) bool {
+	// Matches `.constructor.constructor` or `["constructor"]["constructor"]`
+	// even when assigned to a variable (`const F = ({}).constructor.constructor; F(...)`)
+	// without an immediate `(`.
+	if idx+2 >= len(tokens) {
+		return false
+	}
+	if tokens[idx+1].Value == "." && tokens[idx+2].Value == "constructor" {
+		return true
+	}
+	if idx+3 < len(tokens) && tokens[idx+1].Value == "[" &&
+		tokens[idx+2].IsStringLiteral() && tokens[idx+2].Value == "constructor" &&
+		tokens[idx+3].Value == "]" {
+		return true
+	}
+	return false
+}
+
+func isCharCodeFlood(tokens []lexer.Token, idx int) bool {
+	if idx+1 >= len(tokens) || tokens[idx+1].Value != "(" {
+		return false
+	}
+	args, closeParen := splitCallArgs(tokens, idx+1)
+	if closeParen < 0 || len(args) < 6 {
+		return false
+	}
+	numArgs := 0
+	for _, arg := range args {
+		if len(arg.tokens) == 1 && arg.tokens[0].Kind == lexer.TokenNumber {
+			numArgs++
+		}
+	}
+	return numArgs >= 6
+}
+
+func inspectRemoteDeps(fp *model.Fingerprint, section string, deps map[string]string) {
+	if len(deps) == 0 {
+		return
+	}
+	names := make([]string, 0, len(deps))
+	for name := range deps {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		spec := strings.TrimSpace(deps[name])
+		if isNonRegistryDepSpec(spec) {
+			fp.Capabilities |= model.CapInstallHook | model.CapNetEgress
+			fp.Evidence = append(fp.Evidence, model.Evidence{
+				Capability: model.CapInstallHook,
+				CapName:    model.CapInstallHook.String(),
+				File:       "package.json",
+				Line:       1,
+				Snippet:    truncateSnippet(fmt.Sprintf("%s.%s: %s", section, name, spec)),
+				Reason:     fmt.Sprintf("non-registry URL/git dependency %q bypasses registry integrity", name),
+			})
+		}
+	}
+}
+
+func isNonRegistryDepSpec(spec string) bool {
+	lower := strings.ToLower(strings.TrimSpace(spec))
+	if lower == "" {
+		return false
+	}
+	for _, prefix := range []string{"http://", "https://", "git+", "git://", "github:", "gitlab:", "bitbucket:", "gist:", "file:"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	// npm GitHub shorthand: `owner/repo` or `owner/repo#ref` (not `npm:@scope/pkg`, not semver).
+	if !strings.HasPrefix(lower, "npm:") && !strings.HasPrefix(lower, "@") && !strings.ContainsAny(lower, " ^~<>=|*") {
+		if owner, repo, ok := strings.Cut(lower, "/"); ok && owner != "" && repo != "" && !strings.Contains(repo, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 func isNetEgressModule(mod string) bool {
@@ -692,6 +1086,9 @@ func matchSecretString(val string) (string, bool) {
 		if strings.Contains(lower, pat) {
 			return pat, true
 		}
+	}
+	if lower == ".env" || strings.HasSuffix(lower, "/.env") || strings.HasSuffix(lower, `\.env`) || strings.Contains(lower, "/.env.") {
+		return ".env", true
 	}
 	for _, pat := range secretEnvSubstrings {
 		if strings.Contains(val, pat) {
@@ -760,6 +1157,7 @@ type base64Call struct {
 	kind              string
 	line              int
 	nearExecOrRequire bool
+	decoded           string
 }
 
 func matchBase64Call(tokens []lexer.Token, idx int) (base64Call, bool) {
@@ -767,14 +1165,21 @@ func matchBase64Call(tokens []lexer.Token, idx int) (base64Call, bool) {
 
 	// atob(...)
 	if tok.Value == "atob" && idx+1 < len(tokens) && tokens[idx+1].Value == "(" {
+		decoded := ""
+		if lit, ok := extractFirstStringArg(tokens, idx+1); ok {
+			if d, ok := decodeStaticEncodedLiteral(lit, "atob"); ok {
+				decoded = d
+			}
+		}
 		return base64Call{
 			kind:              "atob",
 			line:              tok.Line,
 			nearExecOrRequire: hasExecOrRequireInStmt(tokens, idx),
+			decoded:           decoded,
 		}, true
 	}
 
-	// Buffer.from(..., "base64") or Buffer["from"](..., "base64")
+	// Buffer.from(..., "base64"|"base64url"|"hex") or Buffer["from"](...)
 	if tok.Value == "Buffer" && idx+3 < len(tokens) {
 		openParen := -1
 		if tokens[idx+1].Value == "." && tokens[idx+2].Value == "from" && tokens[idx+3].Value == "(" {
@@ -788,11 +1193,18 @@ func matchBase64Call(tokens []lexer.Token, idx int) (base64Call, bool) {
 			if closeParen > openParen && len(args) >= 2 {
 				if enc, ok := extractSingleString(args[1]); ok {
 					lower := strings.ToLower(enc)
-					if lower == "base64" || lower == "base64url" {
+					if lower == "base64" || lower == "base64url" || lower == "hex" {
+						decoded := ""
+						if lit, ok := extractSingleString(args[0]); ok {
+							if d, ok := decodeStaticEncodedLiteral(lit, lower); ok {
+								decoded = d
+							}
+						}
 						return base64Call{
-							kind:              "Buffer.from",
+							kind:              "Buffer.from(" + lower + ")",
 							line:              tok.Line,
 							nearExecOrRequire: hasExecOrRequireInStmt(tokens, idx),
+							decoded:           decoded,
 						}, true
 					}
 				}
@@ -889,7 +1301,24 @@ func snippetAtLine(src []byte, lineOffsets []int, line int) string {
 	if end > start && src[end-1] == '\r' {
 		end--
 	}
+	// Trim leading whitespace before slicing so minified single-line files never
+	// allocate multi-megabyte strings just to keep 160 bytes.
+	for start < end && (src[start] == ' ' || src[start] == '\t') {
+		start++
+	}
+	const maxRawWindow = maxSnippetLen + 64
+	truncated := false
+	if end-start > maxRawWindow {
+		end = start + maxRawWindow
+		for end > start && !utf8.RuneStart(src[end]) {
+			end--
+		}
+		truncated = true
+	}
 	raw := strings.TrimSpace(string(src[start:end]))
+	if truncated && len(raw) <= maxSnippetLen {
+		return truncateSnippet(raw + "...")
+	}
 	return truncateSnippet(raw)
 }
 

@@ -59,11 +59,12 @@ func (k TokenKind) String() string {
 
 // Token represents a single lexed (and possibly constant-folded) JS/TS token.
 type Token struct {
-	Kind  TokenKind
-	Value string // Unquoted/unescaped value for strings/templates; lexeme otherwise.
-	Raw   string // Original source text slice (or joined span when folded).
-	Line  int    // 1-based starting line number.
-	Col   int    // 1-based starting column number (in bytes on the line).
+	Kind         TokenKind
+	Value        string // Unquoted/unescaped value for strings/templates/idents; lexeme otherwise.
+	Raw          string // Original source text slice (or joined span when folded).
+	Line         int    // 1-based starting line number.
+	Col          int    // 1-based starting column number (in bytes on the line).
+	EscapedIdent bool   // True when a JS identifier contained \uXXXX or \u{...} escapes.
 }
 
 // IsStringLiteral reports whether the token represents a static string value
@@ -144,12 +145,141 @@ var regexPrecedingKeywords = map[string]bool{
 
 // ExtractTokens lexes JS/TS/MJS/CJS source bytes into tokens, stripping // and
 // /* ... */ comments without corrupting strings, templates, or regex literals,
-// tracking exact 1-based line numbers, and folding adjacent string
-// concatenations (e.g. "child_" + "process" -> "child_process").
+// tracking exact 1-based line numbers, folding static array joins
+// (e.g. ["child", "process"].join("_") and .reverse().join("")), and folding
+// adjacent string concatenations (e.g. "child_" + "process" -> "child_process").
 func ExtractTokens(filename string, src []byte) []Token {
 	_ = filename
 	raw := lexRaw(src)
-	return FoldStringConcats(raw)
+	folded := FoldArrayJoins(raw)
+	return FoldStringConcats(folded)
+}
+
+// FoldArrayJoins folds static string-array joins such as
+// ["child", "process"].join("_") or ["s","s","e","c","o","r","p"].reverse().join("")
+// into a single TokenString so capability checks see the resolved value.
+func FoldArrayJoins(tokens []Token) []Token {
+	if len(tokens) < 6 {
+		return tokens
+	}
+	const maxArrayElems = 256
+	out := make([]Token, 0, len(tokens))
+	i := 0
+	for i < len(tokens) {
+		if tokens[i].Kind == TokenPunct && tokens[i].Value == "[" && !isBracketSubscriptContext(out) {
+			if tok, nextIdx, ok := matchStaticArrayJoin(tokens, i, maxArrayElems); ok {
+				out = append(out, tok)
+				i = nextIdx
+				continue
+			}
+		}
+		out = append(out, tokens[i])
+		i++
+	}
+	return out
+}
+
+func isBracketSubscriptContext(prev []Token) bool {
+	if len(prev) == 0 {
+		return false
+	}
+	p := prev[len(prev)-1]
+	switch p.Kind {
+	case TokenIdent, TokenString, TokenTemplate, TokenTemplateTail, TokenNumber, TokenRegex:
+		return true
+	case TokenPunct:
+		return p.Value == ")" || p.Value == "]"
+	case TokenKeyword:
+		return p.Value == "this" || p.Value == "super"
+	}
+	return false
+}
+
+func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (Token, int, bool) {
+	parts := make([]string, 0, 8)
+	j := start + 1
+	for j < len(tokens) {
+		if tokens[j].Kind == TokenPunct && tokens[j].Value == "]" {
+			j++
+			break
+		}
+		if !tokens[j].IsStringLiteral() {
+			return Token{}, 0, false
+		}
+		parts = append(parts, tokens[j].Value)
+		if len(parts) > maxElems {
+			return Token{}, 0, false
+		}
+		j++
+		if j < len(tokens) && tokens[j].Kind == TokenPunct && tokens[j].Value == "," {
+			j++
+			continue
+		}
+		if j < len(tokens) && tokens[j].Kind == TokenPunct && tokens[j].Value == "]" {
+			j++
+			break
+		}
+		return Token{}, 0, false
+	}
+	if len(parts) == 0 || j >= len(tokens) {
+		return Token{}, 0, false
+	}
+
+	// Optional `.reverse()` before `.join(...)`.
+	reversed := false
+	if j+3 < len(tokens) &&
+		tokens[j].Kind == TokenPunct && tokens[j].Value == "." &&
+		tokens[j+1].Kind == TokenIdent && tokens[j+1].Value == "reverse" &&
+		tokens[j+2].Kind == TokenPunct && tokens[j+2].Value == "(" &&
+		tokens[j+3].Kind == TokenPunct && tokens[j+3].Value == ")" {
+		reversed = true
+		j += 4
+	}
+
+	// Match `.join(...)` or `["join"](...)`.
+	openParen := -1
+	if j+2 < len(tokens) &&
+		tokens[j].Kind == TokenPunct && tokens[j].Value == "." &&
+		tokens[j+1].Kind == TokenIdent && tokens[j+1].Value == "join" &&
+		tokens[j+2].Kind == TokenPunct && tokens[j+2].Value == "(" {
+		openParen = j + 2
+	} else if j+3 < len(tokens) &&
+		tokens[j].Kind == TokenPunct && tokens[j].Value == "[" &&
+		tokens[j+1].IsStringLiteral() && tokens[j+1].Value == "join" &&
+		tokens[j+2].Kind == TokenPunct && tokens[j+2].Value == "]" &&
+		tokens[j+3].Kind == TokenPunct && tokens[j+3].Value == "(" {
+		openParen = j + 3
+	}
+	if openParen < 0 {
+		return Token{}, 0, false
+	}
+
+	sep := ","
+	endIdx := -1
+	if openParen+1 < len(tokens) && tokens[openParen+1].Kind == TokenPunct && tokens[openParen+1].Value == ")" {
+		endIdx = openParen + 2
+	} else if openParen+2 < len(tokens) &&
+		tokens[openParen+1].IsStringLiteral() &&
+		tokens[openParen+2].Kind == TokenPunct && tokens[openParen+2].Value == ")" {
+		sep = tokens[openParen+1].Value
+		endIdx = openParen + 3
+	} else {
+		return Token{}, 0, false
+	}
+
+	if reversed {
+		for l, r := 0, len(parts)-1; l < r; l, r = l+1, r-1 {
+			parts[l], parts[r] = parts[r], parts[l]
+		}
+	}
+	joined := strings.Join(parts, sep)
+	return Token{
+		Kind:  TokenString,
+		Value: joined,
+		Raw:   tokens[start].Raw + "..." + tokens[endIdx-1].Raw,
+		Line:  tokens[start].Line,
+		Col:   tokens[start].Col,
+	}, endIdx, true
 }
 
 // ExtractRawTokens lexes JS/TS/MJS/CJS source bytes into tokens without
@@ -937,10 +1067,28 @@ func (s *scanner) scanIdent() Token {
 		s.pos++
 	}
 
+	var decoded strings.Builder
+	escaped := false
+
 	for s.pos < len(s.src) {
 		ch := s.src[s.pos]
+		if ch == '\\' {
+			if r, adv, ok := decodeIdentUnicodeEscape(s.src, s.pos); ok {
+				if !escaped {
+					decoded.Write(s.src[start:s.pos])
+					escaped = true
+				}
+				decoded.WriteRune(r)
+				s.pos += adv
+				continue
+			}
+			break
+		}
 		if ch < utf8.RuneSelf {
 			if isIdentPartByte(ch) {
+				if escaped {
+					decoded.WriteByte(ch)
+				}
 				s.pos++
 				continue
 			}
@@ -948,6 +1096,9 @@ func (s *scanner) scanIdent() Token {
 		}
 		r, size := utf8.DecodeRune(s.src[s.pos:])
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' {
+			if escaped {
+				decoded.WriteRune(r)
+			}
 			s.pos += size
 			continue
 		}
@@ -955,17 +1106,56 @@ func (s *scanner) scanIdent() Token {
 	}
 
 	raw := string(s.src[start:s.pos])
+	val := raw
+	if escaped {
+		val = decoded.String()
+	}
 	kind := TokenIdent
-	if jsKeywords[raw] {
+	if !escaped && jsKeywords[val] {
 		kind = TokenKeyword
 	}
 	return Token{
-		Kind:  kind,
-		Value: raw,
-		Raw:   raw,
-		Line:  startLine,
-		Col:   startCol,
+		Kind:         kind,
+		Value:        val,
+		Raw:          raw,
+		Line:         startLine,
+		Col:          startCol,
+		EscapedIdent: escaped,
 	}
+}
+
+// decodeIdentUnicodeEscape parses ECMAScript identifier Unicode escape sequences
+// (\uXXXX or \u{XXXXX}) starting at src[pos] == '\\'.
+func decodeIdentUnicodeEscape(src []byte, pos int) (rune, int, bool) {
+	if pos+1 >= len(src) || src[pos] != '\\' || src[pos+1] != 'u' {
+		return 0, 0, false
+	}
+	if pos+2 < len(src) && src[pos+2] == '{' {
+		end := pos + 3
+		for end < len(src) && src[end] != '}' && end-(pos+3) <= 8 {
+			end++
+		}
+		if end > pos+3 && end < len(src) && src[end] == '}' {
+			v, err := strconv.ParseUint(string(src[pos+3:end]), 16, 32)
+			if err == nil && v <= 0x10FFFF {
+				r := rune(v)
+				if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' {
+					return r, (end + 1) - pos, true
+				}
+			}
+		}
+		return 0, 0, false
+	}
+	if pos+5 < len(src) {
+		v, err := strconv.ParseUint(string(src[pos+2:pos+6]), 16, 16)
+		if err == nil {
+			r := rune(v)
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' {
+				return r, 6, true
+			}
+		}
+	}
+	return 0, 0, false
 }
 
 var multiCharPuncts = []string{
@@ -1015,6 +1205,10 @@ func (s *scanner) scanPunct() Token {
 
 func isIdentStart(src []byte, pos int) bool {
 	ch := src[pos]
+	if ch == '\\' {
+		r, _, ok := decodeIdentUnicodeEscape(src, pos)
+		return ok && (unicode.IsLetter(r) || r == '_' || r == '$')
+	}
 	if ch < utf8.RuneSelf {
 		if ch == '#' {
 			return pos+1 < len(src) && isIdentStart(src, pos+1)

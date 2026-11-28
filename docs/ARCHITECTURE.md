@@ -34,8 +34,9 @@ Using the `Capability` bitmask defined in [`internal/model/model.go`](../interna
 | `CapCodeExec` | `CODE_EXEC` | `child_process`/`node:child_process`, `vm`/`node:vm`, `eval(`, `new Function(`, `WebAssembly.instantiate` |
 | `CapInstallHook` | `INSTALL_HOOK` | Lifecycle scripts (`preinstall`, `install`, `postinstall`, `prepare`) in `package.json` |
 | `CapPhantomGyp` | `PHANTOM_GYP` | Presence of `binding.gyp` (or gyp native build trigger) |
-| `CapObfuscation` | `OBFUSCATION` | High Shannon-entropy literals (`>= 4.5` bits/char, `len >= 40`), `Buffer.from(..., "base64")`/`atob(` paired with exec/eval/require, or single-line minified blobs (`> 10KB` on `<= 3` lines) |
-| `CapMCPRugPull` | `MCP_RUG_PULL` | Newly injected URLs, exfiltration/prompt-injection phrases, sensitive paths, or hidden Unicode bidi/zero-width characters in MCP tool schemas or `SKILL.md` / `AGENTS.md` / `CLAUDE.md` / `mcp.json` |
+| `CapObfuscation` | `OBFUSCATION` | High Shannon-entropy literals (`>= 4.5` bits/char, `len >= 40`), `Buffer.from(..., "base64")`/`atob(` paired with exec/eval/require, `String.fromCharCode` floods, or single-line minified blobs (`> 10KB` on `<= 3` lines) |
+| `CapMCPRugPull` | `MCP_RUG_PULL` | Newly injected URLs, exfiltration/prompt-injection phrases, sensitive paths, or hidden Unicode bidi/zero-width characters in MCP tool schemas or `SKILL.md` / `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.cursorrules` / `.cursor/rules/*.mdc` / `mcp.json` |
+| `CapNativeBinary` | `NATIVE_BINARY` | Precompiled native `.node` addon binary bundled in the archive (quarantined when newly introduced; zero-delta patches on existing native packages stay in the fast lane) |
 
 **Result:**
 - A benign patch or emergency CVE fix that introduces **zero new capabilities** (`delta.Added == 0` and no `MCPDiffs`) enters **`ALLOW_FAST_LANE`** in milliseconds—**0-minute wait**, even 10 seconds after publish.
@@ -73,13 +74,13 @@ flowchart LR
 3. **Streaming Tarball Inspector (`internal/tarball`):** Processes `.tgz` streams purely in memory with stdlib `compress/gzip` and `archive/tar`, never invoking `tar` subprocesses. Enforces strict zip-bomb bounds (`MaxCompressedBytes`, `MaxUncompressedBytes`, `MaxFiles`, `MaxSingleFileBytes` via `io.LimitReader`) and rejects `..`, absolute paths, and escaping symlinks/hardlinks before reading file contents.
 4. **Zero-Dep Lexer & Capability Analyzer (`internal/lexer`, `internal/capability`):** Strips `//` and `/* ... */` comments with accurate 1-based line tracking, preserves strings/template literals/regexes, performs constant folding across adjacent string concatenation (e.g., `"child_" + "process"`), detects computed bracket access (`process["env"]`, `globalThis["fetch"]`), measures Shannon entropy, and emits pinned `model.Evidence` structs plus `model.MCPArtifact` records.
 5. **MCP Diff & OSV Enrichment (`internal/mcpdiff`, `internal/osv`):** Diffs agent-facing artifacts (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `mcp.json`, and registered MCP tool descriptions) between `v_prev` and `v_new`, and queries `api.osv.dev` (`POST /v1/query`) with a 1.5s bounded timeout and fail-open TTL cache so offline or slow OSV responses never stall installs.
-6. **Content-Addressed Store & Audit Log (`internal/store`):** Pure Go, zero-CGO storage layout under a configurable `baseDir` (default `~/.capgate`):
-   - `tarballs/sha512/<2hex>/<hex>.tgz` (bounded by configurable LRU disk quota `--max-cache-mb`, default `1024 MiB`)
-   - `fingerprints/sha512/<2hex>/<hex>.json` (retained across tarball LRU evictions so `ΔCap` baselines stay warm)
+6. **Content-Addressed Store & Tamper-Evident Audit Log (`internal/store`):** Pure Go, zero-CGO storage layout under a configurable `baseDir` (default `~/.capgate`, owner-only `0700`/`0600` permissions, per-subsystem `RWMutex`es + cryptographic owner-token cross-process lockfiles):
+   - `tarballs/sha512/<2hex>/<hex>.tgz` (bounded by configurable LRU disk quota `--max-cache-mb`, default `1024 MiB`, re-verified with SHA-512 on read)
+   - `fingerprints/sha512/<2hex>/<hex>.json` (stamped with `AnalyzerVersion` so analyzer upgrades automatically invalidate stale cache entries; requested `pkg@version` bound at evaluation time)
    - `latest_index.json` (`pkg@version` -> `sha512` hex for `v_prev` resolution)
-   - `approvals.json` (atomic temp-file + `Sync()` + `os.Rename` persistence of `model.ApprovalRecord`)
-   - `audit.jsonl` (append-only newline-delimited `model.AuditEvent` stream with configurable size rotation `--max-audit-mb`, default `10 MiB`, retaining rotated `.1..3` backups)
-7. **Resilience & Observability (`internal/proxy`):** Background `packCache` TTL sweeper, explicit `--fail-mode closed|open` policy when predecessor baseline fetches fail (`503` vs. `prevFP=nil`), cross-origin `Authorization`/`Cookie` header stripping, `TrustProxyHeaders` gating for `X-Forwarded-Proto`, and Prometheus exposition at `GET /metrics?format=prometheus`.
+   - `approvals.json` (atomic temp-file + `Sync()` + `os.Rename` persistence of `model.ApprovalRecord` with optional `ExpiresAt` TTL and `capgate revoke`)
+   - `audit.jsonl` (append-only SHA-256 `prev_hash -> entry_hash` chained `model.AuditEvent` stream with cross-process lock serialization, size rotation `--max-audit-mb`, and `capgate audit --verify`)
+7. **Resilience, Egress Guardrails & Observability (`internal/proxy`, `internal/policy`):** `net.Dialer.Control` SSRF IP guard (blocking loopback/RFC1918/CGNAT/cloud metadata `169.254.169.254` against DNS rebinding), redirect host allowlist + HTTPS downgrade rejection, auth-partitioned `packCache`, fail-closed SRI verification on both cold and warm hits, detached `singleflight` contexts, concurrency semaphore (`--max-concurrent-fetches`), declarative policy profiles (`--profile balanced|strict|audit-only`, `--policy`), and Prometheus exposition at `GET /metrics?format=prometheus`.
 
 ---
 

@@ -75,34 +75,78 @@ func (l Limits) withDefaults() Limits {
 
 // PackageJSON holds the security-relevant fields extracted from package/package.json.
 type PackageJSON struct {
-	Name         string            `json:"name"`
-	Version      string            `json:"version"`
-	Scripts      map[string]string `json:"scripts,omitempty"`
-	Dependencies map[string]string `json:"dependencies,omitempty"`
-	Gypfile      bool              `json:"gypfile,omitempty"`
+	Name                 string            `json:"name"`
+	Version              string            `json:"version"`
+	Bin                  json.RawMessage   `json:"bin,omitempty"`
+	Scripts              map[string]string `json:"scripts,omitempty"`
+	Dependencies         map[string]string `json:"dependencies,omitempty"`
+	OptionalDependencies map[string]string `json:"optionalDependencies,omitempty"`
+	Gypfile              bool              `json:"gypfile,omitempty"`
 }
 
-// Result contains all metadata, source files, and agent/MCP artifacts extracted
-// from a streaming .tgz inspection.
+// BinTargets returns normalized archive-relative paths declared in package.json "bin".
+func (p PackageJSON) BinTargets() []string {
+	if len(bytes.TrimSpace(p.Bin)) == 0 {
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(p.Bin, &single); err == nil {
+		if norm := normalizeBinTarget(single); norm != "" {
+			return []string{norm}
+		}
+		return nil
+	}
+	var multi map[string]string
+	if err := json.Unmarshal(p.Bin, &multi); err == nil {
+		var out []string
+		for _, v := range multi {
+			if norm := normalizeBinTarget(v); norm != "" {
+				out = append(out, norm)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func normalizeBinTarget(raw string) string {
+	cleaned := path.Clean(strings.TrimSpace(raw))
+	cleaned = strings.TrimPrefix(cleaned, "./")
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return ""
+	}
+	return cleaned
+}
+
+// Result contains all metadata, source files, native/WASM indicators, and
+// agent/MCP artifacts extracted from a streaming .tgz inspection.
 type Result struct {
-	PackageJSON   PackageJSON
-	HasPackage    bool
-	HasBindingGyp bool
-	SourceFiles   map[string][]byte
-	MCPArtifacts  []model.MCPArtifact
-	FileCount     int
-	TotalBytes    int64
+	PackageJSON    PackageJSON
+	HasPackage     bool
+	HasBindingGyp  bool
+	NativeBinaries []string
+	WasmModules    []string
+	SourceFiles    map[string][]byte
+	MCPArtifacts   []model.MCPArtifact
+	FileCount      int
+	TotalBytes     int64
 }
 
 var (
 	urlPattern = regexp.MustCompile(`https?://[^\s"'<>` + "`" + `\]\)]+`)
 
 	agentArtifactNames = map[string]string{
-		"skill.md":  "SKILL.md",
-		"agents.md": "AGENTS.md",
-		"claude.md": "CLAUDE.md",
-		"mcp.json":  "mcp.json",
-		".mcp.json": ".mcp.json",
+		"skill.md":                "SKILL.md",
+		"agents.md":               "AGENTS.md",
+		"claude.md":               "CLAUDE.md",
+		"gemini.md":               "GEMINI.md",
+		"mcp.json":                "mcp.json",
+		".mcp.json":               ".mcp.json",
+		".cursorrules":            ".cursorrules",
+		".windsurfrules":          ".windsurfrules",
+		"copilot-instructions.md": "copilot-instructions.md",
+		"llms.txt":                "llms.txt",
+		"llms-full.txt":           "llms-full.txt",
 	}
 
 	sourceExtensions = map[string]bool{
@@ -110,6 +154,10 @@ var (
 		".ts":  true,
 		".mjs": true,
 		".cjs": true,
+		".jsx": true,
+		".tsx": true,
+		".mts": true,
+		".cts": true,
 	}
 )
 
@@ -209,14 +257,21 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 		isExactPkg := cleanName == "package/package.json"
 		isTopLevelPkg := !exactPkgFound && isRootPackageJSON(cleanName)
 		isBindingGyp := strings.EqualFold(base, "binding.gyp")
-		canonicalArtifact, isArtifact := agentArtifactNames[strings.ToLower(base)]
+		canonicalArtifact, isArtifact := matchAgentArtifact(cleanName, base)
 		isSource := sourceExtensions[ext]
+		isExecCandidate := (ext == "" || strings.Contains(strings.ToLower(cleanName), "/bin/")) && hdr.Size > 2 && hdr.Size <= 512*1024
 
 		if isBindingGyp {
 			res.HasBindingGyp = true
 		}
+		if ext == ".node" {
+			res.NativeBinaries = append(res.NativeBinaries, cleanName)
+		}
+		if ext == ".wasm" {
+			res.WasmModules = append(res.WasmModules, cleanName)
+		}
 
-		needsContent := isExactPkg || isTopLevelPkg || isArtifact || isSource
+		needsContent := isExactPkg || isTopLevelPkg || isArtifact || isSource || isExecCandidate
 		n, content, err := readBoundedEntry(tr, limits.MaxSingleFileBytes, needsContent)
 		if compLR.N <= 0 {
 			return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
@@ -249,7 +304,7 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 			fallbackPkgBytes = content
 		}
 
-		if isSource {
+		if isSource || (isExecCandidate && (bytes.HasPrefix(content, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/"))) {
 			res.SourceFiles[cleanName] = content
 		}
 
@@ -394,6 +449,18 @@ func isRootPackageJSON(cleanName string) bool {
 	}
 	dir, file, ok := strings.Cut(cleanName, "/")
 	return ok && file == "package.json" && dir != "node_modules"
+}
+
+func matchAgentArtifact(cleanName, base string) (string, bool) {
+	lowerBase := strings.ToLower(base)
+	if canonical, ok := agentArtifactNames[lowerBase]; ok {
+		return canonical, true
+	}
+	lowerPath := strings.ToLower(cleanName)
+	if strings.Contains(lowerPath, "/.cursor/rules/") && strings.HasSuffix(lowerBase, ".mdc") {
+		return base, true
+	}
+	return "", false
 }
 
 func extractURLs(content string) []string {

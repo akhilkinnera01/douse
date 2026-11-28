@@ -311,7 +311,11 @@ func evaluateTarball(
 	}
 	delta := capability.ComputeDelta(prevFP, nextFP)
 	if prevFP != nil {
-		delta.MCPDiffs = mcpdiff.DiffArtifacts(prevFP.MCPArtifacts, nextFP.MCPArtifacts)
+		if diffs := mcpdiff.DiffArtifacts(prevFP.MCPArtifacts, nextFP.MCPArtifacts); len(diffs) > 0 {
+			delta.MCPDiffs = diffs
+			delta.Added |= model.CapMCPRugPull
+			nextFP.Capabilities |= model.CapMCPRugPull
+		}
 	}
 	decision := engine.Evaluate(delta, nextFP, prevFP, nil, cves)
 	return nextFP, delta, decision, nil
@@ -329,15 +333,19 @@ func fingerprintFromTarball(pkg, ver string, tgzBytes []byte, limits tarball.Lim
 	if ver == "" {
 		ver = res.PackageJSON.Version
 	}
-	fp := capability.BuildFingerprint(
-		pkg,
-		ver,
-		sha,
-		res.PackageJSON.Scripts,
-		res.HasBindingGyp,
-		res.SourceFiles,
-		res.MCPArtifacts,
-	)
+	fp := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+		Package:              pkg,
+		Version:              ver,
+		SHA512:               sha,
+		Scripts:              res.PackageJSON.Scripts,
+		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
+		Files:                res.SourceFiles,
+		ExtraArtifacts:       res.MCPArtifacts,
+		NativeBinaries:       res.NativeBinaries,
+		WasmModules:          res.WasmModules,
+		Dependencies:         res.PackageJSON.Dependencies,
+		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+	})
 	return fp, nil
 }
 

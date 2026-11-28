@@ -1,0 +1,145 @@
+package policy
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/akhilkinnera01/capgate/internal/model"
+)
+
+// Profile controls the overall strictness posture of the policy engine.
+type Profile string
+
+const (
+	ProfileBalanced  Profile = "balanced"
+	ProfileStrict    Profile = "strict"
+	ProfileAuditOnly Profile = "audit-only"
+)
+
+// PolicyFile is the declarative JSON policy schema loaded via --policy.
+type PolicyFile struct {
+	Profile                        Profile  `json:"profile,omitempty"`
+	BlockedPackages                []string `json:"blocked_packages,omitempty"`
+	DenyCapabilities               []string `json:"deny_capabilities,omitempty"`
+	QuarantineOnAnyAddedCapability *bool    `json:"quarantine_on_any_added_capability,omitempty"`
+	QuarantineBrandNewWithAnyCap   *bool    `json:"quarantine_brand_new_with_any_cap,omitempty"`
+	MaxSlopsquatDistance           *int     `json:"max_slopsquat_distance,omitempty"`
+}
+
+// ParseProfile validates and normalizes a policy profile name.
+func ParseProfile(raw string) (Profile, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", string(ProfileBalanced):
+		return ProfileBalanced, nil
+	case string(ProfileStrict):
+		return ProfileStrict, nil
+	case string(ProfileAuditOnly):
+		return ProfileAuditOnly, nil
+	default:
+		return "", fmt.Errorf("policy: invalid profile %q (want balanced, strict, or audit-only)", raw)
+	}
+}
+
+// OptionsForProfile returns recommended Options for the named guardrail profile.
+func OptionsForProfile(p Profile) (Options, error) {
+	norm, err := ParseProfile(string(p))
+	if err != nil {
+		return Options{}, err
+	}
+	opts := DefaultOptions()
+	opts.Profile = norm
+	switch norm {
+	case ProfileStrict:
+		opts.QuarantineOnAnyAddedCapability = true
+		opts.QuarantineBrandNewWithAnyCap = true
+	case ProfileAuditOnly:
+		opts.AuditOnly = true
+	}
+	return opts, nil
+}
+
+// LoadPolicyFile reads a JSON policy file and merges it onto base Options.
+func LoadPolicyFile(path string, base Options) (Options, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Options{}, fmt.Errorf("policy: read %s: %w", path, err)
+	}
+	var pf PolicyFile
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&pf); err != nil {
+		return Options{}, fmt.Errorf("policy: decode %s: %w", path, err)
+	}
+	// Reject trailing JSON documents or garbage bytes after the first object.
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Options{}, fmt.Errorf("policy: unexpected trailing content in %s", path)
+	}
+
+	opts := base
+	if pf.Profile != "" {
+		profOpts, err := OptionsForProfile(pf.Profile)
+		if err != nil {
+			return Options{}, err
+		}
+		profOpts.OSVClient = base.OSVClient
+		profOpts.Now = base.Now
+		opts = profOpts
+	}
+
+	if len(pf.BlockedPackages) > 0 {
+		for _, entry := range pf.BlockedPackages {
+			if trimmed := strings.ToLower(strings.TrimSpace(entry)); trimmed != "" {
+				opts.BlockedPackages = append(opts.BlockedPackages, trimmed)
+			}
+		}
+	}
+
+	for _, capName := range pf.DenyCapabilities {
+		bit, err := model.ParseCapability(capName)
+		if err != nil {
+			return Options{}, fmt.Errorf("policy: deny_capabilities: %w", err)
+		}
+		opts.DenyCapabilities |= bit
+	}
+
+	if pf.QuarantineOnAnyAddedCapability != nil {
+		opts.QuarantineOnAnyAddedCapability = *pf.QuarantineOnAnyAddedCapability
+	}
+	if pf.QuarantineBrandNewWithAnyCap != nil {
+		opts.QuarantineBrandNewWithAnyCap = *pf.QuarantineBrandNewWithAnyCap
+	}
+	if pf.MaxSlopsquatDistance != nil {
+		opts.MaxSlopsquatDistance = *pf.MaxSlopsquatDistance
+	}
+
+	return opts, nil
+}
+
+func matchBlockedPackage(pkg, version string, patterns []string) (string, bool) {
+	if len(patterns) == 0 {
+		return "", false
+	}
+	normPkg := strings.ToLower(strings.TrimSpace(pkg))
+	normSpec := normPkg + "@" + strings.ToLower(strings.TrimSpace(version))
+	for _, pat := range patterns {
+		p := strings.ToLower(strings.TrimSpace(pat))
+		if p == "" {
+			continue
+		}
+		if p == normPkg || p == normSpec {
+			return pat, true
+		}
+		if strings.HasSuffix(p, "*") {
+			prefix := strings.TrimSuffix(p, "*")
+			if prefix != "" && (strings.HasPrefix(normPkg, prefix) || strings.HasPrefix(normSpec, prefix)) {
+				return pat, true
+			}
+		}
+	}
+	return "", false
+}
