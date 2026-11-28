@@ -19,6 +19,7 @@ const (
 	CapPhantomGyp
 	CapObfuscation
 	CapMCPRugPull
+	CapNativeBinary
 )
 
 var capabilityMeta = []struct {
@@ -33,6 +34,7 @@ var capabilityMeta = []struct {
 	{CapPhantomGyp, "PHANTOM_GYP"},
 	{CapObfuscation, "OBFUSCATION"},
 	{CapMCPRugPull, "MCP_RUG_PULL"},
+	{CapNativeBinary, "NATIVE_BINARY"},
 }
 
 // Has reports whether all bits in flag are set in c.

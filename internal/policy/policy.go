@@ -166,6 +166,9 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if delta.Added.Has(model.CapPhantomGyp) || (prev == nil && next.Capabilities.Has(model.CapPhantomGyp)) {
 		reasons = append(reasons, "Phantom Gyp detected (binding.gyp triggers implicit native build execution)")
 	}
+	if delta.Added.Has(model.CapNativeBinary) || (prev == nil && next.Capabilities.Has(model.CapNativeBinary)) {
+		reasons = append(reasons, "precompiled native binary (.node) introduced")
+	}
 	if delta.Added.Has(model.CapObfuscation) && next.Capabilities.Has(model.CapCodeExec) {
 		reasons = append(reasons, "obfuscation added alongside code execution capability")
 	}

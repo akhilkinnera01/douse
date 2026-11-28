@@ -699,7 +699,7 @@ func inspectTarballFile(path string) (model.Fingerprint, error) {
 	}
 	hasGyp := res.HasBindingGyp || res.PackageJSON.Gypfile
 
-	return capability.BuildFingerprint(
+	return capability.BuildFingerprintWithExtras(
 		pkg,
 		ver,
 		sha512Hex,
@@ -707,6 +707,12 @@ func inspectTarballFile(path string) (model.Fingerprint, error) {
 		hasGyp,
 		res.SourceFiles,
 		res.MCPArtifacts,
+		capability.PackageExtras{
+			NativeBinaries:       res.NativeBinaries,
+			WasmModules:          res.WasmModules,
+			Dependencies:         res.PackageJSON.Dependencies,
+			OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		},
 	), nil
 }
 

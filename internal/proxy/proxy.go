@@ -763,7 +763,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 
 	hasGyp := res.HasBindingGyp || res.PackageJSON.Gypfile
-	fp := capability.BuildFingerprint(
+	fp := capability.BuildFingerprintWithExtras(
 		pkg,
 		vm.version,
 		sha512Hex,
@@ -771,6 +771,12 @@ func (s *Server) fetchAndEvaluateTarball(
 		hasGyp,
 		res.SourceFiles,
 		res.MCPArtifacts,
+		capability.PackageExtras{
+			NativeBinaries:       res.NativeBinaries,
+			WasmModules:          res.WasmModules,
+			Dependencies:         res.PackageJSON.Dependencies,
+			OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		},
 	)
 	fp.PublishedAt = vm.publishedAt
 
@@ -871,7 +877,7 @@ func (s *Server) ensurePrevFingerprint(
 					return (*model.Fingerprint)(nil), err
 				}
 				hasGyp := res.HasBindingGyp || res.PackageJSON.Gypfile
-				fp := capability.BuildFingerprint(
+				fp := capability.BuildFingerprintWithExtras(
 					pkg,
 					prevMeta.version,
 					sha512Hex,
@@ -879,6 +885,12 @@ func (s *Server) ensurePrevFingerprint(
 					hasGyp,
 					res.SourceFiles,
 					res.MCPArtifacts,
+					capability.PackageExtras{
+						NativeBinaries:       res.NativeBinaries,
+						WasmModules:          res.WasmModules,
+						Dependencies:         res.PackageJSON.Dependencies,
+						OptionalDependencies: res.PackageJSON.OptionalDependencies,
+					},
 				)
 				fp.PublishedAt = prevMeta.publishedAt
 				_ = s.cfg.Store.PutFingerprint(fp)
