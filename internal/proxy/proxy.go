@@ -755,7 +755,6 @@ func (s *Server) fetchAndEvaluateTarball(
 			msg:  fmt.Sprintf("proxy fetch concurrency saturated for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
-	defer release()
 
 	start := time.Now()
 	s.metrics.upstreamFetches.Add(1)
@@ -766,11 +765,13 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 	tgzBytes, _, err := s.fetchUpstreamBytes(ctx, vm.tarballURL, nil, maxComp)
 	if err != nil {
+		release()
 		return tarballEvalResult{}, err
 	}
 
 	sha512Hex, err := verifyTarballIntegrity(tgzBytes, vm, s.cfg.FailMode == FailClosed)
 	if err != nil {
+		release()
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("integrity verification failed for %s@%s: %v", pkg, vm.version, err),
@@ -779,6 +780,7 @@ func (s *Server) fetchAndEvaluateTarball(
 
 	res, err := tarball.InspectBytes(tgzBytes, s.cfg.TarballLimits)
 	if err != nil {
+		release()
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, vm.version, err),
@@ -802,6 +804,9 @@ func (s *Server) fetchAndEvaluateTarball(
 		},
 	)
 	fp.PublishedAt = vm.publishedAt
+	// Release slot before fetching predecessor so primary and predecessor fetches
+	// share fetchSem cleanly without risk of self-deadlock under saturation.
+	release()
 
 	prevFP, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta)
 	if err != nil {
@@ -890,6 +895,12 @@ func (s *Server) ensurePrevFingerprint(
 				}
 				sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
 				defer cancel()
+
+				releasePrev, err := s.acquireFetchSlot(sfCtx)
+				if err != nil {
+					return (*model.Fingerprint)(nil), err
+				}
+				defer releasePrev()
 
 				maxComp := s.cfg.TarballLimits.MaxCompressedBytes
 				if maxComp <= 0 {
