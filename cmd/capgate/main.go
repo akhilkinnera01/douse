@@ -135,6 +135,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
+	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive memory budget in MiB")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
@@ -174,6 +175,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		OSVClient:            osvClient,
 		FailMode:             proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
 		MaxConcurrentFetches: *maxConcFetches,
+		MaxInFlightBytes:     mbToOptionBytes(*maxInFlightMB),
 		AllowPrivateUpstream: *allowPrivate,
 		AllowedTarballHosts:  splitCSV(*allowedHosts),
 		TrustProxyHeaders:    *trustProxy,
@@ -222,6 +224,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
+	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive memory budget in MiB")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
@@ -271,6 +274,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		OSVClient:            osvClient,
 		FailMode:             proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
 		MaxConcurrentFetches: *maxConcFetches,
+		MaxInFlightBytes:     mbToOptionBytes(*maxInFlightMB),
 		AllowPrivateUpstream: *allowPrivate,
 		AllowedTarballHosts:  splitCSV(*allowedHosts),
 		Logger:               logger,
