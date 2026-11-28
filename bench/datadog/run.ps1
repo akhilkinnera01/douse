@@ -44,7 +44,8 @@ try {
         python3 /bench/run_benchmark.py
     if ($LASTEXITCODE -ne 0) { throw "Stage B evaluation failed" }
 } finally {
+    $ErrorActionPreference = "SilentlyContinue"
     Write-Host "[Cleanup] Destroying ephemeral Docker volume and evaluator image..."
-    docker volume rm -f $VolName 2>$null | Out-Null
-    docker rmi -f $ImgName 2>$null | Out-Null
+    docker volume rm -f $VolName 2>&1 | Out-Null
+    docker rmi -f $ImgName 2>&1 | Out-Null
 }

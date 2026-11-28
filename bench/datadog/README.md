@@ -33,5 +33,5 @@ bash bench/datadog/run.sh
 
 Windows (PowerShell):
 ```powershell
-.\bench\datadog\run.ps1
+powershell -ExecutionPolicy Bypass -File .\bench\datadog\run.ps1
 ```
