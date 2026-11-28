@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera/capgate/internal/model"
-	"github.com/akhilkinnera/capgate/internal/store"
+	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/store"
 )
 
 func buildTestTarball(t *testing.T, pkg, ver string, scripts map[string]string, files map[string]string) []byte {
