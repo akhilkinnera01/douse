@@ -1,37 +1,33 @@
-# Roadmap & Verification Status (`v0.4.0`)
+# Roadmap & Verification Status (`v0.8.0`)
 
 > **Repo:** `github.com/akhilkinnera01/capgate`  
-> **Current Version:** `v0.4.0` on branch `feat/security-guardrails-hardening` (ready for PR & merge to `main`)  
-> **Toolchain:** Go `1.26+` (zero third-party deps), Docker
+> **Current Version:** `v0.8.0` (`AnalyzerVersion = 6`)  
+> **Toolchain:** Go `1.26+` (zero third-party Go dependencies), Docker
 
 ---
 
-## 1. Completed & Verified Milestones
+## 1. Completed & Verified Milestones (`v0.4.0` → `v0.8.0`)
 
-All four original milestones plus Round 2 security hardening and `v0.4.0` **$\Delta\text{Cap}^+$** research innovations are implemented, race-tested, fuzz-tested, and verified inside hardened Docker containers:
+All four phases of the independent principal-engineering security & systems audit remediation (`CG-01`–`CG-17` + Review `#2`) are complete, race-tested, fuzz-tested, and verified inside hardened Docker containers:
 
-- **Milestone 1 — Hardened Container & Live Registry Smoke (Issue #1):**
-  - `go vet ./...` & `go test -race -count=1 ./...` pass across all 12 testable packages.
-  - Non-root distroless container (`17.6 MB`) verified with `--read-only --cap-drop=ALL --security-opt=no-new-privileges:true`.
-  - Live `npm install` (`lodash`, `zod`, `axios`, `@modelcontextprotocol/sdk`) verified: `109/109` packages (`balanced`) and `29/29` packages (`strict`) via `ALLOW_FAST_LANE`, `0` FP, live OSV CVE annotations, and verified SHA-256 hash-chained `audit.jsonl`.
-- **Milestone 2 — Adversarial Benign Calibration (`capgate calibrate`, Issue #2):**
-  - Caught and fixed two real-world false positives (`function-bind@1.1.2` `prepublish` and `uuid@14.0.1/14.0.3` `prepare`).
-  - Verified **60 / 60 `ALLOW_FAST_LANE` (0.0% FPR, 95% CI `[0.0%, 6.0%]`)** across 20 major npm packages in both `balanced` (`p50 = 25.21 ms`) and `strict` (`p50 = 25.43 ms`).
-- **Milestone 3 — Air-Gapped Datadog Malware + GuardDog Benchmark & Red-Team Matrix (Issue #3):**
-  - Strictly air-gapped Docker evaluation (`--network=none --read-only --cap-drop=ALL --tmpfs /tmp:rw,noexec,nosuid`, disposable volume destroyed after run, zero malware on host) across **100 real Datadog npm malware samples + 20 real benign pairs + 20 red-team evasion vectors**:
-    - `capgate strict`: **93.0% recall** (`100.0%` on the 93 statically observable samples), **0.0% FPR**, **96.4% F1**, **20/20 (100%) red-team evasions blocked**, `p50 = 3.7 ms`.
-    - GuardDog 3.2.0 (`threat-*`): `72.0%` recall, `25.0%` FPR, `81.4%` F1, `9/20 (45%)` red-team evasions blocked, `p50 = 378.6 ms`.
-- **Milestone 4 — Security Hardening, $\Delta\text{Cap}^+$, SARIF 2.1.0 & Technical Whitepaper (Issues #4–#8):**
-  - Resolved all Round 2 code-review & Codex critic findings (SSRF redirect allowlist, unconditional cloud metadata lock, warm-cache SRI, `AnalyzerVersion = 3`, token-verified cross-process locks, fail-closed hash-chained audit, CI `403` gate).
-  - Implemented **$\Delta\text{Cap}^+$** (defeating Capability Shadowing via intra-file coupling + suspicious egress sink deltas), Unicode identifier escape decoding, array-join & `const` string propagation, static `base64`/`hex` payload decoding, and OASIS **SARIF 2.1.0** export (`--sarif`).
-  - Verified **200-worker thundering herd** (`1` upstream fetch, `p99 = 179.33 ms`) and **3,097,071 native Go fuzz executions** across 3 targets (`0` crashes).
-  - Authored publication-grade [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md), [`docs/CASE_STUDIES.md`](docs/CASE_STUDIES.md), and presentation-ready [`README.md`](README.md).
+- **`v0.4.0` (PR `#9`, closed `#1`–`#8`) — Core $\Delta\text{Cap}^+$, SSRF Hardening & SARIF 2.1.0:**
+  - `net.Dialer.Control` SSRF IP guard, unconditional cloud metadata lock, redirect host allowlist, warm-cache SRI, Unicode identifier escape decoding, array-join & `const` folding, static `base64`/`hex` decoding, OASIS SARIF 2.1.0, Prometheus `/metrics`, 200-worker thundering herd (`1` upstream fetch), and 3.09M+ native Go fuzz executions (`0` crashes).
+- **`v0.5.0` — Phase 1 (PR `#14`, closed `#10`–`#13`) — Trust Model, Sparse Reflection & Archive Integrity:**
+  - Explicit `TrustState` lifecycle ledger (`decisions.json`, `CG-15`), cold-cache `verifyPredecessorTrust` + 72h temporal continuity anchor (`CG-01`), strict older semver baseline ordering (`CG-02`), fail-closed audit head loading (`CG-05`), `CapDynamicReflection` closing Review `#2`'s 10-line sparse `fromCharCode` + `globalThis[...]` bypass, `tarball.ErrDuplicatePath`, and fail-closed `package.json` `name`/`version` identity validation.
+- **`v0.6.0` — Phase 2 (PR `#18`, closed `#15`–`#17`) — Structural $\Delta\text{Cap}^+$, Semantic MCP & Egress Policy:**
+  - Full normalized coupled-file set diff (`CG-03`), first-class `NonRegistryDeps` delta (`CG-04`), semantic MCP tool schema & annotation diffing (`readOnlyHint`, `destructiveHint`, `openWorldHint`, sensitive params, server `instructions`) + bounded order-preserving LCS diffing (`CG-07`), declarative `quarantine_new_egress_hosts` + `allowed_egress_hosts` (`CG-11`), and two-sided OSV verification (`CVE_REMEDIATED` / `CVE_PERSISTS` / `CVE_INTRODUCED`).
+- **`v0.7.0` — Phase 3 (PR `#22`, closed `#19`–`#21`) — Production Proxy, Storage Quotas & Digest-Pinned CI:**
+  - Zero-dependency OS kernel advisory locks (`syscall.Flock` on Unix, `LockFileEx` on Windows, `CG-09`), bounded $O(1)$ reverse-seek audit tail reader (`CG-10`), `256 MiB` fingerprint LRU + `50,000` index entry cap (`CG-08`), 5-tuple `SHA-256(origin|pkg|ver|digest|authScope)` singleflight + same-origin tarball auth forwarding (`CG-06`), cancellable `256 MiB` global `byteBudget` (`CG-13`), `64 MiB` byte-weighted `packCache` (`CG-14`), and `@sha256` / 40-char commit SHA pinning across `Dockerfile` and `.github/workflows/ci.yml`.
+- **`v0.8.0` — Phase 4 (closed `#23`–`#25`) — Reproducible Benchmarks, `N = 905` Calibration & Honest Docs:**
+  - Asserted cached decision parity in `internal/eval/eval.go`, relabeled `capgate bench` as Offline Fixture Smoke & Latency Suite with real loopback full-stack HTTP proxy latency tiers (`0.745 ms` cold p50 / `0.292 ms` warm p50, `CG-16`), and added concurrent `--packages-file` + exact Clopper–Pearson 95% CIs to `capgate calibrate`.
+  - Checked in the reproducible, zero-escape air-gapped Docker benchmark harness under [`bench/datadog/`](bench/datadog/README.md) (`make bench-datadog`, pinned Datadog commit `72c723be5470`, `guarddog==3.2.0`, `CG-17`) with both delta-vs-stateless and symmetric single-version baselines.
+  - Ran `N = 905` live production calibration across 160 npm packages (`make calibrate-large`), caught and fixed Rollup/Vite 8-char Base64URL chunk hash normalization, `.d.ts` skipping, and scalar `String.fromCharCode` precision (`AnalyzerVersion = 6`): **97.0% `ALLOW_FAST_LANE`**, **1.77% `balanced` quarantine rate** (`10` genuine escalations + `6` code-shape reviews), **87% balanced / 92% strict** raw recall on 100 real Datadog malware samples (`p50 = 4.7 ms` vs. GuardDog `513.3 ms`).
 
 ---
 
-## 2. Release & Portfolio Launch Checklist
+## 2. Next-Generation Horizon (`v1.0.0` Candidates)
 
-1. Grant GitHub `workflow` OAuth scope (`gh auth refresh -h github.com -s workflow`) so `.github/workflows/ci.yml` can be pushed cleanly.
-2. Push `feat/security-guardrails-hardening`, open PR closing Issues `#1`–`#8`, verify green GitHub Actions CI, and merge into `main`.
-3. Tag release `v0.4.0` on `main`.
-4. Flip `github.com/akhilkinnera01/capgate` visibility from **Private → Public** for public portfolio & research showcase.
+1. **Transitive Lockfile-Graph $\Delta\text{Cap}^+$ (`capgate lockdiff`):** Analyze entire `package-lock.json` / `pnpm-lock.yaml` PR diffs to catch zero-payload transitive wrapper attacks before install time.
+2. **Intra-Procedural Dataflow Taint Slices:** Lightweight token-window source→sink flow tracking for tighter custom-domain egress enforcement on already-coupled SDKs.
+3. **External Append-Only Audit Sink:** Optional OpenTelemetry / webhook / S3 Object Lock audit log shipping for multi-replica CI mirrors.
+4. **eBPF / Landlock Runtime Companion:** Enforce `capgate`'s statically extracted capability bitmask at runtime during `npx` MCP server execution.
