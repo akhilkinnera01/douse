@@ -1,0 +1,265 @@
+package proxy
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	maxUpstreamRedirects = 5
+)
+
+var (
+	// ErrSSRFBlocked indicates an outbound fetch targeted a disallowed host, scheme, or IP range.
+	ErrSSRFBlocked = errors.New("proxy: outbound request blocked by SSRF guard")
+
+	cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+	benchPrefix = netip.MustParsePrefix("198.18.0.0/15")
+)
+
+type egressGuard struct {
+	allowLoopback    bool
+	allowPrivate     bool
+	allowHTTP        bool
+	upstreamHost     string
+	allowedHosts     []string
+	upstreamIsPublic bool
+}
+
+func newEgressGuard(upstream *url.URL, allowPrivate bool, extraAllowedHosts []string) *egressGuard {
+	uHost := strings.ToLower(upstream.Hostname())
+	isLoopbackHost := isLoopbackHostname(uHost)
+	isPrivateHost := isPrivateLiteralHost(uHost)
+
+	g := &egressGuard{
+		allowLoopback:    allowPrivate || isLoopbackHost,
+		allowPrivate:     allowPrivate,
+		allowHTTP:        allowPrivate || strings.EqualFold(upstream.Scheme, "http"),
+		upstreamHost:     uHost,
+		upstreamIsPublic: !isLoopbackHost && !isPrivateHost,
+	}
+
+	seen := make(map[string]struct{})
+	addHost := func(h string) {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" {
+			return
+		}
+		if _, ok := seen[h]; !ok {
+			seen[h] = struct{}{}
+			g.allowedHosts = append(g.allowedHosts, h)
+		}
+	}
+
+	addHost(uHost)
+	// Default trusted CDN suffixes for the official public npm registry.
+	if uHost == "registry.npmjs.org" || strings.HasSuffix(uHost, ".npmjs.org") {
+		addHost("*.npmjs.org")
+		addHost("*.npmjs.com")
+	}
+	for _, h := range extraAllowedHosts {
+		addHost(h)
+	}
+	return g
+}
+
+func (g *egressGuard) newHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   g.dialControl,
+	}
+
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
+	}
+
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxUpstreamRedirects {
+				return fmt.Errorf("%w: exceeded max %d redirects", ErrSSRFBlocked, maxUpstreamRedirects)
+			}
+			prev := via[len(via)-1]
+			// Never allow HTTPS -> HTTP protocol downgrade on redirect.
+			if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return fmt.Errorf("%w: refused HTTPS to %s redirect downgrade", ErrSSRFBlocked, req.URL.Scheme)
+			}
+			if err := g.validateURL(req.URL, false); err != nil {
+				return err
+			}
+			// Strip sensitive headers on cross-origin redirect.
+			if !sameURLOrigin(prev.URL, req.URL) {
+				req.Header.Del("Authorization")
+				req.Header.Del("Cookie")
+				req.Header.Del("Proxy-Authorization")
+				req.Header.Del("Npm-Auth-Type")
+			}
+			return nil
+		},
+	}
+}
+
+// validateURL validates scheme, credentials, and host allowlist for an outbound URL.
+// When enforceHostAllowlist is true, the host must match the configured upstream
+// or allowed tarball CDN host list.
+func (g *egressGuard) validateURL(u *url.URL, enforceHostAllowlist bool) error {
+	if u == nil {
+		return fmt.Errorf("%w: nil URL", ErrSSRFBlocked)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "https":
+		// Always permitted.
+	case "http":
+		if !g.allowHTTP {
+			return fmt.Errorf("%w: insecure http:// scheme disallowed for %q", ErrSSRFBlocked, u.Redacted())
+		}
+	default:
+		return fmt.Errorf("%w: unsupported scheme %q", ErrSSRFBlocked, u.Scheme)
+	}
+
+	if u.User != nil {
+		return fmt.Errorf("%w: embedded URL userinfo is not permitted", ErrSSRFBlocked)
+	}
+
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return fmt.Errorf("%w: empty target host", ErrSSRFBlocked)
+	}
+
+	// Reject literal disallowed IPs early before any dial occurs.
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if err := g.checkAddr(addr); err != nil {
+			return err
+		}
+	}
+
+	if enforceHostAllowlist && !g.hostAllowed(host) {
+		return fmt.Errorf("%w: tarball host %q is not in allowed upstream host list", ErrSSRFBlocked, host)
+	}
+
+	return nil
+}
+
+// dialControl enforces IP-level SSRF checks right before the kernel connects,
+// preventing DNS rebinding TOCTOU attacks against loopback, RFC1918, and cloud
+// metadata endpoints (169.254.169.254 / fe80::/10).
+func (g *egressGuard) dialControl(_ string, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		host, _, splitErr := net.SplitHostPort(address)
+		if splitErr != nil {
+			return fmt.Errorf("%w: invalid dial address %q", ErrSSRFBlocked, address)
+		}
+		addr, parseErr := netip.ParseAddr(host)
+		if parseErr != nil {
+			return fmt.Errorf("%w: invalid dial IP %q", ErrSSRFBlocked, host)
+		}
+		return g.checkAddr(addr)
+	}
+	return g.checkAddr(ap.Addr())
+}
+
+func (g *egressGuard) checkAddr(addr netip.Addr) error {
+	addr = addr.Unmap()
+	if !addr.IsValid() {
+		return fmt.Errorf("%w: invalid IP address", ErrSSRFBlocked)
+	}
+	if addr.IsUnspecified() || addr.IsMulticast() {
+		return fmt.Errorf("%w: disallowed non-unicast IP %s", ErrSSRFBlocked, addr)
+	}
+	// Always block link-local / cloud metadata (169.254.0.0/16, fe80::/10) unless
+	// explicitly disabled with AllowPrivateUpstream.
+	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+		if !g.allowPrivate {
+			return fmt.Errorf("%w: link-local/metadata IP %s is blocked", ErrSSRFBlocked, addr)
+		}
+		return nil
+	}
+	if addr.IsLoopback() {
+		if !g.allowLoopback {
+			return fmt.Errorf("%w: loopback IP %s is blocked", ErrSSRFBlocked, addr)
+		}
+		return nil
+	}
+	if addr.IsPrivate() || cgnatPrefix.Contains(addr) || benchPrefix.Contains(addr) {
+		if !g.allowPrivate {
+			return fmt.Errorf("%w: private/internal IP %s is blocked", ErrSSRFBlocked, addr)
+		}
+		return nil
+	}
+	return nil
+}
+
+func (g *egressGuard) hostAllowed(host string) bool {
+	for _, pat := range g.allowedHosts {
+		if pat == host {
+			return true
+		}
+		if strings.HasPrefix(pat, "*.") {
+			suffix := pat[1:] // ".npmjs.org"
+			if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isLoopbackHostname(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().IsLoopback()
+	}
+	return false
+}
+
+func isPrivateLiteralHost(host string) bool {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	u := addr.Unmap()
+	return u.IsPrivate() || u.IsLinkLocalUnicast() || cgnatPrefix.Contains(u)
+}
+
+func sameURLOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
+// detachContextWithTimeout creates an independent bounded context for shared
+// singleflight upstream work so one cancelled client request cannot abort
+// coalesced sibling requests.
+func detachContextWithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		return context.WithTimeout(context.Background(), timeout)
+	}
+	return context.WithTimeout(context.WithoutCancel(parent), timeout)
+}
