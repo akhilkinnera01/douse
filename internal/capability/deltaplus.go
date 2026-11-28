@@ -1,0 +1,510 @@
+package capability
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/capgate/internal/model"
+)
+
+const (
+	maxConstStringBindings = 512
+	maxStaticDecodeInput   = 4096
+)
+
+var ignoredEgressHosts = map[string]bool{
+	"localhost":                 true,
+	"127.0.0.1":                 true,
+	"::1":                       true,
+	"0.0.0.0":                   true,
+	"example.com":               true,
+	"example.org":               true,
+	"example.net":               true,
+	"w3.org":                    true,
+	"www.w3.org":                true,
+	"schemas.openxmlformats.org": true,
+	"json-schema.org":           true,
+	"spdx.org":                  true,
+	"opensource.org":            true,
+	"creativecommons.org":       true,
+	"mozilla.org":               true,
+	"developer.mozilla.org":     true,
+	"nodejs.org":                true,
+	"ecma-international.org":    true,
+	"tc39.es":                   true,
+	"tools.ietf.org":            true,
+	"datatracker.ietf.org":      true,
+	"rfc-editor.org":            true,
+	"unicode.org":               true,
+	"github.com":                true,
+	"npmjs.org":                 true,
+	"npmjs.com":                 true,
+	"registry.npmjs.org":        true,
+	"typescriptlang.org":        true,
+	"yarnpkg.com":               true,
+	"pnpm.io":                   true,
+}
+
+var suspiciousEgressSuffixes = []string{
+	"webhook.site",
+	"pipedream.net",
+	"requestbin.net",
+	"requestbin.com",
+	"hookbin.com",
+	"oastify.com",
+	"interact.sh",
+	"oast.pro",
+	"oast.live",
+	"oast.site",
+	"oast.online",
+	"oast.fun",
+	"oast.me",
+	"burpcollaborator.net",
+	"dnslog.cn",
+	"ceye.io",
+	"canarytokens.com",
+	"ngrok.io",
+	"ngrok-free.app",
+	"ngrok.app",
+	"trycloudflare.com",
+	"localtunnel.me",
+	"serveo.net",
+	"pastebin.com",
+	"paste.ee",
+	"transfer.sh",
+	"0x0.st",
+	"api.telegram.org",
+}
+
+var suspiciousEgressHostPaths = []struct {
+	hostSuffix string
+	pathPrefix string
+}{
+	{"discord.com", "/api/webhooks"},
+	{"discordapp.com", "/api/webhooks"},
+}
+
+// propagateConstStrings performs single-pass constant string propagation for
+// simple local declarations (`const a = "child_"; const b = "process"; require(a + b)`),
+// then re-runs lexer.FoldStringConcats so split module names and properties resolve.
+func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
+	if len(tokens) < 4 {
+		return tokens
+	}
+
+	// Pass 1: collect unambiguous string bindings (drop any identifier that is reassigned).
+	bindings := make(map[string]string, 16)
+	reassigned := make(map[string]bool)
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.Kind == lexer.TokenKeyword && (tok.Value == "const" || tok.Value == "let" || tok.Value == "var") {
+			if i+3 < len(tokens) &&
+				tokens[i+1].Kind == lexer.TokenIdent &&
+				tokens[i+2].Kind == lexer.TokenPunct && tokens[i+2].Value == "=" &&
+				tokens[i+3].IsStringLiteral() &&
+				(i+4 >= len(tokens) || isConstDeclTerminator(tokens[i+4])) {
+				name := tokens[i+1].Value
+				if !reassigned[name] {
+					if _, exists := bindings[name]; exists {
+						delete(bindings, name)
+						reassigned[name] = true
+					} else if len(bindings) < maxConstStringBindings {
+						bindings[name] = tokens[i+3].Value
+					}
+				}
+				i += 3
+			}
+			continue
+		}
+		// Mark identifier reassigned if followed by '=', '+=', etc. outside a declaration.
+		if tok.Kind == lexer.TokenIdent && i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenPunct {
+			op := tokens[i+1].Value
+			if op == "=" || op == "+=" {
+				delete(bindings, tok.Value)
+				reassigned[tok.Value] = true
+			}
+		}
+	}
+	if len(bindings) == 0 {
+		return tokens
+	}
+
+	// Pass 2: substitute constant string identifiers in expression positions
+	// (never replacing property names after '.', declaration LHS, or object keys).
+	out := make([]lexer.Token, len(tokens))
+	copy(out, tokens)
+	changed := false
+	for i := 0; i < len(out); i++ {
+		tok := out[i]
+		if tok.Kind != lexer.TokenIdent {
+			continue
+		}
+		val, ok := bindings[tok.Value]
+		if !ok {
+			continue
+		}
+		if !isSafeConstSubPosition(out, i) {
+			continue
+		}
+		out[i] = lexer.Token{
+			Kind:  lexer.TokenString,
+			Value: val,
+			Raw:   tok.Raw,
+			Line:  tok.Line,
+			Col:   tok.Col,
+		}
+		changed = true
+	}
+	if !changed {
+		return tokens
+	}
+	return lexer.FoldStringConcats(out)
+}
+
+func isConstDeclTerminator(tok lexer.Token) bool {
+	if tok.Kind == lexer.TokenPunct && (tok.Value == ";" || tok.Value == "," || tok.Value == "}") {
+		return true
+	}
+	if tok.Kind == lexer.TokenKeyword || tok.Kind == lexer.TokenIdent {
+		// ASI across newline.
+		return true
+	}
+	return false
+}
+
+func isSafeConstSubPosition(tokens []lexer.Token, idx int) bool {
+	// Never replace declaration target (`const a = ...`) or property name (`obj.a`).
+	if idx > 0 {
+		prev := tokens[idx-1]
+		if prev.Kind == lexer.TokenKeyword && (prev.Value == "const" || prev.Value == "let" || prev.Value == "var" || prev.Value == "function" || prev.Value == "class") {
+			return false
+		}
+		if prev.Kind == lexer.TokenPunct && (prev.Value == "." || prev.Value == "?.") {
+			return false
+		}
+	}
+	// Never replace object key (`{ a: ... }`), function call name (`a(...)`), or assignment LHS (`a = ...`).
+	if idx+1 < len(tokens) {
+		next := tokens[idx+1]
+		if next.Kind == lexer.TokenPunct && (next.Value == ":" || next.Value == "(" || next.Value == "=" || next.Value == "+=") {
+			return false
+		}
+	}
+	// Only substitute in high-signal positions: inside `(...)`, `[...]`, or adjacent to `+`.
+	if idx > 0 && tokens[idx-1].Kind == lexer.TokenPunct {
+		switch tokens[idx-1].Value {
+		case "(", "[", ",", "+":
+			return true
+		}
+	}
+	if idx+1 < len(tokens) && tokens[idx+1].Kind == lexer.TokenPunct {
+		switch tokens[idx+1].Value {
+		case "+", ")", "]":
+			return true
+		}
+	}
+	return false
+}
+
+// collectRequireAliases finds local bindings created via createRequire(...) so
+// ESM packages using `const req = createRequire(import.meta.url); req("child_process")`
+// are tracked without false-positiving benign createRequire(import.meta.url) calls.
+func collectRequireAliases(tokens []lexer.Token) map[string]bool {
+	aliases := map[string]bool{}
+	for i := 0; i+4 < len(tokens); i++ {
+		if tokens[i].Kind != lexer.TokenKeyword {
+			continue
+		}
+		if tokens[i].Value != "const" && tokens[i].Value != "let" && tokens[i].Value != "var" {
+			continue
+		}
+		if tokens[i+1].Kind != lexer.TokenIdent || tokens[i+2].Value != "=" {
+			continue
+		}
+		name := tokens[i+1].Value
+		// `const req = createRequire(...)`
+		if tokens[i+3].Kind == lexer.TokenIdent && tokens[i+3].Value == "createRequire" && tokens[i+4].Value == "(" {
+			aliases[name] = true
+			continue
+		}
+		// `const req = Module.createRequire(...)` or `module.createRequire(...)`
+		if i+6 < len(tokens) && tokens[i+4].Value == "." && tokens[i+5].Value == "createRequire" && tokens[i+6].Value == "(" {
+			aliases[name] = true
+		}
+	}
+	return aliases
+}
+
+// isReflectExecCall matches `Reflect.construct(Function, ...)` or `Reflect.apply(eval|Function, ...)`.
+func isReflectExecCall(tokens []lexer.Token, idx int) (string, bool) {
+	if tokens[idx].Value != "Reflect" || idx+4 >= len(tokens) {
+		return "", false
+	}
+	if tokens[idx+1].Value != "." || tokens[idx+3].Value != "(" {
+		return "", false
+	}
+	method := tokens[idx+2].Value
+	if method != "construct" && method != "apply" {
+		return "", false
+	}
+	target := tokens[idx+4].Value
+	if target == "Function" || (method == "apply" && target == "eval") {
+		return fmt.Sprintf("invokes Reflect.%s(%s, ...) dynamic code execution", method, target), true
+	}
+	return "", false
+}
+
+// decodeStaticEncodedLiteral attempts bounded decoding of a static base64/hex
+// argument to atob(...) or Buffer.from(..., "base64"|"hex").
+func decodeStaticEncodedLiteral(raw string, encoding string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 6 || len(s) > maxStaticDecodeInput {
+		return "", false
+	}
+	var decoded []byte
+	var err error
+	switch strings.ToLower(encoding) {
+	case "base64", "atob":
+		decoded, err = base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(s)
+		}
+	case "base64url":
+		decoded, err = base64.URLEncoding.DecodeString(s)
+		if err != nil {
+			decoded, err = base64.RawURLEncoding.DecodeString(s)
+		}
+	case "hex":
+		decoded, err = hex.DecodeString(s)
+	default:
+		return "", false
+	}
+	if err != nil || len(decoded) == 0 || !utf8.Valid(decoded) {
+		return "", false
+	}
+	return string(decoded), true
+}
+
+// inspectDecodedPayload examines statically decoded base64/hex payloads for
+// hidden capabilities (sensitive modules, shell commands, secret paths, egress).
+func inspectDecodedPayload(decoded string) (caps model.Capability, reasons []string, hosts []string, suspicious []string) {
+	lower := strings.ToLower(decoded)
+	for mod := range codeExecModules {
+		if strings.Contains(lower, mod) {
+			caps |= model.CapCodeExec | model.CapObfuscation
+			reasons = append(reasons, fmt.Sprintf("decoded payload references execution module %q", mod))
+			break
+		}
+	}
+	for mod := range netEgressModules {
+		if len(mod) >= 4 && strings.Contains(lower, mod) {
+			caps |= model.CapNetEgress | model.CapObfuscation
+			reasons = append(reasons, fmt.Sprintf("decoded payload references network module %q", mod))
+			break
+		}
+	}
+	if pat, ok := matchSecretString(decoded); ok {
+		caps |= model.CapSecretPaths | model.CapObfuscation
+		reasons = append(reasons, fmt.Sprintf("decoded payload references secret path/token %q", pat))
+	}
+	for _, sh := range []string{"curl ", "wget ", "bash -c", "/bin/sh", "powershell", "cmd /c", "eval(", "execsync"} {
+		if strings.Contains(lower, sh) {
+			caps |= model.CapCodeExec | model.CapObfuscation
+			reasons = append(reasons, fmt.Sprintf("decoded payload contains shell/exec primitive %q", strings.TrimSpace(sh)))
+			break
+		}
+	}
+	hosts, suspicious = extractEgressDestinations(decoded)
+	if len(suspicious) > 0 {
+		caps |= model.CapNetEgress | model.CapObfuscation
+	}
+	return caps, reasons, hosts, suspicious
+}
+
+// extractEgressDestinations scans a string for http(s)/ws(s) URLs using stdlib
+// net/url + net/netip (no backtracking regexes) and returns normalized external
+// hosts plus any high-risk suspicious egress sinks (raw public IPs, webhooks, OAST/C2).
+func extractEgressDestinations(text string) (hosts []string, suspicious []string) {
+	if len(text) < 10 {
+		return nil, nil
+	}
+	seenHost := map[string]bool{}
+	seenSusp := map[string]bool{}
+
+	lower := strings.ToLower(text)
+	for pos := 0; pos < len(lower); {
+		idx := findNextURLScheme(lower, pos)
+		if idx < 0 {
+			break
+		}
+		end := idx
+		for end < len(text) && !isURLStopByte(text[end]) {
+			end++
+		}
+		rawURL := strings.TrimRight(text[idx:end], ".,;:!?")
+		pos = end
+
+		u, err := url.Parse(rawURL)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if host == "" || ignoredEgressHosts[host] {
+			continue
+		}
+		if !seenHost[host] {
+			seenHost[host] = true
+			hosts = append(hosts, host)
+		}
+		if label, isSusp := classifySuspiciousEgress(host, strings.ToLower(u.Path)); isSusp && !seenSusp[label] {
+			seenSusp[label] = true
+			suspicious = append(suspicious, label)
+		}
+	}
+	slices.Sort(hosts)
+	slices.Sort(suspicious)
+	return hosts, suspicious
+}
+
+func findNextURLScheme(lower string, from int) int {
+	best := -1
+	for _, scheme := range []string{"https://", "http://", "wss://", "ws://"} {
+		if idx := strings.Index(lower[from:], scheme); idx >= 0 {
+			abs := from + idx
+			if best < 0 || abs < best {
+				best = abs
+			}
+		}
+	}
+	return best
+}
+
+func isURLStopByte(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '"', '\'', '`', '<', '>', ')', ']', '}', '\\':
+		return true
+	}
+	return false
+}
+
+func classifySuspiciousEgress(host, lowerPath string) (string, bool) {
+	// 1. Raw public IPv4/IPv6 URL literal (excluding loopback/private/link-local/unspecified).
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !addr.IsLoopback() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast() && !addr.IsLinkLocalMulticast() && !addr.IsUnspecified() {
+			return "raw-ip:" + addr.String(), true
+		}
+		return "", false
+	}
+	// 2. Known webhook / exfiltration host+path combinations (e.g. Discord webhooks).
+	for _, hp := range suspiciousEgressHostPaths {
+		if (host == hp.hostSuffix || strings.HasSuffix(host, "."+hp.hostSuffix)) && strings.HasPrefix(lowerPath, hp.pathPrefix) {
+			return host + hp.pathPrefix, true
+		}
+	}
+	// 3. Known OAST, C2 tunnel, webhook, paste, and Telegram bot API hosts.
+	for _, suffix := range suspiciousEgressSuffixes {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return host, true
+		}
+	}
+	return "", false
+}
+
+// analyzeLifecycleScript inspects npm install/prepare shell commands for
+// downloaders, inline execution, and suspicious egress URLs.
+func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model.Evidence, hosts []string, suspicious []string) {
+	lower := strings.ToLower(cmd)
+	shellSignals := []struct {
+		needle string
+		capBit model.Capability
+		reason string
+	}{
+		{"curl ", model.CapNetEgress | model.CapCodeExec, "install hook invokes curl"},
+		{"wget ", model.CapNetEgress | model.CapCodeExec, "install hook invokes wget"},
+		{"| sh", model.CapCodeExec, "install hook pipes payload into sh"},
+		{"| bash", model.CapCodeExec, "install hook pipes payload into bash"},
+		{"bash -c", model.CapCodeExec, "install hook executes inline bash -c"},
+		{"sh -c", model.CapCodeExec, "install hook executes inline sh -c"},
+		{"powershell", model.CapCodeExec, "install hook invokes PowerShell"},
+		{"cmd /c", model.CapCodeExec, "install hook invokes cmd /c"},
+		{"base64 -d", model.CapObfuscation | model.CapCodeExec, "install hook decodes base64 payload"},
+		{"base64 --decode", model.CapObfuscation | model.CapCodeExec, "install hook decodes base64 payload"},
+		{"node -e", model.CapCodeExec, "install hook runs inline node -e code"},
+		{"python -c", model.CapCodeExec, "install hook runs inline python -c code"},
+		{"python3 -c", model.CapCodeExec, "install hook runs inline python3 -c code"},
+		{"/dev/tcp/", model.CapNetEgress | model.CapCodeExec, "install hook uses bash /dev/tcp network redirect"},
+	}
+
+	for _, sig := range shellSignals {
+		if strings.Contains(lower, sig.needle) {
+			caps |= sig.capBit
+			ev = append(ev, model.Evidence{
+				Capability: sig.capBit,
+				CapName:    sig.capBit.String(),
+				File:       "package.json",
+				Line:       1,
+				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+				Reason:     fmt.Sprintf("%s (%q)", sig.reason, hook),
+			})
+		}
+	}
+
+	hosts, suspicious = extractEgressDestinations(cmd)
+	if len(suspicious) > 0 {
+		caps |= model.CapNetEgress
+		for _, s := range suspicious {
+			ev = append(ev, model.Evidence{
+				Capability: model.CapNetEgress,
+				CapName:    model.CapNetEgress.String(),
+				File:       "package.json",
+				Line:       1,
+				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+				Reason:     fmt.Sprintf("install hook references suspicious egress sink %q", s),
+			})
+		}
+	}
+	return caps, ev, hosts, suspicious
+}
+
+func diffStringSets(prev, next []string) []string {
+	if len(next) == 0 {
+		return nil
+	}
+	prevSet := make(map[string]bool, len(prev))
+	for _, s := range prev {
+		prevSet[s] = true
+	}
+	var added []string
+	for _, s := range next {
+		if !prevSet[s] {
+			added = append(added, s)
+		}
+	}
+	slices.Sort(added)
+	return added
+}
+
+func appendUniqueSorted(dst []string, items ...string) []string {
+	if len(items) == 0 {
+		return dst
+	}
+	seen := make(map[string]bool, len(dst)+len(items))
+	for _, s := range dst {
+		seen[s] = true
+	}
+	for _, s := range items {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			dst = append(dst, s)
+		}
+	}
+	slices.Sort(dst)
+	return dst
+}

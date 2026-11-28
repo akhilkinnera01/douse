@@ -213,6 +213,12 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if delta.BehavioralCoupling {
 		reasons = append(reasons, "behavioral coupling detected (sensitive/env access paired with network egress or code execution)")
 	}
+	if delta.FileCouplingAdded {
+		reasons = append(reasons, fmt.Sprintf("intra-file capability shadowing coupling introduced (%s)", strings.Join(delta.CoupledFilesAdded, ", ")))
+	}
+	if len(delta.NewSuspiciousEgress) > 0 {
+		reasons = append(reasons, fmt.Sprintf("suspicious static egress destination introduced (%s)", strings.Join(delta.NewSuspiciousEgress, ", ")))
+	}
 	if delta.Added.Has(model.CapInstallHook) {
 		reasons = append(reasons, "install lifecycle hook introduced")
 	} else if len(delta.ScriptsChanged) > 0 {
