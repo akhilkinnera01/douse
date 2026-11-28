@@ -682,6 +682,7 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 					prevCoupled[normalizeCoupledFilePath(fname)] = true
 				}
 			}
+			report.PrevCoupledCount = len(prevCoupled)
 			var newlyCoupled []string
 			for fname, fc := range next.FileCaps {
 				if fc.HasAny(sourceCaps) && fc.HasAny(sinkCaps) {

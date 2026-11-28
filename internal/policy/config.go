@@ -27,6 +27,8 @@ type PolicyFile struct {
 	DenyCapabilities               []string `json:"deny_capabilities,omitempty"`
 	QuarantineOnAnyAddedCapability *bool    `json:"quarantine_on_any_added_capability,omitempty"`
 	QuarantineBrandNewWithAnyCap   *bool    `json:"quarantine_brand_new_with_any_cap,omitempty"`
+	QuarantineNewEgressHosts       *bool    `json:"quarantine_new_egress_hosts,omitempty"`
+	AllowedEgressHosts             []string `json:"allowed_egress_hosts,omitempty"`
 	MaxSlopsquatDistance           *int     `json:"max_slopsquat_distance,omitempty"`
 }
 
@@ -112,6 +114,14 @@ func LoadPolicyFile(path string, base Options) (Options, error) {
 	}
 	if pf.QuarantineBrandNewWithAnyCap != nil {
 		opts.QuarantineBrandNewWithAnyCap = *pf.QuarantineBrandNewWithAnyCap
+	}
+	if pf.QuarantineNewEgressHosts != nil {
+		opts.QuarantineNewEgressHosts = *pf.QuarantineNewEgressHosts
+	}
+	for _, host := range pf.AllowedEgressHosts {
+		if trimmed := strings.ToLower(strings.TrimSpace(host)); trimmed != "" {
+			opts.AllowedEgressHosts = append(opts.AllowedEgressHosts, trimmed)
+		}
 	}
 	if pf.MaxSlopsquatDistance != nil {
 		opts.MaxSlopsquatDistance = *pf.MaxSlopsquatDistance
