@@ -728,6 +728,22 @@ func (s *Server) tryServeFromCAS(
 	return tarballEvalResult{decision: decision, data: tgzBytes}, true, nil
 }
 
+func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) model.Fingerprint {
+	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
+		Package:              pkg,
+		Version:              ver,
+		SHA512:               sha512Hex,
+		Scripts:              res.PackageJSON.Scripts,
+		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
+		Files:                res.SourceFiles,
+		ExtraArtifacts:       res.MCPArtifacts,
+		NativeBinaries:       res.NativeBinaries,
+		WasmModules:          res.WasmModules,
+		Dependencies:         res.PackageJSON.Dependencies,
+		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+	})
+}
+
 func (s *Server) fetchAndEvaluateTarball(
 	ctx context.Context,
 	pkg string,
@@ -795,22 +811,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	hasGyp := res.HasBindingGyp || res.PackageJSON.Gypfile
-	fp := capability.BuildFingerprintWithExtras(
-		pkg,
-		vm.version,
-		sha512Hex,
-		res.PackageJSON.Scripts,
-		hasGyp,
-		res.SourceFiles,
-		res.MCPArtifacts,
-		capability.PackageExtras{
-			NativeBinaries:       res.NativeBinaries,
-			WasmModules:          res.WasmModules,
-			Dependencies:         res.PackageJSON.Dependencies,
-			OptionalDependencies: res.PackageJSON.OptionalDependencies,
-		},
-	)
+	fp := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
 	fp.PublishedAt = vm.publishedAt
 	// Release slot before fetching predecessor so primary and predecessor fetches
 	// share fetchSem cleanly without risk of self-deadlock under saturation.
@@ -935,22 +936,7 @@ func (s *Server) ensurePrevFingerprint(
 				if err != nil {
 					return (*model.Fingerprint)(nil), err
 				}
-				hasGyp := res.HasBindingGyp || res.PackageJSON.Gypfile
-				fp := capability.BuildFingerprintWithExtras(
-					pkg,
-					prevMeta.version,
-					sha512Hex,
-					res.PackageJSON.Scripts,
-					hasGyp,
-					res.SourceFiles,
-					res.MCPArtifacts,
-					capability.PackageExtras{
-						NativeBinaries:       res.NativeBinaries,
-						WasmModules:          res.WasmModules,
-						Dependencies:         res.PackageJSON.Dependencies,
-						OptionalDependencies: res.PackageJSON.OptionalDependencies,
-					},
-				)
+				fp := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
 				fp.PublishedAt = prevMeta.publishedAt
 				_ = s.cfg.Store.PutFingerprint(fp)
 				return &fp, nil

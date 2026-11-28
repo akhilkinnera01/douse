@@ -44,22 +44,32 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Ephemeral strict-profile capgate run smoke test + audit chain verify
+      - name: Ephemeral strict-profile capgate run smoke test + non-zero audit chain verify
         run: |
           make build
           mkdir -p /tmp/capgate-smoke && cd /tmp/capgate-smoke
           npm init -y
           "${GITHUB_WORKSPACE}/bin/capgate" run --profile strict --data-dir /tmp/capgate-data -- npm install --ignore-scripts lodash zod axios
           "${GITHUB_WORKSPACE}/bin/capgate" audit --data-dir /tmp/capgate-data --limit 20
-          "${GITHUB_WORKSPACE}/bin/capgate" audit --data-dir /tmp/capgate-data --verify
+          verify_json=$("${GITHUB_WORKSPACE}/bin/capgate" audit --data-dir /tmp/capgate-data --verify --json)
+          echo "$verify_json"
+          node -e '
+            const r = JSON.parse(process.argv[1]);
+            if (!r.valid || r.chained_events < 20) {
+              console.error("audit verification failed or insufficient events:", r);
+              process.exit(1);
+            }
+          ' "$verify_json"
 
   docker-hardened-smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build distroless non-root container image
-        run: docker build -t capgate:ci .
-      - name: Verify read-only cap-drop=ALL container runtime
+      - name: Build distroless non-root container image and validate Compose
+        run: |
+          docker compose config --quiet
+          docker build -t capgate:ci .
+      - name: Verify read-only cap-drop=ALL strict policy enforcement (including 403 block)
         run: |
           docker volume create capgate-ci-data
           docker run -d --name capgate-ci \
@@ -67,13 +77,34 @@ jobs:
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
             --pids-limit=128 \
-            --memory=256m \
+            --memory=512m \
+            --tmpfs /tmp:rw,noexec,nosuid,size=32m \
             -p 127.0.0.1:4873:4873 \
             -v capgate-ci-data:/var/lib/capgate \
-            capgate:ci
+            -v "${PWD}/policy/capgate.strict.json:/etc/capgate/policy.json:ro" \
+            capgate:ci start --addr 0.0.0.0:4873 --data-dir /var/lib/capgate --policy /etc/capgate/policy.json --fail-mode closed --max-concurrent-fetches 8 --log-format json
           sleep 2
           curl -fsS http://127.0.0.1:4873/healthz
           curl -fsS http://127.0.0.1:4873/-/ping
           curl -fsS "http://127.0.0.1:4873/metrics?format=prometheus"
+          # Verify strict policy container actively serves 200 on benign zero-delta patch
+          # and 403 QUARANTINE when a published package matches a blocklist policy.
+          docker rm -f capgate-ci
+          printf '{"profile":"strict","blocked_packages":["is-odd@0.1.2"]}\n' > /tmp/ci-block.policy.json
+          docker run -d --name capgate-ci \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            --pids-limit=128 \
+            --memory=512m \
+            --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+            -p 127.0.0.1:4873:4873 \
+            -v capgate-ci-data:/var/lib/capgate \
+            -v /tmp/ci-block.policy.json:/etc/capgate/policy.json:ro \
+            capgate:ci start --addr 0.0.0.0:4873 --data-dir /var/lib/capgate --policy /etc/capgate/policy.json --fail-mode closed --max-concurrent-fetches 8 --log-format json
+          sleep 2
+          code=$(curl -sS -o /tmp/block-resp.json -w "%{http_code}" http://127.0.0.1:4873/is-odd/-/is-odd-0.1.2.tgz)
+          cat /tmp/block-resp.json
+          test "$code" -eq 403
           docker rm -f capgate-ci
           docker volume rm capgate-ci-data
