@@ -474,3 +474,73 @@ func TestStoreReadIntegrityVerificationAndAuditTamperDetection(t *testing.T) {
 		t.Fatalf("expected ErrAuditTampered after editing audit.jsonl, got %v", err)
 	}
 }
+
+func TestStoreAuditPrefixTruncationAndMultiStoreConcurrency(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	s1, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := SHA512Hex([]byte("multi-store"))
+
+	// Two independent Store instances sharing the same directory (simulating two
+	// concurrent capgate processes) must NOT fork the audit hash chain.
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Add(2)
+		go func(n int) {
+			defer wg.Done()
+			if err := s1.AppendAudit(model.AuditEvent{
+				Package:    "proc-a",
+				NewVersion: fmt.Sprintf("1.0.%d", n),
+				SHA512:     hash,
+				Decision:   model.DecisionAllowFastLane,
+				Reason:     "a",
+			}); err != nil {
+				t.Errorf("s1 AppendAudit %d: %v", n, err)
+			}
+		}(i)
+		go func(n int) {
+			defer wg.Done()
+			if err := s2.AppendAudit(model.AuditEvent{
+				Package:    "proc-b",
+				NewVersion: fmt.Sprintf("1.0.%d", n),
+				SHA512:     hash,
+				Decision:   model.DecisionAllowFastLane,
+				Reason:     "b",
+			}); err != nil {
+				t.Errorf("s2 AppendAudit %d: %v", n, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	vr, err := s1.VerifyAuditChain()
+	if err != nil || !vr.Valid || vr.ChainedEvents != 20 {
+		t.Fatalf("multi-store VerifyAuditChain failed: res=%+v err=%v", vr, err)
+	}
+
+	// Deleting the first line from audit.jsonl (with no rotated backups) must fail
+	// genesis verification instead of silently passing.
+	auditPath := filepath.Join(dir, auditFile)
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nl := bytes.IndexByte(raw, '\n')
+	if nl < 0 {
+		t.Fatal("expected newline in audit.jsonl")
+	}
+	if err := os.WriteFile(auditPath, raw[nl+1:], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s1.VerifyAuditChain(); !errors.Is(err, ErrAuditTampered) {
+		t.Fatalf("expected ErrAuditTampered after deleting prefix line, got %v", err)
+	}
+}

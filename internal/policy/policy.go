@@ -180,13 +180,16 @@ func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint, now
 	if approval == nil || next.SHA512 == "" || approval.SHA512 == "" {
 		return false
 	}
-	if approval.ExpiresAt != nil && !approval.ExpiresAt.IsZero() && now.After(*approval.ExpiresAt) {
+	if approval.IsExpired(now) {
 		return false
 	}
 	if approval.SHA512 != next.SHA512 {
 		return false
 	}
 	if approval.Package != "" && approval.Package != next.Package {
+		return false
+	}
+	if approval.Version != "" && approval.Version != next.Version {
 		return false
 	}
 	return true

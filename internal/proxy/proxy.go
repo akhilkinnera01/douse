@@ -711,8 +711,16 @@ func (s *Server) tryServeFromCAS(
 	}
 
 	decision := s.cfg.Engine.EvaluateWithContext(ctx, delta, fpCopy, prevFP, approval, nil)
-	s.recordAudit(decision, true)
-	s.updateQuarantineState(pkg, vm.version, sha512Hex, decision.Decision)
+	if err := s.recordAudit(decision, true); err != nil {
+		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
+		if s.cfg.FailMode == FailClosed {
+			return tarballEvalResult{}, false, &httpStatusError{
+				code: http.StatusInternalServerError,
+				msg:  fmt.Sprintf("audit log write failed (fail-closed): %v", err),
+			}
+		}
+	}
+	s.updateQuarantineState(pkg, vm.version, verifiedSHA, decision.Decision)
 
 	if decision.Decision == model.DecisionQuarantine {
 		return tarballEvalResult{decision: decision}, true, nil
@@ -831,7 +839,15 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 
 	decision := s.cfg.Engine.EvaluateWithContext(ctx, delta, fp, prevFP, approval, nil)
-	s.recordAudit(decision, false)
+	if err := s.recordAudit(decision, false); err != nil {
+		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
+		if s.cfg.FailMode == FailClosed {
+			return tarballEvalResult{}, &httpStatusError{
+				code: http.StatusInternalServerError,
+				msg:  fmt.Sprintf("audit log write failed (fail-closed): %v", err),
+			}
+		}
+	}
 	s.updateQuarantineState(pkg, vm.version, sha512Hex, decision.Decision)
 
 	if decision.Decision == model.DecisionQuarantine {
@@ -1137,9 +1153,10 @@ func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 		targetSHA = qSHA
 	}
 	if approval, err := s.cfg.Store.GetApproval(pkg, version); err == nil && approval != nil {
-		notExpired := approval.ExpiresAt == nil || approval.ExpiresAt.IsZero() || !time.Now().After(*approval.ExpiresAt)
-		if notExpired && targetSHA != "" && approval.SHA512 == targetSHA {
-			s.clearQuarantined(pkg, version)
+		if !approval.IsExpired(time.Now()) && targetSHA != "" && approval.SHA512 == targetSHA &&
+			(approval.Version == "" || approval.Version == version) {
+			// Do not delete from s.quarantined: if the approval later expires or is
+			// revoked, packument dist-tags.latest fallback re-engages immediately.
 			return false
 		}
 	}
@@ -1147,9 +1164,13 @@ func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 }
 
 func (s *Server) updateQuarantineState(pkg, version, sha512Hex string, decision model.DecisionKind) {
-	if decision == model.DecisionQuarantine {
+	switch decision {
+	case model.DecisionQuarantine:
 		s.markQuarantined(pkg, version, sha512Hex)
-	} else {
+	case model.DecisionAllowApproved:
+		// Keep any recorded quarantine entry intact so expiry/revocation restores
+		// packument downgrade protection automatically.
+	default:
 		s.clearQuarantined(pkg, version)
 	}
 }
@@ -1367,8 +1388,8 @@ func (s *Server) resolveBaseURL(r *http.Request) string {
 	return scheme + "://" + host
 }
 
-func (s *Server) recordAudit(decision model.PolicyDecision, cacheHit bool) {
-	_ = s.cfg.Store.AppendAudit(model.AuditEvent{
+func (s *Server) recordAudit(decision model.PolicyDecision, cacheHit bool) error {
+	return s.cfg.Store.AppendAudit(model.AuditEvent{
 		Timestamp:   time.Now().UTC(),
 		Package:     decision.Delta.Package,
 		PrevVersion: decision.Delta.PrevVersion,
