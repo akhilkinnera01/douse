@@ -618,6 +618,9 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 	if err := st.DeleteApproval(pkg, ver); err != nil {
 		return err
 	}
+	if err := st.MarkRevoked(pkg, ver, "approval revoked via CLI"); err != nil {
+		return err
+	}
 	fmt.Fprintf(stdout, "Revoked approval for %s@%s\n", pkg, ver)
 	return nil
 }
