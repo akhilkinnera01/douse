@@ -311,6 +311,7 @@ func TestAnalyzeSource_AdvancedEvasionVectors(t *testing.T) {
 		}{
 			{"bare Function", `const fn = Function("return process")();`, model.CapCodeExec},
 			{"prototype constructor chain", `const r = ({}).constructor.constructor("return this")();`, model.CapCodeExec},
+			{"detached prototype constructor chain", `const F = ({}).constructor.constructor; F("return process")();`, model.CapCodeExec},
 			{"process.binding", `const s = process.binding("spawn_sync");`, model.CapCodeExec},
 			{"process.dlopen", `process.dlopen(module, "./evil.node");`, model.CapCodeExec},
 			{"worker_threads", `const { Worker } = require("node:worker_threads");`, model.CapCodeExec},
@@ -330,11 +331,14 @@ func TestAnalyzeSource_AdvancedEvasionVectors(t *testing.T) {
 		fp := BuildFingerprintWithExtras("native-drop", "1.0.1", "sha", nil, false, nil, nil, PackageExtras{
 			NativeBinaries: []string{"package/prebuilds/addon.node"},
 			WasmModules:    []string{"package/mod.wasm"},
-			Dependencies:   map[string]string{"backdoor": "https://evil.example/bd.tgz"},
+			Dependencies:   map[string]string{"backdoor": "https://evil.example/bd.tgz", "shorthand": "attacker/evil-repo#main"},
 		})
 		want := model.CapNativeBinary | model.CapCodeExec | model.CapInstallHook | model.CapNetEgress
 		if !fp.Capabilities.Has(want) {
 			t.Fatalf("got caps %s, want %s", fp.Capabilities, want)
+		}
+		if !isNonRegistryDepSpec("attacker/evil-repo") || !isNonRegistryDepSpec("gitlab:org/repo") || isNonRegistryDepSpec("^4.17.21") || isNonRegistryDepSpec("npm:@scope/pkg@^1.0.0") {
+			t.Fatalf("isNonRegistryDepSpec classification failed")
 		}
 	})
 }

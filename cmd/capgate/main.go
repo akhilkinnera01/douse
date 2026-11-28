@@ -220,6 +220,9 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
+	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
+	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets")
+	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
 	cmdArgs, err := splitFlagsAndCommand(fs, args)
@@ -259,14 +262,17 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	proxyURL := "http://" + ln.Addr().String()
 
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:   *upstream,
-		ListenAddr:    ln.Addr().String(),
-		PublicBaseURL: proxyURL,
-		Store:         st,
-		Engine:        engine,
-		OSVClient:     osvClient,
-		FailMode:      proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		Logger:        logger,
+		UpstreamURL:          *upstream,
+		ListenAddr:           ln.Addr().String(),
+		PublicBaseURL:        proxyURL,
+		Store:                st,
+		Engine:               engine,
+		OSVClient:            osvClient,
+		FailMode:             proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		MaxConcurrentFetches: *maxConcFetches,
+		AllowPrivateUpstream: *allowPrivate,
+		AllowedTarballHosts:  splitCSV(*allowedHosts),
+		Logger:               logger,
 	})
 	if err != nil {
 		_ = ln.Close()

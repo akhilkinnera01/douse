@@ -2,14 +2,20 @@ package eval
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/capability"
@@ -116,7 +122,10 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 	}
 	engine := policy.NewEngine(profOpts)
 	limits := tarball.DefaultLimits()
-	client := &http.Client{Timeout: timeout}
+	client, err := newCalibrateHTTPClient(regURL, timeout)
+	if err != nil {
+		return CalibrateReport{}, err
+	}
 
 	report := CalibrateReport{
 		RegistryURL: regURL,
@@ -162,6 +171,8 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 				if err := store.VerifySHA1Hex(tgz, rv.Dist.Shasum); err != nil {
 					return model.Fingerprint{}, 0, 0, err
 				}
+			} else {
+				return model.Fingerprint{}, 0, 0, fmt.Errorf("missing dist.integrity and dist.shasum (fail-closed)")
 			}
 
 			start := time.Now()
@@ -226,10 +237,71 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 		}
 	}
 
+	if report.TotalPairs == 0 {
+		return report, fmt.Errorf("eval: calibration evaluated 0 release pairs (%d errors)", len(report.Errors))
+	}
 	report.FalsePosRate = safeRate(report.QuarantineCount, report.TotalPairs)
 	report.P50InspectMs = percentile(latencies, 0.50)
 	report.P95InspectMs = percentile(latencies, 0.95)
 	return report, nil
+}
+
+func newCalibrateHTTPClient(regURL string, timeout time.Duration) (*http.Client, error) {
+	u, err := url.Parse(regURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("eval: invalid registry URL %q", regURL)
+	}
+	host := strings.ToLower(u.Hostname())
+	allowLoopback := host == "localhost" || strings.HasSuffix(host, ".localhost")
+	if addr, err := netip.ParseAddr(host); err == nil && addr.Unmap().IsLoopback() {
+		allowLoopback = true
+	}
+	allowHTTP := strings.EqualFold(u.Scheme, "http") && allowLoopback
+	if strings.EqualFold(u.Scheme, "http") && !allowHTTP {
+		return nil, errors.New("eval: non-loopback registry URL must use https://")
+	}
+
+	dialer := &net.Dialer{
+		Timeout: 10 * time.Second,
+		Control: func(_ string, address string, _ syscall.RawConn) error {
+			ap, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return err
+			}
+			addr := ap.Addr().Unmap()
+			if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
+				return fmt.Errorf("eval: blocked disallowed IP %s", addr)
+			}
+			if addr.IsPrivate() {
+				return fmt.Errorf("eval: blocked private IP %s", addr)
+			}
+			if addr.IsLoopback() && !allowLoopback {
+				return fmt.Errorf("eval: blocked loopback IP %s", addr)
+			}
+			return nil
+		},
+	}
+
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext:           dialer.DialContext,
+			ForceAttemptHTTP2:     true,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: timeout,
+			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("eval: exceeded max 5 redirects")
+			}
+			prev := via[len(via)-1]
+			if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("eval: refused HTTPS to HTTP redirect downgrade")
+			}
+			return nil
+		},
+	}, nil
 }
 
 // FormatCalibrationMarkdown formats a CalibrateReport as GitHub-flavored markdown.
