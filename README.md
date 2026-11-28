@@ -98,6 +98,18 @@ Measured via `/capgate bench` inside a sealed `--network=none --read-only --cap-
 
 *11 attack archetypes evaluated:* `shai-hulud-worm`, `phantom-gyp-miasma`, `sleeper-provenance` (>72h), `obfuscated-eval`, `slopsquat-expresss`, `mcp-rug-pull`, `native-addon-drop` (>72h `.node`), `bin-shebang-exfil` (extensionless `bin/fmt`), `constructor-chain-eval` (>72h `({}).constructor.constructor` + `fromCharCode`), `remote-url-dep-smuggle`, and `cursor-rules-rugpull` (>72h `.cursor/rules/*.mdc`).
 
+### C. Sealed Air-Gapped Datadog Malware + GuardDog Head-to-Head (`--network=none --read-only`)
+
+Evaluated statically inside a sealed `--network=none --read-only --cap-drop=ALL --tmpfs /tmp:rw,noexec,nosuid` container (zero Node/npm runtime, zero host malware files) across **10 real benign npm release pairs + 20 real malicious npm samples** from `DataDog/malicious-software-packages-dataset`:
+
+| Strategy | Benign FP | Benign FPR | Real Malware Detected | Recall | Precision | F1 | p95 Latency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Datadog GuardDog 3.2.0 (`threat-*` only) | 2/10 | 20.0% | 16/20 | 80.0% | 88.9% | 84.2% | 2,151.6 ms |
+| `capgate v0.3.0` (`balanced`) | **0/10** | **0.0%** | **19/20** | **95.0%** | **100.0%** | **97.4%** | **235.0 ms** |
+| `capgate v0.3.0` (`strict`) | **0/10** | **0.0%** | **20/20** | **100.0%** | **100.0%** | **100.0%** | **235.0 ms** |
+
+*(Full per-sample analysis, including where GuardDog beats `capgate balanced` on brand-new single-version obfuscated packages, is in [docs/CASE_STUDIES.md](docs/CASE_STUDIES.md).)*
+
 ---
 
 ## 5. Realistic Daily & CI Usage
