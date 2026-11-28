@@ -238,7 +238,7 @@ func TestCLIBench(t *testing.T) {
 		t.Fatalf("bench markdown failed: %v (stderr=%s)", err, errBuf.String())
 	}
 	md := out.String()
-	if !strings.Contains(md, "# capgate Evaluation Report") || !strings.Contains(md, "10 concurrent workers") {
+	if !strings.Contains(md, "# capgate Offline Fixture Smoke & Latency Suite") || !strings.Contains(md, "10 concurrent workers") {
 		t.Fatalf("unexpected bench markdown output:\n%s", md)
 	}
 

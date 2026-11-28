@@ -8,6 +8,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,7 +80,34 @@ func TestRunCalibrationOfflineMockRegistry(t *testing.T) {
 		t.Fatalf("decision = %s, want ALLOW_FAST_LANE", rep.Pairs[0].Decision)
 	}
 	md := FormatCalibrationMarkdown(rep)
-	if !strings.Contains(md, "mock-lib") || !strings.Contains(md, "0.0% FPR") {
+	if !strings.Contains(md, "mock-lib") || !strings.Contains(md, "0.00% FPR") || !strings.Contains(md, "Clopper-Pearson") {
 		t.Fatalf("unexpected markdown:\n%s", md)
+	}
+}
+
+func TestClopperPearsonAndWilsonCI95(t *testing.T) {
+	cases := []struct {
+		k, n        int
+		wantCPLow   float64
+		wantCPHigh  float64
+		wantWLow    float64
+		wantWHigh   float64
+	}{
+		{0, 60, 0.0, 0.0596, 0.0, 0.0602},
+		{0, 750, 0.0, 0.0049, 0.0, 0.0051},
+		{5, 20, 0.0866, 0.4910, 0.1119, 0.4687},
+		{93, 100, 0.8611, 0.9714, 0.8625, 0.9657},
+	}
+	for _, tc := range cases {
+		cpLo, cpHi := ClopperPearsonCI95(tc.k, tc.n)
+		if math.Abs(cpLo-tc.wantCPLow) > 0.001 || math.Abs(cpHi-tc.wantCPHigh) > 0.001 {
+			t.Errorf("ClopperPearsonCI95(%d,%d) = [%.4f, %.4f], want [%.4f, %.4f]",
+				tc.k, tc.n, cpLo, cpHi, tc.wantCPLow, tc.wantCPHigh)
+		}
+		wLo, wHi := WilsonCI95(tc.k, tc.n)
+		if math.Abs(wLo-tc.wantWLow) > 0.001 || math.Abs(wHi-tc.wantWHigh) > 0.001 {
+			t.Errorf("WilsonCI95(%d,%d) = [%.4f, %.4f], want [%.4f, %.4f]",
+				tc.k, tc.n, wLo, wHi, tc.wantWLow, tc.wantWHigh)
+		}
 	}
 }

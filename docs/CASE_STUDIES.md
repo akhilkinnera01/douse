@@ -1,84 +1,63 @@
 # `capgate` Engineering Case Studies
 
-Real failures, security audit findings, concrete code fixes, and verified Docker benchmark proof collected while hardening `capgate` from `v0.2.0` to `v0.3.0`.
+Real failures, independent security audit findings, concrete code fixes, and verified Docker benchmark proof collected while hardening `capgate` from `v0.2.0` through `v0.8.0`.
 
 ---
 
-## Case Study 1: Zero-Execution Real-World Calibration & Live npm Install
+## Case Study 1: Scaling Zero-Execution Calibration (`N = 39` → `N = 60` → `N = 905`)
 
 ### Problem
-Synthetic test fixtures do not capture the complexity of multi-megabyte production npm packages (`@anthropic-ai/sdk` at ~3 MB, `react-dom` at ~1.4 MB, `zod` at ~1.1 MB, `axios`, `vite`, `esbuild`, `@modelcontextprotocol/sdk`). Single-version static scanners routinely flag legitimate HTTP clients, bundlers, and env loaders—driving developer fatigue until teams disable the security gate.
+Synthetic fixtures cannot capture multi-megabyte production npm packages (`@anthropic-ai/sdk`, `react-dom`, `zod`, `vite`, `vitest`, `playwright-core`, `webpack`, `ioredis`, `mysql2`). Single-version static scanners flag legitimate capability-rich libraries at 25%–85% FPR, making inline blocking unusable.
 
-### Live Verification
-1. **Ephemeral Docker `npm install` (`node:24-alpine`):**
-   - Installed `lodash`, `zod`, `axios`, and `@modelcontextprotocol/sdk` (109 total packages, 233 registry requests, `--ignore-scripts`) through `capgate run`.
-   - **Outcome:** `109/109` packages passed via `ALLOW_FAST_LANE` with **`0` false positives** and **`0` quarantines**.
-   - Live OSV.dev integration automatically annotated emergency CVE patches (`lodash@4.18.1` with `CVE-2026-2950`, `fast-uri@3.1.9` with `CVE-2026-110725`).
-   - **Real bottleneck observed:** During the 109-package cold install, concurrent tarball writes serialized behind a single global `Store.mu` mutex while `PutTarball` walked the entire CAS directory for LRU eviction on every write (`zod@4.6.7` waited ~7.8s).
-   - **Real false positive caught live:** When we initially added `"prepublish"` to `lifecycleScripts`, live `capgate run --profile strict -- npm install lodash zod axios` immediately quarantined `function-bind@1.1.2` (a transitive dep of `axios`) because `function-bind@1.1.2` added `"prepublish": "not-in-publish || npm run prepublishOnly"`. Per the npm lifecycle spec, `prepublish` never runs when installing a dependency tarball from a registry (only on `npm publish` or bare local `npm install`). Removing `prepublish` from install-hook detection eliminated the false positive while keeping `preinstall`, `install`, `postinstall`, `preprepare`, `prepare`, and `postprepare` strictly gated.
-2. **Code Fix:** Split `Store` locking into per-subsystem `RWMutex`es (`tarballMu`, `indexMu`, `approvalMu`, `auditMu`) and tracked CAS byte totals in memory so `filepath.WalkDir` only runs when the disk quota is actually exceeded.
-3. **Zero-Execution Calibration (`capgate calibrate`):**
-   - Streamed **39 real consecutive stable npm release pairs** across 13 adversarial benign packages (`lodash`, `zod`, `axios`, `express`, `chalk`, `commander`, `dotenv`, `ws`, `esbuild`, `vite`, `react-dom`, `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`) with **zero JavaScript execution**.
-   - **Verified Results:**
-     - `balanced` profile: **39/39 `ALLOW_FAST_LANE`**, **0/39 FP (`0.0%` FPR)**, static analysis `p50 = 46.47 ms`, `p95 = 246.73 ms`.
-     - `strict` profile (quarantines *any* newly added capability): **39/39 `ALLOW_FAST_LANE`**, **0/39 FP (`0.0%` FPR)**, static analysis `p50 = 44.21 ms`, `p95 = 260.37 ms`.
+### Iterative Real-World Discovery & Resolution
+1. **`v0.3.0` Live `npm install` (`function-bind@1.1.2`):** Live `capgate run --profile strict -- npm install lodash zod axios` quarantined `function-bind@1.1.2` (~100M weekly downloads) because it added `"prepublish"`. Per the npm 5+ spec, `prepublish` never executes on registry tarball installs. Removing `prepublish` eliminated the false positive while keeping `preinstall`, `install`, and `postinstall` strictly gated. Also split global `Store.mu` into per-subsystem `RWMutex`es after observing `zod@4.6.7` waiting ~7.8s behind CAS disk walks.
+2. **`v0.4.0` `N = 60` Calibration (`uuid@14.0.1` & `uuid@14.0.3`):** Quarantined `uuid` (~160M weekly downloads) at `3.3%` FPR because `uuid` migrated `"prepare"` from `husky` to `lefthook`. Per `npm/arborist`, `prepare` never runs on published registry tarballs (only local repos or git URLs, which `capgate` independently blocks via `NonRegistryDeps`).
+3. **`v0.8.0` `N = 905` Production Calibration (`160` packages × `5` consecutive pairs):** Scaling calibration 15× surfaced three subtle bugs that `N = 60` had never hit:
+   - **Rollup/Vite/esbuild 8-char Base64URL chunk hashes (`tsx`, `vitest`, `playwright-core`):** `normalizeCoupledFilePath` split on the first `.` and only matched hex hashes, triggering `CG-03` on every release (`base.CYbb9pQW.js -> base.CzXt2BO_.js`, `register-loq3nxmB.mjs -> register-C4vWVmug.mjs`).
+   - **TypeScript `.d.ts` ambient declarations (`ioredis`):** `RedisCommander.d.ts` interface declarations of `eval(...)` emitted runtime `CODE_EXEC`.
+   - **Scalar parser `String.fromCharCode(code)` calls (`minimatch`, `valibot`, `query-string`, `content-type`, `ioredis`, `mysql2`, `nuxt`, `sinon`):** Overly broad `isDynamicCharCodeUse` flagged ordinary UTF-8/MIME/glob decoders as `CapDynamicReflection`.
+
+### Verified Proof (`v0.8.0`, `AnalyzerVersion = 6`)
+- Fixing all three dropped `balanced` quarantines from `22/905 (2.43%)` to **`16/905 (1.77%, 95% CP CI [1.01%, 2.86%])`** and `strict` from `42/904 (4.65%)` to **`27/905 (2.98%, 95% CP CI [1.98%, 4.31%])`**, with **878/905 (97.0%) `ALLOW_FAST_LANE`** (`p50 = 12.14 ms`), **zero recall regression** on the 100-sample Datadog corpus (`87%` balanced / `92%` strict), and **100% detection** of Review `#2`'s 10-line sparse `fromCharCode` + `globalThis[...]` exploit (`rt_21`).
+- Crucially, **10 of the 16 remaining `balanced` quarantines** are genuine capability escalations a security team wants to inspect (e.g., `underscore@1.13.5` adding `postinstall`, `meow@14.1.0` adding `child_process`, `xml2js@0.6.1` adding `child_process + process.env`, `dotenv-expand@1000.0.0`), leaving only `6/905` (`0.66%`) benign code-shape reviews.
 
 ---
 
-## Case Study 2: Closing Real-World Static & Proxy Evasion Vectors
+## Case Study 2: Closing Independent Security Audit Findings (`v0.5.0`–`v0.7.0`, `CG-01`–`CG-15`)
 
-### Audit Findings (Real Gaps Found in `v0.2.0`)
-A line-by-line security audit uncovered four real evasion and SSRF vectors:
-1. **Tarball File-Drop Bypass:** `internal/tarball/tarball.go` only retained `.js`, `.ts`, `.mjs`, `.cjs`, silently discarding `.jsx`, `.tsx`, `.mts`, `.cts`, and extensionless `#!/usr/bin/env node` CLI binaries before `capability.AnalyzeSource` ever ran.
-2. **Opaque Binary & Dependency Smuggling:** Prebuilt `.node` native addons, `.wasm` binaries, and non-registry `https://`/`git+` URLs in `optionalDependencies` bypassed static JS analysis.
-3. **JS Runtime Evasion Primitives:** Bare `Function(...)()`, prototype-chain `({}).constructor.constructor(...)()`, `process.binding`/`dlopen`, `node:worker_threads`, `node:http2`/`tls`/HTTP-client imports, `String.fromCharCode(...)` payload floods, and `.cursor/rules/*.mdc` rug-pulls were undetected.
-4. **Proxy SSRF & Integrity Fallback:** `dist.tarball` URLs from untrusted packuments were fetched with a default `http.Client` (no IP dialer guard, no redirect downgrade check), and packuments missing both `dist.integrity` and `dist.shasum` were silently hashed and accepted.
+### Audit Findings
+Two independent principal-engineer audits of `v0.4.0` uncovered structural trust, detection, and systems-level flaws beyond simple signature gaps:
+1. **Trust & Baseline Laundering (`CG-01`, `CG-02`, `CG-05`, `CG-15`):** Cold-cache predecessor fetches could launder a malicious `v1.0.1` into `v1.0.2`'s baseline; `GetPrevFingerprint` could pick a *newer* version during rollbacks; `audit.jsonl` read errors could silently reset the hash chain; quarantine state was lost on audit rotation.
+2. **Sparse Dynamic Reflection Bypass (Review `#2`):** A 10-line payload using sparse `String.fromCharCode` + computed `globalThis[d([...])]` bypassed `v0.4.0` with `ALLOW_FAST_LANE`.
+3. **Structural Delta & MCP Schema Gaps (`CG-03`, `CG-04`, `CG-07`, `CG-11`):** `FileCouplingAdded` only checked `0 -> >=1` instead of full coupled-file set diff; non-registry URL/git deps collapsed into `CapInstallHook | CapNetEgress`; MCP diffs missed schema annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`) and sensitive input params.
+4. **Production Proxy & Storage Hardening (`CG-06`, `CG-08`, `CG-09`, `CG-10`, `CG-13`, `CG-14`):** Custom 30s-stale lockfiles could lose mutual exclusion; `AppendAudit` read the full log ($O(N)$); fingerprint/index/packCache storage lacked hard byte/entry caps; singleflight keyed only on `pkg@ver` without upstream origin/digest/auth scope; tarball fetches dropped same-origin auth headers; in-flight memory lacked a global byte budget.
 
 ### Code Fixes & Proof
-- Implemented `net.Dialer.Control` IP filtering (`internal/proxy/ssrf.go`) blocking loopback, RFC1918, CGNAT, and link-local/cloud metadata (`169.254.169.254`, IPv4-mapped IPv6) right before socket `connect()` to prevent DNS rebinding TOCTOU, plus HTTPS downgrade blocking, redirect cap (5), and mandatory SRI verification in `--fail-mode closed`.
-- Updated `internal/tarball` to retain modern JS/TS extensions and bounded extensionless `#!` scripts, extract `.node`/`.wasm` indicators and `.cursor/rules/*.mdc`/`GEMINI.md`/`.cursorrules` artifacts, and added `CapNativeBinary` to `internal/model` and `internal/policy`.
-- **Verified Proof:**
-  - **Sealed Offline Distroless Container (`--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=128 --memory=256m`):** **21-case adversarial corpus** -> **0/10 benign FP (`0.0%` FPR)** and **11/11 attacks detected (`100.0%` recall)** vs. Plain 72h Cooldown (`80.0%` FPR, `63.6%` recall) and Single-Version Static Scanner (`40.0%` FPR, `27.3%` recall).
-  - **Native Go Fuzzing:** `FuzzExtractTokens` (**631,519 execs/6s**) and `FuzzInspectBytes` (**903,885 execs/6s**) — **1.53M+ fuzzed inputs, 0 crashes, 0 panics, 0 memory/file limit escapes**.
+- **`v0.5.0` (PR `#14`):** Implemented explicit `TrustState` ledger (`decisions.json`), strict older semver ordering, cold-cache `verifyPredecessorTrust` + 72h temporal continuity anchor, fail-closed audit head loading, `CapDynamicReflection`, `tarball.ErrDuplicatePath`, and fail-closed `package.json` `name`/`version` identity validation.
+- **`v0.6.0` (PR `#18`):** Implemented full normalized coupled-file set diff (`nextCoupled \ prevCoupled`), first-class `NonRegistryDeps`, semantic MCP tool schema + bounded LCS diffing, declarative `quarantine_new_egress_hosts` + `allowed_egress_hosts`, and two-sided OSV verification (`CVE_REMEDIATED` / `CVE_PERSISTS` / `CVE_INTRODUCED`).
+- **`v0.7.0` (PR `#22`):** Implemented zero-dep OS kernel advisory locks (`syscall.Flock` / `LockFileEx`), bounded $O(1)$ reverse-seek audit tail reader, `256 MiB` fingerprint LRU + `50,000` index cap, 5-tuple `SHA-256(origin|pkg|ver|digest|authScope)` singleflight, same-origin tarball auth forwarding, `256 MiB` cancellable `byteBudget`, `64 MiB` byte-weighted `packCache`, and `@sha256` / 40-char commit SHA pinning across `Dockerfile` and GitHub Actions CI.
 
 ---
 
-## Case Study 3: Tamper-Evident Operations & Strict Production Guardrails
+## Case Study 3: Reproducible Air-Gapped Datadog Malware & GuardDog Benchmark (`v0.8.0`)
 
-### Problem
-On shared CI runners and long-lived security gateways, local storage permissions, stale manual overrides, and mutable JSONL logs become secondary attack surfaces.
+### Isolation & Reproducibility Protocol (`bench/datadog/`)
+To ensure zero host contamination and complete external reproducibility (`CG-17`), the entire harness is checked into [`bench/datadog/`](../bench/datadog/README.md) with a pinned Datadog dataset commit (`72c723be547033c558244520524b117c8d71663b`), pinned `guarddog==3.2.0`, and digest-pinned `python:3.12-slim` (zero Node.js/npm runtime):
+1. **Stage A (Isolated Fetcher):** Non-root `UID 10001` container pulls 20 real benign npm release pairs and 100 deterministically sampled Datadog `samples/npm/malicious_intent/*.zip` archives, decrypting zips in memory into standard `.tgz` archives inside an ephemeral Docker volume (`corpus_lock.json` records every SHA-256).
+2. **Stage B (Air-Gapped Evaluator):** `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --tmpfs /tmp:rw,noexec,nosuid,size=512m` evaluates both **Delta vs. Stateless** and a **Symmetric Single-Version Baseline** (no `v_prev` for either tool) plus the 22 author-authored red-team regression vectors.
+3. **Stage C (Guaranteed Teardown):** `run.sh` / `run.ps1` destroy the disposable volume and evaluator image automatically.
 
-### Code Fixes & Verified Proof
-- **Owner-Only Storage & Read-Side Verification (`internal/store`):** Tightened all CAS directories/files to `0700`/`0600`, added cross-process `O_CREATE|O_EXCL` lockfiles with stale-lock recovery for concurrent CLI/daemon writes, and enforced SHA-512 verification on `GetTarball` reads (catching on-disk CAS corruption/tampering).
-- **Cryptographic Audit Chain (`internal/store/audit_chain.go`):** Chained every `audit.jsonl` record with `prev_hash -> entry_hash` (SHA-256) spanning log rotations, verifiable via `capgate audit --verify`.
-- **Declarative Strict Guardrails (`internal/policy/config.go`):** Added `--profile strict|balanced|audit-only`, strict `DisallowUnknownFields` JSON policy files (`policy/capgate.strict.json`) with unbypassable org blocklists and capability denylists, expiring SHA-512 approvals (`capgate approve ... --ttl 24h`), and `capgate revoke`.
-- **Hardened Container Posture (`Dockerfile`, `docker-compose.yml`):** Verified non-root distroless execution (`65532:65532`) under `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--pids-limit=128`, `--memory=512m`, `--max-concurrent-fetches 8`, loopback-only port binding (`127.0.0.1:4873`), and detached `singleflight` contexts so one client cancel cannot abort 49 coalesced callers.
+### Verified `v0.8.0` Results (`N = 20` Benign + `N = 100` Real Datadog Malware)
 
----
+| Mode / Strategy | Benign FP (`N=20`) | Benign FPR *(95% CP CI)* | Malware TP (`N=100`) | Recall *(95% CP CI)* | Precision | F1 | `p50` / `p95` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| GuardDog 3.2.0 (`all rules`, stateless) | 17/20 | 85.0% `[62.1%, 96.8%]` | 78/100 | 78.0% `[68.6%, 85.7%]` | 82.1% | 80.0% | 513.3 / 1,468.0 ms |
+| GuardDog 3.2.0 (`threat-*`, stateless) | 5/20 | 25.0% `[8.7%, 49.1%]` | 66/100 | 66.0% `[55.9%, 75.2%]` | 93.0% | 77.2% | 513.3 / 1,468.0 ms |
+| `capgate v0.8.0` (`balanced`, single-version no `v_prev`) | 14/20 | 70.0% `[45.7%, 88.1%]` | 87/100 | 87.0% `[78.8%, 92.9%]` | 86.1% | 86.6% | 4.7 / 191.1 ms |
+| `capgate v0.8.0` (`balanced`, **delta $\Delta\text{Cap}^+$**) | **0/20** | **0.0%** `[0.0%, 16.8%]` | **87/100** | **87.0%** `[78.8%, 92.9%]` | **100.0%** | **93.1%** | **4.7 / 191.1 ms** |
+| `capgate v0.8.0` (`strict`, **delta $\Delta\text{Cap}^+$**) | 2/20 | 10.0% `[1.2%, 31.7%]` | **92/100** | **92.0%** `[84.8%, 96.5%]` | **97.9%** | **94.9%** | **4.7 / 191.1 ms** |
 
-## Case Study 4: Sealed Air-Gapped Datadog Malware + GuardDog Head-to-Head Benchmark
-
-### Isolation Protocol
-To eliminate any host contamination risk, the benchmark ran in two strictly separated ephemeral Linux containers with **zero host malware mounts** and **no Node.js/npm runtime installed**:
-1. **Stage A (Isolated Fetcher):** Non-root Python container (`10001:10001`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`) pulled 10 real benign npm release pairs (`lodash`, `zod`, `axios`, `express`, `chalk`, `commander`, `dotenv`, `ws`, `esbuild`, `@modelcontextprotocol/sdk`) plus 20 real malicious npm samples deterministically sampled across 20,511 `samples/npm/malicious_intent/` archives in `DataDog/malicious-software-packages-dataset`, decrypting Datadog's research zips in memory into standard npm `.tgz` archives inside a disposable Docker named volume.
-2. **Stage B (Air-Gapped Evaluator):** `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=128 --memory=1g --tmpfs /tmp:rw,noexec,nosuid,size=256m` running **Datadog GuardDog 3.2.0** and **`capgate v0.3.0`** statically against the exact same read-only `/corpus` mount.
-3. **Stage C (Guaranteed Teardown):** The disposable Docker volume and temporary GuardDog image were destroyed immediately upon completion.
-
-### Verified Head-to-Head Results (10 Real Benign Release Pairs + 20 Real Datadog Malware Samples)
-
-| Strategy | Benign FP | Benign FPR | Real Malware Detected | Recall | Precision | F1 | p95 Latency |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Datadog GuardDog 3.2.0 (`all rules`) | 10/10 | 100.0% | 16/20 | 80.0% | 61.5% | 69.6% | 2,151.6 ms |
-| Datadog GuardDog 3.2.0 (`threat-*` only) | 2/10 | 20.0% | 16/20 | 80.0% | 88.9% | 84.2% | 2,151.6 ms |
-| `capgate v0.3.0` (`balanced`) | **0/10** | **0.0%** | **19/20** | **95.0%** | **100.0%** | **97.4%** | **235.0 ms** |
-| `capgate v0.3.0` (`strict`) | **0/10** | **0.0%** | **20/20** | **100.0%** | **100.0%** | **100.0%** | **235.0 ms** |
-
-### Honest Analysis: Where Each Tool Wins
-- **Where `capgate` wins:**
-  - **0.0% FPR on real production updates:** GuardDog's `threat-*` rules false-positived on `@modelcontextprotocol/sdk@1.32.2` (`threat-runtime-environment-read`) and `dotenv@18.0.10` (`threat-filesystem-read`), whereas `capgate` fast-laned 10/10 updates with zero delta.
-  - **~9.2x faster p95 static latency:** `235.0 ms` vs. `2,151.6 ms` (pure Go streaming lexer vs. Python + YARA/Semgrep extraction).
-  - **Oversized binary / native payload defense:** `capgate` rejected `captura-linux-arm64-gnu` (a >5 MiB native payload) via `MaxSingleFileBytes` while GuardDog reported `0` findings.
-- **Where GuardDog beats `capgate balanced`:**
-  - On `n8n-nodes-hfgjf-irtuinvcm-lasdqewriit@0.0.30` (a brand-new single-version package combining `NET_EGRESS + OBFUSCATION` without `CODE_EXEC` or install hooks), `capgate balanced` emitted `ALLOW_WARN` while GuardDog's JS mangling heuristics fired `threat-runtime-obfuscation` (and `capgate strict` quarantined it).
-  - Running `capgate` as the **inline zero-wait registry proxy** (using `--profile strict` in high-security CI) paired with offline deep scanners like GuardDog provides the strongest defense-in-depth posture.
-
+### Honest Takeaway
+- Comparing the single-version row (`70%` FPR) against the delta row (`0%` FPR) demonstrates empirically that **historical $\Delta\text{Cap}^+$ diffing**—not relaxed detection—drives `capgate`'s low false-positive rate.
+- On the 100 real Datadog samples, 7 of `capgate strict`'s 8 misses also produced zero findings in GuardDog `all rules` (zero-code transitive wrappers/placeholders), while 1 (`@wizloft/harness`) triggered GuardDog non-threat capability rules.
+- Running `capgate` inline as the zero-wait registry proxy paired with `npm config set ignore-scripts true`, frozen lockfiles, and offline deep scanners provides the strongest defense-in-depth posture.

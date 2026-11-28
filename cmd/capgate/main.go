@@ -32,7 +32,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
-const version = "v0.7.0"
+const version = "v0.8.0"
 
 type exitCodeError struct {
 	code int
@@ -111,8 +111,8 @@ Usage:
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
-  capgate bench [--concurrency 50] [--json]
-  capgate calibrate [--packages "lodash,axios,..."] [--pairs 3] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
+  capgate bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
+  capgate calibrate [--packages "lodash,axios,..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
   capgate version
 `)
 }
@@ -811,7 +811,9 @@ func runCalibrate(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	registryURL := fs.String("registry", "https://registry.npmjs.org", "npm registry base URL")
 	pkgsCSV := fs.String("packages", "", "comma-separated package list (default: curated adversarial benign set)")
+	pkgsFile := fs.String("packages-file", "", "newline-separated file of npm package names (# comments allowed)")
 	pairs := fs.Int("pairs", 3, "consecutive stable release pairs per package")
+	concurrency := fs.Int("concurrency", 8, "concurrent package fetches")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	jsonOut := fs.Bool("json", false, "output JSON")
 
@@ -819,10 +821,20 @@ func runCalibrate(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	pkgs := splitCSV(*pkgsCSV)
+	if strings.TrimSpace(*pkgsFile) != "" {
+		filePkgs, err := loadPackagesFile(*pkgsFile)
+		if err != nil {
+			return err
+		}
+		pkgs = append(pkgs, filePkgs...)
+	}
+
 	report, err := eval.RunCalibration(context.Background(), eval.CalibrateOptions{
 		RegistryURL: *registryURL,
-		Packages:    splitCSV(*pkgsCSV),
+		Packages:    pkgs,
 		PairsPerPkg: *pairs,
+		Concurrency: *concurrency,
 		Profile:     policy.Profile(*profile),
 	})
 	if err != nil {
@@ -833,6 +845,30 @@ func runCalibrate(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprint(stdout, eval.FormatCalibrationMarkdown(report))
 	return nil
+}
+
+func loadPackagesFile(path string) ([]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read packages-file %s: %w", path, err)
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		pkg := strings.TrimSpace(line)
+		if pkg == "" {
+			continue
+		}
+		if _, dup := seen[pkg]; dup {
+			continue
+		}
+		seen[pkg] = struct{}{}
+		out = append(out, pkg)
+	}
+	return out, nil
 }
 
 func inspectTarballFile(path string) (model.Fingerprint, error) {
