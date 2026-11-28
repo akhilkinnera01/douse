@@ -104,19 +104,22 @@ type MCPArtifact struct {
 
 // Fingerprint summarizes the static security footprint of a single package version.
 type Fingerprint struct {
-	AnalyzerVersion int               `json:"analyzer_version,omitempty"`
-	Package         string            `json:"package"`
-	Version         string            `json:"version"`
-	SHA512          string            `json:"sha512"`
-	PublishedAt     time.Time         `json:"published_at,omitempty"`
-	Capabilities    Capability        `json:"capabilities"`
-	Evidence        []Evidence        `json:"evidence,omitempty"`
-	Scripts         map[string]string `json:"scripts,omitempty"`
-	HasBindingGyp   bool              `json:"has_binding_gyp"`
-	MCPArtifacts    []MCPArtifact     `json:"mcp_artifacts,omitempty"`
-	FileCount       int               `json:"file_count"`
-	TotalBytes      int64             `json:"total_bytes"`
-	AnalyzedAt      time.Time         `json:"analyzed_at"`
+	AnalyzerVersion  int                   `json:"analyzer_version,omitempty"`
+	Package          string                `json:"package"`
+	Version          string                `json:"version"`
+	SHA512           string                `json:"sha512"`
+	PublishedAt      time.Time             `json:"published_at,omitempty"`
+	Capabilities     Capability            `json:"capabilities"`
+	FileCaps         map[string]Capability `json:"file_caps,omitempty"`
+	EgressHosts      []string              `json:"egress_hosts,omitempty"`
+	SuspiciousEgress []string              `json:"suspicious_egress,omitempty"`
+	Evidence         []Evidence            `json:"evidence,omitempty"`
+	Scripts          map[string]string     `json:"scripts,omitempty"`
+	HasBindingGyp    bool                  `json:"has_binding_gyp"`
+	MCPArtifacts     []MCPArtifact         `json:"mcp_artifacts,omitempty"`
+	FileCount        int                   `json:"file_count"`
+	TotalBytes       int64                 `json:"total_bytes"`
+	AnalyzedAt       time.Time             `json:"analyzed_at"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or
@@ -130,20 +133,24 @@ type MCPDiffEntry struct {
 
 // DeltaReport describes the capability and metadata delta between PrevVersion and NewVersion.
 type DeltaReport struct {
-	Package            string         `json:"package"`
-	PrevVersion        string         `json:"prev_version,omitempty"`
-	NewVersion         string         `json:"new_version"`
-	NewSHA512          string         `json:"new_sha512"`
-	Added              Capability     `json:"added"`
-	Removed            Capability     `json:"removed"`
-	AddedEvidence      []Evidence     `json:"added_evidence,omitempty"`
-	ScriptsChanged     []string       `json:"scripts_changed,omitempty"`
-	BehavioralCoupling bool           `json:"behavioral_coupling"`
-	MCPDiffs           []MCPDiffEntry `json:"mcp_diffs,omitempty"`
-	CVEList            []string       `json:"cve_list,omitempty"`
-	SlopsquatMatch     string         `json:"slopsquat_match,omitempty"`
-	SlopsquatDist      int            `json:"slopsquat_dist,omitempty"`
-	LatencyMs          float64        `json:"latency_ms"`
+	Package             string         `json:"package"`
+	PrevVersion         string         `json:"prev_version,omitempty"`
+	NewVersion          string         `json:"new_version"`
+	NewSHA512           string         `json:"new_sha512"`
+	Added               Capability     `json:"added"`
+	Removed             Capability     `json:"removed"`
+	AddedEvidence       []Evidence     `json:"added_evidence,omitempty"`
+	ScriptsChanged      []string       `json:"scripts_changed,omitempty"`
+	BehavioralCoupling  bool           `json:"behavioral_coupling"`
+	FileCouplingAdded   bool           `json:"file_coupling_added,omitempty"`
+	CoupledFilesAdded   []string       `json:"coupled_files_added,omitempty"`
+	NewEgressHosts      []string       `json:"new_egress_hosts,omitempty"`
+	NewSuspiciousEgress []string       `json:"new_suspicious_egress,omitempty"`
+	MCPDiffs            []MCPDiffEntry `json:"mcp_diffs,omitempty"`
+	CVEList             []string       `json:"cve_list,omitempty"`
+	SlopsquatMatch      string         `json:"slopsquat_match,omitempty"`
+	SlopsquatDist       int            `json:"slopsquat_dist,omitempty"`
+	LatencyMs           float64        `json:"latency_ms"`
 }
 
 // DecisionKind represents the policy verdict for a package version request.
