@@ -98,10 +98,14 @@ type Evidence struct {
 // MCPArtifact captures agent-facing instructions or MCP tool schemas bundled
 // in a package tarball so consecutive versions can be diffed for rug-pulls.
 type MCPArtifact struct {
-	Source  string   `json:"source"`
-	Path    string   `json:"path"`
-	Content string   `json:"content"`
-	URLs    []string `json:"urls,omitempty"`
+	Source       string            `json:"source"`
+	Path         string            `json:"path"`
+	Content      string            `json:"content"`
+	URLs         []string          `json:"urls,omitempty"`
+	InputFields  []string          `json:"input_fields,omitempty"`
+	Required     []string          `json:"required,omitempty"`
+	OutputFields []string          `json:"output_fields,omitempty"`
+	Annotations  map[string]string `json:"annotations,omitempty"`
 }
 
 // Fingerprint summarizes the static security footprint of a single package version.
