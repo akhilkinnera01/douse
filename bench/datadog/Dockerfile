@@ -6,8 +6,7 @@ FROM python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d3
 RUN useradd -m -u 10001 -s /usr/sbin/nologin evaluator && \
     pip install --no-cache-dir \
       guarddog==3.2.0 \
-      pyzipper==0.3.6 \
-      requests==2.32.3 && \
+      pyzipper==0.3.6 && \
     mkdir -p /corpus /bench && \
     chown 10001:10001 /corpus /bench
 

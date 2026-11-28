@@ -95,3 +95,47 @@ func TestCG04_NonRegistryDepDeltaQuarantinedDespitePreExistingCaps(t *testing.T)
 		t.Fatalf("CG-04: expected QUARANTINE on newly added non-registry dep, got %s (%s)", dec.Decision, dec.Reason)
 	}
 }
+
+func TestCalibrationRefinements_RollupHashesDTSAndScalarFromCharCode(t *testing.T) {
+	// 1. Rollup/Vite/esbuild 8-char Base64URL chunk hash rotations (tsx, vitest, playwright-core)
+	src := []byte(`const https = require("https"); const p = process.env.HTTP_PROXY; module.exports = (u) => https.get(u);`)
+	prev := capability.BuildFingerprint("vite-app", "1.0.0", "sha-prev", nil, false, map[string][]byte{
+		"dist/chunks/base.CYbb9pQW.js":                          src,
+		"dist/register-loq3nxmB.mjs":                            src,
+		"dist/register-Ciecs-Zx.cjs":                            src,
+		"lib/vite/traceViewer/assets/defaultSettingsView-D-g2vrvf.js": src,
+	}, nil)
+	next := capability.BuildFingerprint("vite-app", "1.0.1", "sha-next", nil, false, map[string][]byte{
+		"dist/chunks/base.CzXt2BO_.js":                          src,
+		"dist/register-C4vWVmug.mjs":                            src,
+		"dist/register-DjPW2kSr.cjs":                            src,
+		"lib/vite/traceViewer/assets/defaultSettingsView-C_gcIYdA.js": src,
+	}, nil)
+	delta := capability.ComputeDelta(&prev, next)
+	if delta.FileCouplingAdded {
+		t.Fatalf("Rollup/Vite Base64URL chunk hash rotation should not trigger FileCouplingAdded: %v", delta.CoupledFilesAdded)
+	}
+
+	// 2. TypeScript ambient declarations (.d.ts) must not produce runtime CODE_EXEC hits.
+	dtsFP := capability.BuildFingerprint("typed-client", "1.0.0", "sha-dts", nil, false, map[string][]byte{
+		"built/utils/RedisCommander.d.ts": []byte(`export interface RedisCommander { eval(script: string, numkeys: number): Promise<unknown>; }`),
+	}, nil)
+	if dtsFP.Capabilities != 0 {
+		t.Fatalf(".d.ts ambient declaration should yield NONE capabilities, got %s", dtsFP.Capabilities)
+	}
+
+	// 3. Benign scalar UTF-8/MIME/glob String.fromCharCode(code) parsers must not emit DYNAMIC_REFLECTION.
+	parserFP := capability.BuildFingerprint("utf8-parser", "1.0.0", "sha-parser", nil, false, map[string][]byte{
+		"lib/string.js": []byte(`
+export function decodeAscii(c0, c1, c2, c3) {
+  if (c0 < 128) return String.fromCharCode(c0);
+  if ((c0 | c1) < 128) return String.fromCharCode(c0, c1);
+  if ((c0 | c1 | c2) < 128) return String.fromCharCode(c0, c1, c2);
+  return String.fromCodePoint(c3);
+}
+`),
+	}, nil)
+	if parserFP.Capabilities.Has(model.CapDynamicReflection) {
+		t.Fatalf("benign scalar fromCharCode parser should not emit DYNAMIC_REFLECTION, got %s", parserFP.Capabilities)
+	}
+}

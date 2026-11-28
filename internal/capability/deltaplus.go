@@ -321,10 +321,34 @@ func matchDynamicRootSubscript(tokens []lexer.Token, idx int) (string, bool) {
 	return fmt.Sprintf("computed dynamic property access on %s[...]", tok.Value), true
 }
 
-// isDynamicCharCodeUse detects sparse/dynamic String.fromCharCode or
-// String.fromCodePoint usage: non-literal arguments (e.g. `fromCharCode(c ^ k)`),
-// spread/apply (`fromCharCode(...arr)` / `fromCharCode.apply(...)`), or callback
-// passing (`.map(String.fromCharCode)`).
+// isLiteralCharCodeCall reports whether `fromCharCode(...)` is invoked purely
+// with numeric literal arguments (e.g. `String.fromCharCode(112)`).
+func isLiteralCharCodeCall(tokens []lexer.Token, idx int) bool {
+	if idx+1 >= len(tokens) || tokens[idx+1].Value != "(" {
+		return false
+	}
+	args, closeParen := splitCallArgs(tokens, idx+1)
+	if closeParen <= idx+1 || len(args) == 0 {
+		return false
+	}
+	for _, arg := range args {
+		if len(arg.tokens) != 1 || arg.tokens[0].Kind != lexer.TokenNumber {
+			return false
+		}
+	}
+	return true
+}
+
+// isDynamicCharCodeUse detects obfuscated/array-decoder String.fromCharCode or
+// String.fromCodePoint usage:
+//   - `.apply(` / `.call(` (e.g. `String.fromCharCode.apply(null, arr)`)
+//   - callback passing (e.g. `.map(String.fromCharCode)`)
+//   - spread decoding (`String.fromCharCode(...arr)`)
+//   - arithmetic/XOR cipher expressions (`String.fromCharCode(c ^ k)`, `n - 1`)
+//   - invoked inside an array `.map(...)` / `.reduce(...)` decoder callback
+//
+// Plain scalar parser calls like `String.fromCharCode(code)` in UTF-8, glob, or
+// HTTP header decoders are intentionally excluded to prevent false positives.
 func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
 	// Case 1: `.apply(` or `.call(` chained onto `fromCharCode`.
 	if idx+3 < len(tokens) && tokens[idx+1].Value == "." &&
@@ -338,7 +362,7 @@ func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
 			return true
 		}
 	}
-	// Case 3: called with at least one non-number argument (variable, arithmetic, spread).
+	// Case 3: called with spread, arithmetic/XOR cipher expression, or inside `.map(...)`.
 	if idx+1 < len(tokens) && tokens[idx+1].Value == "(" {
 		args, closeParen := splitCallArgs(tokens, idx+1)
 		if closeParen > idx+1 && len(args) > 0 {
@@ -346,8 +370,32 @@ func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
 				if len(arg.tokens) == 0 {
 					continue
 				}
-				if !(len(arg.tokens) == 1 && arg.tokens[0].Kind == lexer.TokenNumber) {
+				// Spread argument: `String.fromCharCode(...bytes)`
+				if arg.tokens[0].Value == "..." {
 					return true
+				}
+				// Arithmetic or bitwise cipher expression: `c ^ k`, `n - 1`, `b + 3`
+				if len(arg.tokens) >= 3 {
+					for _, t := range arg.tokens {
+						if t.Kind == lexer.TokenPunct && (t.Value == "^" || t.Value == "-" || t.Value == "+" || t.Value == "|" || t.Value == "&" || t.Value == ">>" || t.Value == "<<" || t.Value == ">>>") {
+							return true
+						}
+					}
+				}
+			}
+			// Callback decoder pattern: `arr.map((c) => String.fromCharCode(c))`
+			start := idx - 18
+			if start < 0 {
+				start = 0
+			}
+			for j := idx - 1; j >= start; j-- {
+				if tokens[j].Kind == lexer.TokenIdent && (tokens[j].Value == "map" || tokens[j].Value == "reduce") &&
+					j > 0 && tokens[j-1].Value == "." &&
+					j+1 < len(tokens) && tokens[j+1].Value == "(" {
+					return true
+				}
+				if tokens[j].Value == ";" || tokens[j].Value == "}" {
+					break
 				}
 			}
 		}
@@ -605,7 +653,8 @@ func appendUniqueSorted(dst []string, items ...string) []string {
 
 // normalizeCoupledFilePath canonicalizes a relative file path for cross-version
 // coupled-file set diffing (CG-03), masking bundler content-hash segments such as
-// `dist/chunk-A1B2C3D4.mjs` -> `dist/chunk-*.mjs` so benign Rollup/Vite/esbuild
+// `dist/chunk-A1B2C3D4.mjs`, `dist/chunks/base.CYbb9pQW.js`, or
+// `dist/register-Ciecs-Zx.cjs` -> `dist/chunk-*.mjs` so benign Rollup/Vite/esbuild
 // rebuilds do not false-positive when chunk hashes rotate.
 func normalizeCoupledFilePath(raw string) string {
 	norm := strings.ReplaceAll(strings.TrimPrefix(strings.TrimSpace(raw), "./"), "\\", "/")
@@ -616,14 +665,25 @@ func normalizeCoupledFilePath(raw string) string {
 		dir = norm[:slash+1]
 		base = norm[slash+1:]
 	}
-	dot := strings.IndexByte(base, '.')
+	dot := strings.LastIndexByte(base, '.')
 	stem := base
 	rest := ""
-	if dot >= 0 {
+	if dot > 0 {
 		stem = base[:dot]
 		rest = base[dot:]
 	}
-	// Replace trailing `-<hash>` or `.<hash>` segments (len >= 6, hex or mixed alnum+digits).
+	// Rollup/Vite/esbuild frequently emit 8-char Base64URL chunk hashes that may
+	// themselves contain '-' or '_' (e.g. `register-Ciecs-Zx`, `defaultSettingsView-D-g2vrvf`).
+	if len(stem) > 9 {
+		sep := stem[len(stem)-9]
+		if sep == '-' || sep == '.' {
+			tail8 := stem[len(stem)-8:]
+			if looksLikeRollupHash8(tail8) {
+				return dir + stem[:len(stem)-8] + "*" + rest
+			}
+		}
+	}
+	// Standard trailing `-<hash>` or `.<hash>` segments (len >= 6, hex or mixed alnum+digits).
 	for _, sep := range []byte{'-', '.'} {
 		if idx := strings.LastIndexByte(stem, sep); idx > 0 {
 			suffix := stem[idx+1:]
@@ -634,6 +694,39 @@ func normalizeCoupledFilePath(raw string) string {
 		}
 	}
 	return dir + stem + rest
+}
+
+// looksLikeRollupHash8 matches 8-character Base64URL chunk hashes emitted by
+// Rollup, Vite, and esbuild (e.g. `CYbb9pQW`, `loq3nxmB`, `Ciecs-Zx`, `D-g2vrvf`).
+// Requires mixed upper+lower case (or digits with mixed case) to avoid colliding
+// with ordinary English filename segments.
+func looksLikeRollupHash8(s string) bool {
+	if len(s) != 8 {
+		return false
+	}
+	var upper, lower, digits int
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			upper++
+		case c >= 'a' && c <= 'z':
+			lower++
+		case c >= '0' && c <= '9':
+			digits++
+		case c == '-' || c == '_':
+		default:
+			return false
+		}
+	}
+	if upper == 0 || lower == 0 {
+		return false
+	}
+	// Require either a digit or at least 2 uppercase letters (and not simple TitleCase).
+	if digits >= 1 {
+		return true
+	}
+	return upper >= 2 || (upper == 1 && !(s[0] >= 'A' && s[0] <= 'Z'))
 }
 
 func looksLikeContentHash(s string) bool {
