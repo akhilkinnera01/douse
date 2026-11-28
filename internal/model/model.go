@@ -148,18 +148,30 @@ type DeltaReport struct {
 	Removed             Capability     `json:"removed"`
 	AddedEvidence       []Evidence     `json:"added_evidence,omitempty"`
 	ScriptsChanged      []string       `json:"scripts_changed,omitempty"`
-	BehavioralCoupling  bool           `json:"behavioral_coupling"`
-	FileCouplingAdded   bool           `json:"file_coupling_added,omitempty"`
-	CoupledFilesAdded   []string       `json:"coupled_files_added,omitempty"`
+	BehavioralCoupling   bool              `json:"behavioral_coupling"`
+	FileCouplingAdded    bool              `json:"file_coupling_added,omitempty"`
+	PrevCoupledCount     int               `json:"prev_coupled_count,omitempty"`
+	CoupledFilesAdded    []string          `json:"coupled_files_added,omitempty"`
 	NewEgressHosts       []string          `json:"new_egress_hosts,omitempty"`
 	NewSuspiciousEgress  []string          `json:"new_suspicious_egress,omitempty"`
 	AddedNonRegistryDeps map[string]string `json:"added_non_registry_deps,omitempty"`
 	MCPDiffs             []MCPDiffEntry    `json:"mcp_diffs,omitempty"`
-	CVEList             []string       `json:"cve_list,omitempty"`
-	SlopsquatMatch      string         `json:"slopsquat_match,omitempty"`
-	SlopsquatDist       int            `json:"slopsquat_dist,omitempty"`
-	LatencyMs           float64        `json:"latency_ms"`
+	CVEList              []string          `json:"cve_list,omitempty"`
+	NewVersionCVEs       []string          `json:"new_version_cves,omitempty"`
+	CVEStatus            CVEStatus         `json:"cve_status,omitempty"`
+	SlopsquatMatch       string            `json:"slopsquat_match,omitempty"`
+	SlopsquatDist        int               `json:"slopsquat_dist,omitempty"`
+	LatencyMs            float64           `json:"latency_ms"`
 }
+
+// CVEStatus classifies the two-sided OSV vulnerability relationship between v_prev and v_new.
+type CVEStatus string
+
+const (
+	CVERemediated CVEStatus = "CVE_REMEDIATED"
+	CVEPersists   CVEStatus = "CVE_PERSISTS"
+	CVEIntroduced CVEStatus = "CVE_INTRODUCED"
+)
 
 // DecisionKind represents the policy verdict for a package version request.
 type DecisionKind string
