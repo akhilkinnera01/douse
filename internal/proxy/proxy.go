@@ -1079,7 +1079,8 @@ func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 		targetSHA = qSHA
 	}
 	if approval, err := s.cfg.Store.GetApproval(pkg, version); err == nil && approval != nil {
-		if targetSHA != "" && approval.SHA512 == targetSHA {
+		notExpired := approval.ExpiresAt == nil || approval.ExpiresAt.IsZero() || !time.Now().After(*approval.ExpiresAt)
+		if notExpired && targetSHA != "" && approval.SHA512 == targetSHA {
 			s.clearQuarantined(pkg, version)
 			return false
 		}

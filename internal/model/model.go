@@ -163,13 +163,15 @@ type PolicyDecision struct {
 }
 
 // ApprovalRecord persists an explicit human approval bound to an exact tarball SHA-512.
+// An optional ExpiresAt enforces time-bounded exceptions that automatically re-lock.
 type ApprovalRecord struct {
-	Package    string    `json:"package"`
-	Version    string    `json:"version"`
-	SHA512     string    `json:"sha512"`
-	ApprovedBy string    `json:"approved_by"`
-	Reason     string    `json:"reason"`
-	ApprovedAt time.Time `json:"approved_at"`
+	Package    string     `json:"package"`
+	Version    string     `json:"version"`
+	SHA512     string     `json:"sha512"`
+	ApprovedBy string     `json:"approved_by"`
+	Reason     string     `json:"reason"`
+	ApprovedAt time.Time  `json:"approved_at"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 }
 
 // AuditEvent is an append-only structured log record written for every policy decision.

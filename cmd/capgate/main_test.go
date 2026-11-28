@@ -204,6 +204,32 @@ func TestCLIApproveAllowlistAuditBenchVersion(t *testing.T) {
 	if !strings.Contains(out.String(), "capgate ") {
 		t.Fatalf("unexpected version output: %q", out.String())
 	}
+
+	// audit --verify
+	out.Reset()
+	if err := run([]string{"audit", "--verify", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit --verify failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Audit chain valid:") {
+		t.Fatalf("unexpected audit --verify output: %s", out.String())
+	}
+
+	// approve with --ttl and revoke
+	out.Reset()
+	if err := run([]string{"approve", "temp-pkg@1.0.0", "--sha512", sha, "--ttl", "24h", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("approve --ttl failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "expires=") {
+		t.Fatalf("expected expires= in approve --ttl output: %s", out.String())
+	}
+
+	out.Reset()
+	if err := run([]string{"revoke", "temp-pkg@1.0.0", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("revoke failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "Revoked approval for temp-pkg@1.0.0") {
+		t.Fatalf("unexpected revoke output: %s", out.String())
+	}
 }
 
 func TestCLIBench(t *testing.T) {
