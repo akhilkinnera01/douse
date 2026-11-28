@@ -148,6 +148,22 @@ func findPreviousVersion(
 	versions map[string]versionMeta,
 	isQuarantined func(pkg, ver, sha512 string) bool,
 ) (versionMeta, bool) {
+	cands := listPreviousVersions(pkg, targetVer, versions, isQuarantined)
+	if len(cands) == 0 {
+		return versionMeta{}, false
+	}
+	return cands[0], true
+}
+
+// listPreviousVersions returns strictly older versions from meta.versions in
+// descending semver order (preferring stable releases before prereleases when
+// targetVer is stable), skipping any disallowed versions.
+func listPreviousVersions(
+	pkg string,
+	targetVer string,
+	versions map[string]versionMeta,
+	isDisallowed func(pkg, ver, sha512 string) bool,
+) []versionMeta {
 	targetPre := isPrerelease(targetVer)
 	var stableCandidates []string
 	var preCandidates []string
@@ -159,7 +175,7 @@ func findPreviousVersion(
 		if compareSemver(ver, targetVer) >= 0 {
 			continue
 		}
-		if isQuarantined != nil && isQuarantined(pkg, ver, "") {
+		if isDisallowed != nil && isDisallowed(pkg, ver, "") {
 			continue
 		}
 		if isPrerelease(ver) {
@@ -169,25 +185,31 @@ func findPreviousVersion(
 		}
 	}
 
-	var chosen string
-	if !targetPre && len(stableCandidates) > 0 {
-		sort.Slice(stableCandidates, func(i, j int) bool {
-			return compareSemver(stableCandidates[i], stableCandidates[j]) > 0
-		})
-		chosen = stableCandidates[0]
+	sort.Slice(stableCandidates, func(i, j int) bool {
+		return compareSemver(stableCandidates[i], stableCandidates[j]) > 0
+	})
+	sort.Slice(preCandidates, func(i, j int) bool {
+		return compareSemver(preCandidates[i], preCandidates[j]) > 0
+	})
+
+	var ordered []string
+	if !targetPre {
+		ordered = append(ordered, stableCandidates...)
+		ordered = append(ordered, preCandidates...)
 	} else {
-		all := append(stableCandidates, preCandidates...)
-		if len(all) == 0 {
-			return versionMeta{}, false
-		}
-		sort.Slice(all, func(i, j int) bool {
-			return compareSemver(all[i], all[j]) > 0
+		ordered = append(stableCandidates, preCandidates...)
+		sort.Slice(ordered, func(i, j int) bool {
+			return compareSemver(ordered[i], ordered[j]) > 0
 		})
-		chosen = all[0]
 	}
 
-	vm, ok := versions[chosen]
-	return vm, ok
+	out := make([]versionMeta, 0, len(ordered))
+	for _, ver := range ordered {
+		if vm, ok := versions[ver]; ok {
+			out = append(out, vm)
+		}
+	}
+	return out
 }
 
 func tarballFilename(pkg, ver, rawURL string) string {

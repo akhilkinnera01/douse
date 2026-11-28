@@ -233,6 +233,11 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if delta.Added.Has(model.CapObfuscation) && next.Capabilities.Has(model.CapCodeExec) {
 		reasons = append(reasons, "obfuscation added alongside code execution capability")
 	}
+	if delta.Added.Has(model.CapDynamicReflection) &&
+		(next.Capabilities.HasAny(model.CapObfuscation|model.CapEnvAccess|model.CapSecretPaths|model.CapNetEgress|model.CapCodeExec) ||
+			delta.Added.Has(model.CapObfuscation)) {
+		reasons = append(reasons, "dynamic runtime reflection paired with obfuscation or sensitive capability")
+	}
 	if len(delta.MCPDiffs) > 0 {
 		reasons = append(reasons, fmt.Sprintf("MCP rug-pull detected (%d suspicious artifact change(s))", len(delta.MCPDiffs)))
 	}

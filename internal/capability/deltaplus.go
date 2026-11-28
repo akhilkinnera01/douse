@@ -261,6 +261,100 @@ func isReflectExecCall(tokens []lexer.Token, idx int) (string, bool) {
 	return "", false
 }
 
+// dynamicReflectionRoots are security-critical JS roots whose computed
+// non-literal property access (`globalThis[expr]`, `process[expr]`) can reach
+// arbitrary runtime capabilities while evading static identifier matching.
+var dynamicReflectionRoots = map[string]bool{
+	"globalThis": true,
+	"global":     true,
+	"window":     true,
+	"self":       true,
+	"process":    true,
+	"module":     true,
+}
+
+// matchDynamicRootSubscript detects `root[expr]` where root is a security-critical
+// global/process/module object and expr is a non-literal, non-Symbol expression.
+func matchDynamicRootSubscript(tokens []lexer.Token, idx int) (string, bool) {
+	tok := tokens[idx]
+	if tok.Kind != lexer.TokenIdent || !dynamicReflectionRoots[tok.Value] {
+		return "", false
+	}
+	// Ignore property names like `obj.process[k]` or `obj.window[k]`.
+	if idx > 0 && (tokens[idx-1].Value == "." || tokens[idx-1].Value == "?.") {
+		return "", false
+	}
+	if idx+2 >= len(tokens) || tokens[idx+1].Kind != lexer.TokenPunct || tokens[idx+1].Value != "[" {
+		return "", false
+	}
+	// Find matching ']'.
+	depth := 0
+	closeIdx := -1
+	for j := idx + 1; j < len(tokens) && j < idx+64; j++ {
+		if tokens[j].Kind == lexer.TokenPunct {
+			if tokens[j].Value == "[" {
+				depth++
+			} else if tokens[j].Value == "]" {
+				depth--
+				if depth == 0 {
+					closeIdx = j
+					break
+				}
+			}
+		}
+	}
+	if closeIdx <= idx+1 {
+		return "", false
+	}
+	inner := tokens[idx+2 : closeIdx]
+	if len(inner) == 0 {
+		return "", false
+	}
+	// Static string or numeric subscripts are handled by standard member-chain rules.
+	if len(inner) == 1 && (inner[0].IsStringLiteral() || inner[0].Kind == lexer.TokenNumber) {
+		return "", false
+	}
+	// Standard Symbol registry lookups (`globalThis[Symbol.for("...")]`) are benign.
+	if inner[0].Kind == lexer.TokenIdent && inner[0].Value == "Symbol" {
+		return "", false
+	}
+	return fmt.Sprintf("computed dynamic property access on %s[...]", tok.Value), true
+}
+
+// isDynamicCharCodeUse detects sparse/dynamic String.fromCharCode or
+// String.fromCodePoint usage: non-literal arguments (e.g. `fromCharCode(c ^ k)`),
+// spread/apply (`fromCharCode(...arr)` / `fromCharCode.apply(...)`), or callback
+// passing (`.map(String.fromCharCode)`).
+func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
+	// Case 1: `.apply(` or `.call(` chained onto `fromCharCode`.
+	if idx+3 < len(tokens) && tokens[idx+1].Value == "." &&
+		(tokens[idx+2].Value == "apply" || tokens[idx+2].Value == "call") &&
+		tokens[idx+3].Value == "(" {
+		return true
+	}
+	// Case 2: passed as callback value without immediate `(` (e.g. `.map(String.fromCharCode)`).
+	if idx+1 < len(tokens) && (tokens[idx+1].Value == ")" || tokens[idx+1].Value == ",") {
+		if idx >= 2 && tokens[idx-1].Value == "." && tokens[idx-2].Value == "String" {
+			return true
+		}
+	}
+	// Case 3: called with at least one non-number argument (variable, arithmetic, spread).
+	if idx+1 < len(tokens) && tokens[idx+1].Value == "(" {
+		args, closeParen := splitCallArgs(tokens, idx+1)
+		if closeParen > idx+1 && len(args) > 0 {
+			for _, arg := range args {
+				if len(arg.tokens) == 0 {
+					continue
+				}
+				if !(len(arg.tokens) == 1 && arg.tokens[0].Kind == lexer.TokenNumber) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // decodeStaticEncodedLiteral attempts bounded decoding of a static base64/hex
 // argument to atob(...) or Buffer.from(..., "base64"|"hex").
 func decodeStaticEncodedLiteral(raw string, encoding string) (string, bool) {

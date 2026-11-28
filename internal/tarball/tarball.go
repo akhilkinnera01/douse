@@ -35,6 +35,9 @@ var (
 	ErrPathTraversal = errors.New("tarball path traversal rejected")
 	// ErrUnsupportedEntry indicates an archive contained a disallowed tar entry type.
 	ErrUnsupportedEntry = errors.New("tarball unsupported entry type")
+	// ErrDuplicatePath indicates an archive contained duplicate normalized file paths,
+	// which can cause differential extraction ambiguity between scanner and npm/tar.
+	ErrDuplicatePath = errors.New("tarball duplicate archive path rejected")
 )
 
 // Limits bounds compressed size, decompressed size, file count, and per-file size.
@@ -196,6 +199,7 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 		entryCount       int
 		fallbackPkgBytes []byte
 		exactPkgFound    bool
+		seenPaths        = make(map[string]bool)
 	)
 
 	for {
@@ -228,18 +232,30 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 			continue
 
 		case tar.TypeSymlink:
+			if seenPaths[cleanName] {
+				return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
+			}
+			seenPaths[cleanName] = true
 			if err := validateSymlink(cleanName, hdr.Linkname); err != nil {
 				return nil, err
 			}
 			continue
 
 		case tar.TypeLink:
+			if seenPaths[cleanName] {
+				return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
+			}
+			seenPaths[cleanName] = true
 			if err := validateHardlink(cleanName, hdr.Linkname); err != nil {
 				return nil, err
 			}
 			continue
 
 		case tar.TypeReg, tar.TypeRegA:
+			if seenPaths[cleanName] {
+				return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
+			}
+			seenPaths[cleanName] = true
 			// Handled below.
 
 		default:
