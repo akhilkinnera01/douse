@@ -13,19 +13,21 @@ jobs:
   test-fuzz-and-bench:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.x"
           cache: false
       - name: Vet and race tests
         run: |
           go vet ./...
+          GOOS=windows go vet ./...
           go test -race -count=1 ./...
-      - name: Native fuzz smoke tests (lexer and tarball parser)
+      - name: Native fuzz smoke tests (lexer, tarball, and MCP diff)
         run: |
           go test -fuzz=FuzzExtractTokens -fuzztime=5s ./internal/lexer
           go test -fuzz=FuzzInspectBytes -fuzztime=5s ./internal/tarball
+          go test -fuzz=FuzzDiffArtifacts -fuzztime=5s ./internal/mcpdiff
       - name: Build and offline adversarial benchmark
         run: |
           make build
@@ -36,12 +38,12 @@ jobs:
     runs-on: ubuntu-latest
     needs: test-fuzz-and-bench
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.x"
           cache: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
       - name: Ephemeral strict-profile capgate run smoke test + non-zero audit chain verify
@@ -64,7 +66,7 @@ jobs:
   docker-hardened-smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build distroless non-root container image and validate Compose
         run: |
           docker compose config --quiet
