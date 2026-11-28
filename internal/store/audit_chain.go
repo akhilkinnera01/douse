@@ -126,3 +126,73 @@ func (s *Store) hasRotatedAuditBackupsLocked() bool {
 	}
 	return false
 }
+
+// readLastAuditEventFromFile reads the final non-empty JSON line of an audit
+// file by seeking backward from EOF in bounded chunks (O(1) per append, CG-10)
+// and returns any I/O or JSON corruption error immediately (CG-05).
+func readLastAuditEventFromFile(path string) (model.AuditEvent, bool, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return model.AuditEvent{}, false, nil
+	}
+	if err != nil {
+		return model.AuditEvent{}, false, fmt.Errorf("store: open audit tail %s: %w", path, err)
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return model.AuditEvent{}, false, fmt.Errorf("store: stat audit tail %s: %w", path, err)
+	}
+	size := info.Size()
+	if size == 0 {
+		return model.AuditEvent{}, false, nil
+	}
+
+	const maxTailWindow int64 = 1 << 20 // 1 MiB ceiling for a single audit line
+	var window int64 = 4096
+	for {
+		if window > size {
+			window = size
+		}
+		offset := size - window
+		buf := make([]byte, window)
+		if _, err := f.ReadAt(buf, offset); err != nil {
+			return model.AuditEvent{}, false, fmt.Errorf("store: read audit tail %s: %w", path, err)
+		}
+
+		trimmed := strings.TrimRight(string(buf), " \t\r\n")
+		if trimmed == "" {
+			if offset == 0 {
+				return model.AuditEvent{}, false, nil
+			}
+			if window >= maxTailWindow {
+				return model.AuditEvent{}, false, fmt.Errorf("%w: audit tail exceeds %d bytes", ErrAuditTampered, maxTailWindow)
+			}
+			window *= 2
+			continue
+		}
+
+		lastNL := strings.LastIndexByte(trimmed, '\n')
+		if lastNL >= 0 {
+			line := strings.TrimSpace(trimmed[lastNL+1:])
+			var ev model.AuditEvent
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				return model.AuditEvent{}, false, fmt.Errorf("%w: corrupt audit tail in %s: %v", ErrAuditTampered, path, err)
+			}
+			return ev, true, nil
+		}
+		if offset == 0 {
+			line := strings.TrimSpace(trimmed)
+			var ev model.AuditEvent
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				return model.AuditEvent{}, false, fmt.Errorf("%w: corrupt audit tail in %s: %v", ErrAuditTampered, path, err)
+			}
+			return ev, true, nil
+		}
+		if window >= maxTailWindow {
+			return model.AuditEvent{}, false, fmt.Errorf("%w: audit line exceeds %d bytes", ErrAuditTampered, maxTailWindow)
+		}
+		window *= 2
+	}
+}

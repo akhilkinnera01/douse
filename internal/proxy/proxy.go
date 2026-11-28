@@ -65,6 +65,8 @@ type Config struct {
 	UpstreamTimeout      time.Duration
 	PackumentTTL         time.Duration
 	MaxPackumentBytes    int64
+	MaxPackCacheBytes    int64
+	MaxInFlightBytes     int64
 	MaxConcurrentFetches int
 	TarballLimits        tarball.Limits
 	FailMode             FailMode
@@ -114,8 +116,9 @@ type metricsCounters struct {
 }
 
 type cachedPackument struct {
-	meta      *packumentMeta
-	expiresAt time.Time
+	meta        *packumentMeta
+	expiresAt   time.Time
+	approxBytes int64
 }
 
 type tarballEvalResult struct {
@@ -139,6 +142,7 @@ type Server struct {
 	egress         *egressGuard
 	httpClient     *http.Client
 	fetchSem       chan struct{}
+	memBudget      *byteBudget
 	sf             singleflight.Group
 	metrics        metricsCounters
 	logger         *slog.Logger
@@ -150,8 +154,9 @@ type Server struct {
 	stopCh   chan struct{}
 	wg       sync.WaitGroup
 
-	packMu    sync.RWMutex
-	packCache map[string]cachedPackument
+	packMu         sync.RWMutex
+	packCache      map[string]cachedPackument
+	packCacheBytes int64
 
 	quarMu      sync.RWMutex
 	quarantined map[string]string // pkg@version -> sha512
@@ -184,6 +189,12 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if cfg.MaxPackumentBytes <= 0 {
 		cfg.MaxPackumentBytes = defaultMaxPackumentBytes
+	}
+	if cfg.MaxPackCacheBytes <= 0 {
+		cfg.MaxPackCacheBytes = 64 << 20 // 64 MiB default packument cache ceiling (CG-14)
+	}
+	if cfg.MaxInFlightBytes <= 0 {
+		cfg.MaxInFlightBytes = 256 << 20 // 256 MiB default in-flight archive memory budget (CG-13)
 	}
 	if cfg.MaxConcurrentFetches <= 0 {
 		cfg.MaxConcurrentFetches = defaultMaxConcurrentFetch
@@ -219,6 +230,7 @@ func NewServer(cfg Config) (*Server, error) {
 		egress:         guard,
 		httpClient:     guard.newHTTPClient(cfg.UpstreamTimeout),
 		fetchSem:       make(chan struct{}, cfg.MaxConcurrentFetches),
+		memBudget:      newByteBudget(cfg.MaxInFlightBytes),
 		logger:         logger,
 		stopCh:         make(chan struct{}),
 		packCache:      make(map[string]cachedPackument),
@@ -356,8 +368,12 @@ func (s *Server) sweepExpiredPackuments() {
 	s.packMu.Lock()
 	for k, v := range s.packCache {
 		if now.After(v.expiresAt) {
+			s.packCacheBytes -= v.approxBytes
 			delete(s.packCache, k)
 		}
+	}
+	if s.packCacheBytes < 0 {
+		s.packCacheBytes = 0
 	}
 	s.packMu.Unlock()
 }
@@ -623,9 +639,12 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		return
 	}
 
+	authScope := authScopeHash(r.Header)
+	authHeaders := cloneAuthHeaders(r.Header)
+
 	// Fast-path CAS check before singleflight when we can identify the stored SHA-512.
 	if cachedSHA := s.lookupCachedSHA512(pkg, vm); cachedSHA != "" {
-		res, hit, err := s.tryServeFromCAS(r.Context(), pkg, vm, cachedSHA, meta)
+		res, hit, err := s.tryServeFromCAS(r.Context(), pkg, vm, cachedSHA, meta, authHeaders, authScope)
 		if err != nil {
 			s.writeUpstreamError(w, err)
 			return
@@ -638,13 +657,14 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		}
 	}
 
-	key := fmt.Sprintf("tarball:%s@%s", pkg, vm.version)
+	// CG-06: Scope singleflight key on 5-tuple H(registry, pkg, version, digest, authScope).
+	key := s.tarballFlightKey("tarball", pkg, vm.version, vm.integrity+"|"+vm.shasum, authScope)
 	executed := false
 	val, err, _ := s.sf.Do(key, func() (any, error) {
 		executed = true
 		sfCtx, cancel := detachContextWithTimeout(r.Context(), s.cfg.UpstreamTimeout*2)
 		defer cancel()
-		return s.fetchAndEvaluateTarball(sfCtx, pkg, vm, meta)
+		return s.fetchAndEvaluateTarball(sfCtx, pkg, vm, meta, authHeaders, authScope)
 	})
 	if !executed {
 		s.metrics.singleflightShared.Add(1)
@@ -677,6 +697,8 @@ func (s *Server) tryServeFromCAS(
 	vm versionMeta,
 	sha512Hex string,
 	meta *packumentMeta,
+	authHeaders http.Header,
+	authScope string,
 ) (tarballEvalResult, bool, error) {
 	hasTB, err := s.cfg.Store.HasTarball(sha512Hex)
 	if err != nil || !hasTB {
@@ -714,7 +736,7 @@ func (s *Server) tryServeFromCAS(
 	}
 
 	start := time.Now()
-	prevFP, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta)
+	prevFP, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
 	if err != nil {
 		s.logger.Warn("predecessor baseline fetch failed", "pkg", pkg, "version", vm.version, "fail_mode", s.cfg.FailMode, "error", err)
 		if s.cfg.FailMode == FailClosed {
@@ -796,10 +818,12 @@ func (s *Server) fetchAndEvaluateTarball(
 	pkg string,
 	vm versionMeta,
 	meta *packumentMeta,
+	authHeaders http.Header,
+	authScope string,
 ) (tarballEvalResult, error) {
 	// Re-check CAS inside singleflight in case another caller populated it right before.
 	if cachedSHA := s.lookupCachedSHA512(pkg, vm); cachedSHA != "" {
-		if res, hit, err := s.tryServeFromCAS(ctx, pkg, vm, cachedSHA, meta); err != nil {
+		if res, hit, err := s.tryServeFromCAS(ctx, pkg, vm, cachedSHA, meta, authHeaders, authScope); err != nil {
 			return tarballEvalResult{}, err
 		} else if hit {
 			return res, nil
@@ -819,22 +843,34 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	release, err := s.acquireFetchSlot(ctx)
+	maxComp := s.cfg.TarballLimits.MaxCompressedBytes
+	if maxComp <= 0 {
+		maxComp = tarball.DefaultMaxCompressedBytes
+	}
+	releaseMem, err := s.memBudget.Acquire(ctx, maxComp)
 	if err != nil {
+		return tarballEvalResult{}, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, vm.version, err),
+		}
+	}
+	releaseSlot, err := s.acquireFetchSlot(ctx)
+	if err != nil {
+		releaseMem()
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusServiceUnavailable,
 			msg:  fmt.Sprintf("proxy fetch concurrency saturated for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
+	release := func() {
+		releaseSlot()
+		releaseMem()
+	}
 
 	start := time.Now()
 	s.metrics.upstreamFetches.Add(1)
 
-	maxComp := s.cfg.TarballLimits.MaxCompressedBytes
-	if maxComp <= 0 {
-		maxComp = tarball.DefaultMaxCompressedBytes
-	}
-	tgzBytes, _, err := s.fetchUpstreamBytes(ctx, vm.tarballURL, nil, maxComp)
+	tgzBytes, _, err := s.fetchUpstreamBytes(ctx, vm.tarballURL, authHeaders, maxComp)
 	if err != nil {
 		release()
 		return tarballEvalResult{}, err
@@ -869,11 +905,11 @@ func (s *Server) fetchAndEvaluateTarball(
 
 	fp := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
 	fp.PublishedAt = vm.publishedAt
-	// Release slot before fetching predecessor so primary and predecessor fetches
-	// share fetchSem cleanly without risk of self-deadlock under saturation.
+	// Release slot & memory budget before fetching predecessor so primary and
+	// predecessor fetches share concurrency and memory budgets without deadlock.
 	release()
 
-	prevFP, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta)
+	prevFP, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
 	if err != nil {
 		s.logger.Warn("predecessor baseline fetch failed", "pkg", pkg, "version", vm.version, "fail_mode", s.cfg.FailMode, "error", err)
 		if s.cfg.FailMode == FailClosed {
@@ -937,6 +973,8 @@ func (s *Server) ensurePrevFingerprint(
 	pkg string,
 	targetVer string,
 	meta *packumentMeta,
+	authHeaders http.Header,
+	authScope string,
 ) (*model.Fingerprint, error) {
 	isDisallowedBaseline := func(p, v, h string) bool {
 		if s.isVersionQuarantined(p, v, h) || s.cfg.Engine.IsBlocked(p, v) {
@@ -969,7 +1007,7 @@ func (s *Server) ensurePrevFingerprint(
 			}
 
 			// 2. Fetch and fingerprint the unseen predecessor (state = OBSERVED until verified).
-			fp, err := s.fetchPredecessorFingerprint(ctx, pkg, prevMeta)
+			fp, err := s.fetchPredecessorFingerprint(ctx, pkg, prevMeta, authHeaders, authScope)
 			if err != nil {
 				s.metrics.prevFetchErrors.Add(1)
 				return nil, fmt.Errorf("fetch predecessor %s@%s: %w", pkg, prevMeta.version, err)
@@ -981,7 +1019,7 @@ func (s *Server) ensurePrevFingerprint(
 			//    older anchor (preferring >=72h older when timestamps exist to defeat
 			//    rapid-fire multi-publish laundering attacks).
 			anchorMeta := selectContinuityAnchor(prevMeta, candidates[i+1:])
-			admitted, reason, err := s.verifyPredecessorTrust(ctx, pkg, fp, anchorMeta)
+			admitted, reason, err := s.verifyPredecessorTrust(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
 			if err != nil {
 				s.metrics.prevFetchErrors.Add(1)
 				return nil, fmt.Errorf("verify predecessor %s@%s: %w", pkg, prevMeta.version, err)
@@ -1049,6 +1087,8 @@ func (s *Server) fetchPredecessorFingerprint(
 	ctx context.Context,
 	pkg string,
 	prevMeta versionMeta,
+	authHeaders http.Header,
+	authScope string,
 ) (*model.Fingerprint, error) {
 	if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
 		if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
@@ -1064,7 +1104,7 @@ func (s *Server) fetchPredecessorFingerprint(
 	if err := s.validateTarballURL(prevMeta.tarballURL); err != nil {
 		return nil, fmt.Errorf("disallowed predecessor tarball URL for %s@%s: %w", pkg, prevMeta.version, err)
 	}
-	key := fmt.Sprintf("prev:%s@%s", pkg, prevMeta.version)
+	key := s.tarballFlightKey("prev", pkg, prevMeta.version, prevMeta.integrity+"|"+prevMeta.shasum, authScope)
 	val, err, _ := s.sf.Do(key, func() (any, error) {
 		if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
 			if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
@@ -1077,18 +1117,24 @@ func (s *Server) fetchPredecessorFingerprint(
 		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
 		defer cancel()
 
+		maxComp := s.cfg.TarballLimits.MaxCompressedBytes
+		if maxComp <= 0 {
+			maxComp = tarball.DefaultMaxCompressedBytes
+		}
+		releaseMem, err := s.memBudget.Acquire(sfCtx, maxComp)
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
+		defer releaseMem()
+
 		releasePrev, err := s.acquireFetchSlot(sfCtx)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
 		defer releasePrev()
 
-		maxComp := s.cfg.TarballLimits.MaxCompressedBytes
-		if maxComp <= 0 {
-			maxComp = tarball.DefaultMaxCompressedBytes
-		}
 		s.metrics.upstreamFetches.Add(1)
-		tgzBytes, _, err := s.fetchUpstreamBytes(sfCtx, prevMeta.tarballURL, nil, maxComp)
+		tgzBytes, _, err := s.fetchUpstreamBytes(sfCtx, prevMeta.tarballURL, authHeaders, maxComp)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
@@ -1141,6 +1187,8 @@ func (s *Server) verifyPredecessorTrust(
 	pkg string,
 	fp *model.Fingerprint,
 	anchorMeta *versionMeta,
+	authHeaders http.Header,
+	authScope string,
 ) (bool, string, error) {
 	// Explicit SHA-512 approval promotes predecessor directly to APPROVED.
 	if approval, err := s.cfg.Store.GetApproval(pkg, fp.Version); err == nil && approval != nil {
@@ -1199,7 +1247,7 @@ func (s *Server) verifyPredecessorTrust(
 	if anchorMeta == nil {
 		return false, "unapproved brand-new predecessor holds sensitive coupled capabilities without older anchor", nil
 	}
-	anchorFP, err := s.fetchPredecessorFingerprint(ctx, pkg, *anchorMeta)
+	anchorFP, err := s.fetchPredecessorFingerprint(ctx, pkg, *anchorMeta, authHeaders, authScope)
 	if err != nil {
 		if s.cfg.FailMode == FailClosed {
 			return false, "", err
@@ -1413,23 +1461,101 @@ func (s *Server) putPackumentCache(pkg string, meta *packumentMeta) {
 	if meta == nil {
 		return
 	}
+	entryBytes := estimatePackumentBytes(meta)
 	s.packMu.Lock()
 	defer s.packMu.Unlock()
-	if len(s.packCache) >= 1024 {
-		now := time.Now()
+
+	now := time.Now()
+	// Remove existing entry size before replacing.
+	if prev, ok := s.packCache[pkg]; ok {
+		s.packCacheBytes -= prev.approxBytes
+		delete(s.packCache, pkg)
+	}
+	// Evict expired entries first.
+	for k, v := range s.packCache {
+		if now.After(v.expiresAt) {
+			s.packCacheBytes -= v.approxBytes
+			delete(s.packCache, k)
+		}
+	}
+	// CG-14: Enforce both aggregate byte budget (MaxPackCacheBytes) and entry cap.
+	for len(s.packCache) > 0 && (len(s.packCache) >= 1024 || (s.cfg.MaxPackCacheBytes > 0 && s.packCacheBytes+entryBytes > s.cfg.MaxPackCacheBytes)) {
+		var oldestKey string
+		var oldestExp time.Time
+		first := true
 		for k, v := range s.packCache {
-			if now.After(v.expiresAt) {
-				delete(s.packCache, k)
+			if first || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+				first = false
 			}
 		}
-		if len(s.packCache) >= 1024 {
-			s.packCache = make(map[string]cachedPackument)
+		if oldestKey == "" {
+			break
 		}
+		s.packCacheBytes -= s.packCache[oldestKey].approxBytes
+		delete(s.packCache, oldestKey)
+	}
+	if s.packCacheBytes < 0 {
+		s.packCacheBytes = 0
+	}
+	if s.cfg.MaxPackCacheBytes > 0 && entryBytes > s.cfg.MaxPackCacheBytes {
+		return
 	}
 	s.packCache[pkg] = cachedPackument{
-		meta:      meta,
-		expiresAt: time.Now().Add(s.cfg.PackumentTTL),
+		meta:        meta,
+		expiresAt:   now.Add(s.cfg.PackumentTTL),
+		approxBytes: entryBytes,
 	}
+	s.packCacheBytes += entryBytes
+}
+
+func estimatePackumentBytes(meta *packumentMeta) int64 {
+	if meta == nil {
+		return 0
+	}
+	var total int64 = 128 + int64(len(meta.name))
+	for k, v := range meta.distTags {
+		total += int64(len(k) + len(v) + 32)
+	}
+	for k, vm := range meta.versions {
+		total += int64(len(k) + len(vm.version) + len(vm.tarballURL) + len(vm.integrity) + len(vm.shasum) + 96)
+	}
+	return total
+}
+
+func authScopeHash(h http.Header) string {
+	auth := strings.TrimSpace(h.Get("Authorization"))
+	authType := strings.TrimSpace(h.Get("Npm-Auth-Type"))
+	if auth == "" && authType == "" {
+		return "anon"
+	}
+	sum := sha256.Sum256([]byte(auth + "|" + authType))
+	return hex.EncodeToString(sum[:16])
+}
+
+func cloneAuthHeaders(h http.Header) http.Header {
+	if h == nil {
+		return nil
+	}
+	auth := h.Get("Authorization")
+	authType := h.Get("Npm-Auth-Type")
+	if auth == "" && authType == "" {
+		return nil
+	}
+	out := make(http.Header, 2)
+	if auth != "" {
+		out.Set("Authorization", auth)
+	}
+	if authType != "" {
+		out.Set("Npm-Auth-Type", authType)
+	}
+	return out
+}
+
+func (s *Server) tarballFlightKey(prefix, pkg, ver, digest, authScope string) string {
+	sum := sha256.Sum256([]byte(s.upstreamOrigin + "\x00" + pkg + "\x00" + ver + "\x00" + digest + "\x00" + authScope))
+	return prefix + ":" + hex.EncodeToString(sum[:])
 }
 
 func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {

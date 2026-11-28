@@ -40,23 +40,35 @@ const (
 
 	// DefaultMaxTarballCacheBytes caps cached .tgz disk usage at 1 GiB before LRU eviction.
 	DefaultMaxTarballCacheBytes int64 = 1 << 30
+	// DefaultMaxFingerprintCacheBytes caps cached fingerprint JSON usage at 256 MiB before LRU eviction.
+	DefaultMaxFingerprintCacheBytes int64 = 256 << 20
+	// DefaultMaxIndexEntries caps latest_index.json entries at 50,000 before pruning oldest versions.
+	DefaultMaxIndexEntries = 50_000
 	// DefaultMaxAuditBytes caps active audit.jsonl size at 10 MiB before rotation.
 	DefaultMaxAuditBytes int64 = 10 << 20
 	// DefaultMaxAuditBackups retains 3 rotated audit log backups (audit.jsonl.1..3).
 	DefaultMaxAuditBackups = 3
 )
 
-// Options configures CAS tarball disk quotas and audit log rotation.
+// Options configures CAS tarball/fingerprint disk quotas, index bounds, and audit log rotation.
 // Zero values use defaults; negative values disable the corresponding limit.
 type Options struct {
-	MaxTarballCacheBytes int64
-	MaxAuditBytes        int64
-	MaxAuditBackups      int
+	MaxTarballCacheBytes     int64
+	MaxFingerprintCacheBytes int64
+	MaxIndexEntries          int
+	MaxAuditBytes            int64
+	MaxAuditBackups          int
 }
 
 func (o Options) withDefaults() Options {
 	if o.MaxTarballCacheBytes == 0 {
 		o.MaxTarballCacheBytes = DefaultMaxTarballCacheBytes
+	}
+	if o.MaxFingerprintCacheBytes == 0 {
+		o.MaxFingerprintCacheBytes = DefaultMaxFingerprintCacheBytes
+	}
+	if o.MaxIndexEntries == 0 {
+		o.MaxIndexEntries = DefaultMaxIndexEntries
 	}
 	if o.MaxAuditBytes == 0 {
 		o.MaxAuditBytes = DefaultMaxAuditBytes
@@ -367,10 +379,62 @@ func (s *Store) PutFingerprint(fp model.Fingerprint) error {
 	if err := writeFileAtomic(path, encoded, filePerm); err != nil {
 		return fmt.Errorf("store: write fingerprint: %w", err)
 	}
+	if s.opts.MaxFingerprintCacheBytes > 0 {
+		if err := s.evictFingerprintsLocked(path); err != nil {
+			return fmt.Errorf("store: evict fingerprints: %w", err)
+		}
+	}
 
 	if fp.Package != "" && fp.Version != "" {
 		if err := s.setLatestLocked(fp.Package, fp.Version, norm); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) evictFingerprintsLocked(keepPath string) error {
+	root := filepath.Join(s.baseDir, fingerprintsDirName, sha512DirName)
+	type entry struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var entries []entry
+	var total int64
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
+			return nil
+		}
+		info, statErr := d.Info()
+		if statErr != nil {
+			return nil
+		}
+		total += info.Size()
+		entries = append(entries, entry{path: p, size: info.Size(), modTime: info.ModTime()})
+		return nil
+	})
+	if err != nil || total <= s.opts.MaxFingerprintCacheBytes {
+		return err
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].modTime.Before(entries[j].modTime)
+	})
+	for _, e := range entries {
+		if total <= s.opts.MaxFingerprintCacheBytes {
+			break
+		}
+		if e.path == keepPath {
+			continue
+		}
+		if rmErr := os.Remove(e.path); rmErr == nil {
+			total -= e.size
 		}
 	}
 	return nil
@@ -452,7 +516,11 @@ func (s *Store) setLatestLocked(pkg, version, sha512Hex string) error {
 	if err != nil {
 		return err
 	}
-	idx[pkgVersionKey(pkg, version)] = sha512Hex
+	keepKey := pkgVersionKey(pkg, version)
+	idx[keepKey] = sha512Hex
+	if s.opts.MaxIndexEntries > 0 && len(idx) > s.opts.MaxIndexEntries {
+		pruneIndexEntries(idx, s.opts.MaxIndexEntries, keepKey)
+	}
 	encoded, err := json.MarshalIndent(idx, "", "  ")
 	if err != nil {
 		return fmt.Errorf("store: marshal latest index: %w", err)
@@ -461,6 +529,24 @@ func (s *Store) setLatestLocked(pkg, version, sha512Hex string) error {
 		return fmt.Errorf("store: write latest index: %w", err)
 	}
 	return nil
+}
+
+func pruneIndexEntries(idx map[string]string, maxEntries int, keepKey string) {
+	if len(idx) <= maxEntries {
+		return
+	}
+	keys := make([]string, 0, len(idx))
+	for k := range idx {
+		if k != keepKey {
+			keys = append(keys, k)
+		}
+	}
+	// Deterministic eviction of oldest lexicographic/semver keys while retaining keepKey.
+	sort.Strings(keys)
+	toDrop := len(idx) - maxEntries
+	for i := 0; i < toDrop && i < len(keys); i++ {
+		delete(idx, keys[i])
+	}
 }
 
 // GetVersionSHA512 looks up the SHA-512 hex digest for pkg@version in latest_index.json.
@@ -780,17 +866,27 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	return nil
 }
 
+// loadAuditHeadHashLocked reads only the last non-empty JSON line from the
+// active audit.jsonl (or its immediate .1 backup right after rotation) in O(1)
+// time instead of parsing the entire retained audit history (CG-10), while
+// failing closed on any I/O or JSON corruption error (CG-05).
 func (s *Store) loadAuditHeadHashLocked() (string, error) {
-	events, err := s.queryAuditLocked(1)
+	activePath := filepath.Join(s.baseDir, auditFile)
+	ev, found, err := readLastAuditEventFromFile(activePath)
 	if err != nil {
 		return "", err
 	}
-	if len(events) == 0 {
+	if !found && s.opts.MaxAuditBackups > 0 {
+		ev, found, err = readLastAuditEventFromFile(activePath + ".1")
+		if err != nil {
+			return "", err
+		}
+	}
+	if !found {
 		return genesisAuditHash, nil
 	}
-	last := events[len(events)-1]
-	if last.EntryHash != "" {
-		return last.EntryHash, nil
+	if ev.EntryHash != "" {
+		return ev.EntryHash, nil
 	}
 	return genesisAuditHash, nil
 }
