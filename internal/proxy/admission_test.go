@@ -79,10 +79,10 @@ func TestWarmCacheEnforcesAuthoritativeFailClosedIntegrity(t *testing.T) {
 }
 
 func TestWarmCacheBindsRequestedIdentityAndInvalidatesOldAnalyzerVersion(t *testing.T) {
-	// Identical bytes published under benign-pkg AND blocked-pkg, plus stale AnalyzerVersion=1.
-	tgz := buildTestTarball(t, "benign-pkg", "1.0.0", nil, map[string]string{
-		"index.js":               "module.exports = 1;\n",
-		"prebuilds/addon.node":   "\x7fELF",
+	// Stale AnalyzerVersion=1 tarball for stale-native plus identical-SHA alias test.
+	tgz := buildTestTarball(t, "stale-native", "1.0.0", nil, map[string]string{
+		"index.js":             "module.exports = 1;\n",
+		"prebuilds/addon.node": "\x7fELF",
 	})
 	sha := store.SHA512Hex(tgz)
 
