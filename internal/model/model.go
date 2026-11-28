@@ -104,18 +104,19 @@ type MCPArtifact struct {
 
 // Fingerprint summarizes the static security footprint of a single package version.
 type Fingerprint struct {
-	Package       string            `json:"package"`
-	Version       string            `json:"version"`
-	SHA512        string            `json:"sha512"`
-	PublishedAt   time.Time         `json:"published_at,omitempty"`
-	Capabilities  Capability        `json:"capabilities"`
-	Evidence      []Evidence        `json:"evidence,omitempty"`
-	Scripts       map[string]string `json:"scripts,omitempty"`
-	HasBindingGyp bool              `json:"has_binding_gyp"`
-	MCPArtifacts  []MCPArtifact     `json:"mcp_artifacts,omitempty"`
-	FileCount     int               `json:"file_count"`
-	TotalBytes    int64             `json:"total_bytes"`
-	AnalyzedAt    time.Time         `json:"analyzed_at"`
+	AnalyzerVersion int               `json:"analyzer_version,omitempty"`
+	Package         string            `json:"package"`
+	Version         string            `json:"version"`
+	SHA512          string            `json:"sha512"`
+	PublishedAt     time.Time         `json:"published_at,omitempty"`
+	Capabilities    Capability        `json:"capabilities"`
+	Evidence        []Evidence        `json:"evidence,omitempty"`
+	Scripts         map[string]string `json:"scripts,omitempty"`
+	HasBindingGyp   bool              `json:"has_binding_gyp"`
+	MCPArtifacts    []MCPArtifact     `json:"mcp_artifacts,omitempty"`
+	FileCount       int               `json:"file_count"`
+	TotalBytes      int64             `json:"total_bytes"`
+	AnalyzedAt      time.Time         `json:"analyzed_at"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or
@@ -136,6 +137,7 @@ type DeltaReport struct {
 	Added              Capability     `json:"added"`
 	Removed            Capability     `json:"removed"`
 	AddedEvidence      []Evidence     `json:"added_evidence,omitempty"`
+	ScriptsChanged     []string       `json:"scripts_changed,omitempty"`
 	BehavioralCoupling bool           `json:"behavioral_coupling"`
 	MCPDiffs           []MCPDiffEntry `json:"mcp_diffs,omitempty"`
 	CVEList            []string       `json:"cve_list,omitempty"`

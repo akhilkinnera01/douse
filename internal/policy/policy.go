@@ -192,6 +192,15 @@ func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint, now
 	return true
 }
 
+// IsBlocked reports whether pkg@version matches any policy blocklist entry.
+func (e *Engine) IsBlocked(pkg, version string) bool {
+	if e == nil {
+		return false
+	}
+	_, blocked := matchBlockedPackage(pkg, version, e.opts.BlockedPackages)
+	return blocked
+}
+
 func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint) []string {
 	var reasons []string
 
@@ -203,6 +212,8 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	}
 	if delta.Added.Has(model.CapInstallHook) {
 		reasons = append(reasons, "install lifecycle hook introduced")
+	} else if len(delta.ScriptsChanged) > 0 {
+		reasons = append(reasons, fmt.Sprintf("install lifecycle script modified (%s)", strings.Join(delta.ScriptsChanged, ", ")))
 	}
 	if delta.Added.Has(model.CapPhantomGyp) || (prev == nil && next.Capabilities.Has(model.CapPhantomGyp)) {
 		reasons = append(reasons, "Phantom Gyp detected (binding.gyp triggers implicit native build execution)")
