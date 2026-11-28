@@ -1,0 +1,45 @@
+services:
+  capgate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: capgate:local
+    container_name: capgate-proxy
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 1.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4873:4873"
+    volumes:
+      - capgate-data:/var/lib/capgate
+      - ./policy/capgate.strict.json:/etc/capgate/policy.json:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    command:
+      - "start"
+      - "--addr"
+      - "0.0.0.0:4873"
+      - "--data-dir"
+      - "/var/lib/capgate"
+      - "--policy"
+      - "/etc/capgate/policy.json"
+      - "--fail-mode"
+      - "closed"
+      - "--max-cache-mb"
+      - "1024"
+      - "--max-audit-mb"
+      - "10"
+      - "--max-concurrent-fetches"
+      - "32"
+      - "--log-format"
+      - "json"
+
+volumes:
+  capgate-data:
