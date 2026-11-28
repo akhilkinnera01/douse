@@ -112,4 +112,19 @@ func TestLoadPolicyFileBlocklistDenyCapsAndExpiringApprovals(t *testing.T) {
 	if dec := engine.Evaluate(model.DeltaReport{Added: 0}, hookFP, prevHook, expiredApp, nil); dec.Decision != model.DecisionQuarantine {
 		t.Fatalf("expired approval decision = %s, want QUARANTINE", dec.Decision)
 	}
+
+	// 4. Approval bound to a different version must NOT unlock ok-pkg@1.0.1.
+	wrongVerApp := &model.ApprovalRecord{Package: "ok-pkg", Version: "1.0.0", SHA512: "sha-hook"}
+	if dec := engine.Evaluate(model.DeltaReport{Added: 0}, hookFP, prevHook, wrongVerApp, nil); dec.Decision != model.DecisionQuarantine {
+		t.Fatalf("version-mismatched approval decision = %s, want QUARANTINE", dec.Decision)
+	}
+
+	// 5. Trailing JSON tokens in policy file must be rejected.
+	badPolicyPath := filepath.Join(dir, "trailing.policy.json")
+	if err := os.WriteFile(badPolicyPath, []byte(`{"profile":"strict"}{"extra":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadPolicyFile(badPolicyPath, DefaultOptions()); err == nil {
+		t.Fatalf("expected error on trailing JSON content in policy file")
+	}
 }

@@ -2,7 +2,9 @@ package policy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -72,6 +74,11 @@ func LoadPolicyFile(path string, base Options) (Options, error) {
 	if err := dec.Decode(&pf); err != nil {
 		return Options{}, fmt.Errorf("policy: decode %s: %w", path, err)
 	}
+	// Reject trailing JSON documents or garbage bytes after the first object.
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Options{}, fmt.Errorf("policy: unexpected trailing content in %s", path)
+	}
 
 	opts := base
 	if pf.Profile != "" {
@@ -80,6 +87,7 @@ func LoadPolicyFile(path string, base Options) (Options, error) {
 			return Options{}, err
 		}
 		profOpts.OSVClient = base.OSVClient
+		profOpts.Now = base.Now
 		opts = profOpts
 	}
 

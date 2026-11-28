@@ -160,7 +160,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	if *enableOSV {
 		osvClient = osv.NewClient(osv.Options{})
 	}
-	engine, err := buildPolicyEngine(*profile, *policyPath, osvClient)
+	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	if *enableOSV {
 		osvClient = osv.NewClient(osv.Options{})
 	}
-	engine, err := buildPolicyEngine(*profile, *policyPath, osvClient)
+	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
 	if err != nil {
 		return err
 	}
@@ -483,7 +483,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	delta := proxy.ComputeFullDelta(&prevFP, &nextFP)
 	delta.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
 
-	engine, err := buildPolicyEngine(*profile, *policyPath, nil)
+	engine, err := buildPolicyEngine(fs, *profile, *policyPath, nil)
 	if err != nil {
 		return err
 	}
@@ -613,7 +613,16 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func buildPolicyEngine(profileName, policyPath string, osvClient *osv.Client) (*policy.Engine, error) {
+func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClient *osv.Client) (*policy.Engine, error) {
+	explicitProfile := false
+	if fs != nil {
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "profile" {
+				explicitProfile = true
+			}
+		})
+	}
+
 	opts, err := policy.OptionsForProfile(policy.Profile(profileName))
 	if err != nil {
 		return nil, err
@@ -623,6 +632,18 @@ func buildPolicyEngine(profileName, policyPath string, osvClient *osv.Client) (*
 		opts, err = policy.LoadPolicyFile(policyPath, opts)
 		if err != nil {
 			return nil, err
+		}
+		if explicitProfile {
+			// Explicit CLI --profile takes precedence over the policy file's default profile
+			// while preserving blocklists, deny_capabilities, and slopsquat settings.
+			profOpts, err := policy.OptionsForProfile(policy.Profile(profileName))
+			if err != nil {
+				return nil, err
+			}
+			opts.Profile = profOpts.Profile
+			opts.AuditOnly = profOpts.AuditOnly
+			opts.QuarantineOnAnyAddedCapability = profOpts.QuarantineOnAnyAddedCapability
+			opts.QuarantineBrandNewWithAnyCap = profOpts.QuarantineBrandNewWithAnyCap
 		}
 		opts.OSVClient = osvClient
 	}

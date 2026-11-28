@@ -121,6 +121,8 @@ func NewWithOptions(baseDir string, opts Options) (*Store, error) {
 		if err := os.MkdirAll(dir, dirPerm); err != nil {
 			return nil, fmt.Errorf("store: create directory %s: %w", dir, err)
 		}
+		// Best-effort tighten pre-existing directories to owner-only permissions.
+		_ = os.Chmod(dir, dirPerm)
 	}
 
 	return &Store{
@@ -690,12 +692,18 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	s.auditMu.Lock()
 	defer s.auditMu.Unlock()
 
-	if !s.auditHeadKnown {
-		s.auditHeadHash = s.loadAuditHeadHashLocked()
-		s.auditHeadKnown = true
+	path := filepath.Join(s.baseDir, auditFile)
+	unlock, err := acquireFileLock(path)
+	if err != nil {
+		return fmt.Errorf("store: lock audit log: %w", err)
 	}
+	defer unlock()
 
-	ev.PrevHash = s.auditHeadHash
+	// Always read the current chain head under the cross-process lock so
+	// multiple capgate processes sharing baseDir never fork audit.jsonl.
+	headHash := s.loadAuditHeadHashLocked()
+
+	ev.PrevHash = headHash
 	entryHash, err := computeAuditEntryHash(ev)
 	if err != nil {
 		return fmt.Errorf("store: hash audit event: %w", err)
@@ -708,7 +716,6 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	}
 	line = append(line, '\n')
 
-	path := filepath.Join(s.baseDir, auditFile)
 	if s.opts.MaxAuditBytes > 0 {
 		if info, err := os.Stat(path); err == nil && info.Size()+int64(len(line)) > s.opts.MaxAuditBytes {
 			if err := s.rotateAuditLocked(path); err != nil {
@@ -730,6 +737,7 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 		return fmt.Errorf("store: sync audit log: %w", err)
 	}
 	s.auditHeadHash = entryHash
+	s.auditHeadKnown = true
 	return nil
 }
 

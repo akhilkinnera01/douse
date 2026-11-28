@@ -9,19 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
 const (
 	genesisAuditHash = "0000000000000000000000000000000000000000000000000000000000000000"
-	fileLockStaleAge = 30 * time.Second
-	fileLockTimeout  = 5 * time.Second
 )
 
 // ErrAuditTampered is returned by VerifyAuditChain when a hash-chain mismatch
-// indicates modification, reordering, or deletion of audit.jsonl entries.
+// indicates modification, reordering, or prefix deletion of audit.jsonl entries.
 var ErrAuditTampered = errors.New("store: audit log integrity check failed")
 
 // AuditVerifyResult summarizes the cryptographic verification of audit.jsonl.
@@ -49,8 +46,8 @@ func computeAuditEntryHash(ev model.AuditEvent) (string, error) {
 
 // VerifyAuditChain validates the SHA-256 hash chain across all retained audit
 // files (rotated backups in oldest-to-newest order followed by audit.jsonl).
-// Legacy unchained entries preceding the first chained entry are tolerated,
-// while any mismatch or missing hash after the chain starts fails verification.
+// When no rotated backups exist, the first chained entry MUST anchor to
+// genesisAuditHash so silent prefix truncation of the active log is detected.
 func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 	s.auditMu.RLock()
 	defer s.auditMu.RUnlock()
@@ -59,6 +56,8 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 	if err != nil {
 		return AuditVerifyResult{}, err
 	}
+
+	hasRotatedBackups := s.hasRotatedAuditBackupsLocked()
 
 	res := AuditVerifyResult{
 		Valid:       true,
@@ -80,13 +79,17 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 
 		expectedPrev := prevHash
 		if !chainStarted {
-			// When older rotated files were evicted by MaxAuditBackups, the earliest
-			// retained entry may anchor to an evicted prior hash; otherwise it starts at genesis.
-			expectedPrev = ev.PrevHash
-			if expectedPrev == "" {
+			if ev.PrevHash == "" {
 				res.Valid = false
 				return res, fmt.Errorf("%w: entry %d missing prev_hash", ErrAuditTampered, idx)
 			}
+			// Without rotated backups, the chain MUST begin at genesisAuditHash;
+			// accepting an arbitrary hash would hide prefix deletion.
+			if !hasRotatedBackups && ev.PrevHash != genesisAuditHash {
+				res.Valid = false
+				return res, fmt.Errorf("%w: entry %d prev_hash %s does not anchor to genesis (possible prefix truncation)", ErrAuditTampered, idx, ev.PrevHash)
+			}
+			expectedPrev = ev.PrevHash
 		} else if ev.PrevHash != expectedPrev {
 			res.Valid = false
 			return res, fmt.Errorf("%w: entry %d prev_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.PrevHash, expectedPrev)
@@ -111,35 +114,15 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 	return res, nil
 }
 
-// acquireFileLock creates an exclusive cross-platform lock file (<target>.lock)
-// so concurrent CLI processes (e.g. `capgate approve` while `capgate start` runs)
-// serialize read-modify-write JSON updates cleanly without external dependencies.
-func acquireFileLock(targetPath string) (func(), error) {
-	lockPath := targetPath + ".lock"
-	if err := os.MkdirAll(filepath.Dir(lockPath), dirPerm); err != nil {
-		return nil, err
+func (s *Store) hasRotatedAuditBackupsLocked() bool {
+	if s.opts.MaxAuditBackups <= 0 {
+		return false
 	}
-	deadline := time.Now().Add(fileLockTimeout)
-	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, filePerm)
-		if err == nil {
-			_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
-			_ = f.Close()
-			return func() {
-				_ = os.Remove(lockPath)
-			}, nil
+	activePath := filepath.Join(s.baseDir, auditFile)
+	for i := 1; i <= s.opts.MaxAuditBackups; i++ {
+		if _, err := os.Stat(fmt.Sprintf("%s.%d", activePath, i)); err == nil {
+			return true
 		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		// Reclaim abandoned lock files left behind by a crashed process.
-		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > fileLockStaleAge {
-			_ = os.Remove(lockPath)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("store: timed out waiting for lock %s", lockPath)
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
+	return false
 }

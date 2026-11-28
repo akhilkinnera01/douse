@@ -176,6 +176,14 @@ type ApprovalRecord struct {
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 }
 
+// IsExpired reports whether the approval record has passed its ExpiresAt deadline.
+func (a *ApprovalRecord) IsExpired(now time.Time) bool {
+	if a == nil || a.ExpiresAt == nil || a.ExpiresAt.IsZero() {
+		return false
+	}
+	return now.After(*a.ExpiresAt)
+}
+
 // AuditEvent is an append-only structured log record written for every policy decision.
 // PrevHash and EntryHash form a tamper-evident SHA-256 hash chain across entries.
 type AuditEvent struct {
