@@ -849,23 +849,19 @@ func inspectTarballFile(path string) (model.Fingerprint, error) {
 	if ver == "" {
 		ver = "0.0.0"
 	}
-	hasGyp := res.HasBindingGyp || res.PackageJSON.Gypfile
-
-	return capability.BuildFingerprintWithExtras(
-		pkg,
-		ver,
-		sha512Hex,
-		res.PackageJSON.Scripts,
-		hasGyp,
-		res.SourceFiles,
-		res.MCPArtifacts,
-		capability.PackageExtras{
-			NativeBinaries:       res.NativeBinaries,
-			WasmModules:          res.WasmModules,
-			Dependencies:         res.PackageJSON.Dependencies,
-			OptionalDependencies: res.PackageJSON.OptionalDependencies,
-		},
-	), nil
+	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
+		Package:              pkg,
+		Version:              ver,
+		SHA512:               sha512Hex,
+		Scripts:              res.PackageJSON.Scripts,
+		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
+		Files:                res.SourceFiles,
+		ExtraArtifacts:       res.MCPArtifacts,
+		NativeBinaries:       res.NativeBinaries,
+		WasmModules:          res.WasmModules,
+		Dependencies:         res.PackageJSON.Dependencies,
+		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+	}), nil
 }
 
 func parsePkgVersion(spec string) (string, string, error) {

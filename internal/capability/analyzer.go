@@ -295,6 +295,40 @@ type PackageExtras struct {
 	OptionalDependencies map[string]string
 }
 
+// FingerprintInput bundles all metadata and archive contents needed to build a Fingerprint.
+type FingerprintInput struct {
+	Package              string
+	Version              string
+	SHA512               string
+	Scripts              map[string]string
+	HasBindingGyp        bool
+	Files                map[string][]byte
+	ExtraArtifacts       []model.MCPArtifact
+	NativeBinaries       []string
+	WasmModules          []string
+	Dependencies         map[string]string
+	OptionalDependencies map[string]string
+}
+
+// BuildFingerprintFromInput constructs a static Fingerprint from a structured FingerprintInput.
+func BuildFingerprintFromInput(in FingerprintInput) model.Fingerprint {
+	return BuildFingerprintWithExtras(
+		in.Package,
+		in.Version,
+		in.SHA512,
+		in.Scripts,
+		in.HasBindingGyp,
+		in.Files,
+		in.ExtraArtifacts,
+		PackageExtras{
+			NativeBinaries:       in.NativeBinaries,
+			WasmModules:          in.WasmModules,
+			Dependencies:         in.Dependencies,
+			OptionalDependencies: in.OptionalDependencies,
+		},
+	)
+}
+
 // BuildFingerprint constructs a complete static Fingerprint for an npm package
 // version from its metadata, lifecycle scripts, binding.gyp presence, source
 // files, and any pre-extracted non-code MCP artifacts (such as SKILL.md).
