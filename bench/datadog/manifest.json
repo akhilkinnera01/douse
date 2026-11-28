@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "datadog_repo": "DataDog/malicious-software-packages-dataset",
+  "datadog_commit": "72c723be547033c558244520524b117c8d71663b",
+  "target_malware": 100,
+  "guarddog_version": "3.2.0",
+  "benign_packages": [
+    "lodash",
+    "zod",
+    "axios",
+    "express",
+    "chalk",
+    "commander",
+    "dotenv",
+    "ws",
+    "esbuild",
+    "vite",
+    "react-dom",
+    "@anthropic-ai/sdk",
+    "@modelcontextprotocol/sdk",
+    "undici",
+    "fastify",
+    "dayjs",
+    "uuid",
+    "debug",
+    "semver",
+    "minimatch"
+  ],
+  "methodology_notes": {
+    "delta_vs_stateless_asymmetry": "In the primary deployment comparison, capgate evaluates real benign updates as version deltas (v_prev -> v_next) while GuardDog 3.2.0 is a single-version static scanner evaluating v_next alone. To show both views transparently, run_benchmark.py also reports a symmetric single-version baseline (capgate with empty predecessor vs. GuardDog) on the exact same benign tarballs.",
+    "redteam_authorship": "The 22 red-team vectors in fetch_corpus.py are author-authored regression/evasion vectors designed to test known JS obfuscation, capability shadowing, and MCP rug-pull mechanisms. They are NOT an independent third-party adversarial evaluation.",
+    "malware_isolation": "Encrypted Datadog malware archives are decrypted strictly in memory inside a non-root container with no Node.js/npm runtime into an ephemeral Docker volume, evaluated with --network=none --read-only --cap-drop=ALL, and destroyed immediately after completion."
+  }
+}

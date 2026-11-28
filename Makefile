@@ -1,4 +1,4 @@
-.PHONY: all build test vet bench docker clean
+.PHONY: all build test vet bench bench-datadog calibrate-large docker clean
 
 BINARY := bin/capgate
 
@@ -16,6 +16,12 @@ vet:
 
 bench: build
 	./$(BINARY) bench
+
+bench-datadog:
+	bash bench/datadog/run.sh
+
+calibrate-large: build
+	./$(BINARY) calibrate --packages-file bench/calibration/packages.txt --pairs 5 --concurrency 8 --profile balanced
 
 docker:
 	docker build -t capgate:local .
