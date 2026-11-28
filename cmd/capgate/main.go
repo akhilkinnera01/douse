@@ -125,6 +125,9 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
+	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
+	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
+	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
@@ -154,14 +157,17 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	engine := policy.NewEngine(opts)
 
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:       *upstream,
-		ListenAddr:        *addr,
-		Store:             st,
-		Engine:            engine,
-		OSVClient:         osvClient,
-		FailMode:          proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		TrustProxyHeaders: *trustProxy,
-		Logger:            logger,
+		UpstreamURL:          *upstream,
+		ListenAddr:           *addr,
+		Store:                st,
+		Engine:               engine,
+		OSVClient:            osvClient,
+		FailMode:             proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		MaxConcurrentFetches: *maxConcFetches,
+		AllowPrivateUpstream: *allowPrivate,
+		AllowedTarballHosts:  splitCSV(*allowedHosts),
+		TrustProxyHeaders:    *trustProxy,
+		Logger:               logger,
 	})
 	if err != nil {
 		return err
@@ -350,6 +356,16 @@ func mbToOptionBytes(mb int64) int64 {
 		return -1
 	}
 	return mb * (1 << 20)
+}
+
+func splitCSV(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func buildLogger(w io.Writer, format string) (*slog.Logger, error) {

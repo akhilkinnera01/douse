@@ -33,14 +33,16 @@ import (
 )
 
 const (
-	defaultUpstreamURL       = "https://registry.npmjs.org"
-	defaultListenAddr        = "127.0.0.1:4873"
-	defaultUpstreamTimeout   = 30 * time.Second
-	defaultPackumentTTL      = 30 * time.Second
-	defaultMaxPackumentBytes = 32 << 20 // 32 MiB cap on upstream packument JSON
-	maxPassthroughReqBytes   = 4 << 20  // 4 MiB cap on audit request bodies
-	maxPassthroughRespBytes  = 16 << 20 // 16 MiB cap on audit/search responses
-	defaultAbbreviatedAccept = "application/vnd.npm.install-v1+json, application/json;q=0.9"
+	defaultUpstreamURL        = "https://registry.npmjs.org"
+	defaultListenAddr         = "127.0.0.1:4873"
+	defaultUpstreamTimeout    = 30 * time.Second
+	defaultPackumentTTL       = 30 * time.Second
+	defaultMaxPackumentBytes  = 32 << 20 // 32 MiB cap on upstream packument JSON
+	defaultMaxConcurrentFetch = 32       // bounds in-memory tarball downloads/decompressions
+	maxServerHeaderBytes      = 64 << 10 // 64 KiB cap on inbound HTTP headers
+	maxPassthroughReqBytes    = 4 << 20  // 4 MiB cap on audit request bodies
+	maxPassthroughRespBytes   = 16 << 20 // 16 MiB cap on audit/search responses
+	defaultAbbreviatedAccept  = "application/vnd.npm.install-v1+json, application/json;q=0.9"
 )
 
 // FailMode controls proxy behavior when fetching a predecessor version's baseline fails.
@@ -53,19 +55,22 @@ const (
 
 // Config configures a capgate npm registry proxy Server.
 type Config struct {
-	UpstreamURL       string
-	ListenAddr        string
-	PublicBaseURL     string
-	Store             *store.Store
-	Engine            *policy.Engine
-	OSVClient         *osv.Client
-	UpstreamTimeout   time.Duration
-	PackumentTTL      time.Duration
-	MaxPackumentBytes int64
-	TarballLimits     tarball.Limits
-	FailMode          FailMode
-	TrustProxyHeaders bool
-	Logger            *slog.Logger
+	UpstreamURL          string
+	ListenAddr           string
+	PublicBaseURL        string
+	Store                *store.Store
+	Engine               *policy.Engine
+	OSVClient            *osv.Client
+	UpstreamTimeout      time.Duration
+	PackumentTTL         time.Duration
+	MaxPackumentBytes    int64
+	MaxConcurrentFetches int
+	TarballLimits        tarball.Limits
+	FailMode             FailMode
+	TrustProxyHeaders    bool
+	AllowPrivateUpstream bool
+	AllowedTarballHosts  []string
+	Logger               *slog.Logger
 }
 
 // MetricsSnapshot holds atomic counters exposed via GET /metrics.
@@ -128,12 +133,14 @@ func (e *httpStatusError) Error() string {
 
 // Server is the capgate npm registry proxy implementing http.Handler.
 type Server struct {
-	cfg           Config
+	cfg            Config
 	upstreamOrigin string
-	httpClient    *http.Client
-	sf            singleflight.Group
-	metrics       metricsCounters
-	logger        *slog.Logger
+	egress         *egressGuard
+	httpClient     *http.Client
+	fetchSem       chan struct{}
+	sf             singleflight.Group
+	metrics        metricsCounters
+	logger         *slog.Logger
 
 	srvMu   sync.Mutex
 	httpSrv *http.Server
@@ -177,6 +184,9 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.MaxPackumentBytes <= 0 {
 		cfg.MaxPackumentBytes = defaultMaxPackumentBytes
 	}
+	if cfg.MaxConcurrentFetches <= 0 {
+		cfg.MaxConcurrentFetches = defaultMaxConcurrentFetch
+	}
 	switch cfg.FailMode {
 	case "":
 		cfg.FailMode = FailClosed
@@ -200,16 +210,18 @@ func NewServer(cfg Config) (*Server, error) {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 
+	guard := newEgressGuard(parsedUpstream, cfg.AllowPrivateUpstream, cfg.AllowedTarballHosts)
+
 	s := &Server{
 		cfg:            cfg,
 		upstreamOrigin: strings.ToLower(parsedUpstream.Scheme) + "://" + strings.ToLower(parsedUpstream.Host),
-		httpClient: &http.Client{
-			Timeout: cfg.UpstreamTimeout,
-		},
-		logger:      logger,
-		stopCh:      make(chan struct{}),
-		packCache:   make(map[string]cachedPackument),
-		quarantined: make(map[string]string),
+		egress:         guard,
+		httpClient:     guard.newHTTPClient(cfg.UpstreamTimeout),
+		fetchSem:       make(chan struct{}, cfg.MaxConcurrentFetches),
+		logger:         logger,
+		stopCh:         make(chan struct{}),
+		packCache:      make(map[string]cachedPackument),
+		quarantined:    make(map[string]string),
 	}
 
 	s.seedQuarantineFromAudit()
@@ -252,7 +264,10 @@ func (s *Server) StartListener(ln net.Listener) error {
 	srv := &http.Server{
 		Addr:              ln.Addr().String(),
 		Handler:           s,
+		MaxHeaderBytes:    maxServerHeaderBytes,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      90 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
@@ -400,7 +415,7 @@ func (s *Server) handleSearchPassthrough(w http.ResponseWriter, r *http.Request)
 	if r.URL.RawQuery != "" {
 		targetURL += "?" + r.URL.RawQuery
 	}
-	data, ct, err := s.fetchUpstreamBytes(r.Context(), targetURL, r.Header, maxPassthroughReqBytes)
+	data, ct, err := s.fetchUpstreamBytes(r.Context(), targetURL, r.Header, maxPassthroughRespBytes)
 	if err != nil {
 		s.writeUpstreamError(w, err)
 		return
@@ -597,7 +612,9 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 	executed := false
 	val, err, _ := s.sf.Do(key, func() (any, error) {
 		executed = true
-		return s.fetchAndEvaluateTarball(r.Context(), pkg, vm, meta)
+		sfCtx, cancel := detachContextWithTimeout(r.Context(), s.cfg.UpstreamTimeout*2)
+		defer cancel()
+		return s.fetchAndEvaluateTarball(sfCtx, pkg, vm, meta)
 	})
 	if !executed {
 		s.metrics.singleflightShared.Add(1)
@@ -701,6 +718,21 @@ func (s *Server) fetchAndEvaluateTarball(
 			msg:  fmt.Sprintf("upstream packument missing tarball URL for %s@%s", pkg, vm.version),
 		}
 	}
+	if err := s.validateTarballURL(vm.tarballURL); err != nil {
+		return tarballEvalResult{}, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("disallowed tarball URL for %s@%s: %v", pkg, vm.version, err),
+		}
+	}
+
+	release, err := s.acquireFetchSlot(ctx)
+	if err != nil {
+		return tarballEvalResult{}, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy fetch concurrency saturated for %s@%s: %v", pkg, vm.version, err),
+		}
+	}
+	defer release()
 
 	start := time.Now()
 	s.metrics.upstreamFetches.Add(1)
@@ -714,7 +746,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		return tarballEvalResult{}, err
 	}
 
-	sha512Hex, err := verifyTarballIntegrity(tgzBytes, vm)
+	sha512Hex, err := verifyTarballIntegrity(tgzBytes, vm, s.cfg.FailMode == FailClosed)
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
@@ -807,6 +839,10 @@ func (s *Server) ensurePrevFingerprint(
 				s.metrics.prevFetchErrors.Add(1)
 				return nil, fmt.Errorf("missing upstream tarball URL for predecessor %s@%s", pkg, prevMeta.version)
 			}
+			if err := s.validateTarballURL(prevMeta.tarballURL); err != nil {
+				s.metrics.prevFetchErrors.Add(1)
+				return nil, fmt.Errorf("disallowed predecessor tarball URL for %s@%s: %w", pkg, prevMeta.version, err)
+			}
 			key := fmt.Sprintf("prev:%s@%s", pkg, prevMeta.version)
 			val, err, _ := s.sf.Do(key, func() (any, error) {
 				if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
@@ -814,16 +850,19 @@ func (s *Server) ensurePrevFingerprint(
 						return prevFP, nil
 					}
 				}
+				sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
+				defer cancel()
+
 				maxComp := s.cfg.TarballLimits.MaxCompressedBytes
 				if maxComp <= 0 {
 					maxComp = tarball.DefaultMaxCompressedBytes
 				}
 				s.metrics.upstreamFetches.Add(1)
-				tgzBytes, _, err := s.fetchUpstreamBytes(ctx, prevMeta.tarballURL, nil, maxComp)
+				tgzBytes, _, err := s.fetchUpstreamBytes(sfCtx, prevMeta.tarballURL, nil, maxComp)
 				if err != nil {
 					return (*model.Fingerprint)(nil), err
 				}
-				sha512Hex, err := verifyTarballIntegrity(tgzBytes, prevMeta)
+				sha512Hex, err := verifyTarballIntegrity(tgzBytes, prevMeta, s.cfg.FailMode == FailClosed)
 				if err != nil {
 					return (*model.Fingerprint)(nil), err
 				}
@@ -902,7 +941,7 @@ func ComputeFullDelta(prev *model.Fingerprint, next *model.Fingerprint) model.De
 	return delta
 }
 
-func verifyTarballIntegrity(data []byte, vm versionMeta) (string, error) {
+func verifyTarballIntegrity(data []byte, vm versionMeta, requireIntegrity bool) (string, error) {
 	if strings.TrimSpace(vm.integrity) != "" {
 		return store.VerifySRI(data, vm.integrity)
 	}
@@ -911,6 +950,9 @@ func verifyTarballIntegrity(data []byte, vm versionMeta) (string, error) {
 			return "", err
 		}
 		return store.SHA512Hex(data), nil
+	}
+	if requireIntegrity {
+		return "", fmt.Errorf("%w: packument missing dist.integrity and dist.shasum (fail-closed)", store.ErrIntegrityMismatch)
 	}
 	return store.SHA512Hex(data), nil
 }
@@ -956,9 +998,12 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		if meta, ok := s.getPackumentCache(pkg); ok {
 			return meta, nil
 		}
+		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
+		defer cancel()
+
 		upstreamURL := s.cfg.UpstreamURL + "/" + pkg
 		headers := cloneHeadersWithDefaultAccept(reqHeaders)
-		rawBody, _, err := s.fetchUpstreamBytes(ctx, upstreamURL, headers, s.cfg.MaxPackumentBytes)
+		rawBody, _, err := s.fetchUpstreamBytes(sfCtx, upstreamURL, headers, s.cfg.MaxPackumentBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -1050,12 +1095,43 @@ func (s *Server) clearQuarantined(pkg, version string) {
 	s.quarMu.Unlock()
 }
 
+func (s *Server) validateTarballURL(rawURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("%w: invalid URL %q: %v", ErrSSRFBlocked, rawURL, err)
+	}
+	return s.egress.validateURL(parsed, true)
+}
+
+func (s *Server) acquireFetchSlot(ctx context.Context) (func(), error) {
+	select {
+	case s.fetchSem <- struct{}{}:
+		return func() { <-s.fetchSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func (s *Server) fetchUpstreamBytes(
 	ctx context.Context,
 	targetURL string,
 	inHeaders http.Header,
 	maxBytes int64,
 ) ([]byte, string, error) {
+	parsedTarget, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil {
+		return nil, "", &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("invalid upstream URL: %v", err),
+		}
+	}
+	if err := s.egress.validateURL(parsedTarget, false); err != nil {
+		return nil, "", &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  err.Error(),
+		}
+	}
+
 	reqCtx, cancel := context.WithTimeout(ctx, s.cfg.UpstreamTimeout)
 	defer cancel()
 
@@ -1273,6 +1349,7 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 	}
 
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Capgate-Decision", string(res.decision.Decision))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(res.data)))
 	w.WriteHeader(http.StatusOK)
@@ -1300,6 +1377,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if status >= 400 {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
