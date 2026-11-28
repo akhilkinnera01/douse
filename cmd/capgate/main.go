@@ -84,6 +84,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runAudit(rest, stdout, stderr)
 	case "bench":
 		return runBench(rest, stdout, stderr)
+	case "calibrate":
+		return runCalibrate(rest, stdout, stderr)
 	case "version", "-v", "--version":
 		fmt.Fprintf(stdout, "capgate %s\n", version)
 		return nil
@@ -109,6 +111,7 @@ Usage:
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]
+  capgate calibrate [--packages "lodash,axios,..."] [--pairs 3] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
   capgate version
 `)
 }
@@ -757,6 +760,35 @@ func runBench(args []string, stdout, stderr io.Writer) error {
 	}
 
 	fmt.Fprint(stdout, eval.FormatMarkdown(report))
+	return nil
+}
+
+func runCalibrate(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("calibrate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	registryURL := fs.String("registry", "https://registry.npmjs.org", "npm registry base URL")
+	pkgsCSV := fs.String("packages", "", "comma-separated package list (default: curated adversarial benign set)")
+	pairs := fs.Int("pairs", 3, "consecutive stable release pairs per package")
+	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
+	jsonOut := fs.Bool("json", false, "output JSON")
+
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return err
+	}
+
+	report, err := eval.RunCalibration(context.Background(), eval.CalibrateOptions{
+		RegistryURL: *registryURL,
+		Packages:    splitCSV(*pkgsCSV),
+		PairsPerPkg: *pairs,
+		Profile:     policy.Profile(*profile),
+	})
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return writePrettyJSON(stdout, report)
+	}
+	fmt.Fprint(stdout, eval.FormatCalibrationMarkdown(report))
 	return nil
 }
 
