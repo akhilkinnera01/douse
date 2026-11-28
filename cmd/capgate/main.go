@@ -27,11 +27,12 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/osv"
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/proxy"
+	"github.com/akhilkinnera01/capgate/internal/sarif"
 	"github.com/akhilkinnera01/capgate/internal/store"
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
-const version = "v0.3.0"
+const version = "v0.4.0"
 
 type exitCodeError struct {
 	code int
@@ -402,13 +403,14 @@ func runInspect(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "output JSON")
+	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: capgate inspect <tarball.tgz> [--json]")
+		return errors.New("usage: capgate inspect <tarball.tgz> [--json|--sarif]")
 	}
 
 	fp, err := inspectTarballFile(pos[0])
@@ -416,6 +418,9 @@ func runInspect(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	if *sarifOut {
+		return writePrettyJSON(stdout, sarif.FromFingerprint(version, fp))
+	}
 	if *jsonOut {
 		return writePrettyJSON(stdout, fp)
 	}
@@ -461,13 +466,14 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	jsonOut := fs.Bool("json", false, "output JSON")
+	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 2 {
-		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json]")
+		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]")
 	}
 
 	prevFP, err := inspectTarballFile(pos[0])
@@ -489,6 +495,9 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	}
 	decision := engine.Evaluate(delta, nextFP, &prevFP, nil, nil)
 
+	if *sarifOut {
+		return writePrettyJSON(stdout, sarif.FromDecision(version, decision))
+	}
 	if *jsonOut {
 		return writePrettyJSON(stdout, decision)
 	}
