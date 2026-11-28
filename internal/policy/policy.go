@@ -219,6 +219,13 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if len(delta.NewSuspiciousEgress) > 0 {
 		reasons = append(reasons, fmt.Sprintf("suspicious static egress destination introduced (%s)", strings.Join(delta.NewSuspiciousEgress, ", ")))
 	}
+	if len(delta.AddedNonRegistryDeps) > 0 {
+		keys := make([]string, 0, len(delta.AddedNonRegistryDeps))
+		for k := range delta.AddedNonRegistryDeps {
+			keys = append(keys, k)
+		}
+		reasons = append(reasons, fmt.Sprintf("non-registry URL/git dependency introduced or modified (%s)", strings.Join(sortedStrings(keys), ", ")))
+	}
 	if delta.Added.Has(model.CapInstallHook) {
 		reasons = append(reasons, "install lifecycle hook introduced")
 	} else if len(delta.ScriptsChanged) > 0 {
@@ -352,4 +359,14 @@ func shortHash(h string) string {
 		return h
 	}
 	return h[:12]
+}
+
+func sortedStrings(in []string) []string {
+	out := append([]string(nil), in...)
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j] < out[j-1]; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
 }
