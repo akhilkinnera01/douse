@@ -122,6 +122,23 @@ type cachedPackument struct {
 	approxBytes int64
 }
 
+type cachedPackResp struct {
+	rewritten      []byte
+	contentType    string
+	etag           string
+	expiresAt      time.Time
+	decisionEpoch  uint64
+	upstreamLatest string
+	rewroteLatest  bool
+	approxBytes    int64
+}
+
+type upstreamFetchMeta struct {
+	contentType string
+	etag        string
+	notModified bool
+}
+
 type tarballEvalResult struct {
 	decision model.PolicyDecision
 	data     []byte
@@ -157,7 +174,9 @@ type Server struct {
 
 	packMu         sync.RWMutex
 	packCache      map[string]cachedPackument
+	packRespCache  map[string]cachedPackResp
 	packCacheBytes int64
+	decisionEpoch  atomic.Uint64
 
 	quarMu      sync.RWMutex
 	quarantined map[string]string // pkg@version -> sha512
@@ -235,6 +254,7 @@ func NewServer(cfg Config) (*Server, error) {
 		logger:         logger,
 		stopCh:         make(chan struct{}),
 		packCache:      make(map[string]cachedPackument),
+		packRespCache:  make(map[string]cachedPackResp),
 		quarantined:    make(map[string]string),
 	}
 
@@ -376,6 +396,18 @@ func (s *Server) sweepExpiredPackuments() {
 		if now.After(v.expiresAt) {
 			s.packCacheBytes -= v.approxBytes
 			delete(s.packCache, k)
+		}
+	}
+	// Keep ETag-bearing responses briefly past TTL for conditional 304
+	// revalidation, evicting them once older than 10x TTL (or without ETag).
+	staleGrace := s.cfg.PackumentTTL * 10
+	if staleGrace < 5*time.Minute {
+		staleGrace = 5 * time.Minute
+	}
+	for k, v := range s.packRespCache {
+		if now.After(v.expiresAt) && (v.etag == "" || now.After(v.expiresAt.Add(staleGrace))) {
+			s.packCacheBytes -= v.approxBytes
+			delete(s.packRespCache, k)
 		}
 	}
 	if s.packCacheBytes < 0 {
@@ -601,19 +633,94 @@ func validatePkgName(raw string) (string, error) {
 }
 
 func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg string) {
+	baseURL := s.resolveBaseURL(r)
+	curEpoch := s.decisionEpoch.Load()
+	respKey := packRespCacheKey(pkg, r.Header, baseURL, r.URL.RawQuery)
+
+	// 1. Fresh rewritten response cache hit (valid TTL + matching decisionEpoch +
+	// matching live approval/quarantine status for upstream dist-tags.latest).
+	var staleETag string
+	var staleEntry cachedPackResp
+	if entry, fresh, ok := s.getPackRespCache(respKey, curEpoch); ok {
+		quarantineStatusMatches := entry.upstreamLatest == "" ||
+			s.isVersionQuarantined(pkg, entry.upstreamLatest, "") == entry.rewroteLatest
+		if quarantineStatusMatches {
+			if fresh {
+				ct := entry.contentType
+				if ct == "" {
+					ct = "application/json"
+				}
+				if entry.etag != "" {
+					w.Header().Set("ETag", entry.etag)
+				}
+				w.Header().Set("Content-Type", ct)
+				w.Header().Set("X-Capgate-Packument-Cache", "HIT")
+				w.WriteHeader(http.StatusOK)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write(entry.rewritten)
+				}
+				return
+			}
+			if entry.etag != "" {
+				staleETag = entry.etag
+				staleEntry = entry
+			}
+		}
+	}
+
+	// Charge in-flight packument memory against global byteBudget (bounded at
+	// min(MaxPackumentBytes, MaxInFlightBytes/2)) so concurrent large packuments
+	// (e.g. next/vite) backpressure cleanly instead of OOMing the container.
+	packReserve := s.packumentBudgetReservation()
+	releaseMem, err := s.memBudget.Acquire(r.Context(), packReserve)
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("proxy memory budget saturated for packument %s: %v", pkg, err))
+		return
+	}
+	defer releaseMem()
+
 	upstreamURL := s.cfg.UpstreamURL + "/" + pkg
 	if r.URL.RawQuery != "" {
 		upstreamURL += "?" + r.URL.RawQuery
 	}
 
 	headers := cloneHeadersWithDefaultAccept(r.Header)
-	rawBody, contentType, err := s.fetchUpstreamBytes(r.Context(), upstreamURL, headers, s.cfg.MaxPackumentBytes)
+	// Never forward client conditional headers: capgate owns conditional 304
+	// revalidation against its own rewritten cache entry.
+	headers.Del("If-None-Match")
+	headers.Del("If-Modified-Since")
+	if staleETag != "" {
+		headers.Set("If-None-Match", staleETag)
+	}
+	rawBody, upMeta, err := s.fetchUpstreamBytesConditional(r.Context(), upstreamURL, headers, s.cfg.MaxPackumentBytes)
 	if err != nil {
 		s.writeUpstreamError(w, err)
 		return
 	}
 
-	baseURL := s.resolveBaseURL(r)
+	// 2. Upstream returned 304 Not Modified -> refresh TTL and serve cached rewritten bytes.
+	if upMeta.notModified && len(staleEntry.rewritten) > 0 {
+		staleEntry.expiresAt = time.Now().Add(s.cfg.PackumentTTL)
+		if upMeta.etag != "" {
+			staleEntry.etag = upMeta.etag
+		}
+		s.putPackRespCache(respKey, staleEntry)
+		ct := staleEntry.contentType
+		if ct == "" {
+			ct = "application/json"
+		}
+		if staleEntry.etag != "" {
+			w.Header().Set("ETag", staleEntry.etag)
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("X-Capgate-Packument-Cache", "REVALIDATED")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(staleEntry.rewritten)
+		}
+		return
+	}
+
 	rewritten, meta, err := parseAndRewritePackument(pkg, rawBody, baseURL, s.isVersionQuarantined)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
@@ -628,10 +735,26 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		s.putPackumentCache(packCacheKey(pkg, r.Header), meta)
 	}
 
+	contentType := upMeta.contentType
 	if contentType == "" {
 		contentType = "application/json"
 	}
+	s.putPackRespCache(respKey, cachedPackResp{
+		rewritten:      rewritten,
+		contentType:    contentType,
+		etag:           upMeta.etag,
+		expiresAt:      time.Now().Add(s.cfg.PackumentTTL),
+		decisionEpoch:  curEpoch,
+		upstreamLatest: meta.upstreamLatest,
+		rewroteLatest:  meta.rewroteLatest,
+		approxBytes:    int64(len(rewritten)) + 128,
+	})
+
+	if upMeta.etag != "" {
+		w.Header().Set("ETag", upMeta.etag)
+	}
 	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Capgate-Packument-Cache", "MISS")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(rewritten)
@@ -1512,6 +1635,12 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
 		defer cancel()
 
+		releaseMem, err := s.memBudget.Acquire(sfCtx, s.packumentBudgetReservation())
+		if err != nil {
+			return nil, &httpStatusError{code: http.StatusServiceUnavailable, msg: fmt.Sprintf("proxy memory budget saturated for security packument %s: %v", pkg, err)}
+		}
+		defer releaseMem()
+
 		upstreamURL := s.cfg.UpstreamURL + "/" + pkg
 		// Always request full packument metadata (Accept: application/json) for
 		// capgate's own security decisions regardless of what Accept header the
@@ -1686,12 +1815,99 @@ func (s *Server) markQuarantined(pkg, version, sha512Hex string) {
 	s.quarMu.Lock()
 	s.quarantined[pkg+"@"+version] = sha512Hex
 	s.quarMu.Unlock()
+	s.decisionEpoch.Add(1)
 }
 
 func (s *Server) clearQuarantined(pkg, version string) {
 	s.quarMu.Lock()
+	_, existed := s.quarantined[pkg+"@"+version]
 	delete(s.quarantined, pkg+"@"+version)
 	s.quarMu.Unlock()
+	if existed {
+		s.decisionEpoch.Add(1)
+	}
+}
+
+func (s *Server) packumentBudgetReservation() int64 {
+	res := s.cfg.MaxPackumentBytes
+	if res <= 0 {
+		res = defaultMaxPackumentBytes
+	}
+	if s.cfg.MaxInFlightBytes > 0 && res > s.cfg.MaxInFlightBytes/2 {
+		res = s.cfg.MaxInFlightBytes / 2
+	}
+	if res < 1<<20 {
+		res = 1 << 20
+	}
+	return res
+}
+
+func packRespCacheKey(pkg string, headers http.Header, baseURL, rawQuery string) string {
+	acceptKind := "abbr"
+	if headers != nil {
+		acc := strings.ToLower(headers.Get("Accept"))
+		if acc != "" && !strings.Contains(acc, "install-v1") {
+			acceptKind = "full"
+		}
+	}
+	return packCacheKey(pkg, headers) + "|" + acceptKind + "|" + baseURL + "|" + rawQuery
+}
+
+func (s *Server) getPackRespCache(key string, curEpoch uint64) (cachedPackResp, bool, bool) {
+	s.packMu.RLock()
+	entry, ok := s.packRespCache[key]
+	s.packMu.RUnlock()
+	if !ok || entry.decisionEpoch != curEpoch {
+		return cachedPackResp{}, false, false
+	}
+	return entry, !time.Now().After(entry.expiresAt), true
+}
+
+func (s *Server) putPackRespCache(key string, entry cachedPackResp) {
+	if len(entry.rewritten) == 0 {
+		return
+	}
+	// Never let a single giant packument evict the entire cache; cap cached
+	// individual response bodies at half of MaxPackCacheBytes.
+	if s.cfg.MaxPackCacheBytes > 0 && entry.approxBytes > s.cfg.MaxPackCacheBytes/2 {
+		return
+	}
+	s.packMu.Lock()
+	defer s.packMu.Unlock()
+
+	now := time.Now()
+	if prev, ok := s.packRespCache[key]; ok {
+		s.packCacheBytes -= prev.approxBytes
+		delete(s.packRespCache, key)
+	}
+	for k, v := range s.packRespCache {
+		if now.After(v.expiresAt) && v.etag == "" {
+			s.packCacheBytes -= v.approxBytes
+			delete(s.packRespCache, k)
+		}
+	}
+	for len(s.packRespCache) > 0 && (len(s.packRespCache) >= 256 || (s.cfg.MaxPackCacheBytes > 0 && s.packCacheBytes+entry.approxBytes > s.cfg.MaxPackCacheBytes)) {
+		var oldestKey string
+		var oldestExp time.Time
+		first := true
+		for k, v := range s.packRespCache {
+			if first || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+				first = false
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		s.packCacheBytes -= s.packRespCache[oldestKey].approxBytes
+		delete(s.packRespCache, oldestKey)
+	}
+	if s.packCacheBytes < 0 {
+		s.packCacheBytes = 0
+	}
+	s.packRespCache[key] = entry
+	s.packCacheBytes += entry.approxBytes
 }
 
 func (s *Server) validateTarballURL(rawURL string) error {
@@ -1717,15 +1933,25 @@ func (s *Server) fetchUpstreamBytes(
 	inHeaders http.Header,
 	maxBytes int64,
 ) ([]byte, string, error) {
+	data, meta, err := s.fetchUpstreamBytesConditional(ctx, targetURL, inHeaders, maxBytes)
+	return data, meta.contentType, err
+}
+
+func (s *Server) fetchUpstreamBytesConditional(
+	ctx context.Context,
+	targetURL string,
+	inHeaders http.Header,
+	maxBytes int64,
+) ([]byte, upstreamFetchMeta, error) {
 	parsedTarget, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil {
-		return nil, "", &httpStatusError{
+		return nil, upstreamFetchMeta{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("invalid upstream URL: %v", err),
 		}
 	}
 	if err := s.egress.validateURL(parsedTarget, false); err != nil {
-		return nil, "", &httpStatusError{
+		return nil, upstreamFetchMeta{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  err.Error(),
 		}
@@ -1736,7 +1962,7 @@ func (s *Server) fetchUpstreamBytes(
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, "", &httpStatusError{
+		return nil, upstreamFetchMeta{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("build upstream request: %v", err),
 		}
@@ -1752,28 +1978,36 @@ func (s *Server) fetchUpstreamBytes(
 		}
 	}
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "capgate-proxy/0.2")
+		req.Header.Set("User-Agent", "capgate-proxy/0.10")
 	}
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, "", &httpStatusError{
+		return nil, upstreamFetchMeta{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("upstream request failed: %v", err),
 		}
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, upstreamFetchMeta{
+			contentType: resp.Header.Get("Content-Type"),
+			etag:        resp.Header.Get("ETag"),
+			notModified: true,
+		}, nil
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, "", &httpStatusError{
+		return nil, upstreamFetchMeta{}, &httpStatusError{
 			code: http.StatusNotFound,
 			msg:  "package or tarball not found upstream",
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, "", &httpStatusError{
+		return nil, upstreamFetchMeta{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode),
 		}
@@ -1781,19 +2015,22 @@ func (s *Server) fetchUpstreamBytes(
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, "", &httpStatusError{
+		return nil, upstreamFetchMeta{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("read upstream response: %v", err),
 		}
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, "", &httpStatusError{
+		return nil, upstreamFetchMeta{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("upstream payload exceeds %d byte limit", maxBytes),
 		}
 	}
 
-	return data, resp.Header.Get("Content-Type"), nil
+	return data, upstreamFetchMeta{
+		contentType: resp.Header.Get("Content-Type"),
+		etag:        resp.Header.Get("ETag"),
+	}, nil
 }
 
 func (s *Server) isSameUpstreamOrigin(targetURL string) bool {
