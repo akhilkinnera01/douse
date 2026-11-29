@@ -188,7 +188,7 @@ func validateTarballManifestIdentity(pkg, ver string, res *tarball.Result) error
 	return nil
 }
 
-func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) model.Fingerprint {
+func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) (model.Fingerprint, error) {
 	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
 		Package:              pkg,
 		Version:              ver,
@@ -308,7 +308,13 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	fp := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
+	fp, err := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
+	if err != nil {
+		return tarballEvalResult{}, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, vm.version, err),
+		}
+	}
 	fp.PublishedAt = vm.publishedAt
 	// Release the inspection budget before fetching the predecessor so primary
 	// and predecessor work share the budget without deadlock.

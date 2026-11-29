@@ -93,12 +93,12 @@ var suspiciousEgressHostPaths = []struct {
 
 // propagateConstStrings performs single-pass constant string propagation for
 // simple local declarations (`const a = "child_"; const b = "process"; require(a + b)`),
-// then re-runs string concatenation folding so split module names and
-// properties resolve. It rewrites tokens in place, so callers must use the
-// returned slice and not reuse the argument.
-func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
+// then re-runs string concatenation folding within budget so split module
+// names and properties resolve. It rewrites tokens in place, so callers must
+// use the returned slice and not reuse the argument.
+func propagateConstStrings(tokens []lexer.Token, budget *lexer.FoldBudget) ([]lexer.Token, error) {
 	if len(tokens) < 4 {
-		return tokens
+		return tokens, nil
 	}
 
 	// Pass 1: collect unambiguous string bindings (drop any identifier that is reassigned).
@@ -135,7 +135,7 @@ func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 		}
 	}
 	if len(bindings) == 0 {
-		return tokens
+		return tokens, nil
 	}
 
 	// Pass 2: substitute constant string identifiers in expression positions
@@ -155,6 +155,11 @@ func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 		if !isSafeConstSubPosition(tokens, i) {
 			continue
 		}
+		// The token shares the bound string, but analysis scans every
+		// occurrence, so each one is charged to the budget.
+		if err := budget.Take(len(val)); err != nil {
+			return nil, err
+		}
 		tokens[i] = lexer.Token{
 			Kind:  lexer.TokenString,
 			Value: val,
@@ -165,9 +170,9 @@ func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 		changed = true
 	}
 	if !changed {
-		return tokens
+		return tokens, nil
 	}
-	return lexer.FoldStringConcatsInPlace(tokens)
+	return lexer.FoldStringConcatsInPlace(tokens, budget)
 }
 
 func isConstDeclTerminator(tok lexer.Token) bool {

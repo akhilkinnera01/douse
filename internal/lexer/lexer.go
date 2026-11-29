@@ -3,6 +3,8 @@
 package lexer
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -63,7 +65,7 @@ func (k TokenKind) String() string {
 // together at the end to keep the struct at 56 bytes instead of 64.
 type Token struct {
 	Value        string // Unquoted/unescaped value for strings/templates/idents; lexeme otherwise.
-	Raw          string // Original source text slice (or joined span when folded).
+	Raw          string // Original source text; a folded token keeps its first and last parts around "...".
 	Line         int    // 1-based starting line number.
 	Col          int    // 1-based starting column number (in bytes on the line).
 	Kind         TokenKind
@@ -157,15 +159,85 @@ var regexPrecedingKeywords = map[string]bool{
 	"yield":      true,
 }
 
+// ErrFoldLimit is returned when folding would add more string data to a
+// token stream than its FoldBudget allows.
+var ErrFoldLimit = errors.New("folded strings exceed limit")
+
+const (
+	// foldBudgetFactor and foldBudgetSlack size a FoldBudget. On 31 large npm
+	// packages, folding and constant substitution together never added more
+	// than about the size of the file they worked on, nor a tenth of a
+	// package's analyzed source.
+	foldBudgetFactor = 4
+	foldBudgetSlack  = 1 << 20
+)
+
+// FoldBudget bounds the string data that folding adds to token streams. Most
+// folds copy literal text that is already in the source, but some repeat it:
+// a static join copies its separator once per element, and the capability
+// analyzer substitutes a bound constant at every use, then folds again.
+// Without a bound, a file of a few hundred kilobytes can fold into gigabytes
+// that analysis then scans and may keep. A nil budget is unlimited.
+type FoldBudget struct {
+	size, left int
+	parent     *FoldBudget
+}
+
+// NewFoldBudget returns a budget for sources of size bytes: four times that
+// plus 1 MiB.
+func NewFoldBudget(size int) *FoldBudget {
+	n := foldBudgetFactor*size + foldBudgetSlack
+	return &FoldBudget{size: n, left: n}
+}
+
+// Sub returns a budget for one source of size bytes whose charges also count
+// against b. With b covering every file of a package, each file is bounded by
+// its own size and all of them together by the package's.
+func (b *FoldBudget) Sub(size int) *FoldBudget {
+	sub := NewFoldBudget(size)
+	sub.parent = b
+	return sub
+}
+
+// Take charges n bytes of string data added to a token stream, failing with
+// ErrFoldLimit once they no longer fit here or in a parent budget. The folds
+// in this package charge themselves; callers charge what they add, such as
+// substituted constants.
+func (b *FoldBudget) Take(n int) error {
+	for p := b; p != nil; p = p.parent {
+		if n > p.left {
+			return fmt.Errorf("%w of %d bytes", ErrFoldLimit, p.size)
+		}
+	}
+	for p := b; p != nil; p = p.parent {
+		p.left -= n
+	}
+	return nil
+}
+
 // ExtractTokens lexes JS/TS/MJS/CJS source bytes into tokens, stripping // and
 // /* ... */ comments without corrupting strings, templates, or regex literals,
 // tracking exact 1-based line numbers, folding static array joins
 // (e.g. ["child", "process"].join("_") and .reverse().join("")), and folding
 // adjacent string concatenations (e.g. "child_" + "process" -> "child_process").
+// Its folding is unbounded; analysis of untrusted code uses
+// ExtractTokensWithBudget.
 func ExtractTokens(filename string, src []byte) []Token {
+	tokens, _ := ExtractTokensWithBudget(filename, src, nil)
+	return tokens
+}
+
+// ExtractTokensWithBudget is ExtractTokens folding within budget. It fails
+// with ErrFoldLimit, returning no tokens, rather than analyze a file whose
+// folds it could not finish.
+func ExtractTokensWithBudget(filename string, src []byte, budget *FoldBudget) ([]Token, error) {
 	_ = filename
 	// The raw tokens are private here, so both folds reuse their array.
-	return foldStringConcats(foldArrayJoins(lexRaw(src)))
+	tokens, err := foldArrayJoins(lexRaw(src), budget)
+	if err != nil {
+		return nil, err
+	}
+	return foldStringConcats(tokens, budget)
 }
 
 // FoldArrayJoins folds static string-array joins such as
@@ -175,23 +247,39 @@ func FoldArrayJoins(tokens []Token) []Token {
 	if len(tokens) < 6 {
 		return tokens
 	}
-	return foldArrayJoins(slices.Clone(tokens))
+	out, _ := foldArrayJoins(slices.Clone(tokens), nil)
+	return out
 }
 
 // foldArrayJoins is FoldArrayJoins writing its output over tokens. A fold
 // only ever merges tokens, so the output index never passes the input index.
-func foldArrayJoins(tokens []Token) []Token {
+// After an error the tokens are unusable.
+func foldArrayJoins(tokens []Token, budget *FoldBudget) ([]Token, error) {
 	if len(tokens) < 6 {
-		return tokens
+		return tokens, nil
 	}
 	const maxArrayElems = 256
 	out := tokens[:0]
 	i := 0
 	for i < len(tokens) {
 		if tokens[i].Kind == TokenPunct && tokens[i].Value == "[" && !isBracketSubscriptContext(out) {
-			if tok, nextIdx, ok := matchStaticArrayJoin(tokens, i, maxArrayElems); ok {
-				out = append(out, tok)
-				i = nextIdx
+			if parts, sep, end, ok := matchStaticArrayJoin(tokens, i, maxArrayElems); ok {
+				raw := tokens[i].Raw + "..." + tokens[end-1].Raw
+				n := len(raw) + len(sep)*(len(parts)-1)
+				for _, p := range parts {
+					n += len(p)
+				}
+				if err := budget.Take(n); err != nil {
+					return nil, err
+				}
+				out = append(out, Token{
+					Kind:  TokenString,
+					Value: strings.Join(parts, sep),
+					Raw:   raw,
+					Line:  tokens[i].Line,
+					Col:   tokens[i].Col,
+				})
+				i = end
 				continue
 			}
 		}
@@ -199,7 +287,7 @@ func foldArrayJoins(tokens []Token) []Token {
 		i++
 	}
 	clear(tokens[len(out):])
-	return out
+	return out, nil
 }
 
 func isBracketSubscriptContext(prev []Token) bool {
@@ -218,8 +306,11 @@ func isBracketSubscriptContext(prev []Token) bool {
 	return false
 }
 
-func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (Token, int, bool) {
-	parts := make([]string, 0, 8)
+// matchStaticArrayJoin matches a static string-array join starting at the
+// "[" at tokens[start], returning its elements (in join order) and
+// separator, and the index just past the closing ")" of the join call.
+func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (parts []string, sep string, end int, ok bool) {
+	parts = make([]string, 0, 8)
 	j := start + 1
 	for j < len(tokens) {
 		if tokens[j].Kind == TokenPunct && tokens[j].Value == "]" {
@@ -227,11 +318,11 @@ func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (Token, int, 
 			break
 		}
 		if !tokens[j].IsStringLiteral() {
-			return Token{}, 0, false
+			return nil, "", 0, false
 		}
 		parts = append(parts, tokens[j].Value)
 		if len(parts) > maxElems {
-			return Token{}, 0, false
+			return nil, "", 0, false
 		}
 		j++
 		if j < len(tokens) && tokens[j].Kind == TokenPunct && tokens[j].Value == "," {
@@ -242,10 +333,10 @@ func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (Token, int, 
 			j++
 			break
 		}
-		return Token{}, 0, false
+		return nil, "", 0, false
 	}
 	if len(parts) == 0 || j >= len(tokens) {
-		return Token{}, 0, false
+		return nil, "", 0, false
 	}
 
 	// Optional `.reverse()` before `.join(...)`.
@@ -274,35 +365,25 @@ func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (Token, int, 
 		openParen = j + 3
 	}
 	if openParen < 0 {
-		return Token{}, 0, false
+		return nil, "", 0, false
 	}
 
-	sep := ","
-	endIdx := -1
+	sep = ","
 	if openParen+1 < len(tokens) && tokens[openParen+1].Kind == TokenPunct && tokens[openParen+1].Value == ")" {
-		endIdx = openParen + 2
+		end = openParen + 2
 	} else if openParen+2 < len(tokens) &&
 		tokens[openParen+1].IsStringLiteral() &&
 		tokens[openParen+2].Kind == TokenPunct && tokens[openParen+2].Value == ")" {
 		sep = tokens[openParen+1].Value
-		endIdx = openParen + 3
+		end = openParen + 3
 	} else {
-		return Token{}, 0, false
+		return nil, "", 0, false
 	}
 
 	if reversed {
-		for l, r := 0, len(parts)-1; l < r; l, r = l+1, r-1 {
-			parts[l], parts[r] = parts[r], parts[l]
-		}
+		slices.Reverse(parts)
 	}
-	joined := strings.Join(parts, sep)
-	return Token{
-		Kind:  TokenString,
-		Value: joined,
-		Raw:   tokens[start].Raw + "..." + tokens[endIdx-1].Raw,
-		Line:  tokens[start].Line,
-		Col:   tokens[start].Col,
-	}, endIdx, true
+	return parts, sep, end, true
 }
 
 // ExtractRawTokens lexes JS/TS/MJS/CJS source bytes into tokens without
@@ -318,19 +399,21 @@ func FoldStringConcats(tokens []Token) []Token {
 	if len(tokens) < 3 {
 		return tokens
 	}
-	return foldStringConcats(slices.Clone(tokens))
+	out, _ := foldStringConcats(slices.Clone(tokens), nil)
+	return out
 }
 
-// FoldStringConcatsInPlace is FoldStringConcats writing its output over the
-// array of tokens, for callers that own the slice and no longer need it. It
-// saves a copy of the whole token stream.
-func FoldStringConcatsInPlace(tokens []Token) []Token {
-	return foldStringConcats(tokens)
+// FoldStringConcatsInPlace is FoldStringConcats folding within budget and
+// writing its output over the array of tokens, for callers that own the
+// slice and no longer need it. It saves a copy of the whole token stream.
+// On error, which wraps ErrFoldLimit, the tokens are unusable.
+func FoldStringConcatsInPlace(tokens []Token, budget *FoldBudget) ([]Token, error) {
+	return foldStringConcats(tokens, budget)
 }
 
-func foldStringConcats(tokens []Token) []Token {
+func foldStringConcats(tokens []Token, budget *FoldBudget) ([]Token, error) {
 	if len(tokens) < 3 {
-		return tokens
+		return tokens, nil
 	}
 	out := tokens[:0]
 	i := 0
@@ -359,19 +442,25 @@ func foldStringConcats(tokens []Token) []Token {
 				end -= 2
 			}
 
+			// Raw abbreviates the chain like a folded join: nothing reads the
+			// text in between, and copying it would double the fold's cost.
+			raw := tokens[i].Raw + "..." + tokens[end].Raw
+			n := 0
+			for j := i; j <= end; j += 2 {
+				n += len(tokens[j].Value)
+			}
+			if err := budget.Take(n + len(raw)); err != nil {
+				return nil, err
+			}
 			var b strings.Builder
-			var rawB strings.Builder
+			b.Grow(n)
 			for j := i; j <= end; j += 2 {
 				b.WriteString(tokens[j].Value)
-				if j > i {
-					rawB.WriteString(" + ")
-				}
-				rawB.WriteString(tokens[j].Raw)
 			}
 			out = append(out, Token{
 				Kind:  TokenString,
 				Value: b.String(),
-				Raw:   rawB.String(),
+				Raw:   raw,
 				Line:  tokens[i].Line,
 				Col:   tokens[i].Col,
 			})
@@ -382,7 +471,7 @@ func foldStringConcats(tokens []Token) []Token {
 		i++
 	}
 	clear(tokens[len(out):])
-	return out
+	return out, nil
 }
 
 func hasTightLeftBinding(prev []Token) bool {

@@ -127,14 +127,25 @@ var globalObjects = map[string]bool{
 
 // AnalyzeSource lexes and inspects a single JS/TS/MJS/CJS source file, returning
 // pinned capability evidence, the combined capability bitmask, and any extracted
-// MCP tool-registration artifacts.
+// MCP tool-registration artifacts. Its constant folding is unbounded, as in
+// BuildFingerprint.
 func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact) {
-	ev, caps, arts, _, _ := analyzeSourceDetailed(filename, src)
+	tokens, _ := sourceTokens(filename, src, nil)
+	ev, caps, arts, _, _ := analyzeSourceDetailed(filename, src, tokens)
 	return ev, caps, arts
 }
 
-func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
-	tokens := propagateConstStrings(lexer.ExtractTokens(filename, src))
+// sourceTokens lexes src and folds its constants within budget, producing the
+// token stream that analyzeSourceDetailed inspects. A nil budget is unlimited.
+func sourceTokens(filename string, src []byte, budget *lexer.FoldBudget) ([]lexer.Token, error) {
+	tokens, err := lexer.ExtractTokensWithBudget(filename, src, budget)
+	if err != nil {
+		return nil, err
+	}
+	return propagateConstStrings(tokens, budget)
+}
+
+func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
 	lines := buildLineOffsets(src)
 
 	var (
@@ -400,9 +411,15 @@ type FingerprintInput struct {
 	OptionalDependencies map[string]string
 }
 
-// BuildFingerprintFromInput constructs a static Fingerprint from a structured FingerprintInput.
-func BuildFingerprintFromInput(in FingerprintInput) model.Fingerprint {
-	return BuildFingerprintWithExtras(
+// BuildFingerprintFromInput constructs a static Fingerprint from a structured
+// FingerprintInput. Constant folding runs within a lexer.FoldBudget of four
+// times each file's size plus 1 MiB, and of four times the size of all
+// analyzed files plus 1 MiB across the package. Exceeding either fails the
+// whole fingerprint with an error wrapping lexer.ErrFoldLimit: such a package
+// must be refused like a tarball over its limits, because analyzing it
+// without those folds could miss capabilities.
+func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
+	return buildFingerprint(
 		in.Package,
 		in.Version,
 		in.SHA512,
@@ -416,12 +433,15 @@ func BuildFingerprintFromInput(in FingerprintInput) model.Fingerprint {
 			Dependencies:         in.Dependencies,
 			OptionalDependencies: in.OptionalDependencies,
 		},
+		true,
 	)
 }
 
 // BuildFingerprint constructs a complete static Fingerprint for an npm package
 // version from its metadata, lifecycle scripts, binding.gyp presence, source
 // files, and any pre-extracted non-code MCP artifacts (such as SKILL.md).
+// Unlike BuildFingerprintFromInput it does not bound constant folding, so it
+// suits trusted fixtures, not untrusted packages.
 func BuildFingerprint(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -434,7 +454,8 @@ func BuildFingerprint(
 
 // BuildFingerprintWithExtras constructs a Fingerprint including archive-level
 // extras such as prebuilt .node native binaries, .wasm modules, and remote
-// URL/git dependencies.
+// URL/git dependencies. Like BuildFingerprint, it does not bound constant
+// folding.
 func BuildFingerprintWithExtras(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -443,6 +464,21 @@ func BuildFingerprintWithExtras(
 	extraArtifacts []model.MCPArtifact,
 	extras PackageExtras,
 ) model.Fingerprint {
+	fp, _ := buildFingerprint(pkg, ver, sha512, scripts, hasBindingGyp, files, extraArtifacts, extras, false)
+	return fp
+}
+
+// buildFingerprint implements the fingerprint builders. With boundFolds,
+// folding runs within lexer.FoldBudgets; otherwise it cannot fail.
+func buildFingerprint(
+	pkg, ver, sha512 string,
+	scripts map[string]string,
+	hasBindingGyp bool,
+	files map[string][]byte,
+	extraArtifacts []model.MCPArtifact,
+	extras PackageExtras,
+	boundFolds bool,
+) (model.Fingerprint, error) {
 	fp := model.Fingerprint{
 		AnalyzerVersion: AnalyzerVersion,
 		Package:         pkg,
@@ -538,13 +574,35 @@ func BuildFingerprintWithExtras(
 	}
 	slices.Sort(filenames)
 
+	// Folding is bounded per file by the file's size and across the package
+	// by the size of everything analyzed, which also bounds what evidence and
+	// artifacts can keep of folded strings.
+	var packageBudget *lexer.FoldBudget
+	if boundFolds {
+		analyzed := 0
+		for _, name := range filenames {
+			if isAnalyzableScript(name, files[name]) {
+				analyzed += len(files[name])
+			}
+		}
+		packageBudget = lexer.NewFoldBudget(analyzed)
+	}
+
 	for _, name := range filenames {
 		content := files[name]
 		fp.TotalBytes += int64(len(content))
 		if !isAnalyzableScript(name, content) {
 			continue
 		}
-		ev, caps, arts, hosts, susp := analyzeSourceDetailed(name, content)
+		var budget *lexer.FoldBudget
+		if packageBudget != nil {
+			budget = packageBudget.Sub(len(content))
+		}
+		tokens, err := sourceTokens(name, content, budget)
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
+		}
+		ev, caps, arts, hosts, susp := analyzeSourceDetailed(name, content, tokens)
 		fp.Capabilities |= caps
 		if caps != 0 {
 			if fp.FileCaps == nil {
@@ -562,7 +620,7 @@ func BuildFingerprintWithExtras(
 		fp.MCPArtifacts = append(fp.MCPArtifacts, extraArtifacts...)
 	}
 
-	return fp
+	return fp, nil
 }
 
 // ComputeDelta compares an optional previous version Fingerprint against next
