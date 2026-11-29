@@ -118,16 +118,22 @@ type builder struct {
 	ticks   int
 	partial bool
 
-	inventory factSet
-	wallets   walletSet
+	sinks      factSet
+	recipients factSet
+	sinkProv   map[string]uint16
+	inventory  factSet
+	wallets    walletSet
 }
 
 func newBuilder(fe Frontend, lim Limits) *builder {
 	return &builder{
-		fe:        fe,
-		lim:       lim,
-		start:     time.Now(),
-		inventory: newFactSet(maxInventoryFacts),
+		fe:         fe,
+		lim:        lim,
+		start:      time.Now(),
+		sinks:      newFactSet(maxSinkFacts),
+		recipients: newFactSet(maxRecipientFacts),
+		sinkProv:   make(map[string]uint16),
+		inventory:  newFactSet(maxInventoryFacts),
 	}
 }
 
@@ -158,11 +164,19 @@ func (b *builder) tick() bool {
 }
 
 func (b *builder) scanFile(f *file) {
+	b.scanSinks(f)
 	b.scanInventory(f)
 }
 
 func (b *builder) finish() *model.FlowSummary {
 	s := &model.FlowSummary{Version: Version, Partial: b.partial}
+	var st, rt bool
+	s.Sinks, st = b.sinks.facts()
+	s.Recipients, rt = b.recipients.facts()
+	s.Truncated = st || rt
+	if len(b.sinkProv) > 0 {
+		s.SinkProv = b.sinkProv
+	}
 	s.Inventory, s.InventoryTruncated = b.inventory.facts()
 	s.Wallets = b.wallets.inventory()
 	return s
@@ -241,7 +255,7 @@ func (b *builder) addInventory(f *file, line int, l literal) {
 		b.wallets.add(f, line, l)
 		return
 	}
-	b.inventory.add(key, f.name, model.FlowFact{Key: key, File: f.name, Line: line})
+	b.inventory.add(key, f.name, func() model.FlowFact { return model.FlowFact{Key: key, File: f.name, Line: line} })
 }
 
 // staticDecode recognizes atob("...") and Buffer.from("...", "enc") starting
@@ -312,29 +326,25 @@ func newFactSet(cap int) factSet {
 	return factSet{cap: cap, m: make(map[string]*factAcc)}
 }
 
-// add records a site for key. The first site wins; later files only raise
-// the file count. fact.Files is ignored.
-func (s *factSet) add(key, file string, fact model.FlowFact) *model.FlowFact {
+// add records a site for key. The first site wins, and mk builds its fact
+// only then; later files only raise the file count.
+func (s *factSet) add(key, file string, mk func() model.FlowFact) {
 	if s.truncated && key >= s.ceiling {
-		return nil
+		return
 	}
 	if a := s.m[key]; a != nil {
 		if a.lastFile != file {
 			a.lastFile = file
 			a.fact.Files++
 		}
-		return &a.fact
+		return
 	}
+	fact := mk()
 	fact.Files = 1
-	a := &factAcc{fact: fact, lastFile: file}
-	s.m[key] = a
+	s.m[key] = &factAcc{fact: fact, lastFile: file}
 	if len(s.m) > 2*s.cap {
 		s.prune()
-		if s.m[key] == nil {
-			return nil
-		}
 	}
-	return &a.fact
 }
 
 func (s *factSet) prune() {

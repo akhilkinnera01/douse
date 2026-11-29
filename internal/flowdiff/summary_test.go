@@ -134,7 +134,7 @@ func TestFactSetKeepsLowestKeys(t *testing.T) {
 		s := newFactSet(3)
 		for _, i := range order {
 			k := fmt.Sprintf("k%d", i)
-			s.add(k, "f", model.FlowFact{Key: k})
+			s.add(k, "f", func() model.FlowFact { return model.FlowFact{Key: k} })
 		}
 		fs, trunc := s.facts()
 		if got := strings.Join(keys(fs), ","); got != "k0,k1,k2" || !trunc {
@@ -142,9 +142,9 @@ func TestFactSetKeepsLowestKeys(t *testing.T) {
 		}
 	}
 	s := newFactSet(3)
-	s.add("a", "f1", model.FlowFact{Key: "a", Line: 1})
-	s.add("a", "f1", model.FlowFact{Key: "a", Line: 2})
-	s.add("a", "f2", model.FlowFact{Key: "a", Line: 3})
+	s.add("a", "f1", func() model.FlowFact { return model.FlowFact{Key: "a", Line: 1} })
+	s.add("a", "f1", func() model.FlowFact { return model.FlowFact{Key: "a", Line: 2} })
+	s.add("a", "f2", func() model.FlowFact { return model.FlowFact{Key: "a", Line: 3} })
 	fs, trunc := s.facts()
 	if len(fs) != 1 || fs[0].Line != 1 || fs[0].Files != 2 || trunc {
 		t.Fatalf("got %+v truncated=%v", fs, trunc)
@@ -222,6 +222,7 @@ var summarizeSeeds = []string{
 	`atob("aHR0cHM6Ly9ldmlsLmlv")`,
 	`{"unterminated": "https://a.io`,
 	"`${`${`",
+	`,To:`,
 }
 
 func FuzzSummarize(f *testing.F) {
