@@ -507,7 +507,11 @@ func (s *Server) verifyPredecessorTrust(
 		return false, hard, reason, nil
 	}
 
-	anchorDelta := ComputeFullDelta(anchorFP, fp)
+	// fp can be shared with other requests through the predecessor
+	// singleflight, and ComputeFullDelta writes to the fingerprint it is
+	// given, so compare a copy.
+	next := *fp
+	anchorDelta := ComputeFullDelta(anchorFP, &next)
 	if anchorDelta.Added != 0 || anchorDelta.BehavioralCoupling || anchorDelta.FileCouplingAdded ||
 		len(anchorDelta.NewSuspiciousEgress) > 0 || len(anchorDelta.AddedNonRegistryDeps) > 0 ||
 		len(anchorDelta.MCPDiffs) > 0 || len(anchorDelta.ScriptsChanged) > 0 {
