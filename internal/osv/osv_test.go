@@ -168,3 +168,102 @@ func TestClient_ConcurrentQueries(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestExtractIDs_MalwareAliasWinsAnywhere(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "cve alias listed before mal alias",
+			body: `{"vulns":[{"id":"GHSA-aaaa-bbbb-cccc","aliases":["CVE-2025-0001","MAL-2025-99999"]}]}`,
+			want: []string{"MAL-2025-99999"},
+		},
+		{
+			name: "mal alias listed first",
+			body: `{"vulns":[{"id":"GHSA-aaaa-bbbb-cccc","aliases":["MAL-2025-99999","CVE-2025-0001"]}]}`,
+			want: []string{"MAL-2025-99999"},
+		},
+		{
+			name: "cve record id with a mal alias",
+			body: `{"vulns":[{"id":"CVE-2025-0002","aliases":["GHSA-dddd-eeee-ffff","MAL-2025-88888"]}]}`,
+			want: []string{"MAL-2025-88888"},
+		},
+		{
+			name: "mal record id is kept over its own aliases",
+			body: `{"vulns":[{"id":"MAL-2025-77777","aliases":["MAL-2025-00001","CVE-2025-0009"]}]}`,
+			want: []string{"MAL-2025-77777"},
+		},
+		{
+			name: "first mal alias wins when there are several",
+			body: `{"vulns":[{"id":"GHSA-pppp-qqqq-rrrr","aliases":["CVE-2025-0004","MAL-2025-66666","MAL-2025-11111"]}]}`,
+			want: []string{"MAL-2025-66666"},
+		},
+		{
+			name: "cve alias used when there is no mal alias",
+			body: `{"vulns":[{"id":"GHSA-jjjj-kkkk-llll","aliases":["GHSA-other","CVE-2025-0003"]}]}`,
+			want: []string{"CVE-2025-0003"},
+		},
+		{
+			name: "record id kept when no alias is a cve or mal id",
+			body: `{"vulns":[{"id":"GHSA-mmmm-nnnn-oooo","aliases":["PYSEC-2025-1"]}]}`,
+			want: []string{"GHSA-mmmm-nnnn-oooo"},
+		},
+		{
+			name: "response order kept and duplicates dropped",
+			body: `{"vulns":[
+				{"id":"GHSA-1","aliases":["CVE-2025-0010"]},
+				{"id":"GHSA-2","aliases":["CVE-2025-0011","MAL-2025-55555"]},
+				{"id":"CVE-2025-0010"},
+				{"id":"MAL-2025-55555"}
+			]}`,
+			want: []string{"CVE-2025-0010", "MAL-2025-55555"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var parsed queryResponse
+			if err := json.Unmarshal([]byte(tc.body), &parsed); err != nil {
+				t.Fatalf("decode fixture: %v", err)
+			}
+			got := extractIDs(parsed)
+			if !equalStrings(got, tc.want) {
+				t.Fatalf("extractIDs = %v, want %v", got, tc.want)
+			}
+			// The same response must always produce the same list.
+			if again := extractIDs(parsed); !equalStrings(again, got) {
+				t.Fatalf("extractIDs not deterministic: %v then %v", got, again)
+			}
+		})
+	}
+}
+
+func TestClient_HasMalwareAdvisory_FindsMalAliasListedAfterCVE(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"vulns":[{"id":"GHSA-wxyz-wxyz-wxyz","aliases":["CVE-2025-0005","MAL-2025-99999"]}]}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
+	id, found, err := client.HasMalwareAdvisory(context.Background(), "evil-pkg", "1.0.0")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !found || id != "MAL-2025-99999" {
+		t.Fatalf("HasMalwareAdvisory = (%q, %v), want (MAL-2025-99999, true)", id, found)
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
