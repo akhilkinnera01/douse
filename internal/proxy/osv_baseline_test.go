@@ -622,14 +622,14 @@ func TestAgedReleaseCheckStopsAfterFourLookups(t *testing.T) {
 }
 
 // anchorScenario is a package whose baseline, when OSV answers, is a
-// predecessor holding ENV+NET that is verified against the aged continuity
-// anchor 1.0.0.
+// predecessor that is verified against an aged continuity anchor.
 type anchorScenario struct {
 	name     string
 	pkg      string
 	versions map[string]timedVersion
 	request  string
 	baseline string // what request is judged against when OSV answers
+	anchor   string // what baseline is verified against
 }
 
 func anchorScenarios(t *testing.T) []anchorScenario {
@@ -664,7 +664,7 @@ func anchorScenarios(t *testing.T) []anchorScenario {
 			// the caller of the anchor check can pass the refusal on, and
 			// with --fail-mode open it used to read it as an unavailable
 			// anchor.
-			name: "walk ends before the anchor", pkg: "anchor-osv-hops", request: "1.0.5", baseline: "1.0.4",
+			name: "walk ends before the anchor", pkg: "anchor-osv-hops", request: "1.0.5", baseline: "1.0.4", anchor: "1.0.0",
 			versions: build("anchor-osv-hops", spec{
 				"1.0.0": {sensitive, 60 * day},
 				"1.0.1": {sensitive, 30 * day},
@@ -678,13 +678,27 @@ func anchorScenarios(t *testing.T) []anchorScenario {
 			// The young 1.0.3 cannot be verified because its anchor's tarball
 			// is gone, and a predecessor that cannot be verified after that
 			// used to end the walk without a baseline.
-			name: "after an unavailable anchor", pkg: "anchor-osv-gone", request: "1.0.4", baseline: "1.0.1",
+			name: "after an unavailable anchor", pkg: "anchor-osv-gone", request: "1.0.4", baseline: "1.0.1", anchor: "1.0.0",
 			versions: build("anchor-osv-gone", spec{
 				"1.0.0": {sensitive, 60 * day},
 				"1.0.1": {sensitive, 30 * day},
 				"1.0.2": {"", 20 * day},
 				"1.0.3": {plain, 2 * time.Hour},
 				"1.0.4": {plain, time.Hour},
+			}),
+		},
+		{
+			// The young 1.0.2 must earn the fast lane against its anchor
+			// 1.0.1 before it may serve. Its check hid the refusal inside
+			// errYoungPredecessorUnverifiable, so the walk skipped 1.0.1 as
+			// an anchor that could not be fetched and judged the request
+			// against the aged 1.0.0 instead.
+			name: "young predecessor", pkg: "anchor-osv-young", request: "1.0.3", baseline: "1.0.2", anchor: "1.0.1",
+			versions: build("anchor-osv-young", spec{
+				"1.0.0": {plain, 60 * day},
+				"1.0.1": {plain, 30 * day},
+				"1.0.2": {plain, 2 * time.Hour},
+				"1.0.3": {plain, time.Hour},
 			}),
 		},
 	}
@@ -718,7 +732,7 @@ func TestOSVErrorOnContinuityAnchorFollowsOSVFailMode(t *testing.T) {
 			for _, mode := range modes {
 				t.Run(sc.name+"/"+fault.name+"/"+mode.name, func(t *testing.T) {
 					fake := newFakeOSV(t)
-					fake.setFault(sc.pkg, "1.0.0", fault.fault)
+					fake.setFault(sc.pkg, sc.anchor, fault.fault)
 					reg := newTimedRegistry(t, sc.pkg, sc.request, sc.versions)
 					srv, st, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, fake.clientWithTimeout(lookupTimeout), func(cfg *Config) {
 						cfg.OSVFailMode = mode.osvFailMode
@@ -742,7 +756,7 @@ func TestOSVErrorOnContinuityAnchorFollowsOSVFailMode(t *testing.T) {
 						if out.status != http.StatusServiceUnavailable {
 							t.Fatalf("expected 503 when OSV gives no answer for the anchor, got %d %q", out.status, out.decision)
 						}
-						if !strings.Contains(out.body, sc.pkg+"@1.0.0") || !strings.Contains(out.body, "osv-fail-mode closed") {
+						if !strings.Contains(out.body, sc.pkg+"@"+sc.anchor) || !strings.Contains(out.body, "osv-fail-mode closed") {
 							t.Fatalf("the 503 should name the anchor and osv-fail-mode, got %s", out.body)
 						}
 						if got := len(auditFor(t, st, sc.pkg, sc.request)); got != 0 {
@@ -761,7 +775,7 @@ func TestOSVErrorOnContinuityAnchorFollowsOSVFailMode(t *testing.T) {
 
 					// Nothing was decided, so once OSV answers, the request is
 					// judged against the verified baseline as usual.
-					fake.setFault(sc.pkg, "1.0.0", osvAnswers)
+					fake.setFault(sc.pkg, sc.anchor, osvAnswers)
 					expectBaseline("once OSV answers")
 				})
 			}
