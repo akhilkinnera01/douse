@@ -200,16 +200,16 @@ func (s *Server) fetchPredecessorFingerprint(
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
-		defer releaseMem()
-
 		releasePrev, err := s.acquireFetchSlot(sfCtx)
 		if err != nil {
+			releaseMem()
 			return (*model.Fingerprint)(nil), err
 		}
-		defer releasePrev()
 
 		s.metrics.upstreamFetches.Add(1)
 		tgzBytes, _, err := s.fetchUpstreamBytes(sfCtx, prevMeta.tarballURL, authHeaders, maxComp)
+		releasePrev()
+		releaseMem()
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
@@ -217,6 +217,12 @@ func (s *Server) fetchPredecessorFingerprint(
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
+		// Charge the decompress-and-lex working set, as the primary path does.
+		releaseInspect, err := s.memBudget.Acquire(sfCtx, inspectionReservation(len(tgzBytes)))
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
+		defer releaseInspect()
 		res, err := tarball.InspectBytes(tgzBytes, s.cfg.TarballLimits)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
