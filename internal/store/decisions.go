@@ -122,6 +122,59 @@ func (s *Store) MarkRevoked(pkg, version, reason string) error {
 	})
 }
 
+// PurgeBootstrapQuarantines migrates legacy decisions.json entries that marked
+// unseen predecessors as QUARANTINED purely because of cold-cache bootstrap
+// heuristic rejection ("predecessor baseline rejected: ..."), downgrading them
+// to OBSERVED so legitimate packages (e.g. react, sharp, AWS SDK) can re-verify
+// cleanly under the redesigned trust bootstrap without clearing true quarantines.
+func (s *Store) PurgeBootstrapQuarantines() (int, error) {
+	s.decisionMu.Lock()
+	defer s.decisionMu.Unlock()
+
+	path := filepath.Join(s.baseDir, decisionsFile)
+	unlock, err := acquireFileLock(path)
+	if err != nil {
+		return 0, fmt.Errorf("store: lock decisions for purge: %w", err)
+	}
+	defer unlock()
+
+	decisions, err := s.loadDecisionsLocked()
+	if err != nil {
+		return 0, err
+	}
+	purged := 0
+	for k, rec := range decisions {
+		if rec.State == model.TrustQuarantined && strings.HasPrefix(rec.Reason, "predecessor baseline rejected:") {
+			// Preserve genuine escalation or blocklist quarantines; purge legacy
+			// capability-presence bootstrap rejections (SECRET_PATHS, NATIVE_BINARY,
+			// INSTALL_HOOK, missing anchor).
+			if strings.Contains(rec.Reason, "matches policy blocklist") ||
+				strings.Contains(rec.Reason, "unreviewed capability escalation") ||
+				strings.Contains(rec.Reason, "suspicious static egress") ||
+				strings.Contains(rec.Reason, "OSV malware advisory") {
+				continue
+			}
+			rec.State = model.TrustObserved
+			rec.Quarantined = false
+			rec.Reason = "migrated from legacy bootstrap rejection; awaiting re-verification"
+			rec.UpdatedAt = time.Now().UTC()
+			decisions[k] = rec
+			purged++
+		}
+	}
+	if purged == 0 {
+		return 0, nil
+	}
+	data, err := json.MarshalIndent(decisions, "", "  ")
+	if err != nil {
+		return 0, fmt.Errorf("store: marshal migrated decisions: %w", err)
+	}
+	if err := writeFileAtomic(path, data, filePerm); err != nil {
+		return 0, err
+	}
+	return purged, nil
+}
+
 func (s *Store) loadDecisionsLocked() (map[string]model.DecisionRecord, error) {
 	path := filepath.Join(s.baseDir, decisionsFile)
 	data, err := os.ReadFile(path)

@@ -12,11 +12,65 @@ import (
 )
 
 type packumentMeta struct {
-	name      string
-	distTags  map[string]string
-	versions  map[string]versionMeta
-	rawBytes  []byte
-	fetchedAt time.Time
+	name       string
+	distTags   map[string]string
+	versions   map[string]versionMeta
+	hasTimeMap bool
+	rawBytes   []byte
+	fetchedAt  time.Time
+}
+
+type rawSecurityPackument struct {
+	Name     string                        `json:"name"`
+	DistTags map[string]string             `json:"dist-tags"`
+	Time     map[string]string             `json:"time"`
+	Versions map[string]rawSecurityVersion `json:"versions"`
+}
+
+type rawSecurityVersion struct {
+	Dist struct {
+		Tarball   string `json:"tarball"`
+		Integrity string `json:"integrity"`
+		Shasum    string `json:"shasum"`
+	} `json:"dist"`
+}
+
+// parsePackumentSecurityMeta decodes only the fields needed for proxy security
+// decisions (dist-tags, time, and versions[*].dist.{tarball,integrity,shasum})
+// into compact typed structs, avoiding map[string]any heap expansion.
+func parsePackumentSecurityMeta(pkg string, raw []byte) (*packumentMeta, error) {
+	var doc rawSecurityPackument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("proxy: decode security packument for %s: %w", pkg, err)
+	}
+	meta := &packumentMeta{
+		name:      pkg,
+		distTags:  make(map[string]string, len(doc.DistTags)),
+		versions:  make(map[string]versionMeta, len(doc.Versions)),
+		fetchedAt: time.Now(),
+	}
+	for k, v := range doc.DistTags {
+		meta.distTags[k] = v
+	}
+	pubTimes := make(map[string]time.Time, len(doc.Time))
+	for ver, tsStr := range doc.Time {
+		if t, err := time.Parse(time.RFC3339, tsStr); err == nil {
+			pubTimes[ver] = t
+		}
+	}
+	meta.hasTimeMap = len(pubTimes) > 0
+	for ver, rv := range doc.Versions {
+		vm := versionMeta{
+			version:     ver,
+			tarballURL:  rv.Dist.Tarball,
+			tarballFile: tarballFilename(pkg, ver, rv.Dist.Tarball),
+			integrity:   rv.Dist.Integrity,
+			shasum:      rv.Dist.Shasum,
+			publishedAt: pubTimes[ver],
+		}
+		meta.versions[ver] = vm
+	}
+	return meta, nil
 }
 
 type versionMeta struct {
@@ -66,6 +120,7 @@ func parseAndRewritePackument(
 			}
 		}
 	}
+	meta.hasTimeMap = len(pubTimes) > 0
 
 	// Parse and rewrite versions[v].dist.tarball.
 	if versionsMap, ok := doc["versions"].(map[string]any); ok {

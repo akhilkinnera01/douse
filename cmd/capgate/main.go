@@ -32,7 +32,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
-const version = "v0.8.0"
+const version = "v0.9.0"
 
 type exitCodeError struct {
 	code int
@@ -81,6 +81,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runRevoke(rest, stdout, stderr)
 	case "allowlist":
 		return runAllowlist(rest, stdout, stderr)
+	case "seed":
+		return runSeed(rest, stdout, stderr)
 	case "audit":
 		return runAudit(rest, stdout, stderr)
 	case "bench":
@@ -103,10 +105,11 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--ignore-scripts=true] -- <cmd> [args...]
-  capgate inspect <tarball.tgz> [--json]
-  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate inspect <tarball.tgz> [--json|--sarif]
+  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
+  capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
   capgate allowlist [--json] [--data-dir ~/.capgate]
@@ -132,6 +135,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
+	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
@@ -173,8 +177,9 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		Store:                st,
 		Engine:               engine,
 		OSVClient:            osvClient,
-		FailMode:             proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		MaxConcurrentFetches: *maxConcFetches,
+		FailMode:                 proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		RequirePublishTimestamps: *requireTimestamps,
+		MaxConcurrentFetches:     *maxConcFetches,
 		MaxInFlightBytes:     mbToOptionBytes(*maxInFlightMB),
 		AllowPrivateUpstream: *allowPrivate,
 		AllowedTarballHosts:  splitCSV(*allowedHosts),
@@ -220,6 +225,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
+	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
@@ -272,8 +278,9 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		Store:                st,
 		Engine:               engine,
 		OSVClient:            osvClient,
-		FailMode:             proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		MaxConcurrentFetches: *maxConcFetches,
+		FailMode:                 proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		RequirePublishTimestamps: *requireTimestamps,
+		MaxConcurrentFetches:     *maxConcFetches,
 		MaxInFlightBytes:     mbToOptionBytes(*maxInFlightMB),
 		AllowPrivateUpstream: *allowPrivate,
 		AllowedTarballHosts:  splitCSV(*allowedHosts),
@@ -768,11 +775,12 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 		if len(ev.AddedCaps) > 0 {
 			caps = strings.Join(ev.AddedCaps, ",")
 		}
-		fmt.Fprintf(stdout, "%s\t%s@%s\tprev=%s\tdecision=%s\tadded=%s\tcache_hit=%v\tlatency=%.2fms\t%s\n",
+		fmt.Fprintf(stdout, "%s\t%s@%s\tprev=%s\tbaseline=%s\tdecision=%s\tadded=%s\tcache_hit=%v\tlatency=%.2fms\t%s\n",
 			ev.Timestamp.Format(time.RFC3339),
 			ev.Package,
 			ev.NewVersion,
 			ev.PrevVersion,
+			ev.BaselineSource,
 			ev.Decision,
 			caps,
 			ev.CacheHit,
