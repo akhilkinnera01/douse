@@ -236,6 +236,14 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 		})
 	}
 
+	for _, f := range dec.Delta.FlowFindings {
+		if f.Tier > 2 {
+			continue // Tier 3 is information only
+		}
+		addRule("CAPGATE015", "FlowDiff", "Release sends data to a new constant destination, recipient or code source through capabilities it already had")
+		results = append(results, flowResult(f, dec, fpMap))
+	}
+
 	rules := sortedRules(rulesMap)
 	if results == nil {
 		results = []Result{}
@@ -254,6 +262,42 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 			},
 			Results: results,
 		}},
+	}
+}
+
+// flowResult renders a Tier 1 or Tier 2 flow finding. Its level follows the
+// decision but never exceeds the tier's own grade, so a finding the policy
+// only recorded (shadow mode, or a fast-lane allow) stays a note.
+func flowResult(f model.FlowFinding, dec model.PolicyDecision, fpMap map[string]string) Result {
+	level := "note"
+	switch {
+	case dec.Decision == model.DecisionQuarantine && f.Tier == 1:
+		level = "error"
+	case dec.Decision == model.DecisionQuarantine || dec.Decision == model.DecisionAllowWarn:
+		level = "warning"
+	}
+	file, line := f.File, f.Line
+	if file == "" {
+		file = "package.json"
+	}
+	if line < 1 {
+		line = 1
+	}
+	var snippet *Message
+	if s := strings.TrimSpace(f.Snippet); s != "" {
+		snippet = &Message{Text: s}
+	}
+	return Result{
+		RuleID:  "CAPGATE015",
+		Level:   level,
+		Message: Message{Text: fmt.Sprintf("[flowdiff tier %d] %s: %s (%s@%s)", f.Tier, f.Rule, f.Reason, dec.Delta.Package, dec.Delta.NewVersion)},
+		Locations: []Location{{
+			PhysicalLocation: PhysicalLocation{
+				ArtifactLocation: ArtifactLocation{URI: file},
+				Region:           &Region{StartLine: line, Snippet: snippet},
+			},
+		}},
+		PartialFingerprints: fpMap,
 	}
 }
 

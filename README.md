@@ -135,7 +135,7 @@ Usage:
                 [--trust-proxy-headers=false] [--log-format text|json]
   capgate run [proxy flags...] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json|--sarif]
-  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
+  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
