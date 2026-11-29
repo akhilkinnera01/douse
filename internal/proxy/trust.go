@@ -361,7 +361,9 @@ func (s *Server) fetchPredecessorFingerprint(
 //  4. Established capability-bearing packages (ENV+NET, SECRET_PATHS, NATIVE_BINARY,
 //     PHANTOM_GYP, INSTALL_HOOK, CODE_EXEC+OBFUSCATION, DYNAMIC_REFLECTION+OBFUSCATION) ->
 //     require aged (>=72h) OSV-clean zero-escalation continuity against an older anchor release.
-//  5. Clean low-capability predecessors -> TrustAdmitted ("standalone_clean").
+//  5. Clean low-capability predecessors -> TrustAdmitted ("standalone_clean"); one
+//     younger than 72h or of unknown age must first earn ALLOW_FAST_LANE against a
+//     continuity anchor.
 //
 // Returns (admitted, hardQuarantine, baselineSourceOrReason, err).
 func (s *Server) verifyPredecessorTrust(
@@ -432,11 +434,24 @@ func (s *Server) verifyPredecessorTrust(
 		// whose age is unknown) has had no time to be caught by OSV or the
 		// community. Admitting it on its own would let an attacker publish the
 		// same payload twice and have the first copy vouch for the second, so it
-		// must first earn ALLOW_FAST_LANE against a continuity anchor, exactly as
-		// it would if it were requested directly.
+		// must first earn ALLOW_FAST_LANE against a continuity anchor.
 		//
-		// With publish timestamps (the default) the anchor is at least 72h older
-		// than the predecessor, so no burst of rapid copies can supply it. When
+		// That is not always the verdict it would get if it were requested
+		// directly, which compares it with the baseline its own walk finds,
+		// usually the release just before it. Anything it adds over the anchor
+		// keeps it out, which is what stops a repeated payload, but a
+		// capability the anchor already had does not count against it, even
+		// if a release in between dropped it. With an aged 1.0.0 that makes
+		// network calls, a young 1.0.1 that does not and a young 1.0.2 that
+		// does again, 1.0.2 requested directly gets ALLOW_WARN against 1.0.1
+		// (QUARANTINE under strict), yet it is admitted here as the baseline
+		// for 1.0.3.
+		//
+		// With publish timestamps (the default) the anchor has itself been
+		// public for at least 72h, so no burst of rapid copies can supply it.
+		// selectContinuityAnchor prefers a release at least 72h older than the
+		// predecessor; when there is none it takes the oldest older release,
+		// which loadContinuityAnchor accepts only if it is 72h old itself. When
 		// missing timestamps are allowed and a version has none, the anchor is
 		// simply the next older release. That still stops a payload published
 		// twice, but a payload published three or more times in a row can
