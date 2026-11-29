@@ -32,7 +32,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
-const version = "v0.10.0"
+const version = "v1.0.0"
 
 type exitCodeError struct {
 	code int
@@ -361,19 +361,16 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 }
 
 func splitFlagsAndCommand(fs *flag.FlagSet, args []string) ([]string, error) {
-	splitIdx := len(args)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			splitIdx = i
-			if err := fs.Parse(args[:splitIdx]); err != nil {
+			if err := fs.Parse(args[:i]); err != nil {
 				return nil, err
 			}
 			return args[i+1:], nil
 		}
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			splitIdx = i
-			if err := fs.Parse(args[:splitIdx]); err != nil {
+			if err := fs.Parse(args[:i]); err != nil {
 				return nil, err
 			}
 			return args[i:], nil
