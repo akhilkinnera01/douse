@@ -77,7 +77,6 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 			continue
 		}
 
-		expectedPrev := prevHash
 		if !chainStarted {
 			if ev.PrevHash == "" {
 				res.Valid = false
@@ -89,10 +88,9 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 				res.Valid = false
 				return res, fmt.Errorf("%w: entry %d prev_hash %s does not anchor to genesis (possible prefix truncation)", ErrAuditTampered, idx, ev.PrevHash)
 			}
-			expectedPrev = ev.PrevHash
-		} else if ev.PrevHash != expectedPrev {
+		} else if ev.PrevHash != prevHash {
 			res.Valid = false
-			return res, fmt.Errorf("%w: entry %d prev_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.PrevHash, expectedPrev)
+			return res, fmt.Errorf("%w: entry %d prev_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.PrevHash, prevHash)
 		}
 
 		wantHash, err := computeAuditEntryHash(ev)

@@ -254,7 +254,7 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 			}
 			continue
 
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			if seenPaths[cleanName] {
 				return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
 			}
