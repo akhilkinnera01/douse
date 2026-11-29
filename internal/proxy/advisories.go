@@ -106,7 +106,9 @@ func refuseUncheckedBaseline(pkg, version string, err error) error {
 // did not answer, osv_status "unavailable" is recorded and, with OSVFailMode
 // closed, the request is refused with 503 rather than decided without OSV.
 // A 503 writes no audit event or durable decision, like the predecessor
-// fail-closed path, because nothing was decided.
+// fail-closed path, because nothing was decided. The cause is logged here and
+// kept out of the response body, which would otherwise carry the OSV
+// endpoint and the client's error text to whoever asked.
 func (s *Server) applyTargetAdvisories(pkg, version string, res targetAdvisories, delta *model.DeltaReport) error {
 	delta.OSVStatus = res.status
 	switch res.status {
@@ -121,7 +123,7 @@ func (s *Server) applyTargetAdvisories(pkg, version string, res targetAdvisories
 		if s.cfg.OSVFailMode == FailClosed {
 			return &httpStatusError{
 				code: http.StatusServiceUnavailable,
-				msg:  fmt.Sprintf("OSV advisory lookup failed for %s@%s (osv-fail-mode closed): %v", pkg, version, res.err),
+				msg:  fmt.Sprintf("OSV advisory lookup failed for %s@%s (osv-fail-mode closed)", pkg, version),
 			}
 		}
 	}
