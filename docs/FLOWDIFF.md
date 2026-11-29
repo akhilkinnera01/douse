@@ -91,11 +91,15 @@ different summary format) and `partial` (one summary hit the time valve).
   `postmark-mcp` mirrors through the real proxy. They are quarantined only
   under `enforce`.
 - `internal/flowdiff/testdata/probe_outcomes.txt`: what this code reports
-  for the 27 evasion and 16 false-positive probes of the design review.
-  Today 11 evasion probes are caught (Tier 1 or 2) and 16 are known misses;
-  10 false-positive probes stay quiet and 6 are known false positives, two
-  of which (`F11`, `F12`, a script loader and an `import()` from a public
-  CDN) are intended detections.
+  for the 27 evasion and 16 false-positive probes of the design review,
+  plus four variants of `E19` and `E20`. Of the 27, 11 are caught (Tier 1
+  or 2), 14 are known misses, and 2 (`E19`, `E20`) are not counted: their
+  address is mixed case with an invalid EIP-55 checksum, which the
+  classifier drops entirely, not even at Tier 3. The same probes with a
+  valid checksum or in lower case are caught at Tier 1. 10 false-positive
+  probes stay quiet and 6 are known false positives, two of which (`F11`,
+  `F12`, a script loader and an `import()` from a public CDN) are intended
+  detections.
 - `internal/eval/testdata/flowregress_manifest.tsv` with the `flowregress`
   build tag: 95 real corpus pairs pinned by sha256, run from a local
   directory named by `CAPGATE_FLOW_CORPUS`. Under `enforce`, 8 of the 9
