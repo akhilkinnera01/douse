@@ -1,6 +1,7 @@
 // Package policy implements the capgate zero-wait capability-delta decision
 // engine, evaluating static fingerprints, behavioral coupling, MCP rug-pull
-// diffs, slopsquatting proximity, OSV emergency CVEs, and SHA-512 approvals.
+// diffs, slopsquatting proximity, OSV malware and emergency CVE advisories,
+// and SHA-512 approvals.
 package policy
 
 import (
@@ -70,7 +71,9 @@ func (e *Engine) Evaluate(
 }
 
 // EvaluateWithContext computes the policy verdict, using ctx for any optional
-// fail-open OSV lookup when cves is nil and OSVClient is configured.
+// fail-open OSV lookup when cves is nil and OSVClient is configured. When the
+// caller has already looked next.Version up in OSV (delta.OSVStatus is set),
+// that answer is used and next.Version is not queried again.
 func (e *Engine) EvaluateWithContext(
 	ctx context.Context,
 	delta model.DeltaReport,
@@ -99,22 +102,21 @@ func (e *Engine) EvaluateWithContext(
 	if len(cves) == 0 && len(delta.CVEList) > 0 {
 		cves = delta.CVEList
 	} else if cves == nil && e.opts.OSVClient != nil && prev != nil && delta.Added == 0 {
-		// Two-sided OSV verification: query both prev.Version and next.Version
-		// (fail-open) so we distinguish CVE_REMEDIATED vs CVE_PERSISTS vs CVE_INTRODUCED.
+		// Two-sided OSV verification: compare prev.Version's and next.Version's
+		// vulnerabilities (fail-open) so we distinguish CVE_REMEDIATED vs
+		// CVE_PERSISTS vs CVE_INTRODUCED.
 		prevCVEs, prevErr := e.opts.OSVClient.QueryNPM(ctx, next.Package, prev.Version)
-		nextCVEs, nextErr := e.opts.OSVClient.QueryNPM(ctx, next.Package, next.Version)
+		nextKnown := e.lookupTarget(ctx, &delta, next)
+		nextCVEs := delta.NewVersionCVEs
 		if prevErr == nil && len(prevCVEs) > 0 {
 			cves = prevCVEs
 		}
-		if nextErr == nil && len(nextCVEs) > 0 {
-			delta.NewVersionCVEs = append([]string(nil), nextCVEs...)
-		}
 		switch {
-		case prevErr == nil && nextErr == nil && len(prevCVEs) > 0 && len(nextCVEs) == 0:
+		case prevErr == nil && nextKnown && len(prevCVEs) > 0 && len(nextCVEs) == 0:
 			delta.CVEStatus = model.CVERemediated
-		case prevErr == nil && nextErr == nil && len(prevCVEs) > 0 && len(nextCVEs) > 0:
+		case prevErr == nil && nextKnown && len(prevCVEs) > 0 && len(nextCVEs) > 0:
 			delta.CVEStatus = model.CVEPersists
-		case prevErr == nil && nextErr == nil && len(prevCVEs) == 0 && len(nextCVEs) > 0:
+		case prevErr == nil && nextKnown && len(prevCVEs) == 0 && len(nextCVEs) > 0:
 			delta.CVEStatus = model.CVEIntroduced
 		}
 	}
@@ -137,6 +139,20 @@ func (e *Engine) EvaluateWithContext(
 				fmt.Sprintf("package.json:1 — explicitly blocked by policy (%q) [%s@%s]", pat, next.Package, next.Version),
 			},
 			Delta: delta,
+		}
+	}
+
+	// 0b. An OSV malicious-package advisory (MAL-*) on this exact version
+	//     always denies, like the blocklist: neither audit-only mode nor a
+	//     SHA-512 approval overrides it. The advisory is a third-party finding
+	//     about name@version that an approval usually predates, and a reviewer
+	//     who approved the tarball's capabilities has not cleared it of malware.
+	if mal := delta.MalwareAdvisories; len(mal) > 0 {
+		return model.PolicyDecision{
+			Decision:      model.DecisionQuarantine,
+			Reason:        fmt.Sprintf("OSV malware advisory %s flags this exact version as malicious", strings.Join(mal, ", ")),
+			ForensicLines: malwareForensicLines(mal, next),
+			Delta:         delta,
 		}
 	}
 
@@ -195,6 +211,35 @@ func (e *Engine) EvaluateWithContext(
 		ForensicLines: buildEvidenceLines(delta, next, false),
 		Delta:         delta,
 	}
+}
+
+// lookupTarget makes sure delta carries OSV's answer for next.Version. If the
+// caller already looked it up (delta.OSVStatus set), that answer is kept;
+// otherwise the engine asks OSV itself and records the result. It reports
+// whether delta.NewVersionCVEs reflects a real answer.
+func (e *Engine) lookupTarget(ctx context.Context, delta *model.DeltaReport, next model.Fingerprint) bool {
+	if delta.OSVStatus == "" {
+		adv, err := e.opts.OSVClient.Lookup(ctx, next.Package, next.Version)
+		if err != nil {
+			delta.OSVStatus = model.OSVUnavailable
+			return false
+		}
+		delta.OSVStatus = model.OSVAnswered
+		delta.MalwareAdvisories = adv.Malware
+		delta.NewVersionCVEs = adv.Vulns
+	}
+	return delta.OSVStatus == model.OSVAnswered
+}
+
+func malwareForensicLines(ids []string, next model.Fingerprint) []string {
+	lines := make([]string, 0, len(ids)+1)
+	for _, id := range ids {
+		if len(lines) >= maxForensicEvidenceLines {
+			break
+		}
+		lines = append(lines, fmt.Sprintf("osv.dev/vulnerability/%s: OSV malware advisory lists %s@%s as malicious", id, next.Package, next.Version))
+	}
+	return append(lines, "SHA-512 approvals do not override a malware advisory; use a version without one")
 }
 
 func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint, now time.Time) bool {
