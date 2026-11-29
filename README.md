@@ -101,12 +101,13 @@ flowchart LR
     Proxy -->|"5-tuple SHA-256 singleflight + memBudget"| SF["singleflight.Group"]
     SF -->|"SSRF IP-pinned fetch + same-origin auth + forced Accept: application/json"| Upstream["registry.npmjs.org"]
     Upstream -->|"Bounded gzip/tar (SRI, duplicate-path & manifest-ID verified)"| Analyzer["lexer + DeltaCap+ (v7) + mcpdiff"]
-    SF -->|"Two-sided 1.5s fail-open CVE + MAL-* query"| OSV["api.osv.dev"]
+    Proxy -->|"1.5s MAL-* + CVE lookup per requested version and baseline (osv-fail-mode open or closed)"| OSV["api.osv.dev"]
     Store["CAS Store (~/.capgate, OS kernel locks)"] -->|"Strictly older ADMITTED/APPROVED v_prev"| Analyzer
     Analyzer --> Policy["policy.Engine.Evaluate"]
     OSV --> Policy
     Policy -->|"ALLOW_FAST_LANE / APPROVED / WARN"| Allow["200 OK stream .tgz"]
     Policy -->|"QUARANTINE"| Block["403 Forbidden + ForensicLines + dist-tags.latest rewrite"]
+    Store -->|"MAL-* advisory on record while OSV gives no answer"| Block
     Allow & Block --> Audit["Fail-closed O(1)-tail SHA-256 audit.jsonl + decisions.json"]
 ```
 
@@ -127,7 +128,7 @@ Observing or fingerprinting an artifact (`OBSERVED`) never makes it a trusted ba
 Usage:
   capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate]
                 [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true]
-                [--fail-mode closed|open] [--require-publish-timestamps=true]
+                [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true]
                 [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256]
                 [--max-memory-mb 512]
                 [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256]
@@ -140,6 +141,7 @@ Usage:
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
+  capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]
