@@ -185,6 +185,9 @@ func (c *Client) HasMalwareAdvisory(ctx context.Context, pkg, version string) (s
 	return "", false, nil
 }
 
+// extractIDs reduces an OSV response to one identifier per record (see
+// recordID), in response order with duplicates dropped, so the same response
+// always yields the same list.
 func extractIDs(resp queryResponse) []string {
 	if len(resp.Vulns) == 0 {
 		return nil
@@ -193,22 +196,7 @@ func extractIDs(resp queryResponse) []string {
 	out := make([]string, 0, len(resp.Vulns))
 
 	for _, v := range resp.Vulns {
-		chosen := strings.TrimSpace(v.ID)
-		// Preserve OpenSSF Malicious Packages IDs (MAL-*) verbatim so malware
-		// checks remain distinguishable from ordinary CVE advisories.
-		if !strings.HasPrefix(chosen, "CVE-") && !strings.HasPrefix(chosen, "MAL-") {
-			for _, alias := range v.Aliases {
-				if strings.HasPrefix(alias, "MAL-") {
-					chosen = alias
-					break
-				}
-				if strings.HasPrefix(alias, "CVE-") {
-					chosen = alias
-					break
-				}
-			}
-		}
-		chosen = strings.TrimSpace(chosen)
+		chosen := recordID(v.ID, v.Aliases)
 		if chosen == "" {
 			continue
 		}
@@ -219,6 +207,42 @@ func extractIDs(resp queryResponse) []string {
 		out = append(out, chosen)
 	}
 	return out
+}
+
+// recordID picks the identifier that represents one OSV record. An OpenSSF
+// Malicious Packages ID (MAL-*) wins wherever it appears: the record's own ID
+// first, then the first MAL- alias in list order, even when a CVE alias is
+// listed before it. Otherwise a CVE ID is preferred (own ID, then first CVE-
+// alias), and failing both the record's own ID is used.
+func recordID(id string, aliases []string) string {
+	id = strings.TrimSpace(id)
+	if hasIDPrefix(id, "MAL-") {
+		return id
+	}
+	if alias := firstAliasWithPrefix(aliases, "MAL-"); alias != "" {
+		return alias
+	}
+	if hasIDPrefix(id, "CVE-") {
+		return id
+	}
+	if alias := firstAliasWithPrefix(aliases, "CVE-"); alias != "" {
+		return alias
+	}
+	return id
+}
+
+func firstAliasWithPrefix(aliases []string, prefix string) string {
+	for _, alias := range aliases {
+		alias = strings.TrimSpace(alias)
+		if hasIDPrefix(alias, prefix) {
+			return alias
+		}
+	}
+	return ""
+}
+
+func hasIDPrefix(id, prefix string) bool {
+	return len(id) >= len(prefix) && strings.EqualFold(id[:len(prefix)], prefix)
 }
 
 func (c *Client) getCached(key string) ([]string, bool) {
