@@ -1,6 +1,7 @@
 package lexer
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -51,5 +52,25 @@ func TestCountTokensDoesNotAllocatePerToken(t *testing.T) {
 	if largeAllocs > smallAllocs+2 || largeAllocs > 16 {
 		t.Fatalf("CountTokens allocated %.0f times for %d tokens and %.0f times for %d tokens; want a small constant",
 			smallAllocs, CountTokens(small), largeAllocs, CountTokens(large))
+	}
+}
+
+// The lexer tracks every open brace and paren while it counts. Holding that
+// state in less than the input keeps Scan, which counts the tokens of every
+// source file before analysis, close to the size of the file it reads.
+func TestCountTokensNestingStateIsSmall(t *testing.T) {
+	// Not parallel: it measures the process's allocations.
+	for _, open := range []string{"`${", "(", "{"} {
+		src := []byte(strings.Repeat(open, 1<<20))
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		n := CountTokens(src)
+		runtime.ReadMemStats(&after)
+		if n != 1<<20 {
+			t.Fatalf("CountTokens(%q x %d) = %d", open, 1<<20, n)
+		}
+		if alloc := after.TotalAlloc - before.TotalAlloc; alloc >= uint64(len(src)) {
+			t.Fatalf("counting %d nested %q allocated %d bytes, want less than the %d-byte input", n, open, alloc, len(src))
+		}
 	}
 }
