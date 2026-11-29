@@ -263,11 +263,17 @@ func (s *Server) isDisallowedBaseline(p, v, h string) bool {
 // maxPredecessorBootstrapHops releases and skips one whose tarball cannot be
 // downloaded, so it may never have looked at it. Releases are checked newest
 // first, so repeated requests ask OSV about the same release and its cache
-// answers. As in the predecessor and anchor checks, an OSV error is ignored:
-// when OSV cannot be reached, the release counts.
-func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta *packumentMeta) bool {
+// answers. At most maxAgedReleaseLookups releases are looked up; if all of
+// them are flagged, the answer is false, the stricter one.
+//
+// The lookups go through baselineMalware and follow OSVFailMode as the
+// baseline checks do. With osv-fail-mode open, a release that OSV cannot
+// answer for counts, as it would without OSV. With closed, the first such
+// release ends the search with a *baselineOSVError, which the evaluation
+// paths answer with 503; that is the only error returned.
+func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta *packumentMeta) (bool, error) {
 	if meta == nil {
-		return false
+		return false, nil
 	}
 	var aged []string
 	for ver, vm := range meta.versions {
@@ -280,19 +286,31 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 		}
 	}
 	slices.SortFunc(aged, func(a, b string) int { return compareSemver(b, a) })
+	looked := 0
 	for _, ver := range aged {
 		if s.isDisallowedBaseline(pkg, ver, "") {
 			continue
 		}
-		if s.cfg.OSVClient != nil {
-			if _, isMal, _ := s.cfg.OSVClient.HasMalwareAdvisory(ctx, pkg, ver); isMal {
-				continue
-			}
+		if looked == maxAgedReleaseLookups {
+			break
 		}
-		return true
+		looked++
+		malID, _, err := s.baselineMalware(ctx, pkg, ver)
+		if err != nil {
+			return false, err
+		}
+		if malID == "" {
+			return true, nil
+		}
 	}
-	return false
+	return false, nil
 }
+
+// maxAgedReleaseLookups caps the OSV lookups hasAgedRelease makes for one
+// request. Only a release with a malware advisory sends it on to the next
+// one, so a package would need that many flagged releases in a row to reach
+// the cap, and each lookup can take up to the OSV client's timeout.
+const maxAgedReleaseLookups = 4
 
 // loadTrustedCachedFingerprint returns the stored fingerprint of pkg@version if
 // its stored decision lets it serve as a baseline without being verified
