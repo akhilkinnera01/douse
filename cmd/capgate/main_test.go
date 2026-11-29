@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -474,5 +475,48 @@ func TestCLIOSVFailModeFlag(t *testing.T) {
 	}, &out, &errBuf)
 	if err != nil {
 		t.Fatalf("capgate run --osv-fail-mode closed failed: %v\nstderr:\n%s", err, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), osvOffWarning) {
+		t.Fatalf("expected a warning that --osv-fail-mode closed does nothing with --osv=false, got stderr:\n%s", errBuf.String())
+	}
+}
+
+const osvOffWarning = "--osv-fail-mode closed has no effect with --osv=false"
+
+// start prints the fail modes the proxy runs with, not the flags as typed,
+// and warns when --osv=false leaves --osv-fail-mode closed nothing to do. The
+// listen address is taken, so start returns right after its startup line.
+func TestCLIStartPrintsEffectiveFailModes(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		modes string // how the startup line ends
+		warn  bool
+	}{
+		{"defaults", nil, "osv: true, osv-fail-mode: open, fail-mode: closed)", false},
+		{"case and space ignored", []string{"--osv-fail-mode", " Closed ", "--fail-mode", "OPEN"}, "osv: true, osv-fail-mode: closed, fail-mode: open)", false},
+		{"empty values take the defaults", []string{"--osv-fail-mode", "", "--fail-mode", ""}, "osv: true, osv-fail-mode: open, fail-mode: closed)", false},
+		{"closed with OSV off", []string{"--osv=false", "--osv-fail-mode", "CLOSED"}, "osv: false, osv-fail-mode: closed, fail-mode: closed)", true},
+		{"open with OSV off", []string{"--osv=false"}, "osv: false, osv-fail-mode: open, fail-mode: closed)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"start", "--data-dir", t.TempDir(), "--addr", busy.Addr().String()}, tc.flags...)
+			var out, errBuf bytes.Buffer
+			if err := run(args, &out, &errBuf); err == nil {
+				t.Fatal("expected start to fail on an address that is taken")
+			}
+			if line := strings.TrimSpace(out.String()); !strings.HasPrefix(line, "capgate listening on ") || !strings.HasSuffix(line, tc.modes) {
+				t.Fatalf("startup line = %q, want it to end with %q", line, tc.modes)
+			}
+			if got := strings.Contains(errBuf.String(), osvOffWarning); got != tc.warn {
+				t.Fatalf("warning logged = %v, want %v; stderr:\n%s", got, tc.warn, errBuf.String())
+			}
+		})
 	}
 }
