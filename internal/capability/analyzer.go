@@ -29,6 +29,14 @@ const (
 	minifiedMaxLines   = 3
 )
 
+// maxEvidence caps the evidence a whole fingerprint keeps. Evidence only
+// explains a decision: the capabilities that drive it are recorded in full,
+// so evidence past this cap is dropped, as it is past maxEvidencePerFile.
+// Without it, evidence grows with the file count: a 208 KiB tarball of
+// 12,000 small files kept 2.4M items and grew the heap by 2.9 GiB. The most
+// among 31 large npm packages was 8,987 (aws-cdk-lib).
+const maxEvidence = 20_000
+
 var secretPathSubstrings = []string{
 	".ssh",
 	".aws",
@@ -160,13 +168,15 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 		if len(evidence) >= maxEvidencePerFile {
 			return
 		}
+		// Reasons quote identifiers and hosts from the source, which can be as
+		// long as the file, so they are truncated like snippets.
 		evidence = append(evidence, model.Evidence{
 			Capability: capBit,
 			CapName:    capBit.String(),
 			File:       filename,
 			Line:       line,
 			Snippet:    snippetAtLine(src, lines, line),
-			Reason:     reason,
+			Reason:     truncateSnippet(reason),
 		})
 	}
 
@@ -500,7 +510,7 @@ func buildFingerprint(
 	for _, hook := range lifecycleScripts {
 		if cmd := strings.TrimSpace(scripts[hook]); cmd != "" {
 			fp.Capabilities |= model.CapInstallHook
-			fp.Evidence = append(fp.Evidence, model.Evidence{
+			fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 				Capability: model.CapInstallHook,
 				CapName:    model.CapInstallHook.String(),
 				File:       "package.json",
@@ -510,7 +520,7 @@ func buildFingerprint(
 			})
 			scCaps, scEv, scHosts, scSusp := analyzeLifecycleScript(hook, cmd)
 			fp.Capabilities |= scCaps
-			fp.Evidence = append(fp.Evidence, scEv...)
+			fp.Evidence = appendEvidence(fp.Evidence, scEv...)
 			fp.EgressHosts = appendUniqueSorted(fp.EgressHosts, scHosts...)
 			fp.SuspiciousEgress = appendUniqueSorted(fp.SuspiciousEgress, scSusp...)
 		}
@@ -519,7 +529,7 @@ func buildFingerprint(
 	// Phantom Gyp native build detection.
 	if hasBindingGyp {
 		fp.Capabilities |= model.CapPhantomGyp
-		fp.Evidence = append(fp.Evidence, model.Evidence{
+		fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 			Capability: model.CapPhantomGyp,
 			CapName:    model.CapPhantomGyp.String(),
 			File:       "binding.gyp",
@@ -535,7 +545,7 @@ func buildFingerprint(
 		slices.Sort(sortedBins)
 		fp.Capabilities |= model.CapNativeBinary
 		for _, binPath := range sortedBins {
-			fp.Evidence = append(fp.Evidence, model.Evidence{
+			fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 				Capability: model.CapNativeBinary,
 				CapName:    model.CapNativeBinary.String(),
 				File:       binPath,
@@ -552,7 +562,7 @@ func buildFingerprint(
 		slices.Sort(sortedWasm)
 		fp.Capabilities |= model.CapCodeExec
 		for _, wasmPath := range sortedWasm {
-			fp.Evidence = append(fp.Evidence, model.Evidence{
+			fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 				Capability: model.CapCodeExec,
 				CapName:    model.CapCodeExec.String(),
 				File:       wasmPath,
@@ -612,7 +622,7 @@ func buildFingerprint(
 		}
 		fp.EgressHosts = appendUniqueSorted(fp.EgressHosts, hosts...)
 		fp.SuspiciousEgress = appendUniqueSorted(fp.SuspiciousEgress, susp...)
-		fp.Evidence = append(fp.Evidence, ev...)
+		fp.Evidence = appendEvidence(fp.Evidence, ev...)
 		fp.MCPArtifacts = append(fp.MCPArtifacts, arts...)
 	}
 
@@ -1178,13 +1188,13 @@ func inspectRemoteDeps(fp *model.Fingerprint, section string, deps map[string]st
 			}
 			fp.NonRegistryDeps[section+":"+name] = spec
 			fp.Capabilities |= model.CapInstallHook | model.CapNetEgress
-			fp.Evidence = append(fp.Evidence, model.Evidence{
+			fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 				Capability: model.CapInstallHook,
 				CapName:    model.CapInstallHook.String(),
 				File:       "package.json",
 				Line:       1,
 				Snippet:    truncateSnippet(fmt.Sprintf("%s.%s: %s", section, name, spec)),
-				Reason:     fmt.Sprintf("non-registry URL/git dependency %q bypasses registry integrity", name),
+				Reason:     truncateSnippet(fmt.Sprintf("non-registry URL/git dependency %q bypasses registry integrity", name)),
 			})
 		}
 	}
@@ -1537,6 +1547,15 @@ func snippetAtLine(src []byte, lineOffsets []int, line int) string {
 		return truncateSnippet(raw + "...")
 	}
 	return truncateSnippet(raw)
+}
+
+// appendEvidence appends ev to a fingerprint's evidence, keeping at most
+// maxEvidence items in all.
+func appendEvidence(dst []model.Evidence, ev ...model.Evidence) []model.Evidence {
+	if room := maxEvidence - len(dst); len(ev) > room {
+		ev = ev[:max(room, 0)]
+	}
+	return append(dst, ev...)
 }
 
 func truncateSnippet(s string) string {
