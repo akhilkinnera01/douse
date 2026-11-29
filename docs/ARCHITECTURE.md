@@ -130,6 +130,10 @@ stateDiagram-v2
 | `DecisionAllowWarn` | `ALLOW_WARN` | `200 OK` | Non-zero `delta.Added` without hard-quarantine triggers (e.g., adding `CapEnvAccess` alone) | Allowed with a logged warning in `audit.jsonl` and `PolicyDecision.Reason`. |
 | `DecisionAllowFastLane` | `ALLOW_FAST_LANE` | `200 OK` | `delta.Added == 0` and no `MCPDiffs` / brand-new hard triggers | Zero new capabilities introduced vs. `v_prev`. Instant 0-minute pass (and notes `CVEList` context when `len(cves) > 0`). |
 
+#### Flow Diff (experimental)
+
+A release can reuse a capability it already had to reach somewhere new, such as one more `fetch` to an attacker's host, and still earn `ALLOW_FAST_LANE` above. The flow diff compares the constant destinations at known sinks with those of the trusted predecessor and attaches tiered findings to the delta. It runs in shadow mode by default and can only make a decision stricter. See [FLOWDIFF.md](FLOWDIFF.md) for its modes, tiers and limits.
+
 ---
 
 ## 3. Realistic Usage Patterns
