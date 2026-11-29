@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -101,6 +103,10 @@ func TestScanReportsInspectStats(t *testing.T) {
 		{name: "package/README.md", body: []byte("# stats\n")},
 		{name: "package/CLAUDE.md", body: []byte("Notes for agents: https://example.com/docs\n")},
 		{name: "package/lib", typeflag: tar.TypeDir},
+		// Another root manifest, larger than the one Inspect decodes, and a
+		// larger one that is not at the root.
+		{name: "other/package.json", body: []byte(`{"name":"other","version":"2.0.0","private":true}`)},
+		{name: "node_modules/package.json", body: []byte(`{"name":"not-a-root-manifest","version":"3.0.0","private":true}`)},
 	}
 	tgz := buildTarball(t, entries)
 	res, err := InspectBytes(tgz, DefaultLimits())
@@ -112,11 +118,13 @@ func TestScanReportsInspectStats(t *testing.T) {
 	for _, e := range entries {
 		if e.typeflag != tar.TypeDir {
 			want.RetainedBytes += int64(len(e.name))
+			want.Entries++
 		}
 	}
 	for _, content := range res.SourceFiles {
 		tokens := lexer.CountTokens(content)
 		want.SourceFiles++
+		want.SourceBytes += int64(len(content))
 		want.SourceTokens += int64(tokens)
 		want.RetainedBytes += int64(len(content))
 		want.MaxFileTokens = max(want.MaxFileTokens, tokens)
@@ -124,13 +132,15 @@ func TestScanReportsInspectStats(t *testing.T) {
 	}
 	for _, a := range res.MCPArtifacts {
 		want.RetainedBytes += int64(len(a.Content))
+		want.ArtifactBytes += int64(len(a.Content))
 	}
+	want.ManifestBytes = int64(len(entries[len(entries)-2].body))
 	if res.Stats != want {
 		t.Fatalf("Inspect stats = %+v, want %+v", res.Stats, want)
 	}
 	// The largest file by tokens and the largest by bytes differ here.
-	if want.SourceFiles != 4 || want.MaxFileTokens != 5000 || want.MaxFileBytes != 20003 || len(res.MCPArtifacts) != 1 {
-		t.Fatalf("unexpected fixture shape: stats %+v, %d artifacts", want, len(res.MCPArtifacts))
+	if want.SourceFiles != 4 || want.MaxFileTokens != 5000 || want.MaxFileBytes != 20003 || want.Entries != 10 || len(res.MCPArtifacts) != 1 || res.PackageJSON.Name != "stats" {
+		t.Fatalf("unexpected fixture shape: stats %+v, %d artifacts, manifest %q", want, len(res.MCPArtifacts), res.PackageJSON.Name)
 	}
 
 	got, err := ScanBytes(tgz, DefaultLimits())
@@ -139,6 +149,39 @@ func TestScanReportsInspectStats(t *testing.T) {
 	}
 	if got != res.Stats {
 		t.Fatalf("Scan stats = %+v, want Inspect stats %+v", got, res.Stats)
+	}
+}
+
+// TestScanStaysWithinScanMemory checks that Scan allocates no more than
+// ScanMemory promises it holds, for an archive at its limits: a file of the
+// largest size that is nothing but open template substitutions, which keeps
+// the lexer's state at its largest, and every other entry with the longest
+// path.
+func TestScanStaysWithinScanMemory(t *testing.T) {
+	// Not parallel: it measures the process's allocations.
+	limits := Limits{MaxSingleFileBytes: 1 << 20, MaxFiles: 64}
+	entries := []tarEntry{
+		{name: "package/small.js", body: statements(1 << 10)},
+		{name: "package/nested.js", body: bytes.Repeat([]byte("`${"), 1<<20/3)},
+	}
+	for i := len(entries); i < limits.MaxFiles; i++ {
+		name := fmt.Sprintf("package/%02d/", i)
+		entries = append(entries, tarEntry{name: name + strings.Repeat("p", maxArchivePathLen-len(name)-3) + ".js", body: []byte("a;")})
+	}
+	tgz := buildTarball(t, entries)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	st, err := ScanBytes(tgz, limits)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("ScanBytes: %v", err)
+	}
+	if st.Entries != limits.MaxFiles || st.MaxFileBytes != int64(len(entries[1].body)) {
+		t.Fatalf("unexpected fixture shape: %+v", st)
+	}
+	if alloc, bound := after.TotalAlloc-before.TotalAlloc, ScanMemory(limits); alloc > uint64(bound) {
+		t.Fatalf("Scan allocated %d bytes, more than ScanMemory's %d", alloc, bound)
 	}
 }
 
