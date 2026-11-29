@@ -210,6 +210,7 @@ type TrustState string
 
 const (
 	TrustObserved    TrustState = "OBSERVED"
+	TrustWarned      TrustState = "WARNED"
 	TrustAdmitted    TrustState = "ADMITTED"
 	TrustApproved    TrustState = "APPROVED"
 	TrustQuarantined TrustState = "QUARANTINED"
@@ -217,6 +218,8 @@ const (
 )
 
 // IsTrustedBaseline reports whether this trust state may act as a v_prev security baseline.
+// OBSERVED and WARNED versions are intentionally excluded so unapproved warnings
+// cannot silently raise the capability baseline across releases.
 func (s TrustState) IsTrustedBaseline() bool {
 	return s == TrustAdmitted || s == TrustApproved
 }
@@ -229,13 +232,14 @@ func (s TrustState) IsDisallowedBaseline() bool {
 // DecisionRecord is durable security policy state stored independently of
 // audit.jsonl retention and rotation.
 type DecisionRecord struct {
-	Package     string     `json:"package"`
-	Version     string     `json:"version"`
-	SHA512      string     `json:"sha512"`
-	State       TrustState `json:"state"`
-	Quarantined bool       `json:"quarantined,omitempty"`
-	Reason      string     `json:"reason,omitempty"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	Package        string     `json:"package"`
+	Version        string     `json:"version"`
+	SHA512         string     `json:"sha512"`
+	State          TrustState `json:"state"`
+	BaselineSource string     `json:"baseline_source,omitempty"`
+	Quarantined    bool       `json:"quarantined,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 // IsExpired reports whether the approval record has passed its ExpiresAt deadline.
@@ -249,16 +253,18 @@ func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 // AuditEvent is an append-only structured log record written for every policy decision.
 // PrevHash and EntryHash form a tamper-evident SHA-256 hash chain across entries.
 type AuditEvent struct {
-	Timestamp   time.Time    `json:"timestamp"`
-	Package     string       `json:"package"`
-	PrevVersion string       `json:"prev_version,omitempty"`
-	NewVersion  string       `json:"new_version"`
-	SHA512      string       `json:"sha512"`
-	Decision    DecisionKind `json:"decision"`
-	AddedCaps   []string     `json:"added_caps,omitempty"`
-	Reason      string       `json:"reason"`
-	LatencyMs   float64      `json:"latency_ms"`
-	CacheHit    bool         `json:"cache_hit"`
-	PrevHash    string       `json:"prev_hash,omitempty"`
-	EntryHash   string       `json:"entry_hash,omitempty"`
+	Timestamp      time.Time    `json:"timestamp"`
+	Package        string       `json:"package"`
+	PrevVersion    string       `json:"prev_version,omitempty"`
+	BaselineSHA512 string       `json:"baseline_sha512,omitempty"`
+	BaselineSource string       `json:"baseline_source,omitempty"`
+	NewVersion     string       `json:"new_version"`
+	SHA512         string       `json:"sha512"`
+	Decision       DecisionKind `json:"decision"`
+	AddedCaps      []string     `json:"added_caps,omitempty"`
+	Reason         string       `json:"reason"`
+	LatencyMs      float64      `json:"latency_ms"`
+	CacheHit       bool         `json:"cache_hit"`
+	PrevHash       string       `json:"prev_hash,omitempty"`
+	EntryHash      string       `json:"entry_hash,omitempty"`
 }

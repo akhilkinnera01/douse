@@ -353,3 +353,43 @@ func TestCLIRunEphemeralWrapper(t *testing.T) {
 		t.Fatalf("expected error when command is missing")
 	}
 }
+
+func TestCLISeedLockfile(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := t.TempDir()
+	// sha512 of "hello" in base64 -> valid 64-byte SHA-512 SRI
+	shaB64 := "m3HSJL1i83hdltRq0+o9czGb+8KJDKra4t/3JRlnPKcjI8PZm6XBHXx6zG4UuMXaDEZjR1wuXDre9G9zvN7AQw=="
+	lockJSON := `{
+  "name": "app",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "app", "version": "1.0.0" },
+    "node_modules/react": { "version": "19.3.1", "integrity": "sha512-` + shaB64 + `" },
+    "node_modules/@aws-sdk/client-s3": { "version": "3.700.0", "integrity": "sha512-` + shaB64 + `" }
+  }
+}`
+	lockPath := filepath.Join(dir, "package-lock.json")
+	if err := os.WriteFile(lockPath, []byte(lockJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"seed", "--lockfile", lockPath, "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("seed failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Seeded 2 trusted lockfile baseline(s)") {
+		t.Fatalf("unexpected seed output: %s", out.String())
+	}
+
+	st, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := st.GetDecision("react", "19.3.1")
+	if err != nil {
+		t.Fatalf("GetDecision react: %v", err)
+	}
+	if rec.State != model.TrustAdmitted || rec.BaselineSource != "lockfile_seed" || len(rec.SHA512) != 128 {
+		t.Fatalf("unexpected seeded decision: %+v", rec)
+	}
+}

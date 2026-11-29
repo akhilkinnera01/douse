@@ -330,6 +330,19 @@ func TestZeroDeltaFastLaneAndCacheHit(t *testing.T) {
 
 	srv, st, ts := newTestProxy(t, reg.srv.URL)
 
+	// Approve 1.0.0 (initial brand-new capability-bearing version) so it serves as
+	// an explicit trusted baseline; unapproved ALLOW_WARN versions intentionally do
+	// not promote to trusted baselines.
+	if err := st.PutApproval(model.ApprovalRecord{
+		Package:    "http-mini",
+		Version:    "1.0.0",
+		SHA512:     store.SHA512Hex(v1),
+		ApprovedBy: "test",
+		Reason:     "trusted initial baseline",
+	}); err != nil {
+		t.Fatalf("PutApproval 1.0.0: %v", err)
+	}
+
 	// Fetch 1.0.0 first.
 	r1, err := http.Get(ts.URL + "/http-mini/-/http-mini-1.0.0.tgz")
 	if err != nil {
