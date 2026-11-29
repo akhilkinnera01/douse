@@ -43,7 +43,7 @@ func (s *Server) ensurePrevFingerprint(
 			// 1. If this predecessor is already durably ADMITTED or APPROVED (non-expired)
 			//    with a current cached fingerprint, reuse it immediately, unless an
 			//    earlier version admitted it while it was young (needsReverification).
-			if trustedFP, src, ok := s.loadTrustedCachedFingerprint(pkg, prevMeta.version); ok {
+			if trustedFP, src, ok := s.loadTrustedCachedFingerprint(pkg, prevMeta.version, prevMeta.publishedAt); ok {
 				return trustedFP, src, nil
 			}
 
@@ -129,7 +129,13 @@ func (s *Server) ensurePrevFingerprint(
 	// Fallback: only consult strictly older locally trusted (ADMITTED/APPROVED)
 	// baselines. Nothing can be verified here, so an ADMITTED record that would
 	// have to be verified again is passed over for an older one.
-	usable := func(rec model.DecisionRecord, fp *model.Fingerprint) bool { return !needsReverification(rec, fp) }
+	usable := func(rec model.DecisionRecord, fp *model.Fingerprint) bool {
+		if meta != nil {
+			cp := withPublishTime(*fp, meta.versions[rec.Version].publishedAt)
+			fp = &cp
+		}
+		return !needsReverification(rec, fp)
+	}
 	if prevFP, err := s.cfg.Store.GetTrustedPrevFingerprint(pkg, targetVer, usable); err == nil {
 		if prevFP.AnalyzerVersion == capability.AnalyzerVersion && !s.isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
 			src := "cached_admitted"
@@ -217,7 +223,10 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 	return false
 }
 
-func (s *Server) loadTrustedCachedFingerprint(pkg, version string) (*model.Fingerprint, string, bool) {
+// loadTrustedCachedFingerprint returns the stored fingerprint of pkg@version if
+// its stored decision lets it serve as a baseline without being verified
+// again. publishedAt is the packument's publish time for version.
+func (s *Server) loadTrustedCachedFingerprint(pkg, version string, publishedAt time.Time) (*model.Fingerprint, string, bool) {
 	rec, err := s.cfg.Store.GetDecision(pkg, version)
 	if err != nil || rec == nil || !rec.State.IsTrustedBaseline() {
 		return nil, "", false
@@ -241,13 +250,30 @@ func (s *Server) loadTrustedCachedFingerprint(pkg, version string) (*model.Finge
 		return nil, "", false
 	}
 	prevFP, err := s.cfg.Store.GetFingerprint(prevSHA)
-	if err != nil || prevFP.AnalyzerVersion != capability.AnalyzerVersion || needsReverification(*rec, prevFP) {
+	if err != nil || prevFP.AnalyzerVersion != capability.AnalyzerVersion {
 		return nil, "", false
 	}
-	cp := *prevFP
+	cp := withPublishTime(*prevFP, publishedAt)
+	if needsReverification(*rec, &cp) {
+		return nil, "", false
+	}
 	cp.Package = pkg
 	cp.Version = version
 	return &cp, src, true
+}
+
+// withPublishTime returns fp with publishedAt, the packument's publish time for
+// its version, when the stored fingerprint has none. The time is stored when a
+// release is first inspected and is missing if its registry sent no time map
+// then. Without this, such a release would stay of unknown age even once the
+// packument shows that it is 72h old: an ADMITTED record of it from before
+// trust rules revision 1 would be verified again, and one with no older release
+// to verify against would drop to OBSERVED for good. A stored time is kept.
+func withPublishTime(fp model.Fingerprint, publishedAt time.Time) model.Fingerprint {
+	if fp.PublishedAt.IsZero() {
+		fp.PublishedAt = publishedAt
+	}
+	return fp
 }
 
 // trustRules is the revision of the admission rules this version applies, and
@@ -283,7 +309,7 @@ func (s *Server) fetchPredecessorFingerprint(
 ) (*model.Fingerprint, error) {
 	if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
 		if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
-			cp := *prevFP
+			cp := withPublishTime(*prevFP, prevMeta.publishedAt)
 			cp.Package = pkg
 			cp.Version = prevMeta.version
 			return &cp, nil
@@ -299,7 +325,7 @@ func (s *Server) fetchPredecessorFingerprint(
 	val, err, _ := s.sf.Do(key, func() (any, error) {
 		if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
 			if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
-				cp := *prevFP
+				cp := withPublishTime(*prevFP, prevMeta.publishedAt)
 				cp.Package = pkg
 				cp.Version = prevMeta.version
 				return &cp, nil
@@ -477,8 +503,12 @@ func (s *Server) verifyPredecessorTrust(
 		// twice, but a payload published three or more times in a row can
 		// supply its own anchor and get through.
 		if !publishedOutsideWindow(fp.PublishedAt) {
+			age := "is younger than 72h"
+			if fp.PublishedAt.IsZero() {
+				age = "has no publish time"
+			}
 			if anchorMeta == nil {
-				return false, false, fmt.Sprintf("predecessor %s is younger than 72h and has no older release to verify against", fp.Version), nil
+				return false, false, fmt.Sprintf("predecessor %s %s and has no older release to verify against", fp.Version, age), nil
 			}
 			anchorFP, _, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
 			if err != nil {
@@ -498,7 +528,7 @@ func (s *Server) verifyPredecessorTrust(
 			// status never changes whether a delta qualifies for the fast lane.
 			verdict := s.cfg.Engine.EvaluateWithContext(ctx, delta, next, anchorFP, nil, []string{})
 			if verdict.Decision != model.DecisionAllowFastLane {
-				return false, false, fmt.Sprintf("young predecessor %s would get %s against aged anchor %s (%s)", fp.Version, verdict.Decision, anchorFP.Version, verdict.Reason), nil
+				return false, false, fmt.Sprintf("predecessor %s %s and would get %s against anchor %s (%s)", fp.Version, age, verdict.Decision, anchorFP.Version, verdict.Reason), nil
 			}
 		}
 		_ = s.cfg.Store.PutDecision(model.DecisionRecord{
