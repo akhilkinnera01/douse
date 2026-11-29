@@ -490,6 +490,82 @@ func TestDoublePublishWithoutTimestampsWhenAllowed(t *testing.T) {
 	}
 }
 
+// TestYoungPredecessorIsCheckedAgainstItsAnchor pins what a young predecessor
+// is compared with: its continuity anchor, not the baseline it would get if it
+// were requested directly. 1.0.1 drops the network calls of the aged 1.0.0 and
+// 1.0.2 brings them back, so 1.0.2 requested directly gets ALLOW_WARN against
+// 1.0.1. Against the anchor 1.0.0 it adds nothing, so it is admitted as the
+// baseline that 1.0.3 is judged against.
+func TestYoungPredecessorIsCheckedAgainstItsAnchor(t *testing.T) {
+	now := time.Now()
+	pkg := "net-dropped-and-back"
+	withNet := `const https = require("https"); module.exports = (u) => https.get(u + "%d");`
+	mk := func(ver, body string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": body})
+	}
+	reg := newTimedRegistry(t, pkg, "1.0.3", map[string]timedVersion{
+		"1.0.0": {tgz: mk("1.0.0", fmt.Sprintf(withNet, 0)), publishedAt: now.Add(-30 * 24 * time.Hour)},
+		"1.0.1": {tgz: mk("1.0.1", "module.exports = (x) => x + 1;\n"), publishedAt: now.Add(-2 * time.Hour)},
+		"1.0.2": {tgz: mk("1.0.2", fmt.Sprintf(withNet, 2)), publishedAt: now.Add(-1 * time.Hour)},
+		"1.0.3": {tgz: mk("1.0.3", fmt.Sprintf(withNet, 3)), publishedAt: now.Add(-30 * time.Minute)},
+	})
+
+	if got := coldDecision(t, reg.URL, pkg, "1.0.2"); got != string(model.DecisionAllowWarn) {
+		t.Fatalf("1.0.2 requested directly got %s, want ALLOW_WARN against 1.0.1", got)
+	}
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := warmDecision(t, st, reg.URL, pkg, "1.0.3"); got != string(model.DecisionAllowFastLane) {
+		t.Fatalf("1.0.3 got %s, want ALLOW_FAST_LANE against 1.0.2", got)
+	}
+	events, err := st.QueryAudit(1)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("audit: %v (%d events)", err, len(events))
+	}
+	if ev := events[0]; ev.NewVersion != "1.0.3" || ev.PrevVersion != "1.0.2" {
+		t.Fatalf("1.0.3 was judged against %q, want 1.0.2", ev.PrevVersion)
+	}
+}
+
+// TestAnchorCloserThan72hToTheYoungPredecessor covers an anchor published only
+// ten hours before the young predecessor that has itself been public for more
+// than 72h. No burst of recent copies can have supplied it, so it is accepted,
+// and 1.0.1, which adds nothing to it, is the baseline for 1.0.2.
+func TestAnchorCloserThan72hToTheYoungPredecessor(t *testing.T) {
+	now := time.Now()
+	pkg := "close-aged-anchor"
+	withNet := `const https = require("https"); module.exports = (u) => https.get(u + "%d");`
+	versions := map[string]timedVersion{}
+	for patch, age := range []time.Duration{80 * time.Hour, 70 * time.Hour, time.Hour} {
+		ver := fmt.Sprintf("1.0.%d", patch)
+		versions[ver] = timedVersion{
+			tgz:         buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": fmt.Sprintf(withNet, patch)}),
+			publishedAt: now.Add(-age),
+		}
+	}
+	reg := newTimedRegistry(t, pkg, "1.0.2", versions)
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := warmDecision(t, st, reg.URL, pkg, "1.0.2"); got != string(model.DecisionAllowFastLane) {
+		t.Fatalf("1.0.2 got %s, want ALLOW_FAST_LANE", got)
+	}
+	if rec, err := st.GetDecision(pkg, "1.0.1"); err != nil || rec == nil || rec.State != model.TrustAdmitted {
+		t.Fatalf("1.0.1 record %+v (err %v), want it ADMITTED against the anchor 1.0.0", rec, err)
+	}
+	events, err := st.QueryAudit(1)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("audit: %v (%d events)", err, len(events))
+	}
+	if ev := events[0]; ev.NewVersion != "1.0.2" || ev.PrevVersion != "1.0.1" {
+		t.Fatalf("1.0.2 was judged against %q, want 1.0.1", ev.PrevVersion)
+	}
+}
+
 // seedAdmitted stores pkg@version's fingerprint and an ADMITTED decision the
 // way an earlier capgate version left them, without running any current check.
 func seedAdmitted(t *testing.T, st *store.Store, pkg, version string, tv timedVersion, baselineSource string) {
