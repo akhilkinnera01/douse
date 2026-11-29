@@ -1,10 +1,14 @@
 package capability
 
 import (
+	"bytes"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
@@ -62,5 +66,85 @@ func TestEvidenceReasonIsTruncated(t *testing.T) {
 		if len(e.Reason) > maxSnippetLen {
 			t.Fatalf("reason is %d bytes, want at most %d", len(e.Reason), maxSnippetLen)
 		}
+	}
+}
+
+// snippetAtLineIndexed is the snippet lookup that fillSnippets replaced,
+// kept as the reference it must match.
+func snippetAtLineIndexed(src []byte, line int) string {
+	offsets := []int{0}
+	for i, b := range src {
+		if b == '\n' {
+			offsets = append(offsets, i+1)
+		}
+	}
+	if line < 1 || line > len(offsets) {
+		return ""
+	}
+	start := offsets[line-1]
+	end := len(src)
+	if line < len(offsets) {
+		end = offsets[line] - 1
+	}
+	if end > start && src[end-1] == '\r' {
+		end--
+	}
+	for start < end && (src[start] == ' ' || src[start] == '\t') {
+		start++
+	}
+	const maxRawWindow = maxSnippetLen + 64
+	truncated := false
+	if end-start > maxRawWindow {
+		end = start + maxRawWindow
+		for end > start && !utf8.RuneStart(src[end]) {
+			end--
+		}
+		truncated = true
+	}
+	raw := strings.TrimSpace(string(src[start:end]))
+	if truncated && len(raw) <= maxSnippetLen {
+		return truncateSnippet(raw + "...")
+	}
+	return truncateSnippet(raw)
+}
+
+func TestFillSnippetsMatchesLineIndex(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(1, 2))
+	pieces := []string{"a", " ", "\t", "\n", "\r\n", "\r", "\u00e9", "\u20ac", strings.Repeat("x", 300), "  \t  "}
+	for range 2000 {
+		var b strings.Builder
+		for range rng.IntN(40) {
+			b.WriteString(pieces[rng.IntN(len(pieces))])
+		}
+		src := []byte(b.String())
+		lines := bytes.Count(src, []byte("\n")) + 1
+		ev := make([]model.Evidence, rng.IntN(12))
+		for i := range ev {
+			ev[i].Line = rng.IntN(lines+3) - 1 // also 0, -1 and lines past the end
+		}
+		fillSnippets(src, ev)
+		for _, e := range ev {
+			if want := snippetAtLineIndexed(src, e.Line); e.Snippet != want {
+				t.Fatalf("line %d of %q: snippet %q, want %q", e.Line, src, e.Snippet, want)
+			}
+		}
+	}
+}
+
+// TestSnippetsNeedNoLineIndex checks that a file of newlines, which has no
+// tokens to count, costs analysis almost nothing.
+func TestSnippetsNeedNoLineIndex(t *testing.T) {
+	// Not parallel: it measures the process's allocations.
+	src := append(bytes.Repeat([]byte("\n"), 16<<20), `eval("x");`...)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	ev, caps, _ := AnalyzeSource("index.js", src)
+	runtime.ReadMemStats(&after)
+	if !caps.Has(model.CapCodeExec) || len(ev) != 1 || ev[0].Snippet != `eval("x");` {
+		t.Fatalf("evidence on the last line not found: caps %s, evidence %+v", caps, ev)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 8<<20 {
+		t.Fatalf("analyzing 16 MiB of newlines allocated %d bytes, want under 8 MiB", alloc)
 	}
 }
