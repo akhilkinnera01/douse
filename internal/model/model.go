@@ -159,6 +159,8 @@ type DeltaReport struct {
 	CVEList              []string          `json:"cve_list,omitempty"`
 	NewVersionCVEs       []string          `json:"new_version_cves,omitempty"`
 	CVEStatus            CVEStatus         `json:"cve_status,omitempty"`
+	MalwareAdvisories    []string          `json:"malware_advisories,omitempty"`
+	OSVStatus            OSVStatus         `json:"osv_status,omitempty"`
 	SlopsquatMatch       string            `json:"slopsquat_match,omitempty"`
 	SlopsquatDist        int               `json:"slopsquat_dist,omitempty"`
 	// Established marks a delta with no baseline (PrevVersion empty) for a
@@ -176,6 +178,21 @@ const (
 	CVERemediated CVEStatus = "CVE_REMEDIATED"
 	CVEPersists   CVEStatus = "CVE_PERSISTS"
 	CVEIntroduced CVEStatus = "CVE_INTRODUCED"
+)
+
+// OSVStatus records whether OSV answered the advisory lookup for NewVersion,
+// so a clean answer can be told apart from a lookup that never happened.
+type OSVStatus string
+
+const (
+	// OSVAnswered means OSV replied; MalwareAdvisories and NewVersionCVEs hold
+	// its answer (both may be empty).
+	OSVAnswered OSVStatus = "answered"
+	// OSVUnavailable means the lookup failed (timeout, network error, non-200
+	// status or unreadable body), so nothing is known about NewVersion.
+	OSVUnavailable OSVStatus = "unavailable"
+	// OSVDisabled means no OSV client is configured (--osv=false).
+	OSVDisabled OSVStatus = "disabled"
 )
 
 // DecisionKind represents the policy verdict for a package version request.
