@@ -2,6 +2,21 @@
 
 All notable changes to `capgate` are documented in this file. The project follows [Semantic Versioning](https://semver.org/) and preserves its complete, un-squashed commit history.
 
+## [Unreleased]
+
+### Fixed
+- **Double-publish laundering on a cold cache:** a predecessor published less than 72 hours ago is no longer accepted as a `standalone_clean` baseline on its own. It must show zero capability escalation against an aged anchor release first, so publishing the same dropper twice in a row no longer lets the second copy ride the zero-delta fast lane.
+- **In-flight memory budget now covers decompression:** tarball and predecessor inspection reserve budget for their decompressed working set, not just the downloaded bytes, so the budget limits what inspection actually holds in memory.
+
+### Changed
+- **Breaking (library API):** `proxy.Config.RequirePublishTimestamps` is replaced by `AllowMissingPublishTimestamps`. The zero value now requires publish timestamps for aged continuity anchors, so embedders get the safe behavior by default. The CLI flag `--require-publish-timestamps` is unchanged.
+- **Default soft memory limit:** `capgate run` and `capgate start` set a Go soft heap limit (`--max-memory-mb`, 384 and 512 MiB by default; `0` turns it off; an existing `GOMEMLIMIT` is respected when the flag is not given). A cold install of a typical app tree dropped from about 1020 MiB to 533 MiB peak RSS.
+
+### Added
+- `FuzzPackumentRewrite`, which checks that every tarball URL an npm client would read from a rewritten packument points back at the proxy, and runs in the CI fuzz smoke step.
+
+---
+
 ## [v1.0.0] - 2026-11-29
 
 ### Added
