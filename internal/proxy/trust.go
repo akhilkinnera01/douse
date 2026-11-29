@@ -619,6 +619,13 @@ func (s *Server) verifyPredecessorTrust(
 				return false, false, fmt.Sprintf("predecessor %s %s and has no older release to verify against", fp.Version, age), nil
 			}
 			anchorFP, _, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
+			if isOSVRefusal(err) {
+				// OSV did not answer for the anchor and osv-fail-mode is
+				// closed. Wrapped like a failed download, the walk would
+				// skip the anchor as unavailable and judge the request
+				// against an older release instead of refusing it.
+				return false, false, "", err
+			}
 			if err != nil {
 				return false, false, "", fmt.Errorf("%w: continuity anchor %s: %v", errYoungPredecessorUnverifiable, anchorMeta.version, err)
 			}
