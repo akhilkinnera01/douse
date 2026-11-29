@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -12,12 +13,22 @@ import (
 )
 
 type packumentMeta struct {
-	name       string
-	distTags   map[string]string
-	versions   map[string]versionMeta
-	hasTimeMap bool
-	rawBytes   []byte
-	fetchedAt  time.Time
+	name           string
+	distTags       map[string]string
+	versions       map[string]versionMeta
+	hasTimeMap     bool
+	upstreamLatest string
+	rewroteLatest  bool
+	fetchedAt      time.Time
+}
+
+type versionMeta struct {
+	version     string
+	tarballURL  string
+	tarballFile string
+	integrity   string
+	shasum      string
+	publishedAt time.Time
 }
 
 type rawSecurityPackument struct {
@@ -73,33 +84,35 @@ func parsePackumentSecurityMeta(pkg string, raw []byte) (*packumentMeta, error) 
 	return meta, nil
 }
 
-type versionMeta struct {
-	version     string
-	tarballURL  string
-	tarballFile string
-	integrity   string
-	shasum      string
-	publishedAt time.Time
+type bytePatch struct {
+	start int
+	end   int
+	repl  []byte
 }
 
-// parseAndRewritePackument parses an upstream npm packument JSON payload,
-// extracts version/dist metadata, rewrites every versions[v].dist.tarball URL to
-// point to this proxy (<baseURL>/<pkg>/-/<tarball>), and rewrites dist-tags.latest
-// if it points to a quarantined version.
+// parseAndRewritePackument performs a single-pass, zero-AST streaming rewrite
+// of an upstream npm packument JSON payload. It validates JSON syntax without
+// building a map[string]any tree, extracts only dist-tags, time, and
+// versions[*].dist metadata, splices rewritten versions[v].dist.tarball URLs
+// directly into a byte slice copy, and rewrites dist-tags.latest if it points
+// to a quarantined version.
 func parseAndRewritePackument(
 	pkg string,
 	raw []byte,
 	baseURL string,
 	isQuarantined func(pkg, version, sha512 string) bool,
 ) ([]byte, *packumentMeta, error) {
-	var doc map[string]any
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.UseNumber()
-	if err := dec.Decode(&doc); err != nil {
-		return nil, nil, fmt.Errorf("proxy: decode packument for %s: %w", pkg, err)
-	}
-	if doc == nil {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil, fmt.Errorf("proxy: empty packument for %s", pkg)
+	}
+	if !json.Valid(raw) {
+		return nil, nil, fmt.Errorf("proxy: decode packument for %s: invalid JSON", pkg)
+	}
+
+	sc := jsonByteScanner{data: raw}
+	sc.skipWS()
+	if !sc.consumeByte('{') {
+		return nil, nil, fmt.Errorf("proxy: decode packument for %s: expected JSON object", pkg)
 	}
 
 	meta := &packumentMeta{
@@ -108,74 +121,458 @@ func parseAndRewritePackument(
 		versions:  make(map[string]versionMeta),
 		fetchedAt: time.Now(),
 	}
-
-	// Parse optional publish timestamps from packument "time" map.
 	pubTimes := make(map[string]time.Time)
-	if timeRaw, ok := doc["time"].(map[string]any); ok {
-		for ver, tsAny := range timeRaw {
-			if tsStr, ok := tsAny.(string); ok {
-				if t, err := time.Parse(time.RFC3339, tsStr); err == nil {
-					pubTimes[ver] = t
+	var patches []bytePatch
+	latestSpan := [2]int{-1, -1}
+
+	for {
+		sc.skipWS()
+		if sc.consumeByte('}') {
+			break
+		}
+		_, _, key, ok := sc.scanString()
+		if !ok {
+			return nil, nil, fmt.Errorf("proxy: decode packument for %s: expected object key", pkg)
+		}
+		sc.skipWS()
+		if !sc.consumeByte(':') {
+			return nil, nil, fmt.Errorf("proxy: decode packument for %s: expected ':'", pkg)
+		}
+		sc.skipWS()
+
+		switch key {
+		case "time":
+			valStart, valEnd, ok := sc.skipValue()
+			if !ok {
+				return nil, nil, fmt.Errorf("proxy: decode packument for %s: invalid time map", pkg)
+			}
+			var rawTime map[string]string
+			if err := json.Unmarshal(raw[valStart:valEnd], &rawTime); err == nil {
+				for ver, tsStr := range rawTime {
+					if t, err := time.Parse(time.RFC3339, tsStr); err == nil {
+						pubTimes[ver] = t
+					}
 				}
+			}
+
+		case "dist-tags":
+			if sc.peek() == '{' {
+				if err := scanDistTagsObject(&sc, meta.distTags, &latestSpan); err != nil {
+					return nil, nil, fmt.Errorf("proxy: decode dist-tags for %s: %w", pkg, err)
+				}
+			} else if _, _, ok := sc.skipValue(); !ok {
+				return nil, nil, fmt.Errorf("proxy: decode dist-tags for %s: invalid value", pkg)
+			}
+
+		case "versions":
+			if sc.peek() == '{' {
+				if err := scanVersionsObject(&sc, pkg, baseURL, meta.versions, &patches); err != nil {
+					return nil, nil, fmt.Errorf("proxy: decode versions for %s: %w", pkg, err)
+				}
+			} else if _, _, ok := sc.skipValue(); !ok {
+				return nil, nil, fmt.Errorf("proxy: decode versions for %s: invalid value", pkg)
+			}
+
+		default:
+			if _, _, ok := sc.skipValue(); !ok {
+				return nil, nil, fmt.Errorf("proxy: decode packument for %s: invalid value for %q", pkg, key)
+			}
+		}
+
+		sc.skipWS()
+		sc.consumeByte(',')
+	}
+
+	// Attach publish timestamps even if "time" appeared after "versions".
+	meta.hasTimeMap = len(pubTimes) > 0
+	if meta.hasTimeMap {
+		for ver, vm := range meta.versions {
+			if t, ok := pubTimes[ver]; ok {
+				vm.publishedAt = t
+				meta.versions[ver] = vm
 			}
 		}
 	}
-	meta.hasTimeMap = len(pubTimes) > 0
 
-	// Parse and rewrite versions[v].dist.tarball.
-	if versionsMap, ok := doc["versions"].(map[string]any); ok {
-		for ver, verAny := range versionsMap {
-			verObj, ok := verAny.(map[string]any)
+	// Rewrite dist-tags.latest if pointing to a known-quarantined version.
+	if latest, ok := meta.distTags["latest"]; ok && latest != "" {
+		meta.upstreamLatest = latest
+		if latestSpan[0] >= 0 && isQuarantined != nil && isQuarantined(pkg, latest, "") {
+			if fallback := newestSafeVersion(pkg, meta.versions, isQuarantined); fallback != "" {
+				meta.distTags["latest"] = fallback
+				meta.rewroteLatest = true
+				quoted, err := json.Marshal(fallback)
+				if err != nil {
+					return nil, nil, err
+				}
+				patches = append(patches, bytePatch{
+					start: latestSpan[0],
+					end:   latestSpan[1],
+					repl:  quoted,
+				})
+			}
+		}
+	}
+
+	rewritten := applyBytePatches(raw, patches)
+	return rewritten, meta, nil
+}
+
+func scanDistTagsObject(sc *jsonByteScanner, dst map[string]string, latestSpan *[2]int) error {
+	if !sc.consumeByte('{') {
+		return fmt.Errorf("expected '{'")
+	}
+	for {
+		sc.skipWS()
+		if sc.consumeByte('}') {
+			return nil
+		}
+		_, _, tag, ok := sc.scanString()
+		if !ok {
+			return fmt.Errorf("expected tag key")
+		}
+		sc.skipWS()
+		if !sc.consumeByte(':') {
+			return fmt.Errorf("expected ':'")
+		}
+		sc.skipWS()
+		if sc.peek() == '"' {
+			vs, ve, val, ok := sc.scanString()
 			if !ok {
+				return fmt.Errorf("invalid tag string")
+			}
+			dst[tag] = val
+			if tag == "latest" {
+				latestSpan[0], latestSpan[1] = vs, ve
+			}
+		} else if _, _, ok := sc.skipValue(); !ok {
+			return fmt.Errorf("invalid tag value")
+		}
+		sc.skipWS()
+		sc.consumeByte(',')
+	}
+}
+
+func scanVersionsObject(
+	sc *jsonByteScanner,
+	pkg, baseURL string,
+	versions map[string]versionMeta,
+	patches *[]bytePatch,
+) error {
+	if !sc.consumeByte('{') {
+		return fmt.Errorf("expected '{'")
+	}
+	for {
+		sc.skipWS()
+		if sc.consumeByte('}') {
+			return nil
+		}
+		_, _, ver, ok := sc.scanString()
+		if !ok {
+			return fmt.Errorf("expected version key")
+		}
+		sc.skipWS()
+		if !sc.consumeByte(':') {
+			return fmt.Errorf("expected ':'")
+		}
+		sc.skipWS()
+		if sc.peek() == '{' {
+			vm, err := scanSingleVersionObject(sc, pkg, ver, baseURL, patches)
+			if err != nil {
+				return err
+			}
+			versions[ver] = vm
+		} else if _, _, ok := sc.skipValue(); !ok {
+			return fmt.Errorf("invalid version value for %s", ver)
+		}
+		sc.skipWS()
+		sc.consumeByte(',')
+	}
+}
+
+func scanSingleVersionObject(
+	sc *jsonByteScanner,
+	pkg, ver, baseURL string,
+	patches *[]bytePatch,
+) (versionMeta, error) {
+	vm := versionMeta{version: ver}
+	if !sc.consumeByte('{') {
+		return vm, fmt.Errorf("expected '{'")
+	}
+	for {
+		sc.skipWS()
+		if sc.consumeByte('}') {
+			return vm, nil
+		}
+		_, _, key, ok := sc.scanString()
+		if !ok {
+			return vm, fmt.Errorf("expected key in version %s", ver)
+		}
+		sc.skipWS()
+		if !sc.consumeByte(':') {
+			return vm, fmt.Errorf("expected ':'")
+		}
+		sc.skipWS()
+		if key == "dist" && sc.peek() == '{' {
+			if err := scanDistObject(sc, pkg, ver, baseURL, &vm, patches); err != nil {
+				return vm, err
+			}
+		} else if _, _, ok := sc.skipValue(); !ok {
+			return vm, fmt.Errorf("invalid value in version %s", ver)
+		}
+		sc.skipWS()
+		sc.consumeByte(',')
+	}
+}
+
+func scanDistObject(
+	sc *jsonByteScanner,
+	pkg, ver, baseURL string,
+	vm *versionMeta,
+	patches *[]bytePatch,
+) error {
+	if !sc.consumeByte('{') {
+		return fmt.Errorf("expected '{'")
+	}
+	hasTarballField := false
+	hasAnyField := false
+	tarballSpan := [2]int{-1, -1}
+	for {
+		sc.skipWS()
+		if sc.peek() == '}' {
+			closePos := sc.pos
+			sc.pos++
+			if hasTarballField {
+				rewrittenURL := buildProxyTarballURL(baseURL, pkg, vm.tarballFile)
+				quoted, err := json.Marshal(rewrittenURL)
+				if err != nil {
+					return err
+				}
+				*patches = append(*patches, bytePatch{
+					start: tarballSpan[0],
+					end:   tarballSpan[1],
+					repl:  quoted,
+				})
+			} else {
+				vm.tarballFile = defaultTarballFilename(pkg, ver)
+				rewrittenURL := buildProxyTarballURL(baseURL, pkg, vm.tarballFile)
+				quoted, err := json.Marshal(rewrittenURL)
+				if err != nil {
+					return err
+				}
+				prefix := `"tarball":`
+				if hasAnyField {
+					prefix = `,"tarball":`
+				}
+				*patches = append(*patches, bytePatch{
+					start: closePos,
+					end:   closePos,
+					repl:  append([]byte(prefix), quoted...),
+				})
+			}
+			return nil
+		}
+		hasAnyField = true
+		_, _, key, ok := sc.scanString()
+		if !ok {
+			return fmt.Errorf("expected key in dist for %s", ver)
+		}
+		sc.skipWS()
+		if !sc.consumeByte(':') {
+			return fmt.Errorf("expected ':'")
+		}
+		sc.skipWS()
+		switch key {
+		case "tarball":
+			if sc.peek() == '"' {
+				vs, ve, val, ok := sc.scanString()
+				if !ok {
+					return fmt.Errorf("invalid dist.tarball string")
+				}
+				hasTarballField = true
+				tarballSpan[0], tarballSpan[1] = vs, ve
+				vm.tarballURL = val
+				vm.tarballFile = tarballFilename(pkg, ver, val)
+			} else if _, _, ok := sc.skipValue(); !ok {
+				return fmt.Errorf("invalid dist.tarball value")
+			}
+		case "integrity":
+			if sc.peek() == '"' {
+				_, _, val, ok := sc.scanString()
+				if !ok {
+					return fmt.Errorf("invalid dist.integrity string")
+				}
+				vm.integrity = val
+			} else if _, _, ok := sc.skipValue(); !ok {
+				return fmt.Errorf("invalid dist.integrity value")
+			}
+		case "shasum":
+			if sc.peek() == '"' {
+				_, _, val, ok := sc.scanString()
+				if !ok {
+					return fmt.Errorf("invalid dist.shasum string")
+				}
+				vm.shasum = val
+			} else if _, _, ok := sc.skipValue(); !ok {
+				return fmt.Errorf("invalid dist.shasum value")
+			}
+		default:
+			if _, _, ok := sc.skipValue(); !ok {
+				return fmt.Errorf("invalid dist field %q", key)
+			}
+		}
+		sc.skipWS()
+		sc.consumeByte(',')
+	}
+}
+
+func applyBytePatches(raw []byte, patches []bytePatch) []byte {
+	if len(patches) == 0 {
+		out := make([]byte, len(raw))
+		copy(out, raw)
+		return out
+	}
+	sort.Slice(patches, func(i, j int) bool {
+		return patches[i].start < patches[j].start
+	})
+	totalLen := len(raw)
+	for _, p := range patches {
+		totalLen += len(p.repl) - (p.end - p.start)
+	}
+	if totalLen < 0 {
+		totalLen = len(raw)
+	}
+	out := make([]byte, 0, totalLen)
+	cursor := 0
+	for _, p := range patches {
+		if p.start < cursor || p.end < p.start || p.end > len(raw) {
+			continue
+		}
+		out = append(out, raw[cursor:p.start]...)
+		out = append(out, p.repl...)
+		cursor = p.end
+	}
+	out = append(out, raw[cursor:]...)
+	return out
+}
+
+// jsonByteScanner is a minimal, zero-allocation iterative RFC 8259 scanner over
+// pre-validated JSON bytes.
+type jsonByteScanner struct {
+	data []byte
+	pos  int
+}
+
+func (s *jsonByteScanner) skipWS() {
+	for s.pos < len(s.data) {
+		switch s.data[s.pos] {
+		case ' ', '\t', '\r', '\n':
+			s.pos++
+		default:
+			return
+		}
+	}
+}
+
+func (s *jsonByteScanner) peek() byte {
+	if s.pos >= len(s.data) {
+		return 0
+	}
+	return s.data[s.pos]
+}
+
+func (s *jsonByteScanner) consumeByte(b byte) bool {
+	if s.pos < len(s.data) && s.data[s.pos] == b {
+		s.pos++
+		return true
+	}
+	return false
+}
+
+func (s *jsonByteScanner) scanString() (int, int, string, bool) {
+	if s.pos >= len(s.data) || s.data[s.pos] != '"' {
+		return 0, 0, "", false
+	}
+	start := s.pos
+	s.pos++
+	hasEscape := false
+	for s.pos < len(s.data) {
+		c := s.data[s.pos]
+		if c == '\\' {
+			hasEscape = true
+			s.pos += 2
+			continue
+		}
+		if c == '"' {
+			s.pos++
+			end := s.pos
+			if !hasEscape {
+				return start, end, string(s.data[start+1 : end-1]), true
+			}
+			var decoded string
+			if err := json.Unmarshal(s.data[start:end], &decoded); err != nil {
+				return 0, 0, "", false
+			}
+			return start, end, decoded, true
+		}
+		s.pos++
+	}
+	return 0, 0, "", false
+}
+
+func (s *jsonByteScanner) skipValue() (int, int, bool) {
+	s.skipWS()
+	if s.pos >= len(s.data) {
+		return 0, 0, false
+	}
+	start := s.pos
+	switch s.data[s.pos] {
+	case '"':
+		_, end, _, ok := s.scanString()
+		return start, end, ok
+	case '{', '[':
+		depth := 0
+		inStr := false
+		for s.pos < len(s.data) {
+			c := s.data[s.pos]
+			if inStr {
+				if c == '\\' {
+					s.pos += 2
+					continue
+				}
+				if c == '"' {
+					inStr = false
+				}
+				s.pos++
 				continue
 			}
-			vm := versionMeta{
-				version:     ver,
-				publishedAt: pubTimes[ver],
-			}
-			if distObj, ok := verObj["dist"].(map[string]any); ok {
-				if tb, ok := distObj["tarball"].(string); ok {
-					vm.tarballURL = tb
-					vm.tarballFile = tarballFilename(pkg, ver, tb)
-					distObj["tarball"] = buildProxyTarballURL(baseURL, pkg, vm.tarballFile)
-				} else {
-					vm.tarballFile = defaultTarballFilename(pkg, ver)
-					distObj["tarball"] = buildProxyTarballURL(baseURL, pkg, vm.tarballFile)
-				}
-				if integ, ok := distObj["integrity"].(string); ok {
-					vm.integrity = integ
-				}
-				if shasum, ok := distObj["shasum"].(string); ok {
-					vm.shasum = shasum
+			switch c {
+			case '"':
+				inStr = true
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					s.pos++
+					return start, s.pos, true
 				}
 			}
-			meta.versions[ver] = vm
+			s.pos++
 		}
-	}
-
-	// Parse dist-tags and rewrite latest if pointing to a known-quarantined version.
-	if distTagsObj, ok := doc["dist-tags"].(map[string]any); ok {
-		for tag, val := range distTagsObj {
-			if s, ok := val.(string); ok {
-				meta.distTags[tag] = s
+		return 0, 0, false
+	default:
+		// Number, true, false, null.
+		for s.pos < len(s.data) {
+			switch s.data[s.pos] {
+			case ',', '}', ']', ' ', '\t', '\r', '\n':
+				return start, s.pos, s.pos > start
+			default:
+				s.pos++
 			}
 		}
-		if latest, ok := meta.distTags["latest"]; ok && latest != "" {
-			if isQuarantined != nil && isQuarantined(pkg, latest, "") {
-				if fallback := newestSafeVersion(pkg, meta.versions, isQuarantined); fallback != "" {
-					meta.distTags["latest"] = fallback
-					distTagsObj["latest"] = fallback
-				}
-			}
-		}
+		return start, s.pos, s.pos > start
 	}
-
-	rewritten, err := json.Marshal(doc)
-	if err != nil {
-		return nil, nil, fmt.Errorf("proxy: encode rewritten packument for %s: %w", pkg, err)
-	}
-	meta.rawBytes = rewritten
-	return rewritten, meta, nil
 }
 
 func newestSafeVersion(pkg string, versions map[string]versionMeta, isQuarantined func(pkg, ver, sha512 string) bool) string {
