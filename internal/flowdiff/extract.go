@@ -73,6 +73,7 @@ type extractor struct {
 	lines        []int
 	lastScript   int // token index of the last createElement("script"), or -1
 	lastNet      netSite
+	binds        *bindings // built on first use; see objects.go
 }
 
 // netSite remembers the last net sink with a constant destination, so that
@@ -142,7 +143,7 @@ func (x *extractor) call(open int) {
 		var lits []literal
 		var prov uint16
 		if s.dest >= 0 && s.dest < len(c.args) {
-			prov, lits = x.valueOf(c.args[s.dest].toks, false)
+			prov, lits = x.argValue(c.args[s.dest], false)
 			x.record(s, prov, lits, "", at)
 		}
 		x.optionDests(s, c, at)
@@ -196,13 +197,23 @@ func (x *extractor) optionDests(s sink, c call, at lexer.Token) {
 	}
 }
 
-// objectArg returns the entries of an argument that is an object literal.
+// objectArg returns the entries of an argument that is an object literal,
+// or an identifier declared as one in the same scope.
 func (x *extractor) objectArg(a span) []entry {
 	v := a.toks
 	if len(v) > 0 && isPunct(v[0], "{") && matchBrace(v, 0) == len(v)-1 {
 		return objectEntries(v)
 	}
-	return nil
+	return x.resolveObject(a)
+}
+
+// argValue classifies an argument at a destination slot, following an
+// identifier to its declared value one hop back.
+func (x *extractor) argValue(a span, hostKey bool) (uint16, []literal) {
+	if v, ok := x.resolveValue(a); ok {
+		return x.valueOf(v, hostKey)
+	}
+	return x.valueOf(a.toks, hostKey)
 }
 
 // mailRecipients records email literals under recipient keys in a mail
