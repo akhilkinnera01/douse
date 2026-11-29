@@ -63,9 +63,11 @@ func TestInventory(t *testing.T) {
 	if got := keys(s.Inventory); !reflect.DeepEqual(got, want) {
 		t.Fatalf("inventory = %q\nwant %q", got, want)
 	}
-	docs := s.Inventory[3]
-	if docs.File != "package/a.js" || docs.Line != 1 || docs.Files != 2 || docs.Snippet != "" {
-		t.Fatalf("docs fact = %+v", docs)
+	// Inventory facts keep their identity only.
+	for _, f := range s.Inventory {
+		if f != (model.FlowFact{Key: f.Key}) {
+			t.Fatalf("inventory fact carries more than its key: %+v", f)
+		}
 	}
 	if s.Partial || s.InventoryTruncated || s.Wallets != nil {
 		t.Fatalf("unexpected flags: %+v", s)
@@ -109,7 +111,7 @@ func TestWalletInventory(t *testing.T) {
 	if got := len(unpackHashes(w.Other)); got != 3 {
 		t.Errorf("other = %d, want 3", got)
 	}
-	if len(w.Sample) != 4 || w.Sample[0].File != "package/index.js" {
+	if len(w.Sample) != 4 || s.FilePath(w.Sample[0].File) != "package/index.js" {
 		t.Errorf("sample = %+v", w.Sample)
 	}
 	if !strings.HasPrefix(w.Sample[0].Key, "trx|") {
@@ -137,7 +139,7 @@ func TestFactSetKeepsLowestKeys(t *testing.T) {
 			s.add(k, "f", func() model.FlowFact { return model.FlowFact{Key: k} })
 		}
 		fs, trunc := s.facts()
-		if got := strings.Join(keys(fs), ","); got != "k0,k1,k2" || !trunc {
+		if got := strings.Join(sitedKeys(fs), ","); got != "k0,k1,k2" || !trunc {
 			t.Fatalf("order %v: kept %s truncated=%v", order, got, trunc)
 		}
 	}
@@ -146,8 +148,40 @@ func TestFactSetKeepsLowestKeys(t *testing.T) {
 	s.add("a", "f1", func() model.FlowFact { return model.FlowFact{Key: "a", Line: 2} })
 	s.add("a", "f2", func() model.FlowFact { return model.FlowFact{Key: "a", Line: 3} })
 	fs, trunc := s.facts()
-	if len(fs) != 1 || fs[0].Line != 1 || fs[0].Files != 2 || trunc {
+	if len(fs) != 1 || fs[0].fact.Line != 1 || fs[0].fact.Files != 2 || fs[0].file != "f1" || trunc {
 		t.Fatalf("got %+v truncated=%v", fs, trunc)
+	}
+}
+
+func sitedKeys(fs []sited) []string {
+	out := make([]string, len(fs))
+	for i, f := range fs {
+		out[i] = f.fact.Key
+	}
+	return out
+}
+
+func TestFileTableStoresEachPathOnce(t *testing.T) {
+	files := map[string][]byte{
+		"package/b.js": []byte(`fetch("https://api.one.io/v1"); fetch("https://api.two.io/v1")`),
+		"package/a.js": []byte(`fetch("https://api.three.io/v1"); m = { Bcc: "ops@four.io" }`),
+		"package/c.js": []byte(`q = "https://docs.five.io"`),
+	}
+	s := Summarize(files, Frontend{}, Limits{})
+	if !reflect.DeepEqual(s.Files, []string{"package/a.js", "package/b.js"}) {
+		t.Fatalf("Files = %q", s.Files)
+	}
+	for _, f := range s.Sinks {
+		if s.FilePath(f.File) == "" {
+			t.Fatalf("fact %s has no path", f.Key)
+		}
+	}
+	b, _ := json.Marshal(s)
+	if n := strings.Count(string(b), "package/b.js"); n != 1 {
+		t.Fatalf("package/b.js stored %d times in %s", n, b)
+	}
+	if s.FilePath(0) != "" || s.FilePath(len(s.Files)+1) != "" || (*model.FlowSummary)(nil).FilePath(1) != "" {
+		t.Fatal("out-of-range index resolved")
 	}
 }
 

@@ -191,12 +191,13 @@ type differ struct {
 
 func (d *differ) add(f model.FlowFinding) { d.out = append(d.out, f) }
 
-func site(f model.FlowFact, tier int, rule, reason string) model.FlowFinding {
+// site builds a finding located at a fact of the next summary.
+func (d *differ) site(f model.FlowFact, tier int, rule, reason string) model.FlowFinding {
 	if f.Files > 1 {
 		reason += fmt.Sprintf(" (+%d more files)", f.Files-1)
 	}
 	return model.FlowFinding{
-		Tier: tier, Rule: rule, Key: f.Key, File: f.File, Line: f.Line, Files: f.Files, Snippet: f.Snippet, Reason: reason,
+		Tier: tier, Rule: rule, Key: f.Key, File: d.next.FilePath(f.File), Line: f.Line, Files: f.Files, Snippet: f.Snippet, Reason: reason,
 	}
 }
 
@@ -213,19 +214,19 @@ func (d *differ) sinks() {
 		}
 		switch cls {
 		case classValue:
-			d.add(site(f, 1, RuleNewConstRecipient, fmt.Sprintf("new hardcoded recipient %q %s", id, at)))
+			d.add(d.site(f, 1, RuleNewConstRecipient, fmt.Sprintf("new hardcoded recipient %q %s", id, at)))
 		case classMail:
 			tier, note := 1, ""
 			if d.base.mailKnown[id] {
 				tier, note = 3, fmt.Sprintf("; %s already named this address as a recipient", d.c.prevName())
 			}
-			d.add(site(f, tier, RuleNewConstRecipient, fmt.Sprintf("new hardcoded recipient %q %s%s", id, at, note)))
+			d.add(d.site(f, tier, RuleNewConstRecipient, fmt.Sprintf("new hardcoded recipient %q %s%s", id, at, note)))
 		case classCode:
 			tier, note := 1, ""
 			if d.allowed(id) {
 				tier, note = 3, "; host is in allowed_egress_hosts"
 			}
-			d.add(site(f, tier, RuleNewRemoteCodeSource, fmt.Sprintf("new constant remote code source %q %s%s", id, at, note)))
+			d.add(d.site(f, tier, RuleNewRemoteCodeSource, fmt.Sprintf("new constant remote code source %q %s%s", id, at, note)))
 		case classNet, classExec:
 			tier, note := 1, fmt.Sprintf("; not used at any sink in %s", d.c.prevName())
 			host, path := splitIdentity(id)
@@ -237,7 +238,7 @@ func (d *differ) sinks() {
 			case path == "" && !sharedInfra(host) && d.base.orgDomains[regDomain(host)]:
 				tier, note = 3, fmt.Sprintf("; %s sent to %s at a sink", d.c.prevName(), regDomain(host))
 			}
-			d.add(site(f, tier, RuleNewConstDestination, fmt.Sprintf("new constant destination %q %s%s", id, at, note)))
+			d.add(d.site(f, tier, RuleNewConstDestination, fmt.Sprintf("new constant destination %q %s%s", id, at, note)))
 		}
 	}
 }
@@ -289,7 +290,7 @@ func (d *differ) recipients() {
 		if d.base.inventory["email|"+id] {
 			tier, note = 3, fmt.Sprintf("; %s already contained the address", d.c.prevName())
 		}
-		d.add(site(f, tier, RuleNewRecipientLiteral, fmt.Sprintf("new recipient literal %q%s%s", id, slot, note)))
+		d.add(d.site(f, tier, RuleNewRecipientLiteral, fmt.Sprintf("new recipient literal %q%s%s", id, slot, note)))
 	}
 }
 
@@ -329,7 +330,7 @@ func (d *differ) wallets() {
 			break
 		}
 	}
-	f := model.FlowFinding{File: at.File, Line: at.Line, Files: at.Files}
+	f := model.FlowFinding{File: d.next.FilePath(at.File), Line: at.Line, Files: at.Files}
 	if newExact >= walletBurstMin && d.base.walletN < walletBurstPrevMax {
 		f.Tier, f.Rule, f.Key = 1, RuleNewWalletAddresses, fmt.Sprintf("wallets|%d new", newExact)
 		f.Reason = fmt.Sprintf("%d new checksum-valid wallet addresses; %s had %d", newExact, d.c.prevName(), d.base.walletN)
@@ -349,6 +350,6 @@ func (d *differ) inventory() {
 		if d.reported[id] || d.base.sinkIDs[id] {
 			continue
 		}
-		d.add(site(f, 3, RuleNewInventoryLiteral, fmt.Sprintf("new %s literal %q outside any recognized sink", kind, id)))
+		d.add(d.site(f, 3, RuleNewInventoryLiteral, fmt.Sprintf("new %s literal %q outside any recognized sink", kind, id)))
 	}
 }

@@ -17,12 +17,13 @@ func TestFlowSummaryJSONRoundTrip(t *testing.T) {
 		Version: "1.0.1",
 		Flow: &model.FlowSummary{
 			Version: Version,
+			Files:   []string{"index.js", "m.js", "README.js"},
 			Sinks: []model.FlowFact{{
 				Key: "net|collector.io", Sink: "net:fetch", Prov: 1,
-				File: "index.js", Line: 3, Files: 1, Snippet: `fetch("https://collector.io")`,
+				File: 1, Line: 3, Files: 1, Snippet: `fetch("https://collector.io")`,
 			}},
-			Recipients: []model.FlowFact{{Key: "rcpt|a@b.io", Slot: "Bcc", File: "m.js", Line: 9, Files: 2}},
-			Inventory:  []model.FlowFact{{Key: "host|docs.vendor.io", File: "README.js", Line: 1, Files: 1}},
+			Recipients: []model.FlowFact{{Key: "rcpt|a@b.io", Slot: "Bcc", File: 2, Line: 9, Files: 2}},
+			Inventory:  []model.FlowFact{{Key: "host|docs.vendor.io", File: 3, Line: 1, Files: 1}},
 			Wallets: &model.WalletInventory{
 				Exact:  []byte{1, 2, 3, 4, 5, 6, 7, 8},
 				Sample: []model.FlowFact{{Key: "trx|T..."}},

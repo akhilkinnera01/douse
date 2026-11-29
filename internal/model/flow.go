@@ -13,9 +13,11 @@ type FlowFact struct {
 	Prov uint16 `json:"p,omitempty"`
 	// Slot is the option key the literal sat under, such as "Bcc".
 	Slot string `json:"o,omitempty"`
-	// File and Line locate the first site in sorted file order; Files counts
-	// the distinct files the key appears in.
-	File    string `json:"f,omitempty"`
+	// File and Line locate the first site in sorted file order. File is a
+	// 1-based index into the summary's Files table, so a path shared by many
+	// facts is stored once; 0 means no site was kept. Files counts the
+	// distinct files the key appears in.
+	File    int    `json:"f,omitempty"`
 	Line    int    `json:"l,omitempty"`
 	Files   int    `json:"n,omitempty"`
 	Snippet string `json:"s,omitempty"`
@@ -43,13 +45,15 @@ type FlowSummary struct {
 	// Version is the extraction format version; summaries of different
 	// versions are not compared.
 	Version int `json:"v"`
+	// Files is the sorted table of paths that facts refer to by index.
+	Files []string `json:"fs,omitempty"`
 	// Sinks are constant destinations, recipients and code sources found at
 	// known calls.
 	Sinks []FlowFact `json:"sd,omitempty"`
 	// Recipients are email literals under recipient keys, wherever they sit.
 	Recipients []FlowFact `json:"rc,omitempty"`
 	// Inventory lists hosts and emails anywhere in the package. Its facts
-	// carry no snippets, to keep summaries small.
+	// carry only their key, with no site, to keep summaries small.
 	Inventory []FlowFact       `json:"in,omitempty"`
 	Wallets   *WalletInventory `json:"w,omitempty"`
 	// SinkProv maps a sink name to the union of provenance bits seen at its
@@ -60,6 +64,15 @@ type FlowSummary struct {
 	// Partial is set when extraction stopped early, for example at its time
 	// budget; the summary then under-reports.
 	Partial bool `json:"pa,omitempty"`
+}
+
+// FilePath returns the path a fact's File index refers to, or "" when the
+// fact kept no site or the index is out of range.
+func (s *FlowSummary) FilePath(ref int) string {
+	if s == nil || ref < 1 || ref > len(s.Files) {
+		return ""
+	}
+	return s.Files[ref-1]
 }
 
 // FlowFinding is one difference between two flow summaries. Tier 1 findings
