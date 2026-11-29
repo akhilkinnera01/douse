@@ -3,7 +3,11 @@ package proxy
 import (
 	"container/list"
 	"context"
+	"fmt"
+	"net/http"
 	"sync"
+
+	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
 // byteBudget enforces a global byte-weighted in-flight memory budget across
@@ -122,25 +126,95 @@ func (b *byteBudget) InUse() int64 {
 	return b.inUse
 }
 
-// inspectionMemoryFactor approximates peak heap per compressed byte while a
-// tarball is held decompressed and lexed. Heap profiles of real cold installs
-// (next, typescript, the AWS SDK) show the unpacked sources plus their token
-// streams reaching well over ten times the gzip size.
-//
-// This is an estimate for typical packages, not a bound. Highly compressible
-// sources that lex into many tokens can use hundreds of times their
-// uncompressed size: a 16 KiB tarball with a 16 MiB file of one-character
-// statements grows the heap by about 5 GB. Only the archive limits bound that
-// today; a real cap needs inspection to stop holding every token at once.
-const inspectionMemoryFactor = 16
+// Inspecting a tarball holds the download, what Inspect keeps of the
+// archive, the working set of analyzing its largest source file, and what
+// the fingerprint keeps. inspectionReservation prices each from the archive's
+// tarball.Stats at the most it cost in the cases measured for #42: crafted
+// archives that push every term to its limit, and 28 large npm packages.
+// Every one stayed under its reservation; the closest used 84% of it, the
+// closest real package 71%.
+const (
+	// inspectionBase covers the gzip and tar readers, which read a PAX
+	// header of up to 1 MiB whole, and the fingerprint's fixed state.
+	inspectionBase = 4 << 20
+	// bytesPerEntry covers the map entries and slack around each kept path
+	// (measured at most 312).
+	bytesPerEntry = 384
+	// bytesPerDecodedByte covers decoding package.json, whose maps the
+	// fingerprint copies, and finding the URLs in agent artifacts (measured
+	// at most 11 and 7 times their size).
+	bytesPerDecodedByte = 14
+	// bytesPerToken and bytesPerFileByte cover analyzing the largest source
+	// file: its token slice and per-token state (measured at most 74 bytes a
+	// token), and the strings its tokens and constant folds copy, which the
+	// fold budget keeps under four times the file's size.
+	bytesPerToken    = 96
+	bytesPerFileByte = 4
+	// The evidence, egress hosts and MCP tools a fingerprint keeps grow with
+	// the tokens and string data analyzed (measured at most 553 bytes a
+	// token), up to what the fingerprint's caps let all of them hold
+	// together (measured at most 26 MB).
+	outputBytesPerToken = 640
+	outputBytesPerByte  = 4
+	maxOutputBytes      = 32 << 20
+)
+
+// scanReservation is the in-flight budget weight charged while a downloaded
+// tarball of compressed bytes is scanned to size its inspection.
+func scanReservation(compressed int, limits tarball.Limits) int64 {
+	return int64(compressed) + tarball.ScanMemory(limits)
+}
 
 // inspectionReservation is the in-flight budget weight charged while a
-// downloaded tarball of compressed bytes is decompressed, inspected and
-// fingerprinted. The budget clamps it to its limit, so one very large package
-// still proceeds, alone.
-func inspectionReservation(compressed int) int64 {
-	if compressed <= 0 {
-		return 0
+// downloaded tarball of compressed bytes, whose scan reported st, is
+// inspected and fingerprinted. It follows what the archive holds rather than
+// its compressed size, which says little: 16 MiB of one-character statements
+// compresses to 16 KiB. The budget clamps it to its limit, so a package that
+// needs more than the whole budget still proceeds, alone, and the token
+// limits bound what that can use.
+func inspectionReservation(compressed int, st tarball.Stats) int64 {
+	outputs := min(maxOutputBytes, st.SourceTokens*outputBytesPerToken+st.SourceBytes*outputBytesPerByte)
+	return int64(compressed) + inspectionBase +
+		st.RetainedBytes + int64(st.Entries)*bytesPerEntry +
+		(st.ManifestBytes+st.ArtifactBytes)*bytesPerDecodedByte +
+		int64(st.MaxFileTokens)*bytesPerToken + st.MaxFileBytes*bytesPerFileByte +
+		outputs
+}
+
+// reserveInspection charges the in-flight budget for inspecting tgz, the
+// downloaded tarball of pkg@version, and returns the release. It first
+// charges for a scan of the archive, which tells what inspection will hold,
+// then trades that charge for the inspection's, never holding one while
+// waiting for the other. An archive the scan rejects, such as one over the
+// token limits, fails as Inspect would fail it, without being inspected.
+// Errors are *httpStatusError.
+func (s *Server) reserveInspection(ctx context.Context, pkg, version string, tgz []byte) (func(), error) {
+	saturated := func(err error) error {
+		return &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, version, err),
+		}
 	}
-	return int64(compressed) * inspectionMemoryFactor
+	limits := s.cfg.TarballLimits
+	release, err := s.memBudget.Acquire(ctx, scanReservation(len(tgz), limits))
+	if err != nil {
+		return nil, saturated(err)
+	}
+	// Released when the scan returns or panics: the singleflight recovers
+	// from a panic, and a leaked charge would stay taken until a restart.
+	stats, err := func() (tarball.Stats, error) {
+		defer release()
+		return tarball.ScanBytes(tgz, limits)
+	}()
+	if err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, version, err),
+		}
+	}
+	release, err = s.memBudget.Acquire(ctx, inspectionReservation(len(tgz), stats))
+	if err != nil {
+		return nil, saturated(err)
+	}
+	return release, nil
 }
