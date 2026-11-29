@@ -32,7 +32,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
-const version = "v0.10.0"
+const version = "v1.0.0"
 
 type exitCodeError struct {
 	code int
@@ -87,6 +87,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runAudit(rest, stdout, stderr)
 	case "bench":
 		return runBench(rest, stdout, stderr)
+	case "replay":
+		return runReplay(rest, stdout, stderr)
 	case "calibrate":
 		return runCalibrate(rest, stdout, stderr)
 	case "version", "-v", "--version":
@@ -115,6 +117,7 @@ Usage:
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
+  capgate replay [--profile balanced|strict] [--json]   # end-to-end real-proxy incident & benign replay suite
   capgate calibrate [--packages "lodash,axios,..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
   capgate version
 `)
@@ -358,19 +361,16 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 }
 
 func splitFlagsAndCommand(fs *flag.FlagSet, args []string) ([]string, error) {
-	splitIdx := len(args)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			splitIdx = i
-			if err := fs.Parse(args[:splitIdx]); err != nil {
+			if err := fs.Parse(args[:i]); err != nil {
 				return nil, err
 			}
 			return args[i+1:], nil
 		}
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			splitIdx = i
-			if err := fs.Parse(args[:splitIdx]); err != nil {
+			if err := fs.Parse(args[:i]); err != nil {
 				return nil, err
 			}
 			return args[i:], nil
@@ -859,6 +859,35 @@ func runBench(args []string, stdout, stderr io.Writer) error {
 	}
 
 	fmt.Fprint(stdout, eval.FormatMarkdown(report))
+	return nil
+}
+
+func runReplay(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	profile := fs.String("profile", string(policy.ProfileBalanced), "policy profile (balanced|strict)")
+	jsonOut := fs.Bool("json", false, "output JSON")
+
+	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return err
+	}
+
+	report, err := eval.RunProxyReplay(context.Background(), eval.ReplayOptions{
+		Profile: policy.Profile(strings.ToLower(strings.TrimSpace(*profile))),
+	})
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		if err := writePrettyJSON(stdout, report); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprint(stdout, eval.FormatReplayMarkdown(report))
+	}
+	if !report.AllPassed {
+		return errors.New("replay evaluation failed one or more cases")
+	}
 	return nil
 }
 

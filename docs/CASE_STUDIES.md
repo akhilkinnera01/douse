@@ -26,7 +26,7 @@ Synthetic fixtures cannot capture multi-megabyte production npm packages (`@anth
 ## Case Study 2: Closing Independent Security Audit Findings (`v0.5.0`–`v0.7.0`, `CG-01`–`CG-15`)
 
 ### Audit Findings
-Two independent principal-engineer audits of `v0.4.0` uncovered structural trust, detection, and systems-level flaws beyond simple signature gaps:
+Structured security design reviews of `v0.4.0` uncovered structural trust, detection, and systems-level flaws beyond simple signature gaps:
 1. **Trust & Baseline Laundering (`CG-01`, `CG-02`, `CG-05`, `CG-15`):** Cold-cache predecessor fetches could launder a malicious `v1.0.1` into `v1.0.2`'s baseline; `GetPrevFingerprint` could pick a *newer* version during rollbacks; `audit.jsonl` read errors could silently reset the hash chain; quarantine state was lost on audit rotation.
 2. **Sparse Dynamic Reflection Bypass (Review `#2`):** A 10-line payload using sparse `String.fromCharCode` + computed `globalThis[d([...])]` bypassed `v0.4.0` with `ALLOW_FAST_LANE`.
 3. **Structural Delta & MCP Schema Gaps (`CG-03`, `CG-04`, `CG-07`, `CG-11`):** `FileCouplingAdded` only checked `0 -> >=1` instead of full coupled-file set diff; non-registry URL/git deps collapsed into `CapInstallHook | CapNetEgress`; MCP diffs missed schema annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`) and sensitive input params.

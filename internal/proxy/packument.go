@@ -592,21 +592,6 @@ func newestSafeVersion(pkg string, versions map[string]versionMeta, isQuarantine
 	return candidates[0]
 }
 
-// findPreviousVersion returns the immediate predecessor version in meta.versions
-// strictly less than targetVer, skipping any known-quarantined versions.
-func findPreviousVersion(
-	pkg string,
-	targetVer string,
-	versions map[string]versionMeta,
-	isQuarantined func(pkg, ver, sha512 string) bool,
-) (versionMeta, bool) {
-	cands := listPreviousVersions(pkg, targetVer, versions, isQuarantined)
-	if len(cands) == 0 {
-		return versionMeta{}, false
-	}
-	return cands[0], true
-}
-
 // listPreviousVersions returns strictly older versions from meta.versions in
 // descending semver order (preferring stable releases before prereleases when
 // targetVer is stable), skipping any disallowed versions.
