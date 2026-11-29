@@ -1,0 +1,76 @@
+package model
+
+// FlowFact is one constant destination, recipient or inventory literal in a
+// flow summary. Keys carry the class and the identity the literal is compared
+// by, such as "net|collector.example" or "rcpt|ops@vendor.example". JSON
+// names are short because a summary is stored with every fingerprint.
+type FlowFact struct {
+	Key string `json:"k"`
+	// Sink names the call the literal reached, such as "net:fetch".
+	Sink string `json:"sk,omitempty"`
+	// Prov is the provenance bitmask of the literal at that call, as defined
+	// by package flowdiff (constant, template, fallback, decoded).
+	Prov uint16 `json:"p,omitempty"`
+	// Slot is the option key the literal sat under, such as "Bcc".
+	Slot string `json:"o,omitempty"`
+	// File and Line locate the first site in sorted file order; Files counts
+	// the distinct files the key appears in.
+	File    string `json:"f,omitempty"`
+	Line    int    `json:"l,omitempty"`
+	Files   int    `json:"n,omitempty"`
+	Snippet string `json:"s,omitempty"`
+}
+
+// WalletInventory records which wallet addresses a version contains without
+// storing them: each address is kept as an 8-byte FNV-64a hash in sorted,
+// packed form, so a diff can count new addresses cheaply.
+type WalletInventory struct {
+	// Exact holds checksum-validated addresses outside test and fixture
+	// paths, the only ones a burst rule may count.
+	Exact []byte `json:"x,omitempty"`
+	// Other holds the rest: addresses without a checksum and addresses in
+	// test or fixture paths.
+	Other []byte `json:"o,omitempty"`
+	// Sample keeps a few sites for evidence.
+	Sample    []FlowFact `json:"s,omitempty"`
+	Truncated bool       `json:"t,omitempty"`
+}
+
+// FlowSummary is the per-version input to flow diffing. Every list is sorted
+// by key and capped; a capped list sets its truncation flag so a diff can
+// tell a removed literal from one that did not fit.
+type FlowSummary struct {
+	// Version is the extraction format version; summaries of different
+	// versions are not compared.
+	Version int `json:"v"`
+	// Sinks are constant destinations, recipients and code sources found at
+	// known calls.
+	Sinks []FlowFact `json:"sd,omitempty"`
+	// Recipients are email literals under recipient keys, wherever they sit.
+	Recipients []FlowFact `json:"rc,omitempty"`
+	// Inventory lists hosts and emails anywhere in the package. Its facts
+	// carry no snippets, to keep summaries small.
+	Inventory []FlowFact       `json:"in,omitempty"`
+	Wallets   *WalletInventory `json:"w,omitempty"`
+	// SinkProv maps a sink name to the union of provenance bits seen at its
+	// destination slot, including dynamic kinds that produce no fact.
+	SinkProv           map[string]uint16 `json:"sp,omitempty"`
+	Truncated          bool              `json:"t,omitempty"`
+	InventoryTruncated bool              `json:"it,omitempty"`
+	// Partial is set when extraction stopped early, for example at its time
+	// budget; the summary then under-reports.
+	Partial bool `json:"pa,omitempty"`
+}
+
+// FlowFinding is one difference between two flow summaries. Tier 1 findings
+// are meant to block, tier 2 to warn and tier 3 to inform.
+type FlowFinding struct {
+	Tier    int    `json:"tier"`
+	Rule    string `json:"rule"`
+	Key     string `json:"key"`
+	File    string `json:"file,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	Files   int    `json:"files,omitempty"`
+	Snippet string `json:"snippet,omitempty"`
+	Reason  string `json:"reason"`
+}
