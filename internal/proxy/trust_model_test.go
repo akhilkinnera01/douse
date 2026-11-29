@@ -57,11 +57,14 @@ func TestCG01_DoublePublishCannotLaunderPredecessor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The mock registry omits the time map, so opt in to the missing-timestamp
+	// mode to exercise the continuity comparison itself.
 	srv, err := NewServer(Config{
-		UpstreamURL:          reg.URL,
-		Store:                st,
-		FailMode:             FailClosed,
-		AllowPrivateUpstream: true,
+		UpstreamURL:                   reg.URL,
+		Store:                         st,
+		FailMode:                      FailClosed,
+		AllowMissingPublishTimestamps: true,
+		AllowPrivateUpstream:          true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -134,12 +137,15 @@ func TestCG01_LegitimateEstablishedSDKStillFastLanes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The mock registry omits the time map, so opt in to the missing-timestamp
+	// mode to exercise the continuity comparison itself.
 	srv, err := NewServer(Config{
-		UpstreamURL:          reg.URL,
-		Store:                st,
-		Engine:               policy.NewEngine(strictOpts),
-		FailMode:             FailClosed,
-		AllowPrivateUpstream: true,
+		UpstreamURL:                   reg.URL,
+		Store:                         st,
+		Engine:                        policy.NewEngine(strictOpts),
+		FailMode:                      FailClosed,
+		AllowMissingPublishTimestamps: true,
+		AllowPrivateUpstream:          true,
 	})
 	if err != nil {
 		t.Fatal(err)
