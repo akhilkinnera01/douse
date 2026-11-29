@@ -78,3 +78,20 @@ func (b *byteBudget) InUse() int64 {
 	defer b.mu.Unlock()
 	return b.inUse
 }
+
+// inspectionMemoryFactor approximates peak heap per compressed byte while a
+// tarball is held decompressed and lexed. Heap profiles of real cold installs
+// (next, typescript, the AWS SDK) show the unpacked sources plus their token
+// streams reaching well over ten times the gzip size.
+const inspectionMemoryFactor = 16
+
+// inspectionReservation is the in-flight budget weight charged while a
+// downloaded tarball of compressed bytes is decompressed, inspected and
+// fingerprinted. The budget clamps it to its limit, so one very large package
+// still proceeds, alone.
+func inspectionReservation(compressed int) int64 {
+	if compressed <= 0 {
+		return 0
+	}
+	return int64(compressed) * inspectionMemoryFactor
+}

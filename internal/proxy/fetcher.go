@@ -264,11 +264,23 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 
 	sha512Hex, err := verifyTarballIntegrity(tgzBytes, vm, s.cfg.FailMode == FailClosed)
+	release()
 	if err != nil {
-		release()
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("integrity verification failed for %s@%s: %v", pkg, vm.version, err),
+		}
+	}
+
+	// The download reservation only covered compressed bytes. Decompressing and
+	// lexing costs far more, so charge the budget for that working set before
+	// inspecting. The fetch slot is already free, which keeps this wait from
+	// deadlocking against requests that hold memory and wait for a slot.
+	release, err = s.memBudget.Acquire(ctx, inspectionReservation(len(tgzBytes)))
+	if err != nil {
+		return tarballEvalResult{}, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
 
@@ -292,8 +304,8 @@ func (s *Server) fetchAndEvaluateTarball(
 
 	fp := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
 	fp.PublishedAt = vm.publishedAt
-	// Release slot & memory budget before fetching predecessor so primary and
-	// predecessor fetches share concurrency and memory budgets without deadlock.
+	// Release the inspection budget before fetching the predecessor so primary
+	// and predecessor work share the budget without deadlock.
 	release()
 
 	prevFP, baselineSource, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
