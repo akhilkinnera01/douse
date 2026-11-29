@@ -63,6 +63,11 @@ type FlowSummary struct {
 	SinkProv           map[string]uint16 `json:"sp,omitempty"`
 	Truncated          bool              `json:"t,omitempty"`
 	InventoryTruncated bool              `json:"it,omitempty"`
+	// Hooks are global APIs the version replaces, keyed "hook|global.fetch"
+	// ("?" suffix: a guarded polyfill), with the first site and the way it
+	// was written (assign, Object.defineProperty, ...) in Slot.
+	Hooks          []FlowFact `json:"hk,omitempty"`
+	HooksTruncated bool       `json:"ht,omitempty"`
 	// Partial is set when extraction stopped early, for example at its time
 	// budget; the summary then under-reports.
 	Partial bool `json:"pa,omitempty"`

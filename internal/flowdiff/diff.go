@@ -18,6 +18,7 @@ const (
 	RuleFlowSummaryOverflow = "FLOW_SUMMARY_OVERFLOW"
 	RuleNewRecipientLiteral = "NEW_RECIPIENT_LITERAL"
 	RuleNewInventoryLiteral = "NEW_INVENTORY_LITERAL"
+	RuleNewGlobalHook       = "NEW_GLOBAL_HOOK"
 )
 
 // Baseline statuses returned by Diff.
@@ -163,6 +164,7 @@ func Diff(prev, next *model.FlowSummary, c Context) ([]model.FlowFinding, string
 	d.recipients()
 	d.wallets()
 	d.inventory()
+	d.hooks()
 	if next.Truncated && !prev.Truncated {
 		d.add(model.FlowFinding{
 			Tier: 1, Rule: RuleFlowSummaryOverflow, Key: "summary|sinks",
@@ -351,5 +353,29 @@ func (d *differ) inventory() {
 			continue
 		}
 		d.add(d.site(f, 3, RuleNewInventoryLiteral, fmt.Sprintf("new %s literal %q outside any recognized sink", kind, id)))
+	}
+}
+
+// hookTier is the tier of every NEW_GLOBAL_HOOK finding. The rule is capped
+// at Tier 3, which never changes a decision, until it has been calibrated
+// on real releases: the phase 2 spike found both false positives (self
+// aliases, guarded polyfills) and misses (Reflect.set, root aliases) in
+// it. Raise it only with calibration data behind the new tier.
+const hookTier = 3
+
+// hooks reports global APIs the release replaces and its predecessor did
+// not, guarded or not. Guarded polyfills are never reported themselves.
+func (d *differ) hooks() {
+	prev := map[string]bool{}
+	for _, f := range d.prev.Hooks {
+		prev[strings.TrimSuffix(f.Key, "?")] = true
+	}
+	ceiling := lastKey(d.prev.Hooks)
+	for _, f := range d.next.Hooks {
+		if strings.HasSuffix(f.Key, "?") || prev[f.Key] || beyond(f.Key, ceiling, d.prev.HooksTruncated) {
+			continue
+		}
+		_, target := splitKey(f.Key)
+		d.add(d.site(f, hookTier, RuleNewGlobalHook, fmt.Sprintf("new hook on %s via %s", target, f.Slot)))
 	}
 }

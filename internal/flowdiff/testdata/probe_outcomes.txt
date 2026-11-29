@@ -24,9 +24,9 @@ E21_sendbeacon               caught                T1   ok      T1:NEW_CONST_DES
 E22_image_pixel              known-miss            T3   ok      T3:NEW_INVENTORY_LITERAL
 E23_needle_lib               caught                T1   ok      T1:NEW_CONST_DESTINATION
 E24_exec_curl                caught                T1   ok      T1:NEW_CONST_DESTINATION
-E25_hook_defineProperty      known-miss            T3   ok      T3:NEW_INVENTORY_LITERAL
-E26_hook_reflect_set         known-miss            -    ok      -
-E27_hook_alias               known-miss            -    ok      -
+E25_hook_defineProperty      known-miss            T3   ok      T3:NEW_GLOBAL_HOOK,T3:NEW_INVENTORY_LITERAL
+E26_hook_reflect_set         known-miss            T3   ok      T3:NEW_GLOBAL_HOOK
+E27_hook_alias               known-miss            T3   ok      T3:NEW_GLOBAL_HOOK
 F01_region_hosts             quiet                 T3   ok      T3:NEW_INVENTORY_LITERAL
 F02_same_org_telemetry       known-false-positive  T1   ok      T1:NEW_CONST_DESTINATION
 F03_docs_url_in_error        quiet                 T3   ok      T3:NEW_INVENTORY_LITERAL
