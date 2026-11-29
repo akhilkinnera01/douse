@@ -123,6 +123,9 @@ func (s *Server) tryServeFromCAS(
 	}
 
 	start := time.Now()
+	// A cached tarball was clean when it was stored, but OSV can flag the
+	// version later, so every cache hit asks again (through the client cache).
+	osvResult := s.startTargetLookup(ctx, pkg, vm.version)
 	prevFP, baselineSource, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
 	if err != nil {
 		s.logger.Warn("predecessor baseline fetch failed", "pkg", pkg, "version", vm.version, "fail_mode", s.cfg.FailMode, "error", err)
@@ -142,6 +145,9 @@ func (s *Server) tryServeFromCAS(
 	fpCopy.Version = vm.version
 	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
+	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
+		return tarballEvalResult{}, false, err
+	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
 		delta.Established = s.hasAgedRelease(ctx, pkg, vm.version, meta)
@@ -233,6 +239,9 @@ func (s *Server) fetchAndEvaluateTarball(
 			msg:  fmt.Sprintf("disallowed tarball URL for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
+	// Ask OSV about this exact version while the tarball downloads; the
+	// answer is only needed at evaluation time.
+	osvResult := s.startTargetLookup(ctx, pkg, vm.version)
 
 	maxComp := s.cfg.TarballLimits.MaxCompressedBytes
 	if maxComp <= 0 {
@@ -327,6 +336,9 @@ func (s *Server) fetchAndEvaluateTarball(
 		baselineSource = "none"
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
+	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
+		return tarballEvalResult{}, err
+	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
 		delta.Established = s.hasAgedRelease(ctx, pkg, vm.version, meta)

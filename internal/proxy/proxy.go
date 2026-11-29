@@ -40,7 +40,10 @@ const (
 	defaultAbbreviatedAccept  = "application/vnd.npm.install-v1+json, application/json;q=0.9"
 )
 
-// FailMode controls proxy behavior when fetching a predecessor version's baseline fails.
+// FailMode controls proxy behavior when a check it depends on cannot complete:
+// FailClosed refuses the request, FailOpen carries on without the check.
+// Config.FailMode applies it to predecessor baselines, integrity metadata and
+// audit writes; Config.OSVFailMode applies it to the OSV advisory lookup.
 type FailMode string
 
 const (
@@ -64,6 +67,13 @@ type Config struct {
 	MaxConcurrentFetches int
 	TarballLimits        tarball.Limits
 	FailMode             FailMode
+	// OSVFailMode decides what happens when the OSV advisory lookup for a
+	// requested version fails. The zero value is FailOpen: the version is
+	// evaluated without OSV's answer and osv_status "unavailable" is recorded
+	// in the decision and the audit log. FailClosed refuses the request with
+	// 503 instead, for CI runs that must not install anything OSV has not
+	// checked. It is separate from FailMode, whose default is closed.
+	OSVFailMode FailMode
 	// AllowMissingPublishTimestamps lets cold-cache continuity checks run
 	// without registry publish times, for private registries that omit the
 	// packument time map. The zero value is the safe one: without timestamps
@@ -89,6 +99,7 @@ type MetricsSnapshot struct {
 	UpstreamFetches    int64 `json:"upstream_fetches"`
 	SingleflightShared int64 `json:"singleflight_shared"`
 	PrevFetchErrors    int64 `json:"prev_fetch_errors"`
+	OSVLookupErrors    int64 `json:"osv_lookup_errors"`
 }
 
 // QuarantineResponse is the structured 403 JSON payload returned when a
@@ -115,6 +126,7 @@ type metricsCounters struct {
 	upstreamFetches    atomic.Int64
 	singleflightShared atomic.Int64
 	prevFetchErrors    atomic.Int64
+	osvLookupErrors    atomic.Int64
 }
 
 type cachedPackument struct {
@@ -229,6 +241,13 @@ func NewServer(cfg Config) (*Server, error) {
 	case FailClosed, FailOpen:
 	default:
 		return nil, fmt.Errorf("proxy: invalid FailMode %q (want closed or open)", cfg.FailMode)
+	}
+	switch cfg.OSVFailMode {
+	case "":
+		cfg.OSVFailMode = FailOpen
+	case FailClosed, FailOpen:
+	default:
+		return nil, fmt.Errorf("proxy: invalid OSVFailMode %q (want open or closed)", cfg.OSVFailMode)
 	}
 	defLimits := tarball.DefaultLimits()
 	if cfg.TarballLimits.MaxCompressedBytes <= 0 {
@@ -355,6 +374,7 @@ func (s *Server) Metrics() MetricsSnapshot {
 		UpstreamFetches:    s.metrics.upstreamFetches.Load(),
 		SingleflightShared: s.metrics.singleflightShared.Load(),
 		PrevFetchErrors:    s.metrics.prevFetchErrors.Load(),
+		OSVLookupErrors:    s.metrics.osvLookupErrors.Load(),
 	}
 }
 
@@ -773,6 +793,9 @@ func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) 
 	b.WriteString("# HELP capgate_prev_fetch_errors_total Predecessor baseline fetch failures.\n")
 	b.WriteString("# TYPE capgate_prev_fetch_errors_total counter\n")
 	fmt.Fprintf(&b, "capgate_prev_fetch_errors_total %d\n", m.PrevFetchErrors)
+	b.WriteString("# HELP capgate_osv_lookup_errors_total OSV advisory lookups for requested versions that got no answer.\n")
+	b.WriteString("# TYPE capgate_osv_lookup_errors_total counter\n")
+	fmt.Fprintf(&b, "capgate_osv_lookup_errors_total %d\n", m.OSVLookupErrors)
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

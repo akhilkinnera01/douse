@@ -278,19 +278,24 @@ func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 
 // AuditEvent is an append-only structured log record written for every policy decision.
 // PrevHash and EntryHash form a tamper-evident SHA-256 hash chain across entries.
+// The OSV fields are omitempty so entries written before they existed still
+// hash to the same value and the chain keeps verifying.
 type AuditEvent struct {
-	Timestamp      time.Time    `json:"timestamp"`
-	Package        string       `json:"package"`
-	PrevVersion    string       `json:"prev_version,omitempty"`
-	BaselineSHA512 string       `json:"baseline_sha512,omitempty"`
-	BaselineSource string       `json:"baseline_source,omitempty"`
-	NewVersion     string       `json:"new_version"`
-	SHA512         string       `json:"sha512"`
-	Decision       DecisionKind `json:"decision"`
-	AddedCaps      []string     `json:"added_caps,omitempty"`
-	Reason         string       `json:"reason"`
-	LatencyMs      float64      `json:"latency_ms"`
-	CacheHit       bool         `json:"cache_hit"`
-	PrevHash       string       `json:"prev_hash,omitempty"`
-	EntryHash      string       `json:"entry_hash,omitempty"`
+	Timestamp         time.Time    `json:"timestamp"`
+	Package           string       `json:"package"`
+	PrevVersion       string       `json:"prev_version,omitempty"`
+	BaselineSHA512    string       `json:"baseline_sha512,omitempty"`
+	BaselineSource    string       `json:"baseline_source,omitempty"`
+	NewVersion        string       `json:"new_version"`
+	SHA512            string       `json:"sha512"`
+	Decision          DecisionKind `json:"decision"`
+	AddedCaps         []string     `json:"added_caps,omitempty"`
+	Reason            string       `json:"reason"`
+	MalwareAdvisories []string     `json:"malware_advisories,omitempty"`
+	NewVersionCVEs    []string     `json:"new_version_cves,omitempty"`
+	OSVStatus         OSVStatus    `json:"osv_status,omitempty"`
+	LatencyMs         float64      `json:"latency_ms"`
+	CacheHit          bool         `json:"cache_hit"`
+	PrevHash          string       `json:"prev_hash,omitempty"`
+	EntryHash         string       `json:"entry_hash,omitempty"`
 }
