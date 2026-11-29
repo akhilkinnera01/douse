@@ -166,6 +166,25 @@ func (c *Client) QueryNPM(ctx context.Context, pkg, version string) ([]string, e
 	return copySlice(cves), nil
 }
 
+// HasMalwareAdvisory checks OSV.dev (reusing the bounded TTL cache) for known
+// OpenSSF Malicious Packages advisories (MAL-*) affecting pkg@version on npm.
+// Returns the first MAL-* identifier when found, or ("", false, err) otherwise.
+func (c *Client) HasMalwareAdvisory(ctx context.Context, pkg, version string) (string, bool, error) {
+	if c == nil {
+		return "", false, nil
+	}
+	ids, err := c.QueryNPM(ctx, pkg, version)
+	if err != nil {
+		return "", false, err
+	}
+	for _, id := range ids {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(id)), "MAL-") {
+			return id, true, nil
+		}
+	}
+	return "", false, nil
+}
+
 func extractIDs(resp queryResponse) []string {
 	if len(resp.Vulns) == 0 {
 		return nil
@@ -174,9 +193,15 @@ func extractIDs(resp queryResponse) []string {
 	out := make([]string, 0, len(resp.Vulns))
 
 	for _, v := range resp.Vulns {
-		chosen := v.ID
-		if !strings.HasPrefix(chosen, "CVE-") {
+		chosen := strings.TrimSpace(v.ID)
+		// Preserve OpenSSF Malicious Packages IDs (MAL-*) verbatim so malware
+		// checks remain distinguishable from ordinary CVE advisories.
+		if !strings.HasPrefix(chosen, "CVE-") && !strings.HasPrefix(chosen, "MAL-") {
 			for _, alias := range v.Aliases {
+				if strings.HasPrefix(alias, "MAL-") {
+					chosen = alias
+					break
+				}
 				if strings.HasPrefix(alias, "CVE-") {
 					chosen = alias
 					break

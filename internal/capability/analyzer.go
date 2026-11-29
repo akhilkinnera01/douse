@@ -18,15 +18,15 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 6
+const AnalyzerVersion = 7
 
 const (
 	maxSnippetLen      = 160
 	maxEvidencePerFile = 200
-	entropyThreshold   = 4.5
-	entropyMinLen     = 40
-	minifiedBlobBytes = 10 * 1024
-	minifiedMaxLines  = 3
+	entropyThreshold   = 4.8
+	entropyMinLen      = 48
+	minifiedBlobBytes  = 10 * 1024
+	minifiedMaxLines   = 3
 )
 
 var secretPathSubstrings = []string{
@@ -225,11 +225,8 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 				}
 			}
 			if tok.Kind == lexer.TokenString || tok.Kind == lexer.TokenTemplate {
-				if utf8.RuneCountInString(tok.Value) >= entropyMinLen {
-					ent := lexer.ShannonEntropy(tok.Value)
-					if ent >= entropyThreshold {
-						addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("high-entropy string literal (%.2f bits/char, len=%d)", ent, utf8.RuneCountInString(tok.Value)))
-					}
+				if ent, runeLen, ok := isObfuscatedHighEntropyLiteral(tok.Value); ok {
+					addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("high-entropy string literal (%.2f bits/char, len=%d)", ent, runeLen))
 				}
 			}
 			continue
@@ -1164,7 +1161,7 @@ func isNetEgressModule(mod string) bool {
 func matchSecretString(val string) (string, bool) {
 	lower := strings.ToLower(val)
 	for _, pat := range secretPathSubstrings {
-		if strings.Contains(lower, pat) {
+		if containsPathBounded(lower, pat) {
 			return pat, true
 		}
 	}
@@ -1177,6 +1174,87 @@ func matchSecretString(val string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// containsPathBounded matches secret path patterns only on path/token boundaries
+// so identifiers like `react.profiler`, `foo.awsRegion`, or `btn.cursorPointer`
+// do not false-positive on `.profile`, `.aws`, or `.cursor`, while real paths
+// (`~/.profile`, `/home/u/.ssh/id_rsa`, `.aws/credentials`) continue to match.
+func containsPathBounded(lower, pat string) bool {
+	if pat == "" || len(lower) < len(pat) {
+		return false
+	}
+	start := 0
+	for {
+		idx := strings.Index(lower[start:], pat)
+		if idx < 0 {
+			return false
+		}
+		abs := start + idx
+		leftOK := abs == 0 || isSecretPathLeftBoundary(lower[abs-1])
+		end := abs + len(pat)
+		rightOK := end == len(lower) || isSecretPathRightBoundary(lower[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = abs + 1
+	}
+}
+
+func isSecretPathLeftBoundary(b byte) bool {
+	switch b {
+	case '/', '\\', '~', ' ', '\t', '\r', '\n', '"', '\'', '`', ':', '=', '(', '[', '{', ',', ';', '@', '$':
+		return true
+	}
+	return false
+}
+
+func isSecretPathRightBoundary(b byte) bool {
+	switch b {
+	case '/', '\\', ' ', '\t', '\r', '\n', '"', '\'', '`', ')', ']', '}', ',', ';', ':', '?', '#', '.':
+		return true
+	}
+	return false
+}
+
+// isObfuscatedHighEntropyLiteral distinguishes compact encoded/obfuscated
+// payloads (base64, hex/base62 shellcode, packed strings) from ordinary English
+// error messages, URLs, and multi-word UI/template text that naturally sit
+// around 4.5-4.7 bits/char.
+func isObfuscatedHighEntropyLiteral(val string) (float64, int, bool) {
+	runeLen := utf8.RuneCountInString(val)
+	if runeLen < 40 {
+		return 0, 0, false
+	}
+	lower := strings.ToLower(strings.TrimSpace(val))
+	// Normal URLs and inline image data URIs are not code obfuscation.
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "ws://") || strings.HasPrefix(lower, "wss://") ||
+		strings.HasPrefix(lower, "data:image/") {
+		return 0, 0, false
+	}
+	spaces := 0
+	for i := 0; i < len(val); i++ {
+		if val[i] == ' ' || val[i] == '\t' || val[i] == '\n' || val[i] == '\r' {
+			spaces++
+		}
+	}
+	spaceRatio := float64(spaces) / float64(len(val))
+	ent := lexer.ShannonEntropy(val)
+	// Compact non-prose blobs (virtually no whitespace): flag >=40 chars at >=4.9 bits/char
+	// or >=48 chars at >=4.8 bits/char.
+	if spaceRatio < 0.05 {
+		if (runeLen >= entropyMinLen && ent >= entropyThreshold) || (runeLen >= 40 && ent >= 4.9) {
+			return ent, runeLen, true
+		}
+		return 0, 0, false
+	}
+	// Multi-word prose/templates require much higher entropy and length to avoid
+	// flagging normal English warning/error messages.
+	if runeLen >= 100 && ent >= 5.35 {
+		return ent, runeLen, true
+	}
+	return 0, 0, false
 }
 
 func matchSecretIdent(ident string) (string, bool) {

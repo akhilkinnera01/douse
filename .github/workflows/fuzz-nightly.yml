@@ -1,0 +1,25 @@
+name: capgate Nightly Fuzz
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightly-fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: Extended execution-bounded fuzzing (all 4 targets)
+        run: |
+          go test -fuzz=FuzzExtractTokens -fuzztime=500000x -fuzzminimizetime=500x ./internal/lexer
+          go test -fuzz=FuzzInspectBytes -fuzztime=500000x -fuzzminimizetime=500x ./internal/tarball
+          go test -fuzz=FuzzDiffArtifacts -fuzztime=500000x -fuzzminimizetime=500x ./internal/mcpdiff
+          go test -fuzz=FuzzCapabilityExtraction -fuzztime=250000x -fuzzminimizetime=500x ./internal/capability

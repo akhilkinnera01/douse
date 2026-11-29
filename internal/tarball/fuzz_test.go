@@ -46,5 +46,14 @@ func FuzzInspectBytes(f *testing.F) {
 		if res.FileCount > limits.MaxFiles {
 			t.Fatalf("FileCount %d exceeded limit %d", res.FileCount, limits.MaxFiles)
 		}
+		// Determinism invariant: identical archive bytes must produce identical metadata.
+		res2, err2 := InspectBytes(data, limits)
+		if err2 != nil {
+			t.Fatalf("non-deterministic InspectBytes error on second pass: %v", err2)
+		}
+		if res.FileCount != res2.FileCount || res.TotalBytes != res2.TotalBytes || res.HasBindingGyp != res2.HasBindingGyp {
+			t.Fatalf("non-deterministic InspectBytes output: (%d,%d,%v) vs (%d,%d,%v)",
+				res.FileCount, res.TotalBytes, res.HasBindingGyp, res2.FileCount, res2.TotalBytes, res2.HasBindingGyp)
+		}
 	})
 }

@@ -23,11 +23,12 @@ jobs:
           go vet ./...
           GOOS=windows go vet ./...
           go test -race -count=1 ./...
-      - name: Native fuzz smoke tests (lexer, tarball, and MCP diff)
+      - name: Native fuzz smoke tests (execution-bounded workaround for golang/go#75804 / #82362)
         run: |
-          go test -fuzz=FuzzExtractTokens -fuzztime=5s ./internal/lexer
-          go test -fuzz=FuzzInspectBytes -fuzztime=5s ./internal/tarball
-          go test -fuzz=FuzzDiffArtifacts -fuzztime=5s ./internal/mcpdiff
+          go test -fuzz=FuzzExtractTokens -fuzztime=20000x -fuzzminimizetime=100x ./internal/lexer
+          go test -fuzz=FuzzInspectBytes -fuzztime=20000x -fuzzminimizetime=100x ./internal/tarball
+          go test -fuzz=FuzzDiffArtifacts -fuzztime=20000x -fuzzminimizetime=100x ./internal/mcpdiff
+          go test -fuzz=FuzzCapabilityExtraction -fuzztime=10000x -fuzzminimizetime=100x ./internal/capability
       - name: Build and offline adversarial benchmark
         run: |
           make build
