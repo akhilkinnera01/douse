@@ -2,6 +2,16 @@
 
 All notable changes to `capgate` are documented in this file. The project follows [Semantic Versioning](https://semver.org/) and preserves its complete, un-squashed commit history.
 
+## [Unreleased]
+
+### Added
+- **Flow diff (experimental, shadow by default):** every fingerprint now carries a compact flow summary (constant destinations, recipients and remote code sources at known sinks, plus a package-wide literal inventory), and the policy engine diffs it against the trusted predecessor into tiered findings on `DeltaReport.flow_findings` and `flow_baseline`. A new `flow_diff` policy key and `capgate diff --flow-diff` select `off`, `shadow` (default in every profile; no decision changes), `warn` or `enforce`. Tier 1 and 2 findings also appear in SARIF as `CAPGATE015`. `AnalyzerVersion` is unchanged, so cached fingerprints stay valid; those without a summary report baseline `none` and fail open. See `docs/FLOWDIFF.md`.
+
+### Compatibility
+- The policy decoder rejects unknown keys, so a policy file that sets `flow_diff` is refused by older capgate binaries.
+
+---
+
 ## [v1.0.0] - 2026-11-29
 
 ### Added

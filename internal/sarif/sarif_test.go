@@ -71,3 +71,35 @@ func TestFromDecision_ValidSARIF210(t *testing.T) {
 		t.Fatalf("missing $schema URI")
 	}
 }
+
+func TestFromDecision_FlowFindings(t *testing.T) {
+	findings := []model.FlowFinding{
+		{Tier: 1, Rule: "NEW_CONST_DESTINATION", Key: "net|sol-rpc.xyz", File: "package/index.js", Line: 40, Snippet: `fetch("https://sol-rpc.xyz")`, Reason: "new constant destination"},
+		{Tier: 2, Rule: "NEW_RECIPIENT_LITERAL", Key: "rcpt|a@b.io", Reason: "new recipient literal"},
+		{Tier: 3, Rule: "NEW_INVENTORY_LITERAL", Key: "host|docs.io", Reason: "new host literal"},
+	}
+	levels := func(d model.DecisionKind) []string {
+		log := sarif.FromDecision("0.4.0", model.PolicyDecision{Decision: d, Delta: model.DeltaReport{Package: "p", NewVersion: "1.0.1", FlowFindings: findings}})
+		var out []string
+		for _, r := range log.Runs[0].Results {
+			if r.RuleID != "CAPGATE015" {
+				t.Fatalf("unexpected rule %s", r.RuleID)
+			}
+			out = append(out, r.Level)
+			if loc := r.Locations[0].PhysicalLocation; loc.ArtifactLocation.URI == "" || loc.Region.StartLine < 1 {
+				t.Fatalf("bad location %+v", loc)
+			}
+		}
+		return out
+	}
+	for d, want := range map[model.DecisionKind]string{
+		model.DecisionQuarantine:    "error,warning",
+		model.DecisionAllowWarn:     "warning,warning",
+		model.DecisionAllowFastLane: "note,note",
+	} {
+		got := levels(d)
+		if len(got) != 2 || got[0]+","+got[1] != want {
+			t.Fatalf("%s: levels %v, want %s (Tier 3 omitted)", d, got, want)
+		}
+	}
+}

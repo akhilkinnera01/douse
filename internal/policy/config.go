@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
@@ -30,6 +31,7 @@ type PolicyFile struct {
 	QuarantineNewEgressHosts       *bool    `json:"quarantine_new_egress_hosts,omitempty"`
 	AllowedEgressHosts             []string `json:"allowed_egress_hosts,omitempty"`
 	MaxSlopsquatDistance           *int     `json:"max_slopsquat_distance,omitempty"`
+	FlowDiff                       string   `json:"flow_diff,omitempty"`
 }
 
 // ParseProfile validates and normalizes a policy profile name.
@@ -125,6 +127,13 @@ func LoadPolicyFile(path string, base Options) (Options, error) {
 	}
 	if pf.MaxSlopsquatDistance != nil {
 		opts.MaxSlopsquatDistance = *pf.MaxSlopsquatDistance
+	}
+	if pf.FlowDiff != "" {
+		mode, err := flowdiff.ParseMode(pf.FlowDiff)
+		if err != nil {
+			return Options{}, fmt.Errorf("policy: flow_diff: %w", err)
+		}
+		opts.FlowDiff = mode
 	}
 
 	return opts, nil

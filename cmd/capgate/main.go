@@ -23,6 +23,7 @@ import (
 
 	"github.com/akhilkinnera01/capgate/internal/capability"
 	"github.com/akhilkinnera01/capgate/internal/eval"
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/osv"
 	"github.com/akhilkinnera01/capgate/internal/policy"
@@ -110,7 +111,7 @@ Usage:
   capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
   capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json|--sarif]
-  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
+  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
@@ -526,13 +527,14 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
+	flowDiff := fs.String("flow-diff", "", "flow diff mode (off|shadow|warn|enforce); overrides the policy file")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 2 {
-		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]")
+		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]")
 	}
 
 	prevFP, err := inspectTarballFile(pos[0])
@@ -551,6 +553,13 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, nil)
 	if err != nil {
 		return err
+	}
+	if *flowDiff != "" {
+		mode, err := flowdiff.ParseMode(*flowDiff)
+		if err != nil {
+			return err
+		}
+		engine = engine.WithFlowDiff(mode)
 	}
 	decision := engine.Evaluate(delta, nextFP, &prevFP, nil, nil)
 
@@ -573,6 +582,16 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintf(stdout, "MCP Diffs (%d):\n", len(decision.Delta.MCPDiffs))
 		for _, md := range decision.Delta.MCPDiffs {
 			fmt.Fprintf(stdout, "  [%s] %s: %s\n", md.Kind, md.Source, md.Detail)
+		}
+	}
+
+	if decision.Delta.FlowBaseline != "" {
+		fmt.Fprintf(stdout, "Flow Baseline:      %s\n", decision.Delta.FlowBaseline)
+	}
+	if len(decision.Delta.FlowFindings) > 0 {
+		fmt.Fprintf(stdout, "Flow Findings (%d):\n", len(decision.Delta.FlowFindings))
+		for _, f := range decision.Delta.FlowFindings {
+			fmt.Fprintf(stdout, "  T%d %s %s %s:%d\n", f.Tier, f.Rule, f.Key, f.File, f.Line)
 		}
 	}
 
