@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
 func TestB1_StreamingRewriterPreservesFieldsAndHandlesEdgeCases(t *testing.T) {
@@ -336,5 +337,36 @@ func TestB1_StreamingRewriterLowAllocOnLargePackument(t *testing.T) {
 	// Single output copy (~1x) + small metadata maps/patches should stay well under 3.5x.
 	if ratio > 3.5 {
 		t.Fatalf("allocation ratio %.2fx exceeded streaming budget 3.5x (raw=%d alloc=%d)", ratio, len(raw), allocBytes)
+	}
+}
+
+func TestB2_SafeDefaultsAndPartialTarballLimits(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	srv, err := NewServer(Config{
+		Store: st,
+		TarballLimits: tarball.Limits{
+			MaxFiles: 25000, // set only one field; remaining fields must receive defaults
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if srv.cfg.MaxPackumentBytes != 64<<20 {
+		t.Fatalf("default MaxPackumentBytes = %d, want 64 MiB", srv.cfg.MaxPackumentBytes)
+	}
+	if srv.cfg.TarballLimits.MaxFiles != 25000 {
+		t.Fatalf("MaxFiles = %d, want 25000", srv.cfg.TarballLimits.MaxFiles)
+	}
+	if srv.cfg.TarballLimits.MaxCompressedBytes != 32<<20 {
+		t.Fatalf("MaxCompressedBytes = %d, want 32 MiB", srv.cfg.TarballLimits.MaxCompressedBytes)
+	}
+	if srv.cfg.TarballLimits.MaxUncompressedBytes != 150<<20 {
+		t.Fatalf("MaxUncompressedBytes = %d, want 150 MiB", srv.cfg.TarballLimits.MaxUncompressedBytes)
+	}
+	if srv.cfg.TarballLimits.MaxSingleFileBytes != 16<<20 {
+		t.Fatalf("MaxSingleFileBytes = %d, want 16 MiB", srv.cfg.TarballLimits.MaxSingleFileBytes)
 	}
 }
