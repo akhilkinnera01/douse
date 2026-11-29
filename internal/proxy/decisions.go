@@ -63,7 +63,7 @@ func (s *Server) seedQuarantineState() error {
 			}
 			key := ev.Package + "@" + ev.NewVersion
 			if ev.Decision == model.DecisionQuarantine {
-				s.quarantined[key] = quarantineEntry{sha512: ev.SHA512, malware: len(ev.MalwareAdvisories) > 0}
+				s.quarantined[key] = quarantineEntry{sha512: ev.SHA512, malware: len(ev.MalwareAdvisories) > 0 || ev.MalwareOmitted > 0}
 			}
 		}
 		s.quarMu.Unlock()
@@ -139,7 +139,7 @@ func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 func (s *Server) updateQuarantineState(pkg, version, sha512Hex string, decision model.PolicyDecision) {
 	switch decision.Decision {
 	case model.DecisionQuarantine:
-		if len(decision.Delta.MalwareAdvisories) > 0 {
+		if len(decision.Delta.MalwareAdvisories) > 0 || decision.Delta.MalwareOmitted > 0 {
 			s.markMalwareQuarantined(pkg, version, sha512Hex)
 		} else {
 			s.markQuarantined(pkg, version, sha512Hex)
@@ -232,7 +232,9 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 		AddedCaps:         decision.Delta.Added.List(),
 		Reason:            decision.Reason,
 		MalwareAdvisories: decision.Delta.MalwareAdvisories,
+		MalwareOmitted:    decision.Delta.MalwareOmitted,
 		NewVersionCVEs:    decision.Delta.NewVersionCVEs,
+		NewCVEsOmitted:    decision.Delta.NewCVEsOmitted,
 		OSVStatus:         decision.Delta.OSVStatus,
 		BaselineOSVStatus: baselineOSV,
 		LatencyMs:         decision.Delta.LatencyMs,

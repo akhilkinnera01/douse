@@ -24,9 +24,17 @@ const (
 	DefaultTimeout = 1500 * time.Millisecond
 	// DefaultCacheTTL caches OSV responses in memory to avoid repeated queries.
 	DefaultCacheTTL = 10 * time.Minute
+	// MaxListedIDs caps how many advisory IDs of each kind Lookup lists. The
+	// rest are only counted, so one response cannot flood a quarantine reason,
+	// a 403 body or an audit entry.
+	MaxListedIDs = 32
+	// InvalidIDLabel stands in, where prose expects an ID, for a malware
+	// advisory whose ID is not a valid OSV ID and is therefore not listed.
+	InvalidIDLabel = "(invalid ID)"
 
 	maxResponseBytes = 2 << 20 // 2 MiB bounded read
 	maxCacheEntries  = 4096
+	maxIDLength      = 64
 )
 
 // Options configures an OSV Client.
@@ -45,10 +53,22 @@ type Advisories struct {
 	Malware []string
 	// Vulns holds every other advisory, as a CVE ID where the record has one.
 	Vulns []string
+	// MalwareOmitted and VulnsOmitted count the advisories of each kind that
+	// are not listed: distinct IDs past the first MaxListedIDs, and records
+	// with no valid OSV ID to list. A record whose ID or alias has the MAL-
+	// prefix counts as malware even when that ID is not valid, so a response
+	// that names a malware advisory is never read as clean.
+	MalwareOmitted int
+	VulnsOmitted   int
 }
 
 func (a Advisories) clone() Advisories {
-	return Advisories{Malware: copySlice(a.Malware), Vulns: copySlice(a.Vulns)}
+	return Advisories{
+		Malware:        copySlice(a.Malware),
+		Vulns:          copySlice(a.Vulns),
+		MalwareOmitted: a.MalwareOmitted,
+		VulnsOmitted:   a.VulnsOmitted,
+	}
 }
 
 type cacheEntry struct {
@@ -118,10 +138,13 @@ func NewClient(opts Options) *Client {
 }
 
 // Lookup queries OSV for pkg@version on npm and returns its advisories with
-// malware and vulnerability IDs kept apart. Answers, including empty ones,
-// are cached for the TTL. On timeout, offline errors, non-200 responses or an
-// undecodable body it returns empty Advisories and the error, caching
-// nothing, so the caller decides whether to fail open or closed.
+// malware and vulnerability IDs kept apart. Only IDs that pass validID are
+// listed, at most MaxListedIDs of each kind, and the rest are counted, so a
+// response cannot put control characters or unbounded text into a reason, a
+// 403 body or the audit log. Answers, including empty ones, are cached for
+// the TTL. On timeout, offline errors, non-200 responses or an undecodable
+// body it returns empty Advisories and the error, caching nothing, so the
+// caller decides whether to fail open or closed.
 func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, error) {
 	if c == nil {
 		return Advisories{}, errors.New("osv: nil client")
@@ -199,7 +222,9 @@ func (c *Client) QueryNPM(ctx context.Context, pkg, version string) ([]string, e
 
 // HasMalwareAdvisory checks OSV.dev (reusing the bounded TTL cache) for known
 // OpenSSF Malicious Packages advisories (MAL-*) affecting pkg@version on npm.
-// Returns the first MAL-* identifier when found, or ("", false, err) otherwise.
+// Returns the first listed MAL-* identifier when found, InvalidIDLabel when
+// every malware advisory OSV gave has an ID that is not a valid OSV ID, or
+// ("", false, err) otherwise.
 func (c *Client) HasMalwareAdvisory(ctx context.Context, pkg, version string) (string, bool, error) {
 	if c == nil {
 		return "", false, nil
@@ -208,80 +233,115 @@ func (c *Client) HasMalwareAdvisory(ctx context.Context, pkg, version string) (s
 	if err != nil {
 		return "", false, err
 	}
-	if len(adv.Malware) == 0 {
-		return "", false, nil
+	switch {
+	case len(adv.Malware) > 0:
+		return adv.Malware[0], true, nil
+	case adv.MalwareOmitted > 0:
+		return InvalidIDLabel, true, nil
 	}
-	return adv.Malware[0], true, nil
+	return "", false, nil
 }
 
-// splitAdvisories sorts each record's chosen ID (see recordID) into the
-// malware or vulnerability list, keeping response order within each.
+// splitAdvisories sorts each record (see recordID) into the malware or
+// vulnerability list, in response order with duplicate IDs dropped, so the
+// same response always yields the same lists. Each list holds at most
+// MaxListedIDs; records past that, and records with no valid ID to list, are
+// counted instead.
 func splitAdvisories(resp queryResponse) Advisories {
 	var adv Advisories
-	for _, id := range extractIDs(resp) {
-		if hasIDPrefix(id, "MAL-") {
-			adv.Malware = append(adv.Malware, id)
-		} else {
-			adv.Vulns = append(adv.Vulns, id)
+	seen := make(map[string]struct{}, len(resp.Vulns))
+	for _, v := range resp.Vulns {
+		id, malware, ok := recordID(v.ID, v.Aliases)
+		if !ok {
+			continue
 		}
+		if id != "" {
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+		}
+		list, omitted := &adv.Vulns, &adv.VulnsOmitted
+		if malware {
+			list, omitted = &adv.Malware, &adv.MalwareOmitted
+		}
+		if id == "" || len(*list) >= MaxListedIDs {
+			*omitted++
+			continue
+		}
+		*list = append(*list, id)
 	}
 	return adv
 }
 
-// extractIDs reduces an OSV response to one identifier per record (see
-// recordID), in response order with duplicates dropped, so the same response
-// always yields the same list.
-func extractIDs(resp queryResponse) []string {
-	if len(resp.Vulns) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(resp.Vulns))
-	out := make([]string, 0, len(resp.Vulns))
-
-	for _, v := range resp.Vulns {
-		chosen := recordID(v.ID, v.Aliases)
-		if chosen == "" {
-			continue
-		}
-		if _, dup := seen[chosen]; dup {
-			continue
-		}
-		seen[chosen] = struct{}{}
-		out = append(out, chosen)
-	}
-	return out
-}
-
-// recordID picks the identifier that represents one OSV record. An OpenSSF
-// Malicious Packages ID (MAL-*) wins wherever it appears: the record's own ID
-// first, then the first MAL- alias in list order, even when a CVE alias is
-// listed before it. Otherwise a CVE ID is preferred (own ID, then first CVE-
-// alias), and failing both the record's own ID is used.
-func recordID(id string, aliases []string) string {
+// recordID picks the identifier that represents one OSV record and reports
+// whether the record is a malware advisory, which it is when its own ID or
+// any alias has the OpenSSF Malicious Packages prefix (MAL-). A malware
+// record is represented by its own ID, then by its first MAL- alias in list
+// order, even when a CVE alias is listed before it. Any other record is
+// represented by its own ID if that is a CVE ID, then by its first CVE-
+// alias, and failing both by its own ID. Only IDs that pass validID are
+// picked, so id is "" when a record has none to list; it is then counted
+// rather than listed, and it is still a malware advisory when it has a MAL-
+// ID, because a malformed ID must not turn a malware finding into a clean
+// answer. ok is false for a record that names nothing to count (no ID of its
+// own and no MAL- or CVE- alias); such a record is skipped.
+func recordID(id string, aliases []string) (chosen string, malware, ok bool) {
 	id = strings.TrimSpace(id)
-	if hasIDPrefix(id, "MAL-") {
-		return id
+	if mal, found := pickID(id, aliases, "MAL-"); found {
+		return mal, true, true
 	}
-	if alias := firstAliasWithPrefix(aliases, "MAL-"); alias != "" {
-		return alias
+	cve, hasCVE := pickID(id, aliases, "CVE-")
+	switch {
+	case cve != "":
+		return cve, false, true
+	case validID(id):
+		return id, false, true
 	}
-	if hasIDPrefix(id, "CVE-") {
-		return id
-	}
-	if alias := firstAliasWithPrefix(aliases, "CVE-"); alias != "" {
-		return alias
-	}
-	return id
+	return "", false, id != "" || hasCVE
 }
 
-func firstAliasWithPrefix(aliases []string, prefix string) string {
+// pickID looks through a record's own ID and then its aliases, in list order,
+// for IDs with prefix. It returns the first one that passes validID ("" when
+// none does) and whether any has the prefix at all.
+func pickID(id string, aliases []string, prefix string) (string, bool) {
+	found := false
+	if hasIDPrefix(id, prefix) {
+		if validID(id) {
+			return id, true
+		}
+		found = true
+	}
 	for _, alias := range aliases {
 		alias = strings.TrimSpace(alias)
-		if hasIDPrefix(alias, prefix) {
-			return alias
+		if !hasIDPrefix(alias, prefix) {
+			continue
+		}
+		if validID(alias) {
+			return alias, true
+		}
+		found = true
+	}
+	return "", found
+}
+
+// validID reports whether id looks like an OSV ID: 1 to 64 ASCII letters,
+// digits, '-', '.', '_' or ':', as in MAL-2025-1234, GHSA-xxxx-xxxx-xxxx and
+// RHSA-2024:1234. Anything else, such as control characters, spaces or
+// non-ASCII text, is never listed.
+func validID(id string) bool {
+	if id == "" || len(id) > maxIDLength {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		switch c := id[i]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case c == '-', c == '.', c == '_', c == ':':
+		default:
+			return false
 		}
 	}
-	return ""
+	return true
 }
 
 func hasIDPrefix(id, prefix string) bool {

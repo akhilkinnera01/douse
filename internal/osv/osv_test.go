@@ -3,8 +3,10 @@ package osv
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -169,46 +171,61 @@ func TestClient_ConcurrentQueries(t *testing.T) {
 	wg.Wait()
 }
 
-func TestExtractIDs_MalwareAliasWinsAnywhere(t *testing.T) {
+// split decodes an OSV response body and splits it as Lookup does.
+func split(t *testing.T, body string) Advisories {
+	t.Helper()
+	var parsed queryResponse
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	return splitAdvisories(parsed)
+}
+
+func equalAdvisories(a, b Advisories) bool {
+	return equalStrings(a.Malware, b.Malware) && equalStrings(a.Vulns, b.Vulns) &&
+		a.MalwareOmitted == b.MalwareOmitted && a.VulnsOmitted == b.VulnsOmitted
+}
+
+func TestSplitAdvisories_MalwareAliasWinsAnywhere(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
-		want []string
+		want Advisories
 	}{
 		{
 			name: "cve alias listed before mal alias",
 			body: `{"vulns":[{"id":"GHSA-aaaa-bbbb-cccc","aliases":["CVE-2025-0001","MAL-2025-99999"]}]}`,
-			want: []string{"MAL-2025-99999"},
+			want: Advisories{Malware: []string{"MAL-2025-99999"}},
 		},
 		{
 			name: "mal alias listed first",
 			body: `{"vulns":[{"id":"GHSA-aaaa-bbbb-cccc","aliases":["MAL-2025-99999","CVE-2025-0001"]}]}`,
-			want: []string{"MAL-2025-99999"},
+			want: Advisories{Malware: []string{"MAL-2025-99999"}},
 		},
 		{
 			name: "cve record id with a mal alias",
 			body: `{"vulns":[{"id":"CVE-2025-0002","aliases":["GHSA-dddd-eeee-ffff","MAL-2025-88888"]}]}`,
-			want: []string{"MAL-2025-88888"},
+			want: Advisories{Malware: []string{"MAL-2025-88888"}},
 		},
 		{
 			name: "mal record id is kept over its own aliases",
 			body: `{"vulns":[{"id":"MAL-2025-77777","aliases":["MAL-2025-00001","CVE-2025-0009"]}]}`,
-			want: []string{"MAL-2025-77777"},
+			want: Advisories{Malware: []string{"MAL-2025-77777"}},
 		},
 		{
 			name: "first mal alias wins when there are several",
 			body: `{"vulns":[{"id":"GHSA-pppp-qqqq-rrrr","aliases":["CVE-2025-0004","MAL-2025-66666","MAL-2025-11111"]}]}`,
-			want: []string{"MAL-2025-66666"},
+			want: Advisories{Malware: []string{"MAL-2025-66666"}},
 		},
 		{
 			name: "cve alias used when there is no mal alias",
 			body: `{"vulns":[{"id":"GHSA-jjjj-kkkk-llll","aliases":["GHSA-other","CVE-2025-0003"]}]}`,
-			want: []string{"CVE-2025-0003"},
+			want: Advisories{Vulns: []string{"CVE-2025-0003"}},
 		},
 		{
 			name: "record id kept when no alias is a cve or mal id",
 			body: `{"vulns":[{"id":"GHSA-mmmm-nnnn-oooo","aliases":["PYSEC-2025-1"]}]}`,
-			want: []string{"GHSA-mmmm-nnnn-oooo"},
+			want: Advisories{Vulns: []string{"GHSA-mmmm-nnnn-oooo"}},
 		},
 		{
 			name: "response order kept and duplicates dropped",
@@ -216,26 +233,109 @@ func TestExtractIDs_MalwareAliasWinsAnywhere(t *testing.T) {
 				{"id":"GHSA-1","aliases":["CVE-2025-0010"]},
 				{"id":"GHSA-2","aliases":["CVE-2025-0011","MAL-2025-55555"]},
 				{"id":"CVE-2025-0010"},
-				{"id":"MAL-2025-55555"}
+				{"id":"MAL-2025-55555"},
+				{"id":"GHSA-3"}
 			]}`,
-			want: []string{"CVE-2025-0010", "MAL-2025-55555"},
+			want: Advisories{Malware: []string{"MAL-2025-55555"}, Vulns: []string{"CVE-2025-0010", "GHSA-3"}},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var parsed queryResponse
-			if err := json.Unmarshal([]byte(tc.body), &parsed); err != nil {
-				t.Fatalf("decode fixture: %v", err)
+			got := split(t, tc.body)
+			if !equalAdvisories(got, tc.want) {
+				t.Fatalf("splitAdvisories = %+v, want %+v", got, tc.want)
 			}
-			got := extractIDs(parsed)
-			if !equalStrings(got, tc.want) {
-				t.Fatalf("extractIDs = %v, want %v", got, tc.want)
-			}
-			// The same response must always produce the same list.
-			if again := extractIDs(parsed); !equalStrings(again, got) {
-				t.Fatalf("extractIDs not deterministic: %v then %v", got, again)
+			// The same response must always produce the same lists.
+			if again := split(t, tc.body); !equalAdvisories(again, got) {
+				t.Fatalf("splitAdvisories not deterministic: %+v then %+v", got, again)
 			}
 		})
+	}
+}
+
+// An advisory ID ends up in quarantine reasons, 403 bodies and the audit log,
+// so only IDs shaped like OSV IDs are listed. A record with no such ID is
+// counted instead, and one with a MAL- ID stays a malware advisory, so a
+// malformed ID never makes a malicious version look clean.
+func TestSplitAdvisories_ListsOnlyValidIDs(t *testing.T) {
+	longest := "GHSA-" + strings.Repeat("a", maxIDLength-len("GHSA-"))
+	cases := []struct {
+		name string
+		body string
+		want Advisories
+	}{
+		{
+			name: "control characters in a malware ID",
+			body: `{"vulns":[{"id":"MAL-2025-\u001b[2J\u001b[31mEVIL\nSecond line"}]}`,
+			want: Advisories{MalwareOmitted: 1},
+		},
+		{
+			name: "non-ASCII text",
+			body: `{"vulns":[{"id":"CVE-2025-1\u00b5s"}]}`,
+			want: Advisories{VulnsOmitted: 1},
+		},
+		{
+			name: "space inside an ID",
+			body: `{"vulns":[{"id":"GHSA-aaaa bbbb"}]}`,
+			want: Advisories{VulnsOmitted: 1},
+		},
+		{
+			name: "64 bytes is the longest ID listed",
+			body: `{"vulns":[{"id":"` + longest + `"},{"id":"` + longest + `b"}]}`,
+			want: Advisories{Vulns: []string{longest}, VulnsOmitted: 1},
+		},
+		{
+			name: "dots, underscores and colons are allowed",
+			body: `{"vulns":[{"id":"RHSA-2024:1234"},{"id":"PYSEC-2021.1_x"}]}`,
+			want: Advisories{Vulns: []string{"RHSA-2024:1234", "PYSEC-2021.1_x"}},
+		},
+		{
+			name: "valid mal alias stands in for an invalid mal record id",
+			body: `{"vulns":[{"id":"MAL-2025-\u0000","aliases":["CVE-2025-0001","MAL-2025-12345"]}]}`,
+			want: Advisories{Malware: []string{"MAL-2025-12345"}},
+		},
+		{
+			name: "invalid mal alias keeps the record a malware advisory",
+			body: `{"vulns":[{"id":"GHSA-aaaa-bbbb-cccc","aliases":["CVE-2025-0001","MAL-2025-\u001b"]}]}`,
+			want: Advisories{MalwareOmitted: 1},
+		},
+		{
+			name: "valid cve alias stands in for an invalid cve record id",
+			body: `{"vulns":[{"id":"CVE-2025-\u0007","aliases":["CVE-2025-0002"]}]}`,
+			want: Advisories{Vulns: []string{"CVE-2025-0002"}},
+		},
+		{
+			name: "record with nothing to count is skipped",
+			body: `{"vulns":[{"id":" ","aliases":["GHSA-only"]}]}`,
+			want: Advisories{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := split(t, tc.body); !equalAdvisories(got, tc.want) {
+				t.Fatalf("splitAdvisories = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSplitAdvisories_CapsEachListAndCountsTheRest(t *testing.T) {
+	var records []string
+	var wantMalware, wantVulns []string
+	for i := 0; i < MaxListedIDs+8; i++ {
+		mal, vuln := fmt.Sprintf("MAL-2025-%d", i), fmt.Sprintf("GHSA-%04d", i)
+		records = append(records, `{"id":"`+mal+`"}`, `{"id":"`+vuln+`"}`)
+		if i < MaxListedIDs {
+			wantMalware = append(wantMalware, mal)
+			wantVulns = append(wantVulns, vuln)
+		}
+	}
+	// Repeats of a listed ID and of an ID past the cap are not counted again.
+	records = append(records, `{"id":"MAL-2025-0"}`, fmt.Sprintf(`{"id":"MAL-2025-%d"}`, MaxListedIDs+7))
+	got := split(t, `{"vulns":[`+strings.Join(records, ",")+`]}`)
+	want := Advisories{Malware: wantMalware, Vulns: wantVulns, MalwareOmitted: 8, VulnsOmitted: 8}
+	if !equalAdvisories(got, want) {
+		t.Fatalf("splitAdvisories = %+v, want %+v", got, want)
 	}
 }
 
@@ -253,6 +353,35 @@ func TestClient_HasMalwareAdvisory_FindsMalAliasListedAfterCVE(t *testing.T) {
 	}
 	if !found || id != "MAL-2025-99999" {
 		t.Fatalf("HasMalwareAdvisory = (%q, %v), want (MAL-2025-99999, true)", id, found)
+	}
+}
+
+func TestClient_HasMalwareAdvisory_ReportsUnlistableMalware(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"vulns":[{"id":"MAL-2025-\u001b[31mEVIL"},{"id":"CVE-2025-0001"}]}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
+	for i := 0; i < 2; i++ { // the second answer comes from the cache
+		adv, err := client.Lookup(context.Background(), "evil-pkg", "1.0.0")
+		if err != nil {
+			t.Fatalf("Lookup: %v", err)
+		}
+		want := Advisories{Vulns: []string{"CVE-2025-0001"}, MalwareOmitted: 1}
+		if !equalAdvisories(adv, want) {
+			t.Fatalf("Lookup #%d = %+v, want %+v", i+1, adv, want)
+		}
+	}
+	id, found, err := client.HasMalwareAdvisory(context.Background(), "evil-pkg", "1.0.0")
+	if err != nil || !found || id != InvalidIDLabel {
+		t.Fatalf("HasMalwareAdvisory = (%q, %v, %v), want (%q, true, nil)", id, found, err, InvalidIDLabel)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected one OSV request shared through the cache, got %d", hits.Load())
 	}
 }
 
