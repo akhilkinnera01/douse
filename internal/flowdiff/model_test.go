@@ -46,10 +46,10 @@ func TestFlowSummaryJSONRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(in.Flow, out.Flow) {
 		t.Fatalf("round trip changed the summary:\n in: %+v\nout: %+v", in.Flow, out.Flow)
 	}
-	// The in-process key list is never stored.
-	in.Flow.InventoryKeys = []string{"host|docs.vendor.io"}
+	// The in-process site list is never stored.
+	in.Flow.InventorySites = []model.FlowSite{{Key: "host|docs.vendor.io", File: "index.js", Line: 4, Files: 1}}
 	if b2, _ := json.Marshal(in); string(b2) != string(b) {
-		t.Fatalf("InventoryKeys encoded: %s", b2)
+		t.Fatalf("InventorySites encoded: %s", b2)
 	}
 }
 

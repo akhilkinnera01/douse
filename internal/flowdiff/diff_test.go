@@ -108,7 +108,7 @@ func TestGolden(t *testing.T) {
 				t.Fatalf("got\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(g.want, "\n  "))
 			}
 			for _, f := range fs {
-				if f.Reason == "" || (f.Tier < 3 && f.File == "") {
+				if f.Reason == "" || f.File == "" || f.Line == 0 {
 					t.Errorf("finding without reason or site: %+v", f)
 				}
 			}
@@ -313,8 +313,11 @@ func TestInventoryPastNamedList(t *testing.T) {
 	if got := renderFindings(fs, "")[1:]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stored prev: %v", got)
 	}
-	// A stored release names only its sample, so the new hashed identity is
-	// counted, not dropped.
+	if f := fs[0]; f.File != "package/index.js" || f.Line != maxInventoryFacts+101 {
+		t.Fatalf("site = %+v", f)
+	}
+	// A stored release names only its sample, without sites, so the new
+	// hashed identity is counted, not dropped.
 	fs, _ = Diff(reload(t, prev), reload(t, next), Context{})
 	if got := renderFindings(fs, "")[1:]; !reflect.DeepEqual(got, []string{"T3 NEW_INVENTORY_LITERAL inventory|1 new"}) {
 		t.Fatalf("stored next: %v", got)
@@ -421,4 +424,26 @@ func goldenSeeds(t testing.TB) [][]byte {
 		}
 	}
 	return out
+}
+
+func TestInventoryFindingSite(t *testing.T) {
+	prev := map[string][]byte{"package/a.js": []byte(`x = 1`)}
+	next := map[string][]byte{
+		"package/a.js": []byte("x = 1;\nthrow new Error('see https://docs.vendor.io/e1');"),
+		"package/b.js": []byte(`y = "https://docs.vendor.io/e2"`),
+	}
+	fs, _ := Diff(Summarize(prev, Frontend{}, Limits{}), Summarize(next, Frontend{}, Limits{}), Context{})
+	if len(fs) != 1 {
+		t.Fatalf("findings = %v", renderFindings(fs, ""))
+	}
+	f := fs[0]
+	if f.Key != "host|docs.vendor.io" || f.File != "package/a.js" || f.Line != 2 || f.Files != 2 || !strings.HasSuffix(f.Reason, "(+1 more files)") {
+		t.Fatalf("finding = %+v", f)
+	}
+	// The stored summary keeps no inventory site, so a reloaded release
+	// still names the literal but cannot locate it.
+	fs, _ = Diff(Summarize(prev, Frontend{}, Limits{}), reload(t, Summarize(next, Frontend{}, Limits{})), Context{})
+	if len(fs) != 1 || fs[0].Key != f.Key || fs[0].File != "" || fs[0].Line != 0 {
+		t.Fatalf("stored = %+v", fs)
+	}
 }

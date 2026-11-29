@@ -40,6 +40,16 @@ type WalletInventory struct {
 	Truncated bool       `json:"t,omitempty"`
 }
 
+// FlowSite is an inventory identity with the path and line of its first site
+// in sorted file order, and the number of distinct files it appears in. It
+// is held in memory only.
+type FlowSite struct {
+	Key   string
+	File  string
+	Line  int
+	Files int
+}
+
 // FlowSummary is the per-version input to flow diffing. Every list is sorted
 // by key and capped; a capped list sets its truncation flag so a diff can
 // tell a removed literal from one that did not fit.
@@ -71,11 +81,12 @@ type FlowSummary struct {
 	SinkProv           map[string]uint16 `json:"sp,omitempty"`
 	Truncated          bool              `json:"t,omitempty"`
 	InventoryTruncated bool              `json:"it,omitempty"`
-	// InventoryKeys lists every inventory identity the summary kept, named
-	// or hashed, sorted. Only a summary built in this process has it; it is
-	// not stored, so a diff against a reloaded summary can count new hashed
-	// identities but not name them.
-	InventoryKeys []string `json:"-"`
+	// InventorySites lists every inventory identity the summary kept, named
+	// or hashed, sorted by key, with its first site. Only a summary built in
+	// this process has it; it is not stored, so a diff against a reloaded
+	// summary locates no inventory finding and counts new hashed identities
+	// without naming them.
+	InventorySites []FlowSite `json:"-"`
 	// Hooks are global APIs the version replaces, keyed "hook|global.fetch"
 	// ("?" suffix: a guarded polyfill), with the first site and the way it
 	// was written (assign, Object.defineProperty, ...) in Slot.
