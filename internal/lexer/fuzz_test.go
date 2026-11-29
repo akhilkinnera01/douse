@@ -22,6 +22,13 @@ func FuzzExtractTokens(f *testing.F) {
 			return
 		}
 		toks := ExtractTokens("fuzz.js", data)
+		count := CountTokens(data)
+		if raw := ExtractRawTokens("fuzz.js", data); count != len(raw) {
+			t.Fatalf("CountTokens = %d, ExtractRawTokens produced %d tokens", count, len(raw))
+		}
+		if count > len(data) || len(toks) > count {
+			t.Fatalf("token counts out of bounds: %d raw, %d folded, %d bytes", count, len(toks), len(data))
+		}
 		for _, tok := range toks {
 			if tok.Line < 1 {
 				t.Fatalf("invalid line number %d for token %+v", tok.Line, tok)
