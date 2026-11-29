@@ -1,0 +1,444 @@
+package flowdiff
+
+import (
+	"encoding/binary"
+	"hash/fnv"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/capgate/internal/model"
+)
+
+// Caps on what one summary may hold. They bound both the stored size and the
+// memory an adversarial package can make Summarize use.
+const (
+	maxSinkFacts      = 256
+	maxRecipientFacts = 64
+	maxInventoryFacts = 256
+	maxWalletHashes   = 4096
+	maxWalletSample   = 8
+)
+
+// Frontend hands Summarize the analyzer's own file filter, token stream and
+// static decoder, so that flowdiff sees exactly what the capability analyzer
+// sees without importing it. Nil fields fall back to a script extension
+// check, lexer.ExtractTokens and no decoding.
+type Frontend struct {
+	Analyzable func(name string, src []byte) bool
+	Tokens     func(name string, src []byte) []lexer.Token
+	// Decode decodes a static encoded literal; encoding is "atob" or the
+	// encoding argument of Buffer.from ("base64", "hex" and so on).
+	Decode func(raw, encoding string) (string, bool)
+}
+
+func (fe Frontend) withDefaults() Frontend {
+	if fe.Analyzable == nil {
+		fe.Analyzable = scriptExt
+	}
+	if fe.Tokens == nil {
+		fe.Tokens = lexer.ExtractTokens
+	}
+	return fe
+}
+
+func scriptExt(name string, _ []byte) bool {
+	n := strings.ToLower(name)
+	if strings.HasSuffix(n, ".d.ts") || strings.HasSuffix(n, ".d.mts") || strings.HasSuffix(n, ".d.cts") {
+		return false
+	}
+	switch path.Ext(n) {
+	case ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx":
+		return true
+	}
+	return false
+}
+
+// Limits is the time valve. The walk after lexing may take at most
+// max(Floor, WalkToLex times the lexing time); past that, Summarize stops
+// and marks the summary Partial. A zero Limits disables the valve.
+type Limits struct {
+	Floor     time.Duration
+	WalkToLex float64
+}
+
+// DefaultLimits returns the valve the fingerprint pipeline uses.
+func DefaultLimits() Limits { return Limits{Floor: 100 * time.Millisecond, WalkToLex: 1.5} }
+
+// valveEvery is how many loop iterations pass between clock reads.
+const valveEvery = 4096
+
+// Summarize builds the flow summary of a package from its files, keyed by
+// path. Files are visited in sorted order and each key keeps its first site,
+// so the result depends only on the input (unless the valve trips).
+func Summarize(files map[string][]byte, fe Frontend, lim Limits) *model.FlowSummary {
+	fe = fe.withDefaults()
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+
+	b := newBuilder(fe, lim)
+	for _, name := range names {
+		if b.over() {
+			b.partial = true
+			break
+		}
+		src := files[name]
+		if !fe.Analyzable(name, src) {
+			continue
+		}
+		t0 := time.Now()
+		toks := fe.Tokens(name, src)
+		b.lexTime += time.Since(t0)
+		b.scanFile(&file{name: name, src: src, toks: toks, fixture: fixturePath(name)})
+		if b.partial {
+			break
+		}
+	}
+	return b.finish()
+}
+
+// file is one script being summarized.
+type file struct {
+	name    string
+	src     []byte
+	toks    []lexer.Token
+	fixture bool // under a test, example or fixture path
+}
+
+type builder struct {
+	fe      Frontend
+	lim     Limits
+	start   time.Time
+	lexTime time.Duration
+	ticks   int
+	partial bool
+
+	inventory factSet
+	wallets   walletSet
+}
+
+func newBuilder(fe Frontend, lim Limits) *builder {
+	return &builder{
+		fe:        fe,
+		lim:       lim,
+		start:     time.Now(),
+		inventory: newFactSet(maxInventoryFacts),
+	}
+}
+
+// over reports whether the walk has used up its time budget.
+func (b *builder) over() bool {
+	if b.lim.Floor <= 0 && b.lim.WalkToLex <= 0 {
+		return false
+	}
+	budget := time.Duration(b.lim.WalkToLex * float64(b.lexTime))
+	if budget < b.lim.Floor {
+		budget = b.lim.Floor
+	}
+	return time.Since(b.start)-b.lexTime > budget
+}
+
+// tick is called once per loop iteration and checks the clock every
+// valveEvery calls. It returns false once the walk must stop.
+func (b *builder) tick() bool {
+	if b.partial {
+		return false
+	}
+	b.ticks++
+	if b.ticks%valveEvery == 0 && b.over() {
+		b.partial = true
+		return false
+	}
+	return true
+}
+
+func (b *builder) scanFile(f *file) {
+	b.scanInventory(f)
+}
+
+func (b *builder) finish() *model.FlowSummary {
+	s := &model.FlowSummary{Version: Version, Partial: b.partial}
+	s.Inventory, s.InventoryTruncated = b.inventory.facts()
+	s.Wallets = b.wallets.inventory()
+	return s
+}
+
+// isStringish reports tokens whose value is literal text: strings and the
+// literal parts of template literals.
+func isStringish(t lexer.Token) bool {
+	switch t.Kind {
+	case lexer.TokenString, lexer.TokenTemplate, lexer.TokenTemplateHead, lexer.TokenTemplateMiddle, lexer.TokenTemplateTail:
+		return true
+	}
+	return false
+}
+
+// hostKeys are object keys whose string value is a host even without a
+// scheme.
+var hostKeys = map[string]bool{"host": true, "hostname": true, "server": true}
+
+// atHostKey reports whether the string at toks[i] is the value of a host key.
+func atHostKey(toks []lexer.Token, i int) bool {
+	return i >= 2 && isPunct(toks[i-1], ":") && hostKeys[strings.ToLower(toks[i-2].Value)]
+}
+
+// standardsDomains name specifications rather than services: XML namespaces,
+// JSON Schema ids and RFC links appear in many libraries and change with
+// vendored code, not with behavior. They are left out of the inventory only;
+// a sink slot still records them.
+var standardsDomains = map[string]bool{
+	"w3.org": true, "json-schema.org": true, "xmlsoap.org": true, "openxmlformats.org": true,
+	"purl.org": true, "xmlns.com": true, "ietf.org": true, "rfc-editor.org": true, "iana.org": true,
+	"schemas.microsoft.com": true, "ns.adobe.com": true,
+}
+
+func standardsHost(host string) bool {
+	return standardsDomains[regDomain(host)] || standardsDomains[host]
+}
+
+// scanInventory records every host, email and wallet literal in the file,
+// wherever it sits. It is the recall net under the sink rules: Diff reports
+// what it adds only at Tier 3.
+func (b *builder) scanInventory(f *file) {
+	toks := f.toks
+	for i, t := range toks {
+		if !b.tick() {
+			return
+		}
+		var lits []literal
+		switch {
+		case isStringish(t):
+			lits = classify(t.Value, atHostKey(toks, i))
+		case t.Kind == lexer.TokenIdent && (t.Value == "atob" || t.Value == "Buffer"):
+			if d, _, ok := staticDecode(toks, i, b.fe.Decode); ok {
+				lits = classify(d, false)
+			}
+		default:
+			continue
+		}
+		for _, l := range lits {
+			b.addInventory(f, t.Line, l)
+		}
+	}
+}
+
+func (b *builder) addInventory(f *file, line int, l literal) {
+	var key string
+	switch l.class {
+	case classURL, classHost, classIP:
+		if standardsHost(l.value) {
+			return
+		}
+		key = "host|" + identity(l)
+	case classEmail:
+		key = "email|" + l.value
+	default:
+		b.wallets.add(f, line, l)
+		return
+	}
+	b.inventory.add(key, f.name, model.FlowFact{Key: key, File: f.name, Line: line})
+}
+
+// staticDecode recognizes atob("...") and Buffer.from("...", "enc") starting
+// at the callee identifier toks[i], and decodes the literal through the
+// frontend's decoder. It returns the decoded text and the index of the
+// token just past the call.
+func staticDecode(toks []lexer.Token, i int, decode func(raw, enc string) (string, bool)) (string, int, bool) {
+	if decode == nil || i+3 >= len(toks) {
+		return "", 0, false
+	}
+	// A property named atob or Buffer (x.atob) is not the global.
+	if i > 0 && isMemberDot(toks[i-1]) {
+		return "", 0, false
+	}
+	switch toks[i].Value {
+	case "atob":
+		if isPunct(toks[i+1], "(") && toks[i+2].IsStringLiteral() && isPunct(toks[i+3], ")") {
+			d, ok := decode(toks[i+2].Value, "atob")
+			return d, i + 4, ok
+		}
+	case "Buffer":
+		if i+7 < len(toks) && isPunct(toks[i+1], ".") && toks[i+2].Value == "from" && isPunct(toks[i+3], "(") &&
+			toks[i+4].IsStringLiteral() && isPunct(toks[i+5], ",") && toks[i+6].IsStringLiteral() && isPunct(toks[i+7], ")") {
+			d, ok := decode(toks[i+4].Value, strings.ToLower(toks[i+6].Value))
+			return d, i + 8, ok
+		}
+	}
+	return "", 0, false
+}
+
+// fixtureDirs are path segments whose files are tests, examples or data, not
+// shipped behavior. Wallet addresses there never count toward a burst: crypto
+// SDKs ship tables of real addresses as fixtures.
+var fixtureDirs = map[string]bool{
+	"test": true, "tests": true, "__tests__": true, "spec": true, "specs": true, "fixture": true,
+	"fixtures": true, "__fixtures__": true, "example": true, "examples": true, "demo": true,
+	"demos": true, "mock": true, "mocks": true, "__mocks__": true, "testdata": true,
+}
+
+func fixturePath(name string) bool {
+	segs := strings.Split(strings.ToLower(name), "/")
+	for _, s := range segs[:len(segs)-1] {
+		if fixtureDirs[s] {
+			return true
+		}
+	}
+	base := segs[len(segs)-1]
+	return strings.Contains(base, ".test.") || strings.Contains(base, ".spec.")
+}
+
+// factSet collects facts by key and keeps the cap lowest keys. Pruning to the
+// lowest keys, rather than the first seen, makes truncation independent of
+// file order and lets Diff ignore keys above a truncated predecessor's last
+// key, which the predecessor may have dropped.
+type factSet struct {
+	cap       int
+	m         map[string]*factAcc
+	ceiling   string // when set, keys at or above it were dropped
+	truncated bool
+}
+
+type factAcc struct {
+	fact     model.FlowFact
+	lastFile string
+}
+
+func newFactSet(cap int) factSet {
+	return factSet{cap: cap, m: make(map[string]*factAcc)}
+}
+
+// add records a site for key. The first site wins; later files only raise
+// the file count. fact.Files is ignored.
+func (s *factSet) add(key, file string, fact model.FlowFact) *model.FlowFact {
+	if s.truncated && key >= s.ceiling {
+		return nil
+	}
+	if a := s.m[key]; a != nil {
+		if a.lastFile != file {
+			a.lastFile = file
+			a.fact.Files++
+		}
+		return &a.fact
+	}
+	fact.Files = 1
+	a := &factAcc{fact: fact, lastFile: file}
+	s.m[key] = a
+	if len(s.m) > 2*s.cap {
+		s.prune()
+		if s.m[key] == nil {
+			return nil
+		}
+	}
+	return &a.fact
+}
+
+func (s *factSet) prune() {
+	keys := make([]string, 0, len(s.m))
+	for k := range s.m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys[s.cap:] {
+		delete(s.m, k)
+	}
+	s.ceiling = keys[s.cap]
+	s.truncated = true
+}
+
+// facts returns the kept facts sorted by key and whether any were dropped.
+func (s *factSet) facts() ([]model.FlowFact, bool) {
+	if len(s.m) > s.cap {
+		s.prune()
+	}
+	if len(s.m) == 0 {
+		return nil, s.truncated
+	}
+	out := make([]model.FlowFact, 0, len(s.m))
+	for _, a := range s.m {
+		out = append(out, a.fact)
+	}
+	slices.SortFunc(out, func(a, b model.FlowFact) int { return strings.Compare(a.Key, b.Key) })
+	return out, s.truncated
+}
+
+// walletSet keeps hashes of wallet addresses, split by whether a burst rule
+// may count them, plus the first few sites for evidence.
+type walletSet struct {
+	exact, other map[uint64]bool
+	sample       []model.FlowFact
+	truncated    bool
+}
+
+func walletHash(class, value string) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(class))
+	h.Write([]byte{'|'})
+	h.Write([]byte(value))
+	return h.Sum64()
+}
+
+func (w *walletSet) add(f *file, line int, l literal) {
+	if w.exact == nil {
+		w.exact, w.other = make(map[uint64]bool), make(map[uint64]bool)
+	}
+	set := w.other
+	if l.exact && !f.fixture {
+		set = w.exact
+	}
+	h := walletHash(l.class.String(), l.value)
+	if set[h] {
+		return
+	}
+	if len(set) >= maxWalletHashes {
+		w.truncated = true
+		return
+	}
+	set[h] = true
+	if len(w.sample) < maxWalletSample {
+		w.sample = append(w.sample, model.FlowFact{Key: l.class.String() + "|" + l.value, File: f.name, Line: line, Files: 1})
+	}
+}
+
+func (w *walletSet) inventory() *model.WalletInventory {
+	if len(w.exact) == 0 && len(w.other) == 0 {
+		return nil
+	}
+	return &model.WalletInventory{
+		Exact:     packHashes(w.exact),
+		Other:     packHashes(w.other),
+		Sample:    w.sample,
+		Truncated: w.truncated,
+	}
+}
+
+// packHashes encodes a hash set as sorted big-endian 8-byte values.
+func packHashes(set map[uint64]bool) []byte {
+	if len(set) == 0 {
+		return nil
+	}
+	hs := make([]uint64, 0, len(set))
+	for h := range set {
+		hs = append(hs, h)
+	}
+	slices.Sort(hs)
+	out := make([]byte, 8*len(hs))
+	for i, h := range hs {
+		binary.BigEndian.PutUint64(out[8*i:], h)
+	}
+	return out
+}
+
+// unpackHashes is the inverse of packHashes. A trailing partial value, which
+// only a corrupted summary can have, is ignored.
+func unpackHashes(b []byte) []uint64 {
+	out := make([]uint64, 0, len(b)/8)
+	for i := 0; i+8 <= len(b); i += 8 {
+		out = append(out, binary.BigEndian.Uint64(b[i:]))
+	}
+	return out
+}
