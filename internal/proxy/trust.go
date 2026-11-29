@@ -1,0 +1,445 @@
+package proxy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/akhilkinnera01/capgate/internal/capability"
+	"github.com/akhilkinnera01/capgate/internal/mcpdiff"
+	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/capgate/internal/tarball"
+)
+
+const maxPredecessorBootstrapHops = 4
+
+func (s *Server) ensurePrevFingerprint(
+	ctx context.Context,
+	pkg string,
+	targetVer string,
+	meta *packumentMeta,
+	authHeaders http.Header,
+	authScope string,
+) (*model.Fingerprint, string, error) {
+	isDisallowedBaseline := func(p, v, h string) bool {
+		if s.isVersionQuarantined(p, v, h) || s.cfg.Engine.IsBlocked(p, v) {
+			return true
+		}
+		if rec, err := s.cfg.Store.GetDecision(p, v); err == nil && rec != nil {
+			if rec.State == model.TrustRevoked || rec.State == model.TrustWarned {
+				// WARNED versions are never allowed to act as a trusted baseline
+				// unless explicitly approved via SHA-512 override.
+				if rec.State == model.TrustWarned {
+					if app, appErr := s.cfg.Store.GetApproval(p, v); appErr == nil && app != nil && !app.IsExpired(time.Now()) && (rec.SHA512 == "" || app.SHA512 == rec.SHA512) {
+						return false
+					}
+				}
+				return true
+			}
+			if rec.State == model.TrustQuarantined {
+				return s.isVersionQuarantined(p, v, rec.SHA512)
+			}
+		}
+		return false
+	}
+
+	if meta != nil {
+		candidates := listPreviousVersions(pkg, targetVer, meta.versions, isDisallowedBaseline)
+		hops := 0
+		for i, prevMeta := range candidates {
+			if hops >= maxPredecessorBootstrapHops {
+				break
+			}
+			hops++
+
+			// 1. If this predecessor is already durably ADMITTED or APPROVED (non-expired)
+			//    with a current cached fingerprint, reuse it immediately.
+			if trustedFP, src, ok := s.loadTrustedCachedFingerprint(pkg, prevMeta.version); ok {
+				return trustedFP, src, nil
+			}
+
+			// 2. Fetch and fingerprint the unseen predecessor (state = OBSERVED until verified).
+			fp, err := s.fetchPredecessorFingerprint(ctx, pkg, prevMeta, authHeaders, authScope)
+			if err != nil {
+				s.metrics.prevFetchErrors.Add(1)
+				return nil, "none", fmt.Errorf("fetch predecessor %s@%s: %w", pkg, prevMeta.version, err)
+			}
+
+			// 3. CG-01 / Trust Bootstrap: verify whether prevMeta earns baseline trust
+			//    via explicit SHA-512 approval, lockfile TOFU seed, standalone clean
+			//    admission, or aged (>=72h) OSV-checked zero-escalation continuity.
+			anchorMeta := selectContinuityAnchor(prevMeta, candidates[i+1:])
+			admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
+			if err != nil {
+				s.metrics.prevFetchErrors.Add(1)
+				return nil, "none", fmt.Errorf("verify predecessor %s@%s: %w", pkg, prevMeta.version, err)
+			}
+			if admitted {
+				return fp, srcOrReason, nil
+			}
+			s.logger.Warn("rejected untrusted predecessor baseline", "pkg", pkg, "predecessor", prevMeta.version, "hard_quarantine", hardQuarantine, "reason", srcOrReason)
+			if hardQuarantine {
+				s.markQuarantined(pkg, prevMeta.version, fp.SHA512)
+				_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+					Package:     pkg,
+					Version:     prevMeta.version,
+					SHA512:      fp.SHA512,
+					State:       model.TrustQuarantined,
+					Quarantined: true,
+					Reason:      "predecessor baseline rejected: " + srcOrReason,
+				})
+			} else {
+				// Bootstrap could not prove continuity (e.g. missing aged anchor or
+				// missing timestamps): leave as OBSERVED so legitimate packages are
+				// never falsely poisoned as QUARANTINED in decisions.json.
+				_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+					Package: pkg,
+					Version: prevMeta.version,
+					SHA512:  fp.SHA512,
+					State:   model.TrustObserved,
+					Reason:  "predecessor bootstrap skipped: " + srcOrReason,
+				})
+			}
+		}
+	}
+
+	// Fallback: only consult strictly older locally trusted (ADMITTED/APPROVED) baselines.
+	if prevFP, err := s.cfg.Store.GetTrustedPrevFingerprint(pkg, targetVer); err == nil {
+		if prevFP.AnalyzerVersion == capability.AnalyzerVersion && !isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
+			src := "cached_admitted"
+			if rec, decErr := s.cfg.Store.GetDecision(pkg, prevFP.Version); decErr == nil && rec != nil {
+				if rec.State == model.TrustApproved {
+					src = "cached_approved"
+				} else if rec.BaselineSource == "lockfile_seed" {
+					src = "lockfile_seed"
+				}
+			}
+			return prevFP, src, nil
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, "none", err
+	}
+	return nil, "none", nil
+}
+
+func (s *Server) loadTrustedCachedFingerprint(pkg, version string) (*model.Fingerprint, string, bool) {
+	rec, err := s.cfg.Store.GetDecision(pkg, version)
+	if err != nil || rec == nil || !rec.State.IsTrustedBaseline() {
+		return nil, "", false
+	}
+	src := "cached_admitted"
+	if rec.State == model.TrustApproved {
+		// Re-check that approval has not expired or been revoked.
+		approval, appErr := s.cfg.Store.GetApproval(pkg, version)
+		if appErr != nil || approval == nil || approval.IsExpired(time.Now()) || (rec.SHA512 != "" && approval.SHA512 != rec.SHA512) {
+			return nil, "", false
+		}
+		src = "cached_approved"
+	} else if rec.BaselineSource == "lockfile_seed" {
+		src = "lockfile_seed"
+	}
+	prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, version)
+	if err != nil || prevSHA == "" {
+		return nil, "", false
+	}
+	if rec.SHA512 != "" && rec.SHA512 != prevSHA {
+		return nil, "", false
+	}
+	prevFP, err := s.cfg.Store.GetFingerprint(prevSHA)
+	if err != nil || prevFP.AnalyzerVersion != capability.AnalyzerVersion {
+		return nil, "", false
+	}
+	cp := *prevFP
+	cp.Package = pkg
+	cp.Version = version
+	return &cp, src, true
+}
+
+func (s *Server) fetchPredecessorFingerprint(
+	ctx context.Context,
+	pkg string,
+	prevMeta versionMeta,
+	authHeaders http.Header,
+	authScope string,
+) (*model.Fingerprint, error) {
+	if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
+		if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
+			cp := *prevFP
+			cp.Package = pkg
+			cp.Version = prevMeta.version
+			return &cp, nil
+		}
+	}
+	if prevMeta.tarballURL == "" {
+		return nil, fmt.Errorf("missing upstream tarball URL for predecessor %s@%s", pkg, prevMeta.version)
+	}
+	if err := s.validateTarballURL(prevMeta.tarballURL); err != nil {
+		return nil, fmt.Errorf("disallowed predecessor tarball URL for %s@%s: %w", pkg, prevMeta.version, err)
+	}
+	key := s.tarballFlightKey("prev", pkg, prevMeta.version, prevMeta.integrity+"|"+prevMeta.shasum, authScope)
+	val, err, _ := s.sf.Do(key, func() (any, error) {
+		if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
+			if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
+				cp := *prevFP
+				cp.Package = pkg
+				cp.Version = prevMeta.version
+				return &cp, nil
+			}
+		}
+		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
+		defer cancel()
+
+		maxComp := s.cfg.TarballLimits.MaxCompressedBytes
+		if maxComp <= 0 {
+			maxComp = tarball.DefaultMaxCompressedBytes
+		}
+		releaseMem, err := s.memBudget.Acquire(sfCtx, maxComp)
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
+		defer releaseMem()
+
+		releasePrev, err := s.acquireFetchSlot(sfCtx)
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
+		defer releasePrev()
+
+		s.metrics.upstreamFetches.Add(1)
+		tgzBytes, _, err := s.fetchUpstreamBytes(sfCtx, prevMeta.tarballURL, authHeaders, maxComp)
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
+		sha512Hex, err := verifyTarballIntegrity(tgzBytes, prevMeta, s.cfg.FailMode == FailClosed)
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
+		res, err := tarball.InspectBytes(tgzBytes, s.cfg.TarballLimits)
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
+		if s.cfg.FailMode == FailClosed {
+			if err := validateTarballManifestIdentity(pkg, prevMeta.version, res); err != nil {
+				return (*model.Fingerprint)(nil), fmt.Errorf("predecessor manifest identity mismatch for %s@%s: %w", pkg, prevMeta.version, err)
+			}
+		}
+		fp := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
+		fp.PublishedAt = prevMeta.publishedAt
+		_ = s.cfg.Store.PutFingerprint(fp)
+		// Mark OBSERVED only — inspecting a tarball never grants baseline trust.
+		if existing, decErr := s.cfg.Store.GetDecision(pkg, prevMeta.version); decErr != nil || existing == nil {
+			_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+				Package: pkg,
+				Version: prevMeta.version,
+				SHA512:  sha512Hex,
+				State:   model.TrustObserved,
+				Reason:  "observed as candidate predecessor",
+			})
+		}
+		return &fp, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	fp, ok := val.(*model.Fingerprint)
+	if !ok || fp == nil {
+		return nil, fmt.Errorf("empty predecessor fingerprint for %s@%s", pkg, prevMeta.version)
+	}
+	return fp, nil
+}
+
+// verifyPredecessorTrust enforces an explicit trust-root state machine on cold caches:
+//  1. Explicit non-expired SHA-512 approval -> TrustApproved ("cached_approved")
+//  2. Lockfile TOFU seed matching exact SHA-512 -> TrustAdmitted ("lockfile_seed")
+//  3. Unconditional hard disqualifiers -> hard quarantine (policy blocklist, OSV MAL-*
+//     malware advisory, suspicious static egress sink, non-registry deps)
+//  4. Established capability-bearing packages (ENV+NET, SECRET_PATHS, NATIVE_BINARY,
+//     PHANTOM_GYP, INSTALL_HOOK, CODE_EXEC+OBFUSCATION, DYNAMIC_REFLECTION+OBFUSCATION) ->
+//     require aged (>=72h) OSV-clean zero-escalation continuity against an older anchor release.
+//  5. Clean low-capability predecessors -> TrustAdmitted ("standalone_clean").
+//
+// Returns (admitted, hardQuarantine, baselineSourceOrReason, err).
+func (s *Server) verifyPredecessorTrust(
+	ctx context.Context,
+	pkg string,
+	fp *model.Fingerprint,
+	anchorMeta *versionMeta,
+	authHeaders http.Header,
+	authScope string,
+) (bool, bool, string, error) {
+	// 1. Explicit SHA-512 approval promotes predecessor directly to APPROVED.
+	if approval, err := s.cfg.Store.GetApproval(pkg, fp.Version); err == nil && approval != nil {
+		if !approval.IsExpired(time.Now()) && approval.SHA512 == fp.SHA512 &&
+			(approval.Version == "" || approval.Version == fp.Version) {
+			_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+				Package:        pkg,
+				Version:        fp.Version,
+				SHA512:         fp.SHA512,
+				State:          model.TrustApproved,
+				BaselineSource: "cached_approved",
+				Reason:         "approved predecessor via SHA-512 override",
+			})
+			return true, false, "cached_approved", nil
+		}
+	}
+
+	// 2. Lockfile TOFU seed matching exact SHA-512 (populated via `capgate seed --lockfile`).
+	if existing, err := s.cfg.Store.GetDecision(pkg, fp.Version); err == nil && existing != nil {
+		if existing.State == model.TrustAdmitted && existing.BaselineSource == "lockfile_seed" &&
+			existing.SHA512 != "" && existing.SHA512 == fp.SHA512 {
+			return true, false, "lockfile_seed", nil
+		}
+	}
+
+	// 3. Unconditional hard disqualifiers for an unapproved unseen predecessor.
+	if s.cfg.Engine.IsBlocked(pkg, fp.Version) {
+		return false, true, "matches policy blocklist", nil
+	}
+	if s.cfg.OSVClient != nil {
+		if malID, isMal, _ := s.cfg.OSVClient.HasMalwareAdvisory(ctx, pkg, fp.Version); isMal {
+			return false, true, fmt.Sprintf("OSV malware advisory %s", malID), nil
+		}
+	}
+	if len(fp.SuspiciousEgress) > 0 {
+		return false, true, "contains suspicious static egress sink", nil
+	}
+	if len(fp.NonRegistryDeps) > 0 {
+		return false, true, "contains non-registry URL/git dependency", nil
+	}
+
+	// 4. Capabilities that legitimately persist across releases in major libraries
+	//    (e.g. ENV+NET in axios, SECRET_PATHS in AWS SDK credential providers,
+	//    NATIVE_BINARY/PHANTOM_GYP/INSTALL_HOOK in sharp/esbuild/better-sqlite3,
+	//    CODE_EXEC+OBFUSCATION in lodash/zod) require zero-delta continuity against
+	//    an aged (>=72h) OSV-clean anchor release before the unseen predecessor can
+	//    be trusted. Brand-new or newly-introduced binding.gyp / hooks / binaries
+	//    still quarantine immediately.
+	needsContinuity := (fp.Capabilities.HasAny(model.CapEnvAccess|model.CapSecretPaths) &&
+		fp.Capabilities.HasAny(model.CapNetEgress|model.CapCodeExec)) ||
+		fp.Capabilities.Has(model.CapSecretPaths) ||
+		fp.Capabilities.Has(model.CapNativeBinary) ||
+		fp.Capabilities.Has(model.CapPhantomGyp) ||
+		fp.Capabilities.Has(model.CapInstallHook) ||
+		fp.Capabilities.Has(model.CapCodeExec|model.CapObfuscation) ||
+		fp.Capabilities.Has(model.CapDynamicReflection|model.CapObfuscation)
+	if !needsContinuity {
+		_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+			Package:        pkg,
+			Version:        fp.Version,
+			SHA512:         fp.SHA512,
+			State:          model.TrustAdmitted,
+			BaselineSource: "standalone_clean",
+			Reason:         "predecessor passed standalone baseline check",
+		})
+		return true, false, "standalone_clean", nil
+	}
+
+	if anchorMeta == nil {
+		return false, false, "unapproved predecessor holds sensitive capabilities without older continuity anchor", nil
+	}
+	if s.cfg.RequirePublishTimestamps && (fp.PublishedAt.IsZero() || anchorMeta.publishedAt.IsZero()) {
+		return false, false, "publish timestamps unavailable (require-publish-timestamps enabled)", nil
+	}
+	const minAnchorAge = 72 * time.Hour
+	if !fp.PublishedAt.IsZero() && !anchorMeta.publishedAt.IsZero() {
+		gap := fp.PublishedAt.Sub(anchorMeta.publishedAt)
+		anchorAge := time.Since(anchorMeta.publishedAt)
+		if gap < minAnchorAge && anchorAge < minAnchorAge {
+			return false, false, fmt.Sprintf("continuity anchor %s is younger than 72h age window", anchorMeta.version), nil
+		}
+	}
+
+	anchorFP, err := s.fetchPredecessorFingerprint(ctx, pkg, *anchorMeta, authHeaders, authScope)
+	if err != nil {
+		if s.cfg.FailMode == FailClosed {
+			return false, false, "", err
+		}
+		return false, false, "older continuity anchor unavailable", nil
+	}
+	if s.cfg.OSVClient != nil {
+		if malID, isMal, _ := s.cfg.OSVClient.HasMalwareAdvisory(ctx, pkg, anchorFP.Version); isMal {
+			return false, true, fmt.Sprintf("continuity anchor %s has OSV malware advisory %s", anchorFP.Version, malID), nil
+		}
+	}
+
+	anchorDelta := ComputeFullDelta(anchorFP, fp)
+	if anchorDelta.Added != 0 || anchorDelta.BehavioralCoupling || anchorDelta.FileCouplingAdded ||
+		len(anchorDelta.NewSuspiciousEgress) > 0 || len(anchorDelta.AddedNonRegistryDeps) > 0 ||
+		len(anchorDelta.MCPDiffs) > 0 || len(anchorDelta.ScriptsChanged) > 0 {
+		return false, true, fmt.Sprintf("unreviewed capability escalation vs %s (%s)", anchorFP.Version, anchorDelta.Added.String()), nil
+	}
+
+	_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+		Package:        pkg,
+		Version:        fp.Version,
+		SHA512:         fp.SHA512,
+		State:          model.TrustAdmitted,
+		BaselineSource: "aged_anchor_verified",
+		Reason:         fmt.Sprintf("predecessor verified zero-delta continuity vs aged anchor %s", anchorFP.Version),
+	})
+	return true, false, "aged_anchor_verified", nil
+}
+
+// selectContinuityAnchor chooses an older release to verify that an unseen
+// predecessor did not introduce sensitive capabilities in a rapid-fire burst.
+// When npm publish timestamps are available, it prefers the newest candidate
+// published at least 72h earlier than prevMeta (falling back to the oldest
+// candidate if all older releases are within 72h).
+func selectContinuityAnchor(prevMeta versionMeta, older []versionMeta) *versionMeta {
+	if len(older) == 0 {
+		return nil
+	}
+	if prevMeta.publishedAt.IsZero() {
+		am := older[0]
+		return &am
+	}
+	const minAnchorGap = 72 * time.Hour
+	for idx := range older {
+		if !older[idx].publishedAt.IsZero() && prevMeta.publishedAt.Sub(older[idx].publishedAt) >= minAnchorGap {
+			am := older[idx]
+			return &am
+		}
+	}
+	am := older[len(older)-1]
+	return &am
+}
+
+// ComputeFullDelta computes the capability delta between an optional prev
+// fingerprint and next, runs MCP/skill artifact rug-pull diffing, and updates
+// next.Capabilities, delta.Added, delta.AddedEvidence, and delta.MCPDiffs.
+func ComputeFullDelta(prev *model.Fingerprint, next *model.Fingerprint) model.DeltaReport {
+	delta := capability.ComputeDelta(prev, *next)
+
+	var prevArtifacts []model.MCPArtifact
+	if prev != nil {
+		prevArtifacts = prev.MCPArtifacts
+	}
+	if diffs := mcpdiff.DiffArtifacts(prevArtifacts, next.MCPArtifacts); len(diffs) > 0 {
+		delta.MCPDiffs = diffs
+		delta.Added |= model.CapMCPRugPull
+		next.Capabilities |= model.CapMCPRugPull
+		for _, md := range diffs {
+			file := md.Source
+			if file == "" {
+				file = "mcp"
+			}
+			snippet := ""
+			if len(md.AddedLines) > 0 {
+				snippet = md.AddedLines[0]
+			}
+			delta.AddedEvidence = append(delta.AddedEvidence, model.Evidence{
+				Capability: model.CapMCPRugPull,
+				CapName:    model.CapMCPRugPull.String(),
+				File:       file,
+				Line:       1,
+				Snippet:    snippet,
+				Reason:     md.Detail,
+			})
+		}
+	}
+
+	return delta
+}
