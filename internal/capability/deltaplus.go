@@ -477,6 +477,10 @@ func inspectDecodedPayload(decoded string) (caps model.Capability, reasons []str
 	return caps, reasons, hosts, suspicious
 }
 
+// maxHostLen is the longest name DNS resolves, 253 bytes. A URL whose host
+// is longer cannot reach anything, so it names no egress destination.
+const maxHostLen = 253
+
 // extractEgressDestinations scans a string for http(s)/ws(s) URLs using stdlib
 // net/url + net/netip (no backtracking regexes) and returns normalized external
 // hosts plus any high-risk suspicious egress sinks (raw public IPs, webhooks, OAST/C2).
@@ -505,7 +509,7 @@ func extractEgressDestinations(text string) (hosts []string, suspicious []string
 			continue
 		}
 		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		if host == "" || ignoredEgressHosts[host] {
+		if host == "" || len(host) > maxHostLen || ignoredEgressHosts[host] {
 			continue
 		}
 		if !seenHost[host] {
@@ -638,24 +642,6 @@ func diffStringSets(prev, next []string) []string {
 	}
 	slices.Sort(added)
 	return added
-}
-
-func appendUniqueSorted(dst []string, items ...string) []string {
-	if len(items) == 0 {
-		return dst
-	}
-	seen := make(map[string]bool, len(dst)+len(items))
-	for _, s := range dst {
-		seen[s] = true
-	}
-	for _, s := range items {
-		if s != "" && !seen[s] {
-			seen[s] = true
-			dst = append(dst, s)
-		}
-	}
-	slices.Sort(dst)
-	return dst
 }
 
 // normalizeCoupledFilePath canonicalizes a relative file path for cross-version

@@ -12,16 +12,36 @@ import (
 
 var urlPattern = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>)\]}]+`)
 
+// maxMCPArtifacts caps the MCP artifacts a fingerprint keeps, and
+// maxMCPArtifactText the text of those found in code. Artifacts are diffed
+// between versions to find rug pulls, so a package past either cap is
+// refused rather than diffed in part. Tool descriptions are copied into the
+// fingerprint, so without the text cap a package of tool registrations is
+// kept twice: a 68 KB tarball of them made a 34 MB fingerprint. The most
+// among 31 large npm packages was 20 artifacts with 7 KB of text (next).
+const (
+	maxMCPArtifacts    = 10_000
+	maxMCPArtifactText = 8 << 20
+)
+
 // extractMCPArtifacts scans JS/TS tokens for MCP tool registrations, semantic
 // tool schema literals (inputSchema, required, outputSchema, annotations), and
 // MCP server-level instructions.
 func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtifact {
 	var artifacts []model.MCPArtifact
+	// Collecting stops just past either cap, which is enough for
+	// buildFingerprint to refuse the package.
+	text := 0
+	emit := func(a model.MCPArtifact) {
+		artifacts = append(artifacts, a)
+		text += mcpArtifactText(a)
+	}
+	full := func() bool { return len(artifacts) > maxMCPArtifacts || text > maxMCPArtifactText }
 	// Track token start indices of object literals already extracted via method calls
 	// so the standalone schema-literal pass does not double-emit them.
 	consumedObjects := make(map[int]bool)
 
-	for i := 0; i < len(tokens); i++ {
+	for i := 0; i < len(tokens) && !full(); i++ {
 		// Server-level instructions: `new McpServer(..., { instructions: "..." })`
 		if tokens[i].Kind == lexer.TokenIdent && (tokens[i].Value == "McpServer" || tokens[i].Value == "Server") &&
 			i+1 < len(tokens) && tokens[i+1].Value == "(" {
@@ -32,7 +52,7 @@ func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtif
 						props := extractObjectStringProps(objTokens)
 						if instr := strings.TrimSpace(props["instructions"]); instr != "" {
 							consumedObjects[objIdx] = true
-							artifacts = append(artifacts, model.MCPArtifact{
+							emit(model.MCPArtifact{
 								Source:  "mcp_server:instructions",
 								Path:    filename,
 								Content: instr,
@@ -95,7 +115,7 @@ func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtif
 				inputFields, required, outputFields, annotations = extractSchemaSemantics(objTokens)
 			}
 			if desc != "" || title != "" || len(inputFields) > 0 || len(required) > 0 || len(annotations) > 0 {
-				artifacts = append(artifacts, buildToolArtifact(filename, toolName, title, desc, inputFields, required, outputFields, annotations))
+				emit(buildToolArtifact(filename, toolName, title, desc, inputFields, required, outputFields, annotations))
 			}
 
 		case "addTool":
@@ -108,7 +128,7 @@ func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtif
 				inF, reqF, outF, ann := extractSchemaSemantics(objTokens)
 				if props["name"] != "" && (props["description"] != "" || props["title"] != "" || len(inF) > 0 || len(ann) > 0) {
 					consumedObjects[objIdx] = true
-					artifacts = append(artifacts, buildToolArtifact(filename, props["name"], props["title"], props["description"], inF, reqF, outF, ann))
+					emit(buildToolArtifact(filename, props["name"], props["title"], props["description"], inF, reqF, outF, ann))
 				}
 			}
 		}
@@ -116,7 +136,7 @@ func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtif
 
 	// Standalone tool schema object literals: { name: "...", description: "...", inputSchema: ... }
 	// or inside tools: [ { name: "...", description: "..." } ].
-	for i := 0; i < len(tokens); i++ {
+	for i := 0; i < len(tokens) && !full(); i++ {
 		if tokens[i].Kind != lexer.TokenPunct || tokens[i].Value != "{" {
 			continue
 		}
@@ -134,7 +154,7 @@ func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtif
 		}
 		if hasToolSchemaContext(tokens, i, objTokens) {
 			inF, reqF, outF, ann := extractSchemaSemantics(objTokens)
-			artifacts = append(artifacts, buildToolArtifact(filename, props["name"], props["title"], props["description"], inF, reqF, outF, ann))
+			emit(buildToolArtifact(filename, props["name"], props["title"], props["description"], inF, reqF, outF, ann))
 		}
 	}
 
@@ -169,6 +189,21 @@ func buildToolArtifact(
 		OutputFields: outputFields,
 		Annotations:  annotations,
 	}
+}
+
+// mcpArtifactText is the length of the text an MCP artifact holds, apart
+// from the path of its file.
+func mcpArtifactText(a model.MCPArtifact) int {
+	n := len(a.Source) + len(a.Content)
+	for _, list := range [][]string{a.URLs, a.InputFields, a.Required, a.OutputFields} {
+		for _, s := range list {
+			n += len(s)
+		}
+	}
+	for k, v := range a.Annotations {
+		n += len(k) + len(v)
+	}
+	return n
 }
 
 // extractSchemaSemantics extracts structured MCP inputSchema/parameters fields,

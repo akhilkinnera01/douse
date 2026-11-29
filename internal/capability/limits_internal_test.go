@@ -2,10 +2,12 @@ package capability
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -146,5 +148,114 @@ func TestSnippetsNeedNoLineIndex(t *testing.T) {
 	}
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 8<<20 {
 		t.Fatalf("analyzing 16 MiB of newlines allocated %d bytes, want under 8 MiB", alloc)
+	}
+}
+
+// hostsSource returns JavaScript naming n distinct egress hosts, one URL per
+// string literal, the f-th file's hosts differing from every other file's.
+func hostsSource(f, n int) []byte {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "fetch(\"https://h%d.f%d.example.net/x\");\n", i, f)
+	}
+	return []byte(b.String())
+}
+
+// toolsSource returns JavaScript registering n MCP tools whose descriptions
+// are desc, the f-th file's tool names differing from every other file's.
+func toolsSource(f, n int, desc string) []byte {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "server.tool(\"t%d_%d\", %q);\n", i, f, desc)
+	}
+	return []byte(b.String())
+}
+
+func buildFiles(files map[string][]byte) (model.Fingerprint, error) {
+	return BuildFingerprintFromInput(FingerprintInput{Package: "p", Version: "1.0.0", Files: files})
+}
+
+// TestFingerprintCapsEgressHosts checks that a package naming more distinct
+// egress hosts than a fingerprint keeps is refused, whether one file or
+// several name them, and that one at the cap keeps every host in order.
+func TestFingerprintCapsEgressHosts(t *testing.T) {
+	t.Parallel()
+	atCap := map[string][]byte{"package/index.js": hostsSource(0, maxEgressDestinations)}
+	fp, err := buildFiles(atCap)
+	if err != nil {
+		t.Fatalf("hosts at the cap: %v", err)
+	}
+	if len(fp.EgressHosts) != maxEgressDestinations || !slices.IsSorted(fp.EgressHosts) {
+		t.Fatalf("kept %d hosts (sorted %v), want all %d in order", len(fp.EgressHosts), slices.IsSorted(fp.EgressHosts), maxEgressDestinations)
+	}
+	again, err := buildFiles(atCap)
+	if err != nil || !slices.Equal(fp.EgressHosts, again.EgressHosts) {
+		t.Fatalf("hosts differ between builds of the same files (err %v)", err)
+	}
+
+	over := map[string]map[string][]byte{
+		"one file": {"package/index.js": hostsSource(0, maxEgressDestinations+1)},
+		"many files": {
+			"package/a.js": hostsSource(0, maxEgressDestinations/2),
+			"package/b.js": hostsSource(1, maxEgressDestinations/2),
+			"package/c.js": hostsSource(2, 1),
+		},
+	}
+	for name, files := range over {
+		if _, err := buildFiles(files); !errors.Is(err, ErrFingerprintLimit) {
+			t.Fatalf("%s over the cap: want ErrFingerprintLimit, got %v", name, err)
+		}
+	}
+}
+
+// TestFingerprintSkipsOverlongHosts checks that a URL whose host is longer
+// than DNS allows names no egress host, while one at the limit does.
+func TestFingerprintSkipsOverlongHosts(t *testing.T) {
+	t.Parallel()
+	longest := strings.Repeat("a", maxHostLen-len(".com")) + ".com"
+	src := fmt.Sprintf("fetch(\"https://%s/\");\nfetch(\"https://a%s/\");\n", longest, longest)
+	fp, err := buildFiles(map[string][]byte{"package/index.js": []byte(src)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fp.EgressHosts, []string{longest}) {
+		t.Fatalf("egress hosts %q, want only the %d-byte host", fp.EgressHosts, maxHostLen)
+	}
+}
+
+// TestFingerprintCapsMCPArtifacts checks that a package registering more MCP
+// tools than a fingerprint keeps, or tools with more text, is refused, and
+// that one at the cap keeps every tool.
+func TestFingerprintCapsMCPArtifacts(t *testing.T) {
+	t.Parallel()
+	fp, err := buildFiles(map[string][]byte{"package/index.js": toolsSource(0, maxMCPArtifacts, "d")})
+	if err != nil {
+		t.Fatalf("tools at the cap: %v", err)
+	}
+	if len(fp.MCPArtifacts) != maxMCPArtifacts {
+		t.Fatalf("kept %d artifacts, want %d", len(fp.MCPArtifacts), maxMCPArtifacts)
+	}
+
+	// Each description is an eighth of the text cap, so eight tools fit
+	// with room for their names and a ninth does not.
+	desc := strings.Repeat("d", maxMCPArtifactText/8-64)
+	over := map[string]map[string][]byte{
+		"too many in one file": {"package/index.js": toolsSource(0, maxMCPArtifacts+1, "d")},
+		"too many in all": {
+			"package/a.js": toolsSource(0, maxMCPArtifacts, "d"),
+			"package/b.js": toolsSource(1, 1, "d"),
+		},
+		"too much text": {
+			"package/a.js": toolsSource(0, 8, desc),
+			"package/b.js": toolsSource(1, 1, desc),
+		},
+	}
+	for name, files := range over {
+		if _, err := buildFiles(files); !errors.Is(err, ErrFingerprintLimit) {
+			t.Fatalf("%s: want ErrFingerprintLimit, got %v", name, err)
+		}
+	}
+	if _, err := buildFiles(map[string][]byte{"package/a.js": toolsSource(0, 8, desc)}); err != nil {
+		t.Fatalf("text under the cap: %v", err)
 	}
 }

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,16 @@ func foldBombSource() string {
 		"console.log(" + strings.TrimSuffix(strings.Repeat("a + ", 2048), " + ") + ");\n"
 }
 
+// manyHostsSource names one more distinct egress host than a fingerprint
+// keeps.
+func manyHostsSource() string {
+	var b strings.Builder
+	for i := range 10_001 {
+		fmt.Fprintf(&b, "fetch(\"https://h%d.example.net/\");\n", i)
+	}
+	return b.String()
+}
+
 // TestOverLimitAnalysisIsRefusedLikeAnOverLimitTarball checks that an archive
 // whose analysis would exceed its limits fails exactly as one over the byte
 // limits always has, in either fail mode: HTTP 502 naming the failed
@@ -36,6 +47,7 @@ func TestOverLimitAnalysisIsRefusedLikeAnOverLimitTarball(t *testing.T) {
 		{"file over the byte limit", strings.Repeat("a;", 4096), tarball.Limits{MaxSingleFileBytes: 4096}, "size 8192 exceeds limit 4096"},
 		{"file over the token limit", strings.Repeat("a;", 4096), tarball.Limits{MaxFileTokens: 4096}, "has 8192 tokens, limit 4096"},
 		{"folds over the budget", foldBombSource(), tarball.Limits{}, "folded strings exceed limit"},
+		{"egress hosts over the cap", manyHostsSource(), tarball.Limits{}, "more than 10000 egress hosts"},
 	}
 	for _, tc := range cases {
 		for _, mode := range []FailMode{FailClosed, FailOpen} {
