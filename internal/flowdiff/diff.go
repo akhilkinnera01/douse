@@ -53,9 +53,6 @@ func (c Context) prevName() string {
 	return "the previous version"
 }
 
-// constProv are the provenance kinds that carry a constant identity.
-const constProv = provConst | provTmpl | provFallback | provDecoded
-
 // baseline indexes a predecessor summary.
 type baseline struct {
 	sinkKeys   map[string]bool // full sink keys
