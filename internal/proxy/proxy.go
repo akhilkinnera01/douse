@@ -67,12 +67,15 @@ type Config struct {
 	MaxConcurrentFetches int
 	TarballLimits        tarball.Limits
 	FailMode             FailMode
-	// OSVFailMode decides what happens when the OSV advisory lookup for a
-	// requested version, or for the baseline it is judged against, fails.
-	// The zero value is FailOpen: the version is evaluated without OSV's
-	// answer, the baseline is trusted as it would be without OSV, and the
-	// status "unavailable" is recorded in the audit log (osv_status for the
-	// version, baseline_osv_status for the baseline). A version with a
+	// OSVFailMode decides what happens when an OSV advisory lookup that a
+	// verdict depends on fails: the one for the requested version, or the
+	// malware check on an older release, which is a baseline candidate, the
+	// continuity anchor that an unseen candidate is verified against, or the
+	// aged release that keeps a package without a baseline from being judged
+	// brand-new. The zero value is FailOpen: the version is evaluated without
+	// OSV's answer, an older release is used as it would be without OSV, and
+	// the status "unavailable" is recorded in the audit log (osv_status for
+	// the version, baseline_osv_status for the baseline). A version with a
 	// recorded malware quarantine stays refused, as it does with OSV turned
 	// off, until OSV answers for it without the advisory. FailClosed refuses
 	// the request with 503 instead, for CI runs that must not install anything
@@ -798,7 +801,7 @@ func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) 
 	b.WriteString("# HELP capgate_prev_fetch_errors_total Predecessor baseline fetch failures.\n")
 	b.WriteString("# TYPE capgate_prev_fetch_errors_total counter\n")
 	fmt.Fprintf(&b, "capgate_prev_fetch_errors_total %d\n", m.PrevFetchErrors)
-	b.WriteString("# HELP capgate_osv_lookup_errors_total OSV advisory lookups for requested versions and their baselines that got no answer.\n")
+	b.WriteString("# HELP capgate_osv_lookup_errors_total OSV advisory lookups that got no answer, for requested versions and for the baseline candidates, continuity anchors and aged releases their verdicts depend on.\n")
 	b.WriteString("# TYPE capgate_osv_lookup_errors_total counter\n")
 	fmt.Fprintf(&b, "capgate_osv_lookup_errors_total %d\n", m.OSVLookupErrors)
 
