@@ -70,21 +70,29 @@ type CalibratePairResult struct {
 }
 
 // CalibrateReport summarizes a real-world zero-execution calibration run.
+// Errors are tracked explicitly in AttemptedPackages, FailedPackages, ErrorCount,
+// and EffectiveFailureRate so drop-outs are never hidden from headline metrics.
 type CalibrateReport struct {
-	RegistryURL         string                `json:"registry_url"`
-	Profile             policy.Profile        `json:"profile"`
-	TotalPairs          int                   `json:"total_pairs"`
-	FastLaneCount       int                   `json:"fast_lane_count"`
-	WarnCount           int                   `json:"warn_count"`
-	QuarantineCount     int                   `json:"quarantine_count"`
-	FalsePosRate        float64               `json:"false_positive_rate"`
-	FPRClopperPearson95 [2]float64            `json:"fpr_clopper_pearson_95"`
-	FPRWilson95         [2]float64            `json:"fpr_wilson_95"`
-	P50InspectMs        float64               `json:"p50_inspect_ms"`
-	P95InspectMs        float64               `json:"p95_inspect_ms"`
-	P99InspectMs        float64               `json:"p99_inspect_ms"`
-	Errors              []string              `json:"errors,omitempty"`
-	Pairs               []CalibratePairResult `json:"pairs"`
+	RegistryURL          string                `json:"registry_url"`
+	Profile              policy.Profile        `json:"profile"`
+	AttemptedPackages    int                   `json:"attempted_packages"`
+	EvaluatedPackages    int                   `json:"evaluated_packages"`
+	FailedPackages       int                   `json:"failed_packages"`
+	CompletionRate       float64               `json:"completion_rate"`
+	TotalPairs           int                   `json:"total_pairs"`
+	ErrorCount           int                   `json:"error_count"`
+	FastLaneCount        int                   `json:"fast_lane_count"`
+	WarnCount            int                   `json:"warn_count"`
+	QuarantineCount      int                   `json:"quarantine_count"`
+	FalsePosRate         float64               `json:"false_positive_rate"`
+	EffectiveFailureRate float64               `json:"effective_failure_rate"`
+	FPRClopperPearson95  [2]float64            `json:"fpr_clopper_pearson_95"`
+	FPRWilson95          [2]float64            `json:"fpr_wilson_95"`
+	P50InspectMs         float64               `json:"p50_inspect_ms"`
+	P95InspectMs         float64               `json:"p95_inspect_ms"`
+	P99InspectMs         float64               `json:"p99_inspect_ms"`
+	Errors               []string              `json:"errors,omitempty"`
+	Pairs                []CalibratePairResult `json:"pairs"`
 }
 
 type registryPackument struct {
@@ -256,11 +264,17 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 	wg.Wait()
 
 	report := CalibrateReport{
-		RegistryURL: regURL,
-		Profile:     profOpts.Profile,
+		RegistryURL:       regURL,
+		Profile:           profOpts.Profile,
+		AttemptedPackages: len(pkgs),
 	}
 	var latencies []float64
 	for _, out := range outcomes {
+		if len(out.pairs) > 0 {
+			report.EvaluatedPackages++
+		} else {
+			report.FailedPackages++
+		}
 		report.Errors = append(report.Errors, out.errors...)
 		for _, p := range out.pairs {
 			report.TotalPairs++
@@ -276,11 +290,14 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 			report.Pairs = append(report.Pairs, p)
 		}
 	}
+	report.ErrorCount = len(report.Errors)
+	report.CompletionRate = safeRate(report.EvaluatedPackages, report.AttemptedPackages)
 
 	if report.TotalPairs == 0 {
 		return report, fmt.Errorf("eval: calibration evaluated 0 release pairs (%d errors)", len(report.Errors))
 	}
 	report.FalsePosRate = safeRate(report.QuarantineCount, report.TotalPairs)
+	report.EffectiveFailureRate = safeRate(report.QuarantineCount+report.ErrorCount, report.TotalPairs+report.ErrorCount)
 	cpLow, cpHigh := ClopperPearsonCI95(report.QuarantineCount, report.TotalPairs)
 	report.FPRClopperPearson95 = [2]float64{cpLow, cpHigh}
 	wLow, wHigh := WilsonCI95(report.QuarantineCount, report.TotalPairs)
@@ -354,10 +371,14 @@ func FormatCalibrationMarkdown(r CalibrateReport) string {
 	var b strings.Builder
 	b.WriteString("# capgate Real-World Adversarial Benign Calibration\n\n")
 	fmt.Fprintf(&b, "- **Registry:** `%s` | **Profile:** `%s`\n", r.RegistryURL, r.Profile)
+	fmt.Fprintf(&b, "- **Packages:** %d/%d completed (**%.1f%%**; %d failed, %d total errors)\n",
+		r.EvaluatedPackages, r.AttemptedPackages, r.CompletionRate*100, r.FailedPackages, r.ErrorCount)
 	fmt.Fprintf(&b, "- **Evaluated Release Pairs:** %d | **Fast-Lane:** %d | **Warn:** %d | **Quarantined (FP):** %d (**%.2f%% FPR**; exact 95%% Clopper-Pearson CI `[%.2f%%, %.2f%%]`, Wilson 95%% CI `[%.2f%%, %.2f%%]`)\n",
 		r.TotalPairs, r.FastLaneCount, r.WarnCount, r.QuarantineCount, r.FalsePosRate*100,
 		r.FPRClopperPearson95[0]*100, r.FPRClopperPearson95[1]*100,
 		r.FPRWilson95[0]*100, r.FPRWilson95[1]*100)
+	fmt.Fprintf(&b, "- **Effective Failure Rate (Quarantines + Errors / Pairs + Errors):** %.2f%% (%d/%d)\n",
+		r.EffectiveFailureRate*100, r.QuarantineCount+r.ErrorCount, r.TotalPairs+r.ErrorCount)
 	fmt.Fprintf(&b, "- **Static Analysis Latency (Tarball + Lexer + ΔCap+ + Policy):** p50 = %.2f ms, p95 = %.2f ms, p99 = %.2f ms\n\n",
 		r.P50InspectMs, r.P95InspectMs, r.P99InspectMs)
 
@@ -382,7 +403,7 @@ func fetchPackument(ctx context.Context, client *http.Client, regURL, pkg string
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.npm.install-v1+json, application/json;q=0.9")
-	req.Header.Set("User-Agent", "capgate-calibrate/0.8")
+	req.Header.Set("User-Agent", "capgate-calibrate/1.0")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -391,7 +412,7 @@ func fetchPackument(ctx context.Context, client *http.Client, regURL, pkg string
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		return nil, err
 	}

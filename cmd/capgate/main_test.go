@@ -424,3 +424,17 @@ func TestCLIArchiveLimitFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIReplay(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"replay", "--json"}, &out, &errBuf); err != nil {
+		t.Fatalf("capgate replay --json failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	var rep eval.ReplayReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal replay JSON: %v", err)
+	}
+	if !rep.AllPassed || rep.ErrorCount != 0 || rep.IncidentDetected != rep.IncidentTotal || rep.BenignFalsePositives != 0 {
+		t.Fatalf("unexpected replay report: %+v", rep)
+	}
+}
