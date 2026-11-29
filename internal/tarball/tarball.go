@@ -18,14 +18,17 @@ import (
 )
 
 const (
-	// DefaultMaxCompressedBytes caps compressed .tgz input at 20 MiB.
-	DefaultMaxCompressedBytes int64 = 20 << 20
-	// DefaultMaxUncompressedBytes caps total decompressed archive bytes at 50 MiB.
-	DefaultMaxUncompressedBytes int64 = 50 << 20
-	// DefaultMaxFiles caps total archive entries at 5,000.
-	DefaultMaxFiles = 5000
-	// DefaultMaxSingleFileBytes caps any single extracted file at 5 MiB.
-	DefaultMaxSingleFileBytes int64 = 5 << 20
+	// DefaultMaxCompressedBytes caps compressed .tgz input at 48 MiB
+	// (accommodates large mainstream packages such as next@16 while still bounding memory).
+	DefaultMaxCompressedBytes int64 = 48 << 20
+	// DefaultMaxUncompressedBytes caps total decompressed archive bytes at 256 MiB.
+	DefaultMaxUncompressedBytes int64 = 256 << 20
+	// DefaultMaxFiles caps total archive entries at 12,000
+	// (accommodates fine-grained utility libraries such as date-fns).
+	DefaultMaxFiles = 12000
+	// DefaultMaxSingleFileBytes caps any single extracted file at 16 MiB
+	// (accommodates large compiler bundles such as typescript/lib/typescript.js).
+	DefaultMaxSingleFileBytes int64 = 16 << 20
 )
 
 var (
@@ -274,7 +277,7 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 		isTopLevelPkg := !exactPkgFound && isRootPackageJSON(cleanName)
 		isBindingGyp := strings.EqualFold(base, "binding.gyp")
 		canonicalArtifact, isArtifact := matchAgentArtifact(cleanName, base)
-		isSource := sourceExtensions[ext]
+		isSource := sourceExtensions[ext] && !isTypeScriptDeclarationFile(cleanName)
 		isExecCandidate := (ext == "" || strings.Contains(strings.ToLower(cleanName), "/bin/")) && hdr.Size > 2 && hdr.Size <= 512*1024
 
 		if isBindingGyp {
@@ -465,6 +468,13 @@ func isRootPackageJSON(cleanName string) bool {
 	}
 	dir, file, ok := strings.Cut(cleanName, "/")
 	return ok && file == "package.json" && dir != "node_modules"
+}
+
+func isTypeScriptDeclarationFile(cleanName string) bool {
+	lower := strings.ToLower(cleanName)
+	return strings.HasSuffix(lower, ".d.ts") ||
+		strings.HasSuffix(lower, ".d.mts") ||
+		strings.HasSuffix(lower, ".d.cts")
 }
 
 func matchAgentArtifact(cleanName, base string) (string, bool) {

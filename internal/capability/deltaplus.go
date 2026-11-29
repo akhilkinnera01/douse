@@ -683,6 +683,11 @@ func normalizeCoupledFilePath(raw string) string {
 			}
 		}
 	}
+	// Mask embedded 3-part semver tags in filenames (e.g. `sharp-wasm32-0.35.5.node.js`
+	// -> `sharp-wasm32-*.node.js`) so version-stamped WASM/native loaders do not
+	// false-positive on every patch release.
+	stem = maskSemverSegments(stem)
+
 	// Standard trailing `-<hash>` or `.<hash>` segments (len >= 6, hex or mixed alnum+digits).
 	for _, sep := range []byte{'-', '.'} {
 		if idx := strings.LastIndexByte(stem, sep); idx > 0 {
@@ -694,6 +699,49 @@ func normalizeCoupledFilePath(raw string) string {
 		}
 	}
 	return dir + stem + rest
+}
+
+// maskSemverSegments replaces 3-part numeric semver tokens (`X.Y.Z`, optionally
+// preceded by 'v') bounded by '-', '_', or '.' (or end of stem) with `*`.
+func maskSemverSegments(stem string) string {
+	for i := 0; i < len(stem); i++ {
+		sep := stem[i]
+		if sep != '-' && sep != '_' && sep != '.' {
+			continue
+		}
+		j := i + 1
+		if j < len(stem) && (stem[j] == 'v' || stem[j] == 'V') {
+			j++
+		}
+		end, ok := scanSemverTriple(stem, j)
+		if !ok {
+			continue
+		}
+		if end == len(stem) || stem[end] == '.' || stem[end] == '-' || stem[end] == '_' {
+			return stem[:i+1] + "*" + stem[end:]
+		}
+	}
+	return stem
+}
+
+func scanSemverTriple(s string, start int) (int, bool) {
+	p := start
+	for part := range 3 {
+		dStart := p
+		for p < len(s) && s[p] >= '0' && s[p] <= '9' {
+			p++
+		}
+		if p == dStart || p-dStart > 5 {
+			return 0, false
+		}
+		if part < 2 {
+			if p >= len(s) || s[p] != '.' {
+				return 0, false
+			}
+			p++
+		}
+	}
+	return p, true
 }
 
 // looksLikeRollupHash8 matches 8-character Base64URL chunk hashes emitted by

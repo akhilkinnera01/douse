@@ -393,3 +393,34 @@ func TestCLISeedLockfile(t *testing.T) {
 		t.Fatalf("unexpected seeded decision: %+v", rec)
 	}
 }
+
+func TestCLIArchiveLimitFlags(t *testing.T) {
+	maxPack, lim, err := parseArchiveLimits(64, 48, 256, 16, 12000)
+	if err != nil {
+		t.Fatalf("parseArchiveLimits valid defaults failed: %v", err)
+	}
+	if maxPack != 64<<20 || lim.MaxCompressedBytes != 48<<20 || lim.MaxUncompressedBytes != 256<<20 ||
+		lim.MaxFiles != 12000 || lim.MaxSingleFileBytes != 16<<20 {
+		t.Fatalf("unexpected parsed limits: maxPack=%d lim=%+v", maxPack, lim)
+	}
+
+	// Reject non-positive values loudly.
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"zero-packument", []string{"start", "--max-packument-mb", "0"}},
+		{"zero-tarball", []string{"start", "--max-tarball-mb", "0"}},
+		{"zero-uncompressed", []string{"start", "--max-uncompressed-mb", "-1"}},
+		{"zero-files", []string{"start", "--max-files", "0"}},
+		{"zero-file-mb", []string{"start", "--max-file-mb", "0"}},
+		{"run-zero-files", []string{"run", "--max-files", "0", "--", "true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			if err := run(tc.args, &out, &errBuf); err == nil {
+				t.Fatalf("expected error for %v, got nil", tc.args)
+			}
+		})
+	}
+}
