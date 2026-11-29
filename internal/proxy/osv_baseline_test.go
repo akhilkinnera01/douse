@@ -156,6 +156,23 @@ func TestOSVMalwareOnBaselineIsNotTrusted(t *testing.T) {
 		fx.expectRejectedBaseline(t, st, "1.0.1")
 	})
 
+	t.Run("cached approved baseline flagged later, older release never fetched", func(t *testing.T) {
+		// 1.0.1 was installed while the registry listed nothing older, so
+		// 1.0.0 is not in the store, and only the walk, going on past the
+		// flagged 1.0.1, can reach it.
+		fx := newBaselineFixture(t, "osvbase-walk")
+		fake := newFakeOSV(t)
+		_, st, before := newOSVTestProxy(t, fx.registry(t, "1.0.1").URL, policy.ProfileBalanced, fake.newClient(), nil)
+		fx.approve(t, st, "1.0.1")
+		fx.mustInstall(t, before, "1.0.1", model.DecisionAllowApproved)
+		fake.flag(fx.pkg, "1.0.1")
+		_, _, after := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), func(cfg *Config) {
+			cfg.Store = st
+		})
+		fx.expectJudgedAgainst(t, st, after, "1.0.0", model.DecisionAllowWarn)
+		fx.expectRejectedBaseline(t, st, "1.0.1")
+	})
+
 	t.Run("trusted baseline no longer listed by the registry", func(t *testing.T) {
 		// The registry pulls a malicious release once it is reported, so the
 		// local trusted record is reached only through the store fallback.
