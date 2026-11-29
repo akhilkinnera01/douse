@@ -326,6 +326,29 @@ func (s *Server) verifyPredecessorTrust(
 		fp.Capabilities.Has(model.CapCodeExec|model.CapObfuscation) ||
 		fp.Capabilities.Has(model.CapDynamicReflection|model.CapObfuscation)
 	if !needsContinuity {
+		// A low-capability predecessor that is still inside the 72h window (or
+		// whose age is unknown) has had no time to be caught by OSV or the
+		// community. Admitting it on its own would let an attacker publish the
+		// same payload twice and have the first copy vouch for the second, so it
+		// must first earn ALLOW_FAST_LANE against an aged anchor, exactly as it
+		// would if it were requested directly.
+		if !publishedOutsideWindow(fp.PublishedAt) {
+			if anchorMeta == nil {
+				return false, false, fmt.Sprintf("predecessor %s is younger than 72h and has no older release to verify against", fp.Version), nil
+			}
+			anchorFP, hard, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
+			if err != nil || anchorFP == nil {
+				return false, hard, reason, err
+			}
+			next := *fp
+			delta := ComputeFullDelta(anchorFP, &next)
+			// A non-nil empty CVE list skips the engine's OSV round trips: CVE
+			// status never changes whether a delta qualifies for the fast lane.
+			verdict := s.cfg.Engine.EvaluateWithContext(ctx, delta, next, anchorFP, nil, []string{})
+			if verdict.Decision != model.DecisionAllowFastLane {
+				return false, false, fmt.Sprintf("young predecessor %s would get %s against aged anchor %s (%s)", fp.Version, verdict.Decision, anchorFP.Version, verdict.Reason), nil
+			}
+		}
 		_ = s.cfg.Store.PutDecision(model.DecisionRecord{
 			Package:        pkg,
 			Version:        fp.Version,
@@ -340,29 +363,9 @@ func (s *Server) verifyPredecessorTrust(
 	if anchorMeta == nil {
 		return false, false, "unapproved predecessor holds sensitive capabilities without older continuity anchor", nil
 	}
-	if s.cfg.RequirePublishTimestamps && (fp.PublishedAt.IsZero() || anchorMeta.publishedAt.IsZero()) {
-		return false, false, "publish timestamps unavailable (require-publish-timestamps enabled)", nil
-	}
-	const minAnchorAge = 72 * time.Hour
-	if !fp.PublishedAt.IsZero() && !anchorMeta.publishedAt.IsZero() {
-		gap := fp.PublishedAt.Sub(anchorMeta.publishedAt)
-		anchorAge := time.Since(anchorMeta.publishedAt)
-		if gap < minAnchorAge && anchorAge < minAnchorAge {
-			return false, false, fmt.Sprintf("continuity anchor %s is younger than 72h age window", anchorMeta.version), nil
-		}
-	}
-
-	anchorFP, err := s.fetchPredecessorFingerprint(ctx, pkg, *anchorMeta, authHeaders, authScope)
-	if err != nil {
-		if s.cfg.FailMode == FailClosed {
-			return false, false, "", err
-		}
-		return false, false, "older continuity anchor unavailable", nil
-	}
-	if s.cfg.OSVClient != nil {
-		if malID, isMal, _ := s.cfg.OSVClient.HasMalwareAdvisory(ctx, pkg, anchorFP.Version); isMal {
-			return false, true, fmt.Sprintf("continuity anchor %s has OSV malware advisory %s", anchorFP.Version, malID), nil
-		}
+	anchorFP, hard, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
+	if err != nil || anchorFP == nil {
+		return false, hard, reason, err
 	}
 
 	anchorDelta := ComputeFullDelta(anchorFP, fp)
@@ -381,6 +384,56 @@ func (s *Server) verifyPredecessorTrust(
 		Reason:         fmt.Sprintf("predecessor verified zero-delta continuity vs aged anchor %s", anchorFP.Version),
 	})
 	return true, false, "aged_anchor_verified", nil
+}
+
+// continuityWindow is how long a release must have been public before it can
+// anchor trust on its own: long enough for OSV and the community to flag it.
+const continuityWindow = 72 * time.Hour
+
+// publishedOutsideWindow reports whether a release is known to have been
+// public for at least continuityWindow. An unknown publish time counts as
+// inside the window.
+func publishedOutsideWindow(publishedAt time.Time) bool {
+	return !publishedAt.IsZero() && time.Since(publishedAt) >= continuityWindow
+}
+
+// loadContinuityAnchor fetches and vets the older release that an unseen
+// predecessor is verified against. It refuses anchors that are too close in
+// time to the predecessor, that lack timestamps when timestamps are required,
+// or that carry an OSV malware advisory. A nil fingerprint with a nil error
+// means the anchor was refused for the returned reason.
+func (s *Server) loadContinuityAnchor(
+	ctx context.Context,
+	pkg string,
+	fp *model.Fingerprint,
+	anchorMeta *versionMeta,
+	authHeaders http.Header,
+	authScope string,
+) (*model.Fingerprint, bool, string, error) {
+	if s.cfg.RequirePublishTimestamps && (fp.PublishedAt.IsZero() || anchorMeta.publishedAt.IsZero()) {
+		return nil, false, "publish timestamps unavailable (require-publish-timestamps enabled)", nil
+	}
+	if !fp.PublishedAt.IsZero() && !anchorMeta.publishedAt.IsZero() {
+		gap := fp.PublishedAt.Sub(anchorMeta.publishedAt)
+		anchorAge := time.Since(anchorMeta.publishedAt)
+		if gap < continuityWindow && anchorAge < continuityWindow {
+			return nil, false, fmt.Sprintf("continuity anchor %s is younger than 72h age window", anchorMeta.version), nil
+		}
+	}
+
+	anchorFP, err := s.fetchPredecessorFingerprint(ctx, pkg, *anchorMeta, authHeaders, authScope)
+	if err != nil {
+		if s.cfg.FailMode == FailClosed {
+			return nil, false, "", err
+		}
+		return nil, false, "older continuity anchor unavailable", nil
+	}
+	if s.cfg.OSVClient != nil {
+		if malID, isMal, _ := s.cfg.OSVClient.HasMalwareAdvisory(ctx, pkg, anchorFP.Version); isMal {
+			return nil, true, fmt.Sprintf("continuity anchor %s has OSV malware advisory %s", anchorFP.Version, malID), nil
+		}
+	}
+	return anchorFP, false, "", nil
 }
 
 // selectContinuityAnchor chooses an older release to verify that an unseen
