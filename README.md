@@ -148,7 +148,7 @@ Usage:
   capgate version
 ```
 
-`--max-memory-mb` sets the Go soft heap limit (`0` turns it off). When the flag is not given and `GOMEMLIMIT` is already set in the environment, the environment value is used instead.
+`--max-memory-mb` sets the Go soft heap limit (`0` turns it off, and so does a value too large to count in bytes, with a warning). When the flag is not given and `GOMEMLIMIT` is set to a non-empty value, the environment value is used instead.
 
 ---
 

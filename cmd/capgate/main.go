@@ -157,7 +157,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
-	applyMemoryLimit(fs, *maxMemoryMB)
+	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 
 	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles)
 	if err != nil {
@@ -262,7 +262,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	applyMemoryLimit(fs, *maxMemoryMB)
+	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 	if len(cmdArgs) == 0 {
 		return errors.New("usage: capgate run [flags] -- <cmd> [args...]")
 	}
