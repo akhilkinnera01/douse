@@ -187,14 +187,16 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	effectiveFailMode := normalizeFailMode(*failMode, proxy.FailClosed)
+	effectiveOSVFailMode := normalizeFailMode(*osvFailMode, proxy.FailOpen)
 	srv, err := proxy.NewServer(proxy.Config{
 		UpstreamURL:                   *upstream,
 		ListenAddr:                    *addr,
 		Store:                         st,
 		Engine:                        engine,
 		OSVClient:                     osvClient,
-		FailMode:                      proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		OSVFailMode:                   proxy.FailMode(strings.ToLower(strings.TrimSpace(*osvFailMode))),
+		FailMode:                      effectiveFailMode,
+		OSVFailMode:                   effectiveOSVFailMode,
 		AllowMissingPublishTimestamps: !*requireTimestamps,
 		MaxConcurrentFetches:          *maxConcFetches,
 		MaxInFlightBytes:              mbToOptionBytes(*maxInFlightMB),
@@ -209,7 +211,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "capgate listening on %s -> %s (data-dir: %s, osv: %v, osv-fail-mode: %s, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, *osvFailMode, *failMode)
+	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
+	fmt.Fprintf(stdout, "capgate listening on %s -> %s (data-dir: %s, osv: %v, osv-fail-mode: %s, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, effectiveOSVFailMode, effectiveFailMode)
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -303,6 +306,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	proxyURL := "http://" + ln.Addr().String()
 
+	effectiveFailMode := normalizeFailMode(*failMode, proxy.FailClosed)
+	effectiveOSVFailMode := normalizeFailMode(*osvFailMode, proxy.FailOpen)
 	srv, err := proxy.NewServer(proxy.Config{
 		UpstreamURL:                   *upstream,
 		ListenAddr:                    ln.Addr().String(),
@@ -310,8 +315,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		Store:                         st,
 		Engine:                        engine,
 		OSVClient:                     osvClient,
-		FailMode:                      proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		OSVFailMode:                   proxy.FailMode(strings.ToLower(strings.TrimSpace(*osvFailMode))),
+		FailMode:                      effectiveFailMode,
+		OSVFailMode:                   effectiveOSVFailMode,
 		AllowMissingPublishTimestamps: !*requireTimestamps,
 		MaxConcurrentFetches:          *maxConcFetches,
 		MaxInFlightBytes:              mbToOptionBytes(*maxInFlightMB),
@@ -325,6 +330,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		_ = ln.Close()
 		return err
 	}
+	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
 
 	srvErrCh := make(chan error, 1)
 	go func() {
@@ -452,6 +458,27 @@ func splitCSV(raw string) []string {
 		}
 	}
 	return out
+}
+
+// normalizeFailMode reads a --fail-mode or --osv-fail-mode value as the
+// proxy does: case and surrounding space are ignored, and an empty value
+// means def. proxy.NewServer rejects a result that is neither closed nor
+// open, so once it accepts one, that is the mode in effect.
+func normalizeFailMode(raw string, def proxy.FailMode) proxy.FailMode {
+	if mode := proxy.FailMode(strings.ToLower(strings.TrimSpace(raw))); mode != "" {
+		return mode
+	}
+	return def
+}
+
+// warnOSVFailModeWithoutOSV warns that --osv-fail-mode closed does nothing
+// when --osv=false turns the lookups off: with no lookup to fail, no install
+// is refused for lack of an OSV answer, and every install goes ahead without
+// an OSV check.
+func warnOSVFailModeWithoutOSV(logger *slog.Logger, enableOSV bool, osvFailMode proxy.FailMode) {
+	if !enableOSV && osvFailMode == proxy.FailClosed {
+		logger.Warn("--osv-fail-mode closed has no effect with --osv=false; installs go ahead without an OSV advisory check")
+	}
 }
 
 func buildLogger(w io.Writer, format string) (*slog.Logger, error) {
