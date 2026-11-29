@@ -537,7 +537,7 @@ func buildFingerprint(
 				CapName:    model.CapInstallHook.String(),
 				File:       "package.json",
 				Line:       1,
-				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+				Snippet:    scriptSnippet(hook, cmd),
 				Reason:     fmt.Sprintf("defines npm lifecycle script %q", hook),
 			})
 			scCaps, scEv, scHosts, scSusp := analyzeLifecycleScript(hook, cmd)
@@ -735,7 +735,7 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 						CapName:    model.CapInstallHook.String(),
 						File:       "package.json",
 						Line:       1,
-						Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, nextCmd)),
+						Snippet:    scriptSnippet(hook, nextCmd),
 						Reason:     fmt.Sprintf("modified existing npm lifecycle script %q", hook),
 					})
 				}
