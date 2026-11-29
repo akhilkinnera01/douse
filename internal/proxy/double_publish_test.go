@@ -465,6 +465,109 @@ func TestMalwareAnchorDoesNotQuarantineYoungPredecessor(t *testing.T) {
 	}
 }
 
+// TestMalwareReleaseDoesNotMakeALookalikeEstablished covers a look-alike of
+// lodash whose only aged release, 1.0.0, has an OSV malware advisory and is
+// followed by young releases. Each young predecessor is refused because its
+// anchor is the flagged 1.0.0, so no baseline is found. The walk quarantines
+// 1.0.0 when it reaches it, but it stops after four predecessors, and it
+// skips 1.0.0 as an unavailable anchor when 1.0.0's tarball is gone. 1.0.0
+// then still counted as an aged release, so the package was not judged
+// brand-new and the slopsquatting check did not run: the request got
+// ALLOW_FAST_LANE in both profiles. A release with a malware advisory must not
+// count, whether or not the walk reached it.
+func TestMalwareReleaseDoesNotMakeALookalikeEstablished(t *testing.T) {
+	now := time.Now()
+	pkg := "lodahs"
+	osvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Package struct {
+				Name string `json:"name"`
+			} `json:"package"`
+			Version string `json:"version"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Package.Name == pkg && req.Version == "1.0.0" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"vulns": []map[string]any{{"id": "MAL-2026-0002"}}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	}))
+	defer osvSrv.Close()
+	osvClient := osv.NewClient(osv.Options{BaseURL: osvSrv.URL, Timeout: 2 * time.Second})
+
+	mk := func(ver string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": "module.exports = (x) => x + 1;\n"})
+	}
+	cases := []struct {
+		name  string
+		young int  // young releases between 1.0.0 and the requested one
+		gone  bool // 1.0.0's tarball returns 404
+	}{
+		{name: "walk reaches 1.0.0", young: 3},
+		{name: "walk stops before 1.0.0", young: 4},
+		{name: "1.0.0 tarball gone", young: 1, gone: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v100 := timedVersion{publishedAt: now.Add(-30 * 24 * time.Hour)}
+			if !tc.gone {
+				v100.tgz = mk("1.0.0")
+			}
+			versions := map[string]timedVersion{"1.0.0": v100}
+			requested := fmt.Sprintf("1.0.%d", tc.young+1)
+			for patch := 1; patch <= tc.young+1; patch++ {
+				ver := fmt.Sprintf("1.0.%d", patch)
+				versions[ver] = timedVersion{tgz: mk(ver), publishedAt: now.Add(-time.Duration(tc.young+2-patch) * time.Hour)}
+			}
+			reg := newTimedRegistry(t, pkg, requested, versions)
+
+			for _, prof := range []policy.Profile{policy.ProfileBalanced, policy.ProfileStrict} {
+				opts, err := policy.OptionsForProfile(prof)
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.OSVClient = osvClient
+				got := coldDecisionWith(t, reg.URL, pkg, requested, func(c *Config) {
+					c.Engine = policy.NewEngine(opts)
+					c.OSVClient = osvClient
+				})
+				if got != string(model.DecisionQuarantine) {
+					t.Fatalf("%s: %s@%s got %s, want QUARANTINE as a possible slopsquat of lodash", prof, pkg, requested, got)
+				}
+			}
+		})
+	}
+}
+
+// TestOSVErrorStillCountsAnAgedRelease pins what an OSV error means when a
+// request is left without a baseline. As in the predecessor and anchor checks,
+// OSV lookups fail open: an aged release whose advisories cannot be fetched
+// still counts, so react-dnd, whose young 16.0.1 cannot be checked because the
+// tarball of its aged 16.0.0 is gone, keeps the fast lane instead of being
+// quarantined as a possible slopsquat of react-dom.
+func TestOSVErrorStillCountsAnAgedRelease(t *testing.T) {
+	now := time.Now()
+	pkg := "react-dnd"
+	osvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer osvSrv.Close()
+	mk := func(ver string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": "module.exports = (x) => x + 1;\n"})
+	}
+	reg := newTimedRegistry(t, pkg, "16.0.2", map[string]timedVersion{
+		"16.0.0": {tgz: nil, publishedAt: now.Add(-90 * 24 * time.Hour)},
+		"16.0.1": {tgz: mk("16.0.1"), publishedAt: now.Add(-26 * time.Hour)},
+		"16.0.2": {tgz: mk("16.0.2"), publishedAt: now.Add(-1 * time.Hour)},
+	})
+	got := coldDecisionWith(t, reg.URL, pkg, "16.0.2", func(c *Config) {
+		c.OSVClient = osv.NewClient(osv.Options{BaseURL: osvSrv.URL, Timeout: 2 * time.Second})
+	})
+	if got != string(model.DecisionAllowFastLane) {
+		t.Fatalf("with OSV unavailable, a clean release of a long-published package got %s, want ALLOW_FAST_LANE", got)
+	}
+}
+
 // TestDoublePublishWithoutTimestampsWhenAllowed pins what the young-predecessor
 // check covers when missing publish timestamps are allowed and the registry
 // sends no time map: with no ages, the anchor is the next older release, which

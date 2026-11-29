@@ -180,19 +180,39 @@ func (s *Server) isDisallowedBaseline(p, v, h string) bool {
 // time never counts. A request left without a baseline is treated as a
 // brand-new package only when this is false: a package that has been public
 // for 72h is not brand-new just because no baseline could be verified.
-func (s *Server) hasAgedRelease(pkg, targetVer string, meta *packumentMeta) bool {
+//
+// A release with an OSV malware advisory does not count. The predecessor walk
+// quarantines such a release when it reaches it, but it stops after
+// maxPredecessorBootstrapHops releases and skips one whose tarball cannot be
+// downloaded, so it may never have looked at it. Releases are checked newest
+// first, so repeated requests ask OSV about the same release and its cache
+// answers. As in the predecessor and anchor checks, an OSV error is ignored:
+// when OSV cannot be reached, the release counts.
+func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta *packumentMeta) bool {
 	if meta == nil {
 		return false
 	}
+	var aged []string
 	for ver, vm := range meta.versions {
 		if ver == targetVer || compareSemver(ver, targetVer) >= 0 {
 			continue
 		}
-		aged := publishedOutsideWindow(vm.publishedAt) ||
-			(vm.publishedAt.IsZero() && s.cfg.AllowMissingPublishTimestamps)
-		if aged && !s.isDisallowedBaseline(pkg, ver, "") {
-			return true
+		if publishedOutsideWindow(vm.publishedAt) ||
+			(vm.publishedAt.IsZero() && s.cfg.AllowMissingPublishTimestamps) {
+			aged = append(aged, ver)
 		}
+	}
+	slices.SortFunc(aged, func(a, b string) int { return compareSemver(b, a) })
+	for _, ver := range aged {
+		if s.isDisallowedBaseline(pkg, ver, "") {
+			continue
+		}
+		if s.cfg.OSVClient != nil {
+			if _, isMal, _ := s.cfg.OSVClient.HasMalwareAdvisory(ctx, pkg, ver); isMal {
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }
