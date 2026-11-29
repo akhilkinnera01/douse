@@ -68,6 +68,9 @@ type Config struct {
 	// without registry publish times, for private registries that omit the
 	// packument time map. The zero value is the safe one: without timestamps
 	// the 72h anchor cannot be verified, so unseen predecessors are not trusted.
+	// When set, a version with no publish time is checked against the next
+	// older release instead, which stops a payload published twice in a row
+	// but not one published three or more times.
 	AllowMissingPublishTimestamps bool
 	TrustProxyHeaders             bool
 	AllowPrivateUpstream          bool
