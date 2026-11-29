@@ -315,7 +315,7 @@ func (x *extractor) sinkOf(c call) sink {
 		return sink{"mail:resend", destNone} // resend.emails.send
 	case last == "create" && recv == "messages" && (x.mailgun || c.chain[0] == "mg" || c.chain[0] == "mailgun"):
 		return sink{"mail:mailgun", destNone} // mg.messages.create(domain, data)
-	case last == "send" && len(args) > 0 && sesCommand(args[0].toks):
+	case last == "send" && len(args) > 0 && (sesCommand(args[0].toks) || x.constructedBy(args[0], sesCommandName)):
 		return sink{"mail:ses", destNone} // client.send(new SendEmailCommand(...))
 	case walletVerbs[last]:
 		return sink{"value:" + last, destNone}
@@ -348,10 +348,14 @@ func sesCommand(v []lexer.Token) bool {
 	if len(v) < 2 || !isKeyword(v[0], "new") {
 		return false
 	}
-	name := v[len(v)-1].Value
+	name := ""
 	for k := 1; k < len(v) && !isPunct(v[k], "("); k++ {
 		name = v[k].Value
 	}
+	return sesCommandName(name)
+}
+
+func sesCommandName(name string) bool {
 	return strings.HasPrefix(name, "Send") && strings.HasSuffix(name, "EmailCommand")
 }
 
