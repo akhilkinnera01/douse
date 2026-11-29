@@ -359,3 +359,33 @@ func TestInspectExtractsExtensionlessShebangModernExtsNativeAndAgentFiles(t *tes
 		t.Fatalf("OptionalDependencies not parsed: %+v", res.PackageJSON.OptionalDependencies)
 	}
 }
+
+func TestInspectSkipsDeclarationFilesFromMemoryBuffer(t *testing.T) {
+	t.Parallel()
+	tgz := buildTarball(t, []tarEntry{
+		{name: "package/package.json", body: []byte(`{"name":"typed","version":"1.0.0"}`)},
+		{name: "package/index.js", body: []byte("exports.a = 1;\n")},
+		{name: "package/index.d.ts", body: []byte("export declare const a: number;\n")},
+		{name: "package/esm/mod.d.mts", body: []byte("export declare const b: string;\n")},
+		{name: "package/cjs/mod.d.cts", body: []byte("export declare const c: boolean;\n")},
+		{name: "package/src/real.ts", body: []byte("export const real = 1;\n")},
+	})
+	res, err := InspectBytes(tgz, DefaultLimits())
+	if err != nil {
+		t.Fatalf("InspectBytes: %v", err)
+	}
+	for _, decl := range []string{"package/index.d.ts", "package/esm/mod.d.mts", "package/cjs/mod.d.cts"} {
+		if _, ok := res.SourceFiles[decl]; ok {
+			t.Fatalf("declaration file %q should not be buffered in SourceFiles", decl)
+		}
+	}
+	if _, ok := res.SourceFiles["package/index.js"]; !ok {
+		t.Fatal("expected package/index.js in SourceFiles")
+	}
+	if _, ok := res.SourceFiles["package/src/real.ts"]; !ok {
+		t.Fatal("expected package/src/real.ts in SourceFiles")
+	}
+	if res.FileCount != 6 {
+		t.Fatalf("FileCount = %d, want 6 (declaration files still counted toward limits)", res.FileCount)
+	}
+}
