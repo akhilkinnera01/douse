@@ -1,0 +1,19 @@
+# Shape of the Ledger connect-kit loader: a script element loads a package the
+# predecessor never loaded, from a CDN it already used.
+prev: 1.1.4
+next: 1.1.5
+-- prev/package/dist/umd/index.js --
+function loadKit() {
+  const s = document.createElement("script");
+  s.src = "https://cdn.jsdelivr.net/npm/@ledgerhq/connect-kit@1/dist/umd/index.js";
+  document.head.appendChild(s);
+}
+-- next/package/dist/umd/index.js --
+function loadKit() {
+  const s = document.createElement("script");
+  s.src = "https://cdn.jsdelivr.net/npm/2e6d5f64604be31@latest/dist/index.min.js";
+  document.head.appendChild(s);
+}
+-- want --
+baseline ok
+T1 NEW_REMOTE_CODE_SOURCE code|cdn.jsdelivr.net/npm/2e6d5f64604be31

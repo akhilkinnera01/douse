@@ -23,9 +23,11 @@
 // Identities are exact. A URL is reduced to its host, or to its host plus the
 // tenant part of the path on shared infrastructure (a CDN package, a Discord
 // webhook, an S3 bucket), so that one tenant of a shared service never vouches
-// for another. The only thing that lowers a sink finding is the policy's
-// allowed egress hosts, or the predecessor having used a host on the same
-// registrable domain at a sink slot.
+// for another. Only the predecessor's own sink slots and the policy's allowed
+// egress hosts lower a sink finding: the same identity at another sink, a
+// host on a registrable domain the predecessor sent to (never on shared
+// infrastructure), or a recipient it already named. A mention elsewhere,
+// such as a docs link, never vouches for a destination.
 //
 // What flowdiff does not claim. It is not a data-flow analysis in the sound
 // sense. It reads the analyzer's token stream with local heuristics: a sink is
