@@ -166,6 +166,10 @@ type Server struct {
 	metrics        metricsCounters
 	logger         *slog.Logger
 
+	// inspectTarball is tarball.InspectBytes. Tests replace it to make
+	// inspection fail in ways no real archive can.
+	inspectTarball func([]byte, tarball.Limits) (*tarball.Result, error)
+
 	srvMu   sync.Mutex
 	httpSrv *http.Server
 
@@ -259,6 +263,7 @@ func NewServer(cfg Config) (*Server, error) {
 		fetchSem:       make(chan struct{}, cfg.MaxConcurrentFetches),
 		memBudget:      newByteBudget(cfg.MaxInFlightBytes),
 		logger:         logger,
+		inspectTarball: tarball.InspectBytes,
 		stopCh:         make(chan struct{}),
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),

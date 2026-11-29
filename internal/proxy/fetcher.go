@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/capability"
@@ -237,6 +238,12 @@ func (s *Server) fetchAndEvaluateTarball(
 	if maxComp <= 0 {
 		maxComp = tarball.DefaultMaxCompressedBytes
 	}
+	// Each reservation and the fetch slot are also released by a deferred
+	// call, so a panic cannot leak them. The singleflight turns a panic into an
+	// error and the server keeps serving, but leaked bytes would stay reserved
+	// for good, and as waiters are served in arrival order, a waiter that no
+	// longer fits would hold up every request behind it. The explicit calls
+	// below release earlier on the normal path; a second call does nothing.
 	releaseMem, err := s.memBudget.Acquire(ctx, maxComp)
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
@@ -244,30 +251,27 @@ func (s *Server) fetchAndEvaluateTarball(
 			msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
+	defer releaseMem()
 	releaseSlot, err := s.acquireFetchSlot(ctx)
 	if err != nil {
-		releaseMem()
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusServiceUnavailable,
 			msg:  fmt.Sprintf("proxy fetch concurrency saturated for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
-	release := func() {
-		releaseSlot()
-		releaseMem()
-	}
+	defer releaseSlot()
 
 	start := time.Now()
 	s.metrics.upstreamFetches.Add(1)
 
 	tgzBytes, _, err := s.fetchUpstreamBytes(ctx, vm.tarballURL, authHeaders, maxComp)
 	if err != nil {
-		release()
 		return tarballEvalResult{}, err
 	}
 
 	sha512Hex, err := verifyTarballIntegrity(tgzBytes, vm, s.cfg.FailMode == FailClosed)
-	release()
+	releaseSlot()
+	releaseMem()
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
@@ -279,17 +283,17 @@ func (s *Server) fetchAndEvaluateTarball(
 	// lexing costs far more, so charge the budget for that working set before
 	// inspecting. The fetch slot is already free, which keeps this wait from
 	// deadlocking against requests that hold memory and wait for a slot.
-	release, err = s.memBudget.Acquire(ctx, inspectionReservation(len(tgzBytes)))
+	releaseInspect, err := s.memBudget.Acquire(ctx, inspectionReservation(len(tgzBytes)))
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusServiceUnavailable,
 			msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
+	defer releaseInspect()
 
-	res, err := tarball.InspectBytes(tgzBytes, s.cfg.TarballLimits)
+	res, err := s.inspectTarball(tgzBytes, s.cfg.TarballLimits)
 	if err != nil {
-		release()
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, vm.version, err),
@@ -297,7 +301,6 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 	if s.cfg.FailMode == FailClosed {
 		if err := validateTarballManifestIdentity(pkg, vm.version, res); err != nil {
-			release()
 			return tarballEvalResult{}, &httpStatusError{
 				code: http.StatusBadGateway,
 				msg:  fmt.Sprintf("manifest identity check failed for %s@%s: %v", pkg, vm.version, err),
@@ -309,7 +312,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	fp.PublishedAt = vm.publishedAt
 	// Release the inspection budget before fetching the predecessor so primary
 	// and predecessor work share the budget without deadlock.
-	release()
+	releaseInspect()
 
 	prevFP, baselineSource, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
 	if err != nil {
@@ -673,10 +676,14 @@ func (s *Server) validateTarballURL(rawURL string) error {
 	return s.egress.validateURL(parsed, true)
 }
 
+// acquireFetchSlot takes one of the MaxConcurrentFetches upstream fetch slots.
+// Only the first call of the returned release frees the slot, so it can be
+// deferred and also called as soon as the fetch is done.
 func (s *Server) acquireFetchSlot(ctx context.Context) (func(), error) {
 	select {
 	case s.fetchSem <- struct{}{}:
-		return func() { <-s.fetchSem }, nil
+		var once sync.Once
+		return func() { once.Do(func() { <-s.fetchSem }) }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

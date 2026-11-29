@@ -338,15 +338,19 @@ func (s *Server) fetchPredecessorFingerprint(
 		if maxComp <= 0 {
 			maxComp = tarball.DefaultMaxCompressedBytes
 		}
+		// As on the primary path, deferred calls give back the download
+		// reservation and the fetch slot if the download panics; the explicit
+		// calls below give them back as soon as it is done.
 		releaseMem, err := s.memBudget.Acquire(sfCtx, maxComp)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
+		defer releaseMem()
 		releasePrev, err := s.acquireFetchSlot(sfCtx)
 		if err != nil {
-			releaseMem()
 			return (*model.Fingerprint)(nil), err
 		}
+		defer releasePrev()
 
 		s.metrics.upstreamFetches.Add(1)
 		tgzBytes, _, err := s.fetchUpstreamBytes(sfCtx, prevMeta.tarballURL, authHeaders, maxComp)
@@ -365,7 +369,7 @@ func (s *Server) fetchPredecessorFingerprint(
 			return (*model.Fingerprint)(nil), err
 		}
 		defer releaseInspect()
-		res, err := tarball.InspectBytes(tgzBytes, s.cfg.TarballLimits)
+		res, err := s.inspectTarball(tgzBytes, s.cfg.TarballLimits)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
