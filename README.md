@@ -116,7 +116,7 @@ Observing or fingerprinting an artifact (`OBSERVED`) never makes it a trusted ba
 
 1. **Explicit SHA-512 Approval (`APPROVED`):** Operator approved the exact digest via `capgate approve <pkg>@<ver> --sha512 <hex>`.
 2. **Lockfile TOFU Seed (`lockfile_seed`):** Operator seeded existing lockfile SHA-512 hashes via `capgate seed --lockfile package-lock.json`.
-3. **Standalone Clean Admission (`standalone_clean`):** Predecessor holds no sensitive/coupled capabilities, hooks, native binaries, or disqualifiers.
+3. **Standalone Clean Admission (`standalone_clean`):** Predecessor holds no sensitive/coupled capabilities, hooks, native binaries, or disqualifiers. If it was published less than 72h ago (or its publish time is unknown), it must also earn `ALLOW_FAST_LANE` against an aged anchor release, so a payload published twice cannot vouch for itself.
 4. **Aged Continuity Anchor (`aged_anchor_verified`):** Predecessor holding established sensitive capabilities (e.g. `axios`, `@aws-sdk/*`, `sharp`) passes OSV `MAL-*` screening and exhibits zero capability escalation against an older anchor release aged `>= 72h` (verified using `capgate`'s own `Accept: application/json` full packument fetch so abbreviated `pnpm` clients cannot strip `time` metadata).
 
 ---
