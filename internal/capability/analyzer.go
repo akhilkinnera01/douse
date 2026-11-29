@@ -562,6 +562,7 @@ func BuildFingerprintWithExtras(
 		fp.MCPArtifacts = append(fp.MCPArtifacts, extraArtifacts...)
 	}
 
+	fp.Flow = summarizeFlow(files)
 	return fp
 }
 
