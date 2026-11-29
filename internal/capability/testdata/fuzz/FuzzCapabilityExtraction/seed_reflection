@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("const d = (a) => a.map((c) => String.fromCharCode(c)).join(''); globalThis[d([112,114,111,99,101,115,115])];")
