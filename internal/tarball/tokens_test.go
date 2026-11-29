@@ -91,7 +91,7 @@ func TestInspectEnforcesArchiveTokenLimit(t *testing.T) {
 
 func TestScanReportsInspectStats(t *testing.T) {
 	t.Parallel()
-	tgz := buildTarball(t, []tarEntry{
+	entries := []tarEntry{
 		{name: "package/package.json", body: []byte(`{"name":"stats","version":"1.0.0"}`)},
 		{name: "package/index.js", body: []byte("const fs = require('fs');\nfs.readFileSync('/etc/hosts');\n")},
 		{name: "package/lib/many.js", body: statements(5000)},
@@ -100,13 +100,20 @@ func TestScanReportsInspectStats(t *testing.T) {
 		{name: "package/index.d.ts", body: []byte("export declare const a: number;\n")},
 		{name: "package/README.md", body: []byte("# stats\n")},
 		{name: "package/CLAUDE.md", body: []byte("Notes for agents: https://example.com/docs\n")},
-	})
+		{name: "package/lib", typeflag: tar.TypeDir},
+	}
+	tgz := buildTarball(t, entries)
 	res, err := InspectBytes(tgz, DefaultLimits())
 	if err != nil {
 		t.Fatalf("InspectBytes: %v", err)
 	}
 
 	var want Stats
+	for _, e := range entries {
+		if e.typeflag != tar.TypeDir {
+			want.RetainedBytes += int64(len(e.name))
+		}
+	}
 	for _, content := range res.SourceFiles {
 		tokens := lexer.CountTokens(content)
 		want.SourceFiles++

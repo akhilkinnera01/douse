@@ -43,6 +43,13 @@ const (
 	DefaultMaxArchiveTokens int64 = 32_000_000
 )
 
+// maxArchivePathLen caps the length of an entry's path. Inspect and Scan keep
+// the path of every entry, so without a cap a 223 KB tarball of 200 entries
+// with 1 MB paths grew the heap by 382 MiB. macOS accepts no longer path,
+// so such a package could not be installed there anyway; the longest among
+// 31 large npm packages was 137 bytes.
+const maxArchivePathLen = 1024
+
 var (
 	// ErrLimitExceeded indicates an archive exceeded a configured size or file count limit.
 	ErrLimitExceeded = errors.New("tarball limit exceeded")
@@ -166,8 +173,9 @@ type Result struct {
 // Result.Stats; Scan computes the same numbers without keeping file
 // contents, so a caller can size memory before Inspect holds the sources.
 type Stats struct {
-	// RetainedBytes counts the file contents Inspect keeps in memory: source
-	// files plus agent artifacts.
+	// RetainedBytes counts what Inspect keeps in memory: the path of every
+	// entry but a directory, and the contents of source files and agent
+	// artifacts.
 	RetainedBytes int64
 	// SourceFiles counts the files kept for analysis (Result.SourceFiles).
 	SourceFiles int
@@ -292,10 +300,17 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 		if entryCount > limits.MaxFiles {
 			return nil, fmt.Errorf("%w: archive exceeds max entries (%d)", ErrLimitExceeded, limits.MaxFiles)
 		}
+		if len(hdr.Name) > maxArchivePathLen {
+			return nil, fmt.Errorf("%w: entry path of %d bytes exceeds limit %d", ErrLimitExceeded, len(hdr.Name), maxArchivePathLen)
+		}
 
 		cleanName, err := validateArchivePath(hdr.Name, hdr.Typeflag == tar.TypeDir)
 		if err != nil {
 			return nil, err
+		}
+
+		if hdr.Typeflag != tar.TypeDir {
+			res.Stats.RetainedBytes += int64(len(cleanName))
 		}
 
 		switch hdr.Typeflag {
