@@ -124,6 +124,17 @@ var jsKeywords = map[string]bool{
 	"yield":      true,
 }
 
+// jsKeywordText maps each keyword to its canonical string, so identifiers are
+// classified with an allocation-free map lookup and keyword tokens share one
+// copy of their text.
+var jsKeywordText = func() map[string]string {
+	m := make(map[string]string, len(jsKeywords))
+	for k := range jsKeywords {
+		m[k] = k
+	}
+	return m
+}()
+
 var regexPrecedingKeywords = map[string]bool{
 	"await":      true,
 	"case":       true,
@@ -494,11 +505,17 @@ const (
 )
 
 type scanner struct {
-	src           []byte
-	pos           int
-	line          int
-	lineStart     int
-	tokens        []Token
+	src       []byte
+	pos       int
+	line      int
+	lineStart int
+	tokens    []Token
+	// count is the number of tokens emitted so far. In countOnly mode the
+	// scanner runs the same state machine but keeps no tokens and skips
+	// building their text, so counting allocates almost nothing.
+	count         int
+	countOnly     bool
+	prevControlKw bool // last emitted token was if, while, for or with
 	braceDepth    int
 	templateStack []int
 	parenStack    []parenKind
@@ -506,12 +523,27 @@ type scanner struct {
 }
 
 func lexRaw(src []byte) []Token {
+	s := newScanner(src, false)
+	s.tokens = make([]Token, 0, max(16, len(src)/8))
+	s.run()
+	return s.tokens
+}
+
+// CountTokens returns the number of tokens ExtractRawTokens would produce for
+// src, without materializing them. Every token consumes at least one byte of
+// input, so the count never exceeds len(src). Folding in ExtractTokens only
+// merges tokens, so the count also bounds the folded token stream.
+func CountTokens(src []byte) int {
+	s := newScanner(src, true)
+	s.run()
+	return s.count
+}
+
+func newScanner(src []byte, countOnly bool) *scanner {
 	s := &scanner{
 		src:          src,
-		pos:          0,
 		line:         1,
-		lineStart:    0,
-		tokens:       make([]Token, 0, max(16, len(src)/8)),
+		countOnly:    countOnly,
 		lastAllowReg: true,
 	}
 
@@ -525,7 +557,10 @@ func lexRaw(src []byte) []Token {
 	if s.pos+1 < len(src) && src[s.pos] == '#' && src[s.pos+1] == '!' {
 		s.skipLineComment()
 	}
+	return s
+}
 
+func (s *scanner) run() {
 	for s.pos < len(s.src) {
 		s.skipWhitespace()
 		if s.pos >= len(s.src) {
@@ -590,8 +625,6 @@ func lexRaw(src []byte) []Token {
 		// Punctuation & operators.
 		s.emit(s.scanPunct())
 	}
-
-	return s.tokens
 }
 
 func (s *scanner) colAt(offset int) int {
@@ -707,11 +740,8 @@ func (s *scanner) emit(tok Token) {
 			s.lastAllowReg = true
 		case "(":
 			pk := parenExpr
-			if len(s.tokens) > 0 {
-				prev := s.tokens[len(s.tokens)-1]
-				if prev.Kind == TokenKeyword && (prev.Value == "if" || prev.Value == "while" || prev.Value == "for" || prev.Value == "with") {
-					pk = parenControl
-				}
+			if s.prevControlKw {
+				pk = parenControl
 			}
 			s.parenStack = append(s.parenStack, pk)
 			s.lastAllowReg = true
@@ -728,7 +758,41 @@ func (s *scanner) emit(tok Token) {
 			s.lastAllowReg = true
 		}
 	}
-	s.tokens = append(s.tokens, tok)
+	s.prevControlKw = tok.Kind == TokenKeyword && (tok.Value == "if" || tok.Value == "while" || tok.Value == "for" || tok.Value == "with")
+	s.count++
+	if !s.countOnly {
+		s.tokens = append(s.tokens, tok)
+	}
+}
+
+// textBuilder returns the builder for a token's decoded text, or nil when the
+// scanner only counts tokens.
+func (s *scanner) textBuilder(sb *strings.Builder) *strings.Builder {
+	if s.countOnly {
+		return nil
+	}
+	return sb
+}
+
+func putByte(b *strings.Builder, c byte) {
+	if b != nil {
+		b.WriteByte(c)
+	}
+}
+
+func putRune(b *strings.Builder, r rune) {
+	if b != nil {
+		b.WriteRune(r)
+	}
+}
+
+// rawText returns the source text of a token, or "" when the scanner only
+// counts tokens and nothing reads the text.
+func (s *scanner) rawText(start int) string {
+	if s.countOnly {
+		return ""
+	}
+	return string(s.src[start:s.pos])
 }
 
 func (s *scanner) scanString(quote byte) Token {
@@ -737,7 +801,8 @@ func (s *scanner) scanString(quote byte) Token {
 	startCol := s.colAt(start)
 	s.pos++ // skip opening quote
 
-	var b strings.Builder
+	var sb strings.Builder
+	b := s.textBuilder(&sb)
 	for s.pos < len(s.src) {
 		ch := s.src[s.pos]
 		if ch == quote {
@@ -749,20 +814,20 @@ func (s *scanner) scanString(quote byte) Token {
 			if s.pos >= len(s.src) {
 				break
 			}
-			s.writeEscape(&b)
+			s.writeEscape(b)
 			continue
 		}
 		if ch == '\n' || ch == '\r' {
 			// Unterminated string literal at newline.
 			break
 		}
-		b.WriteByte(ch)
+		putByte(b, ch)
 		s.pos++
 	}
 	return Token{
 		Kind:  TokenString,
-		Value: b.String(),
-		Raw:   string(s.src[start:s.pos]),
+		Value: sb.String(),
+		Raw:   s.rawText(start),
 		Line:  startLine,
 		Col:   startCol,
 	}
@@ -774,7 +839,8 @@ func (s *scanner) scanTemplate(opening bool) {
 	startCol := s.colAt(start)
 	s.pos++ // skip '`' or '}'
 
-	var b strings.Builder
+	var sb strings.Builder
+	b := s.textBuilder(&sb)
 	hasInterp := false
 
 	for s.pos < len(s.src) {
@@ -793,17 +859,17 @@ func (s *scanner) scanTemplate(opening bool) {
 			if s.pos >= len(s.src) {
 				break
 			}
-			s.writeEscape(&b)
+			s.writeEscape(b)
 			continue
 		}
 		if ch == '\n' || ch == '\r' {
-			b.WriteByte('\n')
+			putByte(b, '\n')
 			s.advanceNewline()
 			continue
 		}
 		if ch >= utf8.RuneSelf {
 			r, size := utf8.DecodeRune(s.src[s.pos:])
-			b.WriteRune(r)
+			putRune(b, r)
 			s.pos += size
 			if r == '\u2028' || r == '\u2029' {
 				s.line++
@@ -811,7 +877,7 @@ func (s *scanner) scanTemplate(opening bool) {
 			}
 			continue
 		}
-		b.WriteByte(ch)
+		putByte(b, ch)
 		s.pos++
 	}
 
@@ -833,8 +899,8 @@ func (s *scanner) scanTemplate(opening bool) {
 
 	s.emit(Token{
 		Kind:  kind,
-		Value: b.String(),
-		Raw:   string(s.src[start:s.pos]),
+		Value: sb.String(),
+		Raw:   s.rawText(start),
 		Line:  startLine,
 		Col:   startCol,
 	})
@@ -844,22 +910,22 @@ func (s *scanner) writeEscape(b *strings.Builder) {
 	esc := s.src[s.pos]
 	switch esc {
 	case 'n':
-		b.WriteByte('\n')
+		putByte(b, '\n')
 		s.pos++
 	case 'r':
-		b.WriteByte('\r')
+		putByte(b, '\r')
 		s.pos++
 	case 't':
-		b.WriteByte('\t')
+		putByte(b, '\t')
 		s.pos++
 	case 'b':
-		b.WriteByte('\b')
+		putByte(b, '\b')
 		s.pos++
 	case 'f':
-		b.WriteByte('\f')
+		putByte(b, '\f')
 		s.pos++
 	case 'v':
-		b.WriteByte('\v')
+		putByte(b, '\v')
 		s.pos++
 	case '0':
 		if s.pos+1 < len(s.src) && s.src[s.pos+1] >= '0' && s.src[s.pos+1] <= '7' {
@@ -868,20 +934,20 @@ func (s *scanner) writeEscape(b *strings.Builder) {
 				val = val*8 + int(s.src[s.pos]-'0')
 				s.pos++
 			}
-			b.WriteByte(byte(val))
+			putByte(b, byte(val))
 		} else {
-			b.WriteByte(0)
+			putByte(b, 0)
 			s.pos++
 		}
 	case 'x':
 		if s.pos+2 < len(s.src) {
 			if v, err := strconv.ParseUint(string(s.src[s.pos+1:s.pos+3]), 16, 8); err == nil {
-				b.WriteByte(byte(v))
+				putByte(b, byte(v))
 				s.pos += 3
 				return
 			}
 		}
-		b.WriteByte(esc)
+		putByte(b, esc)
 		s.pos++
 	case 'u':
 		if s.pos+1 < len(s.src) && s.src[s.pos+1] == '{' {
@@ -891,19 +957,19 @@ func (s *scanner) writeEscape(b *strings.Builder) {
 			}
 			if end < len(s.src) && s.src[end] == '}' {
 				if v, err := strconv.ParseUint(string(s.src[s.pos+2:end]), 16, 32); err == nil && v <= 0x10FFFF {
-					b.WriteRune(rune(v))
+					putRune(b, rune(v))
 					s.pos = end + 1
 					return
 				}
 			}
 		} else if s.pos+4 < len(s.src) {
 			if v, err := strconv.ParseUint(string(s.src[s.pos+1:s.pos+5]), 16, 16); err == nil {
-				b.WriteRune(rune(v))
+				putRune(b, rune(v))
 				s.pos += 5
 				return
 			}
 		}
-		b.WriteByte(esc)
+		putByte(b, esc)
 		s.pos++
 	case '\n', '\r':
 		s.advanceNewline()
@@ -916,11 +982,11 @@ func (s *scanner) writeEscape(b *strings.Builder) {
 				s.lineStart = s.pos
 				return
 			}
-			b.WriteRune(r)
+			putRune(b, r)
 			s.pos += size
 			return
 		}
-		b.WriteByte(esc)
+		putByte(b, esc)
 		s.pos++
 	}
 }
@@ -984,7 +1050,7 @@ func (s *scanner) scanRegex() (Token, bool) {
 	}
 
 	s.pos = p
-	raw := string(s.src[start:p])
+	raw := s.rawText(start)
 	return Token{
 		Kind:  TokenRegex,
 		Value: raw,
@@ -1048,7 +1114,7 @@ done:
 	if s.pos < len(s.src) && s.src[s.pos] == 'n' {
 		s.pos++ // BigInt suffix
 	}
-	raw := string(s.src[start:s.pos])
+	raw := s.rawText(start)
 	return Token{
 		Kind:  TokenNumber,
 		Value: raw,
@@ -1067,7 +1133,8 @@ func (s *scanner) scanIdent() Token {
 		s.pos++
 	}
 
-	var decoded strings.Builder
+	var sb strings.Builder
+	decoded := s.textBuilder(&sb)
 	escaped := false
 
 	for s.pos < len(s.src) {
@@ -1075,10 +1142,12 @@ func (s *scanner) scanIdent() Token {
 		if ch == '\\' {
 			if r, adv, ok := decodeIdentUnicodeEscape(s.src, s.pos); ok {
 				if !escaped {
-					decoded.Write(s.src[start:s.pos])
+					if decoded != nil {
+						decoded.Write(s.src[start:s.pos])
+					}
 					escaped = true
 				}
-				decoded.WriteRune(r)
+				putRune(decoded, r)
 				s.pos += adv
 				continue
 			}
@@ -1087,7 +1156,7 @@ func (s *scanner) scanIdent() Token {
 		if ch < utf8.RuneSelf {
 			if isIdentPartByte(ch) {
 				if escaped {
-					decoded.WriteByte(ch)
+					putByte(decoded, ch)
 				}
 				s.pos++
 				continue
@@ -1097,7 +1166,7 @@ func (s *scanner) scanIdent() Token {
 		r, size := utf8.DecodeRune(s.src[s.pos:])
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' {
 			if escaped {
-				decoded.WriteRune(r)
+				putRune(decoded, r)
 			}
 			s.pos += size
 			continue
@@ -1105,17 +1174,25 @@ func (s *scanner) scanIdent() Token {
 		break
 	}
 
-	raw := string(s.src[start:s.pos])
+	if n := s.pos - start; !escaped && n >= 2 && n <= 10 && s.src[start] >= 'a' && s.src[start] <= 'y' {
+		// Keywords are 2 to 10 lowercase letters starting with a to y.
+		if kw, ok := jsKeywordText[string(s.src[start:s.pos])]; ok {
+			return Token{
+				Kind:  TokenKeyword,
+				Value: kw,
+				Raw:   kw,
+				Line:  startLine,
+				Col:   startCol,
+			}
+		}
+	}
+	raw := s.rawText(start)
 	val := raw
 	if escaped {
-		val = decoded.String()
-	}
-	kind := TokenIdent
-	if !escaped && jsKeywords[val] {
-		kind = TokenKeyword
+		val = sb.String()
 	}
 	return Token{
-		Kind:         kind,
+		Kind:         TokenIdent,
 		Value:        val,
 		Raw:          raw,
 		Line:         startLine,
@@ -1165,13 +1242,22 @@ var multiCharPuncts = []string{
 	"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
 }
 
+// multiCharPunctsByFirst indexes multiCharPuncts by their first byte, keeping
+// the list order so the first match is the one a scan of the whole list finds.
+var multiCharPunctsByFirst = func() (byFirst [256][]string) {
+	for _, op := range multiCharPuncts {
+		byFirst[op[0]] = append(byFirst[op[0]], op)
+	}
+	return byFirst
+}()
+
 func (s *scanner) scanPunct() Token {
 	start := s.pos
 	startLine := s.line
 	startCol := s.colAt(start)
 
 	rem := s.src[s.pos:]
-	for _, op := range multiCharPuncts {
+	for _, op := range multiCharPunctsByFirst[rem[0]] {
 		if len(rem) >= len(op) && string(rem[:len(op)]) == op {
 			// Ensure '?.' followed by digit (ternary `x ?.5 : 1` vs `x?.y`) is treated as '?'.
 			if op == "?." && len(rem) > 2 && rem[2] >= '0' && rem[2] <= '9' {
@@ -1193,7 +1279,12 @@ func (s *scanner) scanPunct() Token {
 		size = 1
 	}
 	s.pos += size
+	// A one-byte conversion is allocation-free and emit reads ASCII
+	// punctuation, so counting keeps only that.
 	raw := string(s.src[start:s.pos])
+	if size > 1 {
+		raw = s.rawText(start)
+	}
 	return Token{
 		Kind:  TokenPunct,
 		Value: raw,
