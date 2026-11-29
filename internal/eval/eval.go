@@ -679,8 +679,8 @@ func measureProxyLatencyTiers(fixtures []builtFixture) (coldP50, coldP95, warmP5
 		if err != nil {
 			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy seed fingerprint %s@%s: %w", b.name, b.prevVer, err)
 		}
-		// The proxy stores the packument's publish time with each fingerprint;
-		// without it an admitted baseline is of unknown age and is verified again.
+		// Store the packument's publish time with the fingerprint, as the proxy
+		// does when it inspects a release.
 		prevFP.PublishedAt = prevPublishedAt
 		if _, err := st.PutTarball(prevFP.SHA512, b.prevTgz); err != nil {
 			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy seed tarball %s@%s: %w", b.name, b.prevVer, err)
