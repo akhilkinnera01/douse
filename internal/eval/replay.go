@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/proxy"
@@ -23,6 +24,9 @@ import (
 // ReplayOptions configures a real-proxy incident + benign replay evaluation.
 type ReplayOptions struct {
 	Profile policy.Profile
+	// FlowDiff, when set, applies that flow diff mode and adds the
+	// capability-reuse mirrors of buildFlowReplayScenarios.
+	FlowDiff flowdiff.Mode
 }
 
 // ReplayCaseResult records the end-to-end HTTP outcome of replaying one
@@ -412,6 +416,10 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 		return ReplayReport{}, err
 	}
 	scenarios := buildReplayScenarios()
+	if opts.FlowDiff != "" {
+		polOpts.FlowDiff = opts.FlowDiff
+		scenarios = append(scenarios, buildFlowReplayScenarios(opts.FlowDiff)...)
+	}
 
 	// Build tarballs and upstream mock registry serving real packuments with
 	// RFC3339 publish timestamps and SHA-512 SRI integrity strings.
