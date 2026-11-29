@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/osv"
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/store"
 )
@@ -367,6 +368,99 @@ func TestPublishTimesDecideWhetherAPackageWithoutBaselineIsBrandNew(t *testing.T
 	allowMissing := func(c *Config) { c.AllowMissingPublishTimestamps = true }
 	if got := coldDecisionWith(t, reg.URL, pkg, "16.0.1", allowMissing); got != string(model.DecisionAllowFastLane) {
 		t.Fatalf("missing timestamps allowed: got %s, want ALLOW_FAST_LANE", got)
+	}
+}
+
+// TestMalwareAnchorDoesNotQuarantineYoungPredecessor covers a clean young
+// predecessor whose continuity anchor has an OSV malware advisory. The refused
+// anchor used to come back as a hard rejection of the predecessor, so the
+// clean 1.0.2 was recorded as QUARANTINED in decisions.json and the
+// packument's latest tag was moved off it, even after a restart. The anchor's
+// advisory says nothing against 1.0.2, which must stay OBSERVED, while 1.0.1
+// itself is still quarantined when the walk reaches it.
+func TestMalwareAnchorDoesNotQuarantineYoungPredecessor(t *testing.T) {
+	now := time.Now()
+	pkg := "mal-anchor"
+	osvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Package struct {
+				Name string `json:"name"`
+			} `json:"package"`
+			Version string `json:"version"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Package.Name == pkg && req.Version == "1.0.1" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"vulns": []map[string]any{{"id": "MAL-2026-0001"}}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	}))
+	defer osvSrv.Close()
+
+	mk := func(ver string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": "module.exports = (x) => x + 1;\n"})
+	}
+	reg := newTimedRegistry(t, pkg, "1.0.2", map[string]timedVersion{
+		"1.0.0":      {tgz: mk("1.0.0"), publishedAt: now.Add(-60 * 24 * time.Hour)},
+		"1.0.1":      {tgz: mk("1.0.1"), publishedAt: now.Add(-30 * 24 * time.Hour)},
+		"1.0.2":      {tgz: mk("1.0.2"), publishedAt: now.Add(-3 * time.Hour)},
+		"1.0.3-rc.1": {tgz: mk("1.0.3-rc.1"), publishedAt: now.Add(-1 * time.Hour)},
+	})
+
+	dir := t.TempDir()
+	start := func() (*store.Store, *httptest.Server) {
+		st, err := store.New(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL:          reg.URL,
+			Store:                st,
+			OSVClient:            osv.NewClient(osv.Options{BaseURL: osvSrv.URL, Timeout: 2 * time.Second}),
+			FailMode:             FailClosed,
+			AllowPrivateUpstream: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := httptest.NewServer(srv)
+		t.Cleanup(ts.Close)
+		return st, ts
+	}
+	latest := func(proxyURL string) string {
+		t.Helper()
+		resp, err := http.Get(proxyURL + "/" + pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var doc struct {
+			DistTags map[string]string `json:"dist-tags"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.DistTags["latest"]
+	}
+
+	st, ts := start()
+	if got := requestDecision(t, ts.URL, pkg, "1.0.3-rc.1"); got != string(model.DecisionAllowFastLane) {
+		t.Fatalf("1.0.3-rc.1 got %s, want ALLOW_FAST_LANE against the aged 1.0.0", got)
+	}
+	if rec, err := st.GetDecision(pkg, "1.0.2"); err != nil || rec == nil || rec.State != model.TrustObserved {
+		t.Fatalf("clean young 1.0.2 must stay OBSERVED, got %+v (err %v)", rec, err)
+	}
+	if rec, err := st.GetDecision(pkg, "1.0.1"); err != nil || rec == nil || rec.State != model.TrustQuarantined {
+		t.Fatalf("1.0.1 with a malware advisory must be QUARANTINED, got %+v (err %v)", rec, err)
+	}
+	if got := latest(ts.URL); got != "1.0.2" {
+		t.Fatalf("latest rewritten to %q, want the clean 1.0.2", got)
+	}
+	ts.Close()
+
+	_, ts = start()
+	if got := latest(ts.URL); got != "1.0.2" {
+		t.Fatalf("after restart latest is %q, want the clean 1.0.2", got)
 	}
 }
 

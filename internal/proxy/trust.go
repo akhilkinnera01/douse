@@ -417,12 +417,17 @@ func (s *Server) verifyPredecessorTrust(
 			if anchorMeta == nil {
 				return false, false, fmt.Sprintf("predecessor %s is younger than 72h and has no older release to verify against", fp.Version), nil
 			}
-			anchorFP, hard, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
+			anchorFP, _, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
 			if err != nil {
 				return false, false, "", fmt.Errorf("%w: continuity anchor %s: %v", errYoungPredecessorUnverifiable, anchorMeta.version, err)
 			}
 			if anchorFP == nil {
-				return false, hard, reason, nil
+				// A refused anchor only means this predecessor cannot be
+				// verified; even an anchor with a malware advisory says
+				// nothing against it. Leave it OBSERVED rather than
+				// quarantining a release that may be clean. The flagged
+				// anchor is quarantined itself if the walk reaches it.
+				return false, false, reason, nil
 			}
 			next := *fp
 			delta := ComputeFullDelta(anchorFP, &next)
