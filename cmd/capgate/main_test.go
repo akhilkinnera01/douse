@@ -395,11 +395,11 @@ func TestCLISeedLockfile(t *testing.T) {
 }
 
 func TestCLIArchiveLimitFlags(t *testing.T) {
-	maxPack, lim, err := parseArchiveLimits(64, 32, 150, 16, 12000)
+	maxPack, lim, err := parseArchiveLimits(64, 48, 256, 16, 12000)
 	if err != nil {
 		t.Fatalf("parseArchiveLimits valid defaults failed: %v", err)
 	}
-	if maxPack != 64<<20 || lim.MaxCompressedBytes != 32<<20 || lim.MaxUncompressedBytes != 150<<20 ||
+	if maxPack != 64<<20 || lim.MaxCompressedBytes != 48<<20 || lim.MaxUncompressedBytes != 256<<20 ||
 		lim.MaxFiles != 12000 || lim.MaxSingleFileBytes != 16<<20 {
 		t.Fatalf("unexpected parsed limits: maxPack=%d lim=%+v", maxPack, lim)
 	}
