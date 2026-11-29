@@ -73,6 +73,21 @@ func (s *Server) ensurePrevFingerprint(
 			//    admission, or aged (>=72h) OSV-checked zero-escalation continuity.
 			anchorMeta := selectContinuityAnchor(prevMeta, candidates[i+1:])
 			admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
+			if errors.Is(err, errYoungPredecessorUnverifiable) {
+				// Every candidate from here back would need the same missing
+				// anchor, so stop walking and evaluate with no baseline, which is
+				// stricter than any baseline could be.
+				s.metrics.prevFetchErrors.Add(1)
+				s.logger.Warn("young predecessor could not be verified; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
+				_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+					Package: pkg,
+					Version: prevMeta.version,
+					SHA512:  fp.SHA512,
+					State:   model.TrustObserved,
+					Reason:  "predecessor bootstrap skipped: " + err.Error(),
+				})
+				break
+			}
 			if err != nil {
 				s.metrics.prevFetchErrors.Add(1)
 				return nil, "none", fmt.Errorf("verify predecessor %s@%s: %w", pkg, prevMeta.version, err)
@@ -343,8 +358,11 @@ func (s *Server) verifyPredecessorTrust(
 				return false, false, fmt.Sprintf("predecessor %s is younger than 72h and has no older release to verify against", fp.Version), nil
 			}
 			anchorFP, hard, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
-			if err != nil || anchorFP == nil {
-				return false, hard, reason, err
+			if err != nil {
+				return false, false, "", fmt.Errorf("%w: continuity anchor %s: %v", errYoungPredecessorUnverifiable, anchorMeta.version, err)
+			}
+			if anchorFP == nil {
+				return false, hard, reason, nil
 			}
 			next := *fp
 			delta := ComputeFullDelta(anchorFP, &next)
@@ -370,8 +388,14 @@ func (s *Server) verifyPredecessorTrust(
 		return false, false, "unapproved predecessor holds sensitive capabilities without older continuity anchor", nil
 	}
 	anchorFP, hard, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
-	if err != nil || anchorFP == nil {
-		return false, hard, reason, err
+	if err != nil {
+		if s.cfg.FailMode == FailClosed {
+			return false, false, "", err
+		}
+		return false, false, "older continuity anchor unavailable", nil
+	}
+	if anchorFP == nil {
+		return false, hard, reason, nil
 	}
 
 	anchorDelta := ComputeFullDelta(anchorFP, fp)
@@ -392,6 +416,12 @@ func (s *Server) verifyPredecessorTrust(
 	return true, false, "aged_anchor_verified", nil
 }
 
+// errYoungPredecessorUnverifiable means a predecessor inside the 72h window
+// could not be checked because its continuity anchor could not be fetched.
+// The bootstrap then falls back to no baseline instead of failing the request:
+// evaluating the requested version on its own is stricter than any baseline.
+var errYoungPredecessorUnverifiable = errors.New("young predecessor could not be verified against an older release")
+
 // continuityWindow is how long a release must have been public before it can
 // anchor trust on its own: long enough for OSV and the community to flag it.
 const continuityWindow = 72 * time.Hour
@@ -407,7 +437,8 @@ func publishedOutsideWindow(publishedAt time.Time) bool {
 // predecessor is verified against. It refuses anchors that are too close in
 // time to the predecessor, that lack timestamps when timestamps are required,
 // or that carry an OSV malware advisory. A nil fingerprint with a nil error
-// means the anchor was refused for the returned reason.
+// means the anchor was refused for the returned reason; a non-nil error means
+// it could not be fetched, and the caller decides what that costs.
 func (s *Server) loadContinuityAnchor(
 	ctx context.Context,
 	pkg string,
@@ -429,10 +460,7 @@ func (s *Server) loadContinuityAnchor(
 
 	anchorFP, err := s.fetchPredecessorFingerprint(ctx, pkg, *anchorMeta, authHeaders, authScope)
 	if err != nil {
-		if s.cfg.FailMode == FailClosed {
-			return nil, false, "", err
-		}
-		return nil, false, "older continuity anchor unavailable", nil
+		return nil, false, "", err
 	}
 	if s.cfg.OSVClient != nil {
 		if malID, isMal, _ := s.cfg.OSVClient.HasMalwareAdvisory(ctx, pkg, anchorFP.Version); isMal {
