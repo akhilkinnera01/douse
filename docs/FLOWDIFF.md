@@ -124,6 +124,11 @@ From the design review, all of these must hold first:
 - `NEW_GLOBAL_HOOK` is raised above Tier 3 only after its alias and guard
   handling passes the `axios` and `postmark-mcp` controls on real releases.
 
+Known gaps from the evaluation: `capgate calibrate` records no flow
+findings, so the 905-pair gates cannot yet be measured with the tool; the
+email classifier accepts made-up top-level domains (Tier 3 noise only);
+fingerprint overhead, with shared tokens, is 39% at p90, inside its gate.
+
 ## What flow diff does not claim
 
 - It is not a data-flow analysis in the sound sense, and not the first
