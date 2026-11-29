@@ -18,6 +18,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/eval"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
 func writeTempTarball(t *testing.T, dir, filename, pkg, ver string, scripts map[string]string, files map[string]string) (string, string) {
@@ -395,12 +396,13 @@ func TestCLISeedLockfile(t *testing.T) {
 }
 
 func TestCLIArchiveLimitFlags(t *testing.T) {
-	maxPack, lim, err := parseArchiveLimits(64, 48, 256, 16, 12000)
+	maxPack, lim, err := parseArchiveLimits(64, 48, 256, 16, 12000, 4_000_000, 32_000_000)
 	if err != nil {
 		t.Fatalf("parseArchiveLimits valid defaults failed: %v", err)
 	}
 	if maxPack != 64<<20 || lim.MaxCompressedBytes != 48<<20 || lim.MaxUncompressedBytes != 256<<20 ||
-		lim.MaxFiles != 12000 || lim.MaxSingleFileBytes != 16<<20 {
+		lim.MaxFiles != 12000 || lim.MaxSingleFileBytes != 16<<20 ||
+		lim.MaxFileTokens != 4_000_000 || lim.MaxArchiveTokens != 32_000_000 {
 		t.Fatalf("unexpected parsed limits: maxPack=%d lim=%+v", maxPack, lim)
 	}
 
@@ -415,11 +417,51 @@ func TestCLIArchiveLimitFlags(t *testing.T) {
 		{"zero-files", []string{"start", "--max-files", "0"}},
 		{"zero-file-mb", []string{"start", "--max-file-mb", "0"}},
 		{"run-zero-files", []string{"run", "--max-files", "0", "--", "true"}},
+		{"zero-file-tokens", []string{"start", "--max-file-tokens", "0"}},
+		{"negative-archive-tokens", []string{"start", "--max-archive-tokens", "-1"}},
+		{"run-zero-file-tokens", []string{"run", "--max-file-tokens", "0", "--", "true"}},
+		{"inspect-zero-archive-tokens", []string{"inspect", "pkg.tgz", "--max-archive-tokens", "0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			if err := run(tc.args, &out, &errBuf); err == nil {
-				t.Fatalf("expected error for %v, got nil", tc.args)
+			if err := run(tc.args, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "invalid --") {
+				t.Fatalf("expected an invalid flag error for %v, got %v", tc.args, err)
+			}
+		})
+	}
+}
+
+// TestCLIInspectTokenLimits checks that inspect refuses a tarball over
+// --max-file-tokens or --max-archive-tokens as over the archive limits, and
+// accepts one at either limit.
+func TestCLIInspectTokenLimits(t *testing.T) {
+	// Each file lexes to 1,000 tokens.
+	path, _ := writeTempTarball(t, t.TempDir(), "dense-1.0.0.tgz", "dense-pkg", "1.0.0", nil, map[string]string{
+		"a.js": strings.Repeat("a;", 500),
+		"b.js": strings.Repeat("a;", 500),
+	})
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		want  string // the error, or "" for success
+	}{
+		{"defaults", nil, ""},
+		{"file at the limit", []string{"--max-file-tokens", "1000"}, ""},
+		{"file over the limit", []string{"--max-file-tokens", "999"}, "has 1000 tokens, limit 999"},
+		{"archive at the limit", []string{"--max-archive-tokens", "2000"}, ""},
+		{"archive over the limit", []string{"--max-archive-tokens", "1999"}, "source files exceed 1999 tokens"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			err := run(append([]string{"inspect", path, "--json"}, tc.flags...), &out, &errBuf)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("inspect %v: %v", tc.flags, err)
+				}
+				return
+			}
+			if !errors.Is(err, tarball.ErrLimitExceeded) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("inspect %v: got %v, want a limit failure reporting %q", tc.flags, err, tc.want)
 			}
 		})
 	}

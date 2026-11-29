@@ -107,9 +107,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--ignore-scripts=true] -- <cmd> [args...]
-  capgate inspect <tarball.tgz> [--json|--sarif]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
@@ -149,6 +149,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 256, "maximum decompressed tarball size in MiB")
 	maxFiles := fs.Int("max-files", tarball.DefaultMaxFiles, "maximum file entries allowed inside a tarball")
 	maxFileMB := fs.Int64("max-file-mb", 16, "maximum single extracted file size in MiB")
+	maxFileTokens := fs.Int("max-file-tokens", tarball.DefaultMaxFileTokens, "maximum lexer tokens in one source file of a tarball (inspection memory follows tokens, not bytes)")
+	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
@@ -159,7 +161,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	}
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 
-	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles)
+	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles, *maxFileTokens, *maxArchiveTokens)
 	if err != nil {
 		return err
 	}
@@ -254,6 +256,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 256, "maximum decompressed tarball size in MiB")
 	maxFiles := fs.Int("max-files", tarball.DefaultMaxFiles, "maximum file entries allowed inside a tarball")
 	maxFileMB := fs.Int64("max-file-mb", 16, "maximum single extracted file size in MiB")
+	maxFileTokens := fs.Int("max-file-tokens", tarball.DefaultMaxFileTokens, "maximum lexer tokens in one source file of a tarball (inspection memory follows tokens, not bytes)")
+	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
@@ -267,7 +271,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		return errors.New("usage: capgate run [flags] -- <cmd> [args...]")
 	}
 
-	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles)
+	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles, *maxFileTokens, *maxArchiveTokens)
 	if err != nil {
 		return err
 	}
@@ -416,7 +420,7 @@ func mbToOptionBytes(mb int64) int64 {
 	return mb * (1 << 20)
 }
 
-func parseArchiveLimits(maxPackMB, maxTarballMB, maxUncompMB, maxFileMB int64, maxFiles int) (int64, tarball.Limits, error) {
+func parseArchiveLimits(maxPackMB, maxTarballMB, maxUncompMB, maxFileMB int64, maxFiles, maxFileTokens int, maxArchiveTokens int64) (int64, tarball.Limits, error) {
 	if maxPackMB <= 0 {
 		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-packument-mb %d (must be > 0)", maxPackMB)
 	}
@@ -432,12 +436,30 @@ func parseArchiveLimits(maxPackMB, maxTarballMB, maxUncompMB, maxFileMB int64, m
 	if maxFileMB <= 0 {
 		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-file-mb %d (must be > 0)", maxFileMB)
 	}
-	return maxPackMB << 20, tarball.Limits{
+	limits, err := withTokenLimits(tarball.Limits{
 		MaxCompressedBytes:   maxTarballMB << 20,
 		MaxUncompressedBytes: maxUncompMB << 20,
 		MaxFiles:             maxFiles,
 		MaxSingleFileBytes:   maxFileMB << 20,
-	}, nil
+	}, maxFileTokens, maxArchiveTokens)
+	if err != nil {
+		return 0, tarball.Limits{}, err
+	}
+	return maxPackMB << 20, limits, nil
+}
+
+// withTokenLimits returns limits with the per-file and per-archive token
+// limits of --max-file-tokens and --max-archive-tokens.
+func withTokenLimits(limits tarball.Limits, maxFileTokens int, maxArchiveTokens int64) (tarball.Limits, error) {
+	if maxFileTokens <= 0 {
+		return tarball.Limits{}, fmt.Errorf("invalid --max-file-tokens %d (must be > 0)", maxFileTokens)
+	}
+	if maxArchiveTokens <= 0 {
+		return tarball.Limits{}, fmt.Errorf("invalid --max-archive-tokens %d (must be > 0)", maxArchiveTokens)
+	}
+	limits.MaxFileTokens = maxFileTokens
+	limits.MaxArchiveTokens = maxArchiveTokens
+	return limits, nil
 }
 
 func splitCSV(raw string) []string {
@@ -467,16 +489,22 @@ func runInspect(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "output JSON")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
+	maxFileTokens := fs.Int("max-file-tokens", tarball.DefaultMaxFileTokens, "maximum lexer tokens in one source file of the tarball")
+	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of the tarball")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: capgate inspect <tarball.tgz> [--json|--sarif]")
+		return errors.New("usage: capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]")
+	}
+	limits, err := withTokenLimits(tarball.DefaultLimits(), *maxFileTokens, *maxArchiveTokens)
+	if err != nil {
+		return err
 	}
 
-	fp, err := inspectTarballFile(pos[0])
+	fp, err := inspectTarballFile(pos[0], limits)
 	if err != nil {
 		return err
 	}
@@ -539,11 +567,11 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]")
 	}
 
-	prevFP, err := inspectTarballFile(pos[0])
+	prevFP, err := inspectTarballFile(pos[0], tarball.DefaultLimits())
 	if err != nil {
 		return fmt.Errorf("inspect prev: %w", err)
 	}
-	nextFP, err := inspectTarballFile(pos[1])
+	nextFP, err := inspectTarballFile(pos[1], tarball.DefaultLimits())
 	if err != nil {
 		return fmt.Errorf("inspect new: %w", err)
 	}
@@ -960,14 +988,13 @@ func loadPackagesFile(path string) ([]string, error) {
 	return out, nil
 }
 
-func inspectTarballFile(path string) (model.Fingerprint, error) {
+func inspectTarballFile(path string, limits tarball.Limits) (model.Fingerprint, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return model.Fingerprint{}, err
 	}
 	defer f.Close()
 
-	limits := tarball.DefaultLimits()
 	data, err := io.ReadAll(io.LimitReader(f, limits.MaxCompressedBytes+1))
 	if err != nil {
 		return model.Fingerprint{}, fmt.Errorf("read %s: %w", path, err)
