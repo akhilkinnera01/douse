@@ -5,7 +5,9 @@ package capability
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,6 +39,18 @@ const (
 // 12,000 small files kept 2.4M items and grew the heap by 2.9 GiB. The most
 // among 31 large npm packages was 8,987 (aws-cdk-lib).
 const maxEvidence = 20_000
+
+// maxEgressDestinations caps the distinct egress hosts a fingerprint keeps,
+// and separately its distinct suspicious egress sinks. Unlike evidence,
+// both drive decisions, so a package with more is refused rather than
+// fingerprinted in part. The most among 31 large npm packages was 328 hosts
+// (googleapis) and no suspicious sinks.
+const maxEgressDestinations = 10_000
+
+// ErrFingerprintLimit is returned when a package yields more egress hosts,
+// suspicious egress sinks, MCP artifacts or MCP artifact text than a
+// fingerprint keeps.
+var ErrFingerprintLimit = errors.New("fingerprint exceeds limit")
 
 var secretPathSubstrings = []string{
 	".ssh",
@@ -137,7 +151,7 @@ var globalObjects = map[string]bool{
 // AnalyzeSource lexes and inspects a single JS/TS/MJS/CJS source file, returning
 // pinned capability evidence, the combined capability bitmask, and any extracted
 // MCP tool-registration artifacts. Its constant folding is unbounded, as in
-// BuildFingerprint.
+// BuildFingerprint, and it stops collecting artifacts just past their caps.
 func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact) {
 	tokens, _ := sourceTokens(filename, src, nil)
 	ev, caps, arts, _, _ := analyzeSourceDetailed(filename, src, tokens)
@@ -158,8 +172,8 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 	var (
 		evidence         []model.Evidence
 		caps             model.Capability
-		egressHosts      []string
-		suspiciousEgress []string
+		egressHosts      = destinations{}
+		suspiciousEgress = destinations{}
 	)
 
 	addEvidence := func(capBit model.Capability, line int, reason string) {
@@ -236,9 +250,9 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 				addEvidence(model.CapSecretPaths, tok.Line, fmt.Sprintf("references sensitive path/token %q", pat))
 			}
 			if hosts, susp := extractEgressDestinations(tok.Value); len(hosts) > 0 || len(susp) > 0 {
-				egressHosts = appendUniqueSorted(egressHosts, hosts...)
+				egressHosts.add(hosts...)
 				if len(susp) > 0 {
-					suspiciousEgress = appendUniqueSorted(suspiciousEgress, susp...)
+					suspiciousEgress.add(susp...)
 					for _, s := range susp {
 						addEvidence(model.CapNetEgress, tok.Line, fmt.Sprintf("references suspicious egress sink %q", s))
 					}
@@ -356,11 +370,9 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 						hasEvalOrExecInFile = true
 					}
 				}
-				if len(decHosts) > 0 {
-					egressHosts = appendUniqueSorted(egressHosts, decHosts...)
-				}
+				egressHosts.add(decHosts...)
 				if len(decSusp) > 0 {
-					suspiciousEgress = appendUniqueSorted(suspiciousEgress, decSusp...)
+					suspiciousEgress.add(decSusp...)
 					for _, s := range decSusp {
 						addEvidence(model.CapNetEgress|model.CapObfuscation, bc.line, fmt.Sprintf("decoded %s payload references suspicious egress sink %q", bc.kind, s))
 					}
@@ -393,7 +405,7 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 
 	fillSnippets(src, evidence)
 	artifacts := extractMCPArtifacts(filename, tokens)
-	return evidence, caps, artifacts, egressHosts, suspiciousEgress
+	return evidence, caps, artifacts, egressHosts.sorted(), suspiciousEgress.sorted()
 }
 
 // PackageExtras carries additional archive-level security signals extracted
@@ -427,7 +439,10 @@ type FingerprintInput struct {
 // analyzed files plus 1 MiB across the package. Exceeding either fails the
 // whole fingerprint with an error wrapping lexer.ErrFoldLimit: such a package
 // must be refused like a tarball over its limits, because analyzing it
-// without those folds could miss capabilities.
+// without those folds could miss capabilities. Likewise, a package with
+// more egress hosts, suspicious egress sinks or MCP artifacts than a
+// fingerprint keeps fails with an error wrapping ErrFingerprintLimit, since
+// dropping some could hide a change that decisions depend on.
 func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 	return buildFingerprint(
 		in.Package,
@@ -450,8 +465,9 @@ func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 // BuildFingerprint constructs a complete static Fingerprint for an npm package
 // version from its metadata, lifecycle scripts, binding.gyp presence, source
 // files, and any pre-extracted non-code MCP artifacts (such as SKILL.md).
-// Unlike BuildFingerprintFromInput it does not bound constant folding, so it
-// suits trusted fixtures, not untrusted packages.
+// Unlike BuildFingerprintFromInput it does not bound constant folding or
+// refuse a package past the fingerprint's caps, so it suits trusted
+// fixtures, not untrusted packages.
 func BuildFingerprint(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -465,7 +481,7 @@ func BuildFingerprint(
 // BuildFingerprintWithExtras constructs a Fingerprint including archive-level
 // extras such as prebuilt .node native binaries, .wasm modules, and remote
 // URL/git dependencies. Like BuildFingerprint, it does not bound constant
-// folding.
+// folding or refuse a package past the fingerprint's caps.
 func BuildFingerprintWithExtras(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -478,8 +494,11 @@ func BuildFingerprintWithExtras(
 	return fp
 }
 
-// buildFingerprint implements the fingerprint builders. With boundFolds,
-// folding runs within lexer.FoldBudgets; otherwise it cannot fail.
+// buildFingerprint implements the fingerprint builders. With bounded,
+// folding runs within lexer.FoldBudgets, and a package whose egress
+// destinations or MCP artifacts exceed their caps fails with
+// ErrFingerprintLimit. Otherwise it cannot fail, and stops collecting each
+// of those just past its cap.
 func buildFingerprint(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -487,7 +506,7 @@ func buildFingerprint(
 	files map[string][]byte,
 	extraArtifacts []model.MCPArtifact,
 	extras PackageExtras,
-	boundFolds bool,
+	bounded bool,
 ) (model.Fingerprint, error) {
 	fp := model.Fingerprint{
 		AnalyzerVersion: AnalyzerVersion,
@@ -506,6 +525,9 @@ func buildFingerprint(
 		}
 	}
 
+	egressHosts, suspiciousEgress := destinations{}, destinations{}
+	codeArtifactText := 0
+
 	// Inspect npm install lifecycle hooks and their shell command payloads.
 	for _, hook := range lifecycleScripts {
 		if cmd := strings.TrimSpace(scripts[hook]); cmd != "" {
@@ -521,8 +543,8 @@ func buildFingerprint(
 			scCaps, scEv, scHosts, scSusp := analyzeLifecycleScript(hook, cmd)
 			fp.Capabilities |= scCaps
 			fp.Evidence = appendEvidence(fp.Evidence, scEv...)
-			fp.EgressHosts = appendUniqueSorted(fp.EgressHosts, scHosts...)
-			fp.SuspiciousEgress = appendUniqueSorted(fp.SuspiciousEgress, scSusp...)
+			egressHosts.add(scHosts...)
+			suspiciousEgress.add(scSusp...)
 		}
 	}
 
@@ -588,7 +610,7 @@ func buildFingerprint(
 	// by the size of everything analyzed, which also bounds what evidence and
 	// artifacts can keep of folded strings.
 	var packageBudget *lexer.FoldBudget
-	if boundFolds {
+	if bounded {
 		analyzed := 0
 		for _, name := range filenames {
 			if isAnalyzableScript(name, files[name]) {
@@ -620,17 +642,49 @@ func buildFingerprint(
 			}
 			fp.FileCaps[name] = caps
 		}
-		fp.EgressHosts = appendUniqueSorted(fp.EgressHosts, hosts...)
-		fp.SuspiciousEgress = appendUniqueSorted(fp.SuspiciousEgress, susp...)
+		egressHosts.add(hosts...)
+		suspiciousEgress.add(susp...)
 		fp.Evidence = appendEvidence(fp.Evidence, ev...)
 		fp.MCPArtifacts = append(fp.MCPArtifacts, arts...)
+		for _, a := range arts {
+			codeArtifactText += mcpArtifactText(a)
+		}
+		if bounded {
+			if err := checkFingerprintCaps(len(egressHosts), len(suspiciousEgress), len(fp.MCPArtifacts), codeArtifactText); err != nil {
+				return model.Fingerprint{}, err
+			}
+		}
 	}
 
 	if len(extraArtifacts) > 0 {
 		fp.MCPArtifacts = append(fp.MCPArtifacts, extraArtifacts...)
 	}
+	if bounded {
+		if err := checkFingerprintCaps(len(egressHosts), len(suspiciousEgress), len(fp.MCPArtifacts), codeArtifactText); err != nil {
+			return model.Fingerprint{}, err
+		}
+	}
+	fp.EgressHosts = egressHosts.sorted()
+	fp.SuspiciousEgress = suspiciousEgress.sorted()
 
 	return fp, nil
+}
+
+// checkFingerprintCaps fails with ErrFingerprintLimit when a fingerprint's
+// egress hosts, suspicious egress sinks, MCP artifacts or the text of the
+// artifacts found in code exceed their caps.
+func checkFingerprintCaps(hosts, suspicious, artifacts, codeArtifactText int) error {
+	switch {
+	case hosts > maxEgressDestinations:
+		return fmt.Errorf("%w: more than %d egress hosts", ErrFingerprintLimit, maxEgressDestinations)
+	case suspicious > maxEgressDestinations:
+		return fmt.Errorf("%w: more than %d suspicious egress sinks", ErrFingerprintLimit, maxEgressDestinations)
+	case artifacts > maxMCPArtifacts:
+		return fmt.Errorf("%w: more than %d MCP artifacts", ErrFingerprintLimit, maxMCPArtifacts)
+	case codeArtifactText > maxMCPArtifactText:
+		return fmt.Errorf("%w: more than %d bytes of MCP artifact text in code", ErrFingerprintLimit, maxMCPArtifactText)
+	}
+	return nil
 }
 
 // ComputeDelta compares an optional previous version Fingerprint against next
@@ -1569,6 +1623,33 @@ func snippetAt(src []byte, start int) string {
 		return truncateSnippet(raw + "...")
 	}
 	return truncateSnippet(raw)
+}
+
+// destinations collects distinct egress hosts or suspicious egress sinks.
+// It stops growing just past maxEgressDestinations, which is enough for
+// buildFingerprint to refuse the package, so a file of a million URLs costs
+// neither the memory to hold them nor time to sort them on every add. It
+// copies what it keeps, so a short host does not pin the string it was
+// found in.
+type destinations map[string]struct{}
+
+func (d destinations) add(items ...string) {
+	for _, s := range items {
+		if len(d) > maxEgressDestinations {
+			return
+		}
+		if _, ok := d[s]; !ok {
+			d[strings.Clone(s)] = struct{}{}
+		}
+	}
+}
+
+// sorted returns what d holds in order, or nil if it is empty.
+func (d destinations) sorted() []string {
+	if len(d) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(d))
 }
 
 // appendEvidence appends ev to a fingerprint's evidence, keeping at most
