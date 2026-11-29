@@ -173,7 +173,7 @@ func (s *Server) tryServeFromCAS(
 		}
 	}
 	s.recordDurableDecision(pkg, vm.version, verifiedSHA, decision, baselineSource)
-	s.updateQuarantineState(pkg, vm.version, verifiedSHA, decision.Decision)
+	s.updateQuarantineState(pkg, vm.version, verifiedSHA, decision)
 
 	if decision.Decision == model.DecisionQuarantine {
 		return tarballEvalResult{decision: decision}, true, nil
@@ -371,7 +371,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 	s.recordDurableDecision(pkg, vm.version, sha512Hex, decision, baselineSource)
-	s.updateQuarantineState(pkg, vm.version, sha512Hex, decision.Decision)
+	s.updateQuarantineState(pkg, vm.version, sha512Hex, decision)
 
 	if decision.Decision == model.DecisionQuarantine {
 		return tarballEvalResult{decision: decision}, nil
