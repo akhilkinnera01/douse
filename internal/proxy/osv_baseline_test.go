@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -402,5 +403,39 @@ func TestFlaggedApprovedBaselineIsRejectedOnce(t *testing.T) {
 	}
 	if rec, _ := st.GetDecision(fx.pkg, "1.0.1"); !reflect.DeepEqual(rec, rejected) {
 		t.Fatalf("the rejected baseline's decision was rewritten: %+v -> %+v", rejected, rec)
+	}
+}
+
+// A young predecessor is judged by the engine against an aged anchor before it
+// may serve as a baseline. Its own OSV lookup has been made by then, so the
+// engine takes that answer: judging a young 1.0.1 costs no more OSV queries
+// for it than admitting an aged one.
+func TestYoungPredecessorCheckReusesItsOSVAnswer(t *testing.T) {
+	queriesFor101 := func(t *testing.T, age time.Duration) int {
+		t.Helper()
+		now := time.Now()
+		pkg := fmt.Sprintf("osvyoung-%dh", int(age.Hours()))
+		mk := func(ver, body string) []byte {
+			return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": body})
+		}
+		reg := newTimedRegistry(t, pkg, "1.0.2", map[string]timedVersion{
+			"1.0.0": {tgz: mk("1.0.0", "module.exports = (x) => x + 1;\n"), publishedAt: now.Add(-30 * 24 * time.Hour)},
+			"1.0.1": {tgz: mk("1.0.1", "module.exports = (x) => (x | 0) + 1;\n"), publishedAt: now.Add(-age)},
+			"1.0.2": {tgz: mk("1.0.2", "module.exports = (x) => Number(x) + 1;\n"), publishedAt: now.Add(-time.Hour)},
+		})
+		fake := newFakeOSV(t)
+		_, st, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, fake.newClient(), nil)
+		out := getTarball(t, ts, pkg, "1.0.2")
+		ev := lastAuditFor(t, st, pkg, "1.0.2")
+		if out.decision != string(model.DecisionAllowFastLane) || ev.PrevVersion != "1.0.1" || ev.BaselineSource != "standalone_clean" {
+			t.Fatalf("precondition: 1.0.2 should fast-lane against a standalone_clean 1.0.1, got %d %q against %q (%s)",
+				out.status, out.decision, ev.PrevVersion, ev.BaselineSource)
+		}
+		return fake.queriesFor(pkg, "1.0.1")
+	}
+	aged := queriesFor101(t, 10*24*time.Hour)
+	young := queriesFor101(t, 3*time.Hour)
+	if aged == 0 || young != aged {
+		t.Fatalf("OSV was asked about 1.0.1 %d time(s) when it was young and %d when it was aged, want the same nonzero count", young, aged)
 	}
 }
