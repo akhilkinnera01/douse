@@ -625,6 +625,78 @@ func TestAgedReleaseCheckStopsAfterFourLookups(t *testing.T) {
 	}
 }
 
+// The aged-release check skips a release that may not serve as a baseline
+// before it counts a lookup, so such releases cannot use up the four lookups
+// and hide an older clean release. The four aged releases newer than the
+// clean 1.0.0 are each disallowed in a different way: blocked, quarantined,
+// revoked, or allowed only with a warning. The four young releases add network
+// access over their anchor, so the predecessor walk spends its four hops on
+// them without admitting one. 1.1.0 is a look-alike of axios and would be
+// quarantined as a possible slopsquat if the check stopped before 1.0.0.
+func TestAgedReleaseCheckSkipsDisallowedReleasesWithoutCounting(t *testing.T) {
+	now := time.Now()
+	pkg := "axois"
+	plain := "module.exports = (x) => x + 1;\n"
+	egress := `const https = require("https"); module.exports = (u) => https.get(u);` + "\n"
+	mk := func(ver, body string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": body})
+	}
+	versions := map[string]timedVersion{
+		"1.0.0": {tgz: mk("1.0.0", plain), publishedAt: now.Add(-40 * 24 * time.Hour)},
+		"1.1.0": {tgz: mk("1.1.0", plain), publishedAt: now.Add(-30 * time.Minute)},
+	}
+	for patch := 1; patch <= 8; patch++ {
+		ver := fmt.Sprintf("1.0.%d", patch)
+		if patch <= 4 {
+			versions[ver] = timedVersion{tgz: mk(ver, plain), publishedAt: now.Add(-time.Duration(40-patch) * 24 * time.Hour)}
+		} else {
+			versions[ver] = timedVersion{tgz: mk(ver, egress), publishedAt: now.Add(-time.Duration(13-patch) * time.Hour)}
+		}
+	}
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := func(ver string) string { return store.SHA512Hex(versions[ver].tgz) }
+	for _, rec := range []model.DecisionRecord{
+		{Package: pkg, Version: "1.0.3", SHA512: sha("1.0.3"), State: model.TrustQuarantined, Quarantined: true, Reason: "strict policy: newly added capability (NET_EGRESS) requires SHA-512 approval"},
+		{Package: pkg, Version: "1.0.1", SHA512: sha("1.0.1"), State: model.TrustWarned, Reason: "non-coupled capability addition (NET_EGRESS); allowed with warning"},
+	} {
+		if err := st.PutDecision(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.MarkRevoked(pkg, "1.0.2", ""); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeOSV(t)
+	client := fake.newClient()
+	opts, err := policy.OptionsForProfile(policy.ProfileBalanced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.OSVClient = client
+	opts.BlockedPackages = []string{pkg + "@1.0.4"}
+	_, _, ts := newOSVTestProxy(t, newTimedRegistry(t, pkg, "1.1.0", versions).URL, policy.ProfileBalanced, client, func(cfg *Config) {
+		cfg.Store = st
+		cfg.Engine = policy.NewEngine(opts)
+	})
+
+	out := getTarball(t, ts, pkg, "1.1.0")
+	if ev := lastAuditFor(t, st, pkg, "1.1.0"); out.decision != string(model.DecisionAllowFastLane) || ev.PrevVersion != "" {
+		t.Fatalf("1.1.0 got %d %q against %q (%s), want the fast lane without a baseline: 1.0.0 shows the package is not brand-new", out.status, out.decision, ev.PrevVersion, ev.Reason)
+	}
+	if fake.queriesFor(pkg, "1.0.0") == 0 {
+		t.Fatal("the clean aged release 1.0.0 was never looked up")
+	}
+	for patch := 1; patch <= 4; patch++ {
+		if got := fake.queriesFor(pkg, fmt.Sprintf("1.0.%d", patch)); got != 0 {
+			t.Fatalf("OSV was asked about the disallowed release 1.0.%d %d time(s)", patch, got)
+		}
+	}
+}
+
 // anchorScenario is a package whose baseline, when OSV answers, is a
 // predecessor that is verified against an aged continuity anchor.
 type anchorScenario struct {
