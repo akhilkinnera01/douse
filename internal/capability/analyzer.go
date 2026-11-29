@@ -134,7 +134,11 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 }
 
 func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
-	tokens := propagateConstStrings(lexer.ExtractTokens(filename, src))
+	return analyzeTokens(filename, src, analysisTokens(filename, src))
+}
+
+// analyzeTokens is analyzeSourceDetailed on tokens from analysisTokens.
+func analyzeTokens(filename string, src []byte, tokens []lexer.Token) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
 	lines := buildLineOffsets(src)
 
 	var (
@@ -538,13 +542,18 @@ func BuildFingerprintWithExtras(
 	}
 	slices.Sort(filenames)
 
+	flow := newFlowSummarizer()
 	for _, name := range filenames {
 		content := files[name]
 		fp.TotalBytes += int64(len(content))
 		if !isAnalyzableScript(name, content) {
 			continue
 		}
-		ev, caps, arts, hosts, susp := analyzeSourceDetailed(name, content)
+		start := time.Now()
+		tokens := analysisTokens(name, content)
+		lexTime := time.Since(start)
+		ev, caps, arts, hosts, susp := analyzeTokens(name, content, tokens)
+		flow.Add(name, content, tokens, lexTime)
 		fp.Capabilities |= caps
 		if caps != 0 {
 			if fp.FileCaps == nil {
@@ -562,7 +571,7 @@ func BuildFingerprintWithExtras(
 		fp.MCPArtifacts = append(fp.MCPArtifacts, extraArtifacts...)
 	}
 
-	fp.Flow = summarizeFlow(files)
+	fp.Flow = flow.Finish()
 	return fp
 }
 

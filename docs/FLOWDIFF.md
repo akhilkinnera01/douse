@@ -149,9 +149,11 @@ From the design review, all of these must hold first:
   `xrpl` pairs are one incident. The `postmark-mcp` and `nx` samples are
   reconstructions, not the shipped tarballs, and the benign corpus pairs
   were seen while tuning.
-- It is not free. Files are lexed a second time for the summary, which
-  roughly doubles fingerprint time on script-heavy packages until the token
-  stream is shared with the capability analyzer.
+- It is not free. The summary reads the capability analyzer's own token
+  stream, so files are lexed once, but the walk over the tokens still
+  costs time: on 64 real versions, measured serially, fingerprint time
+  rises by 28% at the median and 39% at p90 (36% at p90 on versions whose
+  fingerprint takes at least 20 ms), mostly in the hook and sink scans.
 - It does not cover mail SDKs generally. Only a fixed list of mail calls
   (`sendEmail`, `sendMail`, `sendTransacEmail`, `emails.send` and close
   variants) counts as a mail sink; other SDKs are covered only by the

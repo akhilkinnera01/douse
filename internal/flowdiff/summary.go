@@ -61,9 +61,9 @@ func scriptExt(name string, _ []byte) bool {
 	return false
 }
 
-// Limits is the time valve. The walk after lexing may take at most
-// max(Floor, WalkToLex times the lexing time); past that, Summarize stops
-// and marks the summary Partial. A zero Limits disables the valve.
+// Limits is the time valve. The walk over the tokens may take at most
+// max(Floor, WalkToLex times the lexing time); past that, the summary stops
+// and is marked Partial. A zero Limits disables the valve.
 type Limits struct {
 	Floor     time.Duration
 	WalkToLex float64
@@ -79,32 +79,64 @@ const valveEvery = 4096
 // path. Files are visited in sorted order and each key keeps its first site,
 // so the result depends only on the input (unless the valve trips).
 func Summarize(files map[string][]byte, fe Frontend, lim Limits) *model.FlowSummary {
-	fe = fe.withDefaults()
 	names := make([]string, 0, len(files))
 	for n := range files {
 		names = append(names, n)
 	}
 	slices.Sort(names)
 
-	b := newBuilder(fe, lim)
+	s := NewSummarizer(fe, lim)
 	for _, name := range names {
-		if b.over() {
-			b.partial = true
+		if s.b.partial {
 			break
 		}
 		src := files[name]
-		if !fe.Analyzable(name, src) {
+		if !s.b.fe.Analyzable(name, src) {
 			continue
 		}
 		t0 := time.Now()
-		toks := fe.Tokens(name, src)
-		b.lexTime += time.Since(t0)
-		b.scanFile(&file{name: name, src: src, toks: toks, fixture: fixturePath(name)})
-		if b.partial {
-			break
-		}
+		toks := s.b.fe.Tokens(name, src)
+		s.Add(name, src, toks, time.Since(t0))
 	}
-	return b.finish()
+	return s.Finish()
+}
+
+// Summarizer builds a flow summary from files fed one at a time, for a
+// caller that lexes every file anyway: the capability analyzer hands over
+// its own token stream, so each file is lexed once. Fed the same files and
+// tokens in the same order, it gives what Summarize gives.
+type Summarizer struct {
+	b *builder
+}
+
+// NewSummarizer returns a Summarizer with the given frontend and valve.
+func NewSummarizer(fe Frontend, lim Limits) *Summarizer {
+	return &Summarizer{b: newBuilder(fe.withDefaults(), lim)}
+}
+
+// Add scans one file. Files must come in sorted path order and only if the
+// frontend's Analyzable accepts them; toks are the frontend's tokens for
+// src, and lexTime is what producing them took, which sets the valve's
+// budget.
+func (s *Summarizer) Add(name string, src []byte, toks []lexer.Token, lexTime time.Duration) {
+	b := s.b
+	if b.partial {
+		return
+	}
+	b.lexTime += lexTime
+	if b.over() {
+		b.partial = true
+		return
+	}
+	b.scanStart, b.scanning = time.Now(), true
+	b.scanFile(&file{name: name, src: src, toks: toks, fixture: fixturePath(name)})
+	b.walk += time.Since(b.scanStart)
+	b.scanning = false
+}
+
+// Finish returns the summary of the files added so far.
+func (s *Summarizer) Finish() *model.FlowSummary {
+	return s.b.finish()
 }
 
 // file is one script being summarized.
@@ -116,12 +148,14 @@ type file struct {
 }
 
 type builder struct {
-	fe      Frontend
-	lim     Limits
-	start   time.Time
-	lexTime time.Duration
-	ticks   int
-	partial bool
+	fe        Frontend
+	lim       Limits
+	lexTime   time.Duration
+	walk      time.Duration // spent scanning files already added
+	scanStart time.Time     // start of the scan in progress
+	scanning  bool
+	ticks     int
+	partial   bool
 
 	sinks      factSet
 	recipients factSet
@@ -135,7 +169,6 @@ func newBuilder(fe Frontend, lim Limits) *builder {
 	return &builder{
 		fe:         fe,
 		lim:        lim,
-		start:      time.Now(),
 		sinks:      newFactSet(maxSinkFacts),
 		recipients: newFactSet(maxRecipientFacts),
 		sinkProv:   make(map[string]uint16),
@@ -153,7 +186,11 @@ func (b *builder) over() bool {
 	if budget < b.lim.Floor {
 		budget = b.lim.Floor
 	}
-	return time.Since(b.start)-b.lexTime > budget
+	walk := b.walk
+	if b.scanning {
+		walk += time.Since(b.scanStart)
+	}
+	return walk > budget
 }
 
 // tick is called once per loop iteration and checks the clock every
