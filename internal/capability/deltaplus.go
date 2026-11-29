@@ -682,6 +682,7 @@ func classifySuspiciousEgress(host, lowerPath string) (string, bool) {
 // downloaders, inline execution, and suspicious egress URLs.
 func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model.Evidence, hosts []string, suspicious []string) {
 	lower := strings.ToLower(cmd)
+	snippet := scriptSnippet(hook, cmd)
 	shellSignals := []struct {
 		needle string
 		capBit model.Capability
@@ -711,7 +712,7 @@ func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model
 				CapName:    sig.capBit.String(),
 				File:       "package.json",
 				Line:       1,
-				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+				Snippet:    snippet,
 				Reason:     fmt.Sprintf("%s (%q)", sig.reason, hook),
 			})
 		}
@@ -721,17 +722,33 @@ func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model
 	if len(suspicious) > 0 {
 		caps |= model.CapNetEgress
 		for _, s := range suspicious {
+			// A fingerprint keeps no more evidence than this, however many
+			// sinks a script names.
+			if len(ev) == maxEvidence {
+				break
+			}
 			ev = append(ev, model.Evidence{
 				Capability: model.CapNetEgress,
 				CapName:    model.CapNetEgress.String(),
 				File:       "package.json",
 				Line:       1,
-				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+				Snippet:    snippet,
 				Reason:     fmt.Sprintf("install hook references suspicious egress sink %q", s),
 			})
 		}
 	}
 	return caps, ev, hosts, suspicious
+}
+
+// scriptSnippet is truncateSnippet of "hook: cmd", made from the start of
+// cmd alone. A script can be as large as the manifest, and copying all of
+// it for each piece of evidence made a 1 MiB script naming 30,000 sinks
+// take 9 s.
+func scriptSnippet(hook, cmd string) string {
+	if len(cmd) > maxSnippetLen {
+		cmd = cmd[:maxSnippetLen]
+	}
+	return truncateSnippet(hook + ": " + cmd)
 }
 
 func diffStringSets(prev, next []string) []string {
