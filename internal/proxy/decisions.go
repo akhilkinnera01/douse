@@ -13,7 +13,9 @@ import (
 // SHA-512 approval normally lifts the quarantine for the packument rewrite and
 // the baseline walk, but not when malware is set: the policy engine refuses a
 // version with an OSV malware advisory whatever its approval, so advertising
-// it as latest or trusting it as a baseline would contradict the engine.
+// it as latest or trusting it as a baseline would contradict the engine. The
+// malware mark stays until OSV answers for the version without an advisory;
+// see evaluateTarget and updateQuarantineState.
 type quarantineEntry struct {
 	sha512  string
 	malware bool
@@ -72,6 +74,12 @@ func (s *Server) seedQuarantineState() error {
 }
 
 func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision model.PolicyDecision, baselineSource string) {
+	// A verdict reached without an answer from OSV for this version knows
+	// nothing about its malware advisory, so it must not replace the malware
+	// quarantine on record, which a restart rebuilds the mark from.
+	if decision.Delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(pkg, version) {
+		return
+	}
 	var state model.TrustState
 	quarantined := false
 	switch decision.Decision {
@@ -136,73 +144,77 @@ func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 	return true
 }
 
+// updateQuarantineState applies the verdict for pkg@version to the
+// quarantine set. A malware mark is lifted or cleared only by a verdict
+// reached with an answer from OSV for this version, which then listed no
+// advisory: during an OSV outage under osv-fail-mode open, or with OSV turned
+// off, the verdict knows nothing about the advisory and the mark stays. The
+// evaluation paths do not even ask the engine about such a version
+// (evaluateTarget), so this guards a mark that a concurrent evaluation
+// recorded meanwhile.
 func (s *Server) updateQuarantineState(pkg, version, sha512Hex string, decision model.PolicyDecision) {
-	switch decision.Decision {
-	case model.DecisionQuarantine:
-		if len(decision.Delta.MalwareAdvisories) > 0 || decision.Delta.MalwareOmitted > 0 {
-			s.markMalwareQuarantined(pkg, version, sha512Hex)
-		} else {
-			s.markQuarantined(pkg, version, sha512Hex)
+	answered := decision.Delta.OSVStatus == model.OSVAnswered
+	malware := len(decision.Delta.MalwareAdvisories) > 0 || decision.Delta.MalwareOmitted > 0
+	s.changeQuarantine(pkg, version, func(old quarantineEntry, existed bool) (quarantineEntry, bool) {
+		switch {
+		case existed && old.malware && !answered:
+			return old, true
+		case decision.Decision == model.DecisionQuarantine:
+			return quarantineEntry{sha512: sha512Hex, malware: malware}, true
+		case decision.Decision == model.DecisionAllowApproved:
+			// Keep the entry so that expiry or revocation of the approval
+			// restores the packument downgrade protection at once. A malware
+			// mark gets here only when OSV answered without an advisory, so
+			// the approval lifts the quarantine from now on.
+			old.malware = false
+			return old, existed
+		default:
+			return quarantineEntry{}, false
 		}
-	case model.DecisionAllowApproved:
-		// Keep any recorded quarantine entry intact so expiry/revocation restores
-		// packument downgrade protection automatically. The approval was
-		// honored, so OSV listed no malware advisory this time; drop the mark
-		// that kept the approval from lifting the quarantine, as the durable
-		// decision now records the approval instead.
-		s.liftMalwareMark(pkg, version)
-	default:
-		s.clearQuarantined(pkg, version)
-	}
+	})
+}
+
+// hasMalwareMark reports whether pkg@version holds a malware quarantine.
+func (s *Server) hasMalwareMark(pkg, version string) bool {
+	s.quarMu.RLock()
+	defer s.quarMu.RUnlock()
+	return s.quarantined[pkg+"@"+version].malware
 }
 
 // markQuarantined adds pkg@version to the quarantine set, where a matching
 // approval lifts it, and replaces any malware mark the version had.
 func (s *Server) markQuarantined(pkg, version, sha512Hex string) {
-	s.setQuarantined(pkg, version, quarantineEntry{sha512: sha512Hex})
+	s.changeQuarantine(pkg, version, func(quarantineEntry, bool) (quarantineEntry, bool) {
+		return quarantineEntry{sha512: sha512Hex}, true
+	})
 }
 
 // markMalwareQuarantined adds pkg@version to the quarantine set for an OSV
 // malware advisory, which no approval lifts.
 func (s *Server) markMalwareQuarantined(pkg, version, sha512Hex string) {
-	s.setQuarantined(pkg, version, quarantineEntry{sha512: sha512Hex, malware: true})
+	s.changeQuarantine(pkg, version, func(quarantineEntry, bool) (quarantineEntry, bool) {
+		return quarantineEntry{sha512: sha512Hex, malware: true}, true
+	})
 }
 
-// setQuarantined records entry for pkg@version and moves the decision epoch,
-// which invalidates rewritten packuments, only when the entry changed, so a
-// version refused again and again does not keep flushing the packument cache.
-func (s *Server) setQuarantined(pkg, version string, entry quarantineEntry) {
+// changeQuarantine replaces the quarantine entry of pkg@version with what
+// change returns for the current one (keep false removes it), under one lock
+// so that no other update falls between reading and writing the entry. It
+// moves the decision epoch, which invalidates rewritten packuments, only when
+// the entry changed, so a version refused again and again does not keep
+// flushing the packument cache.
+func (s *Server) changeQuarantine(pkg, version string, change func(old quarantineEntry, existed bool) (entry quarantineEntry, keep bool)) {
 	key := pkg + "@" + version
 	s.quarMu.Lock()
 	old, existed := s.quarantined[key]
-	s.quarantined[key] = entry
-	s.quarMu.Unlock()
-	if !existed || old != entry {
-		s.decisionEpoch.Add(1)
-	}
-}
-
-func (s *Server) liftMalwareMark(pkg, version string) {
-	key := pkg + "@" + version
-	s.quarMu.Lock()
-	entry, ok := s.quarantined[key]
-	lifted := ok && entry.malware
-	if lifted {
-		entry.malware = false
+	entry, keep := change(old, existed)
+	if keep {
 		s.quarantined[key] = entry
+	} else {
+		delete(s.quarantined, key)
 	}
 	s.quarMu.Unlock()
-	if lifted {
-		s.decisionEpoch.Add(1)
-	}
-}
-
-func (s *Server) clearQuarantined(pkg, version string) {
-	s.quarMu.Lock()
-	_, existed := s.quarantined[pkg+"@"+version]
-	delete(s.quarantined, pkg+"@"+version)
-	s.quarMu.Unlock()
-	if existed {
+	if keep != existed || (keep && entry != old) {
 		s.decisionEpoch.Add(1)
 	}
 }

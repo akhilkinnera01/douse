@@ -72,9 +72,12 @@ type Config struct {
 	// The zero value is FailOpen: the version is evaluated without OSV's
 	// answer, the baseline is trusted as it would be without OSV, and the
 	// status "unavailable" is recorded in the audit log (osv_status for the
-	// version, baseline_osv_status for the baseline). FailClosed refuses the
-	// request with 503 instead, for CI runs that must not install anything OSV
-	// has not checked. It is separate from FailMode, whose default is closed.
+	// version, baseline_osv_status for the baseline). A version with a
+	// recorded malware quarantine stays refused, as it does with OSV turned
+	// off, until OSV answers for it without the advisory. FailClosed refuses
+	// the request with 503 instead, for CI runs that must not install anything
+	// OSV has not checked. It is separate from FailMode, whose default is
+	// closed.
 	OSVFailMode FailMode
 	// AllowMissingPublishTimestamps lets cold-cache continuity checks run
 	// without registry publish times, for private registries that omit the
