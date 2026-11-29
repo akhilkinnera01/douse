@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/akhilkinnera01/capgate/internal/lexer"
@@ -477,13 +479,17 @@ func inspectDecodedPayload(decoded string) (caps model.Capability, reasons []str
 	return caps, reasons, hosts, suspicious
 }
 
-// maxHostLen is the longest name DNS resolves, 253 bytes. A URL whose host
-// is longer cannot reach anything, so it names no egress destination.
+// maxHostLen is the longest name DNS resolves, 253 bytes. Hosts and sinks up
+// to this length are kept as they are; longer ones are kept as the bounded
+// stand-ins boundEgressName makes, after they have been classified whole.
 const maxHostLen = 253
 
 // extractEgressDestinations scans a string for http(s)/ws(s) URLs using stdlib
 // net/url + net/netip (no backtracking regexes) and returns normalized external
 // hosts plus any high-risk suspicious egress sinks (raw public IPs, webhooks, OAST/C2).
+// Each host is normalized as a URL parser would before resolving it, and is
+// classified whole however long it is, since the length that reaches DNS can
+// be far shorter: the parser drops soft hyphens and encodes non-ASCII labels.
 func extractEgressDestinations(text string) (hosts []string, suspicious []string) {
 	if len(text) < 10 {
 		return nil, nil
@@ -508,22 +514,92 @@ func extractEgressDestinations(text string) (hosts []string, suspicious []string
 		if err != nil || u.Host == "" {
 			continue
 		}
-		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		if host == "" || len(host) > maxHostLen || ignoredEgressHosts[host] {
+		host := normalizeHost(u.Hostname())
+		if host == "" || ignoredEgressHosts[host] {
 			continue
 		}
-		if !seenHost[host] {
-			seenHost[host] = true
-			hosts = append(hosts, host)
+		label, isSusp := classifySuspiciousEgress(host, strings.ToLower(u.Path))
+		if kept := boundEgressName(host); !seenHost[kept] {
+			seenHost[kept] = true
+			hosts = append(hosts, kept)
 		}
-		if label, isSusp := classifySuspiciousEgress(host, strings.ToLower(u.Path)); isSusp && !seenSusp[label] {
-			seenSusp[label] = true
-			suspicious = append(suspicious, label)
+		if isSusp {
+			if kept := boundEgressName(label); !seenSusp[kept] {
+				seenSusp[kept] = true
+				suspicious = append(suspicious, kept)
+			}
 		}
 	}
 	slices.Sort(hosts)
 	slices.Sort(suspicious)
 	return hosts, suspicious
+}
+
+// normalizeHost maps a URL host the way WHATWG URL parsers such as Node's
+// do before resolving it, so a host is classified as the name that would be
+// looked up. It lowercases, drops the code points IDNA ignores (soft
+// hyphens, zero width spaces, word joiners, variation selectors), maps
+// fullwidth ASCII, the ideographic full stops and long s to ASCII, and trims
+// trailing dots. Other IDNA compatibility mappings are not applied.
+func normalizeHost(host string) string {
+	ascii := true
+	for i := 0; i < len(host); i++ {
+		if host[i] >= utf8.RuneSelf {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return strings.TrimRight(strings.ToLower(host), ".")
+	}
+	var b strings.Builder
+	b.Grow(len(host))
+	for _, r := range host {
+		switch {
+		case isIDNAIgnored(r):
+			continue
+		case r >= 0xFF01 && r <= 0xFF5E: // fullwidth ASCII, including the fullwidth full stop
+			r -= 0xFF01 - '!'
+		case r == 0x3002 || r == 0xFF61: // ideographic and halfwidth ideographic full stops
+			r = '.'
+		case r == 0x017F: // long s
+			r = 's'
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return strings.TrimRight(b.String(), ".")
+}
+
+// isIDNAIgnored reports whether IDNA mapping (UTS #46) removes r from a
+// domain name, as it does soft hyphens and zero width spaces.
+func isIDNAIgnored(r rune) bool {
+	switch {
+	case r == 0x00AD, r == 0x034F, r >= 0x180B && r <= 0x180D, r == 0x180F,
+		r == 0x200B, r == 0x2060, r == 0x2064, r >= 0xFE00 && r <= 0xFE0F,
+		r == 0xFEFF, r >= 0x1BCA0 && r <= 0x1BCA3, r >= 0xE0100 && r <= 0xE01EF:
+		return true
+	}
+	return false
+}
+
+// boundEgressName returns a host or sink label longer than maxHostLen as a
+// stand-in of a bounded length: a hash of the whole name followed by its
+// last bytes, so the stand-in still ends in the name's domain. Distinct
+// names keep distinct stand-ins, and every stand-in is longer than
+// maxHostLen, so none can equal a name that is kept as it is.
+func boundEgressName(name string) string {
+	if len(name) <= maxHostLen {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	prefix := hex.EncodeToString(sum[:16]) + "~"
+	// Start the tail just far enough back that the stand-in exceeds
+	// maxHostLen even after moving forward to a rune boundary.
+	start := len(name) - (maxHostLen + utf8.UTFMax - len(prefix))
+	for i := 0; i < utf8.UTFMax-1 && !utf8.RuneStart(name[start]); i++ {
+		start++
+	}
+	return prefix + name[start:]
 }
 
 func findNextURLScheme(lower string, from int) int {
