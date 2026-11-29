@@ -32,7 +32,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
-const version = "v0.9.0"
+const version = "v0.10.0"
 
 type exitCodeError struct {
 	code int
@@ -105,8 +105,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--max-packument-mb 64] [--max-tarball-mb 32] [--max-uncompressed-mb 150] [--max-files 12000] [--max-file-mb 16] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-packument-mb 64] [--max-tarball-mb 32] [--max-uncompressed-mb 150] [--max-files 12000] [--max-file-mb 16] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
@@ -140,12 +140,22 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive memory budget in MiB")
+	maxPackumentMB := fs.Int64("max-packument-mb", 64, "maximum upstream packument JSON payload size in MiB")
+	maxTarballMB := fs.Int64("max-tarball-mb", 32, "maximum compressed tarball size in MiB")
+	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 150, "maximum decompressed tarball size in MiB")
+	maxFiles := fs.Int("max-files", tarball.DefaultMaxFiles, "maximum file entries allowed inside a tarball")
+	maxFileMB := fs.Int64("max-file-mb", 16, "maximum single extracted file size in MiB")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
+		return err
+	}
+
+	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles)
+	if err != nil {
 		return err
 	}
 
@@ -172,19 +182,21 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	}
 
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:          *upstream,
-		ListenAddr:           *addr,
-		Store:                st,
-		Engine:               engine,
-		OSVClient:            osvClient,
+		UpstreamURL:              *upstream,
+		ListenAddr:               *addr,
+		Store:                    st,
+		Engine:                   engine,
+		OSVClient:                osvClient,
 		FailMode:                 proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
 		RequirePublishTimestamps: *requireTimestamps,
 		MaxConcurrentFetches:     *maxConcFetches,
-		MaxInFlightBytes:     mbToOptionBytes(*maxInFlightMB),
-		AllowPrivateUpstream: *allowPrivate,
-		AllowedTarballHosts:  splitCSV(*allowedHosts),
-		TrustProxyHeaders:    *trustProxy,
-		Logger:               logger,
+		MaxInFlightBytes:         mbToOptionBytes(*maxInFlightMB),
+		MaxPackumentBytes:        maxPackBytes,
+		TarballLimits:            tarballLimits,
+		AllowPrivateUpstream:     *allowPrivate,
+		AllowedTarballHosts:      splitCSV(*allowedHosts),
+		TrustProxyHeaders:        *trustProxy,
+		Logger:                   logger,
 	})
 	if err != nil {
 		return err
@@ -231,6 +243,11 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive memory budget in MiB")
+	maxPackumentMB := fs.Int64("max-packument-mb", 64, "maximum upstream packument JSON payload size in MiB")
+	maxTarballMB := fs.Int64("max-tarball-mb", 32, "maximum compressed tarball size in MiB")
+	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 150, "maximum decompressed tarball size in MiB")
+	maxFiles := fs.Int("max-files", tarball.DefaultMaxFiles, "maximum file entries allowed inside a tarball")
+	maxFileMB := fs.Int64("max-file-mb", 16, "maximum single extracted file size in MiB")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
@@ -241,6 +258,11 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	if len(cmdArgs) == 0 {
 		return errors.New("usage: capgate run [flags] -- <cmd> [args...]")
+	}
+
+	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles)
+	if err != nil {
+		return err
 	}
 
 	logger, err := buildLogger(stderr, *logFormat)
@@ -272,19 +294,21 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	proxyURL := "http://" + ln.Addr().String()
 
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:          *upstream,
-		ListenAddr:           ln.Addr().String(),
-		PublicBaseURL:        proxyURL,
-		Store:                st,
-		Engine:               engine,
-		OSVClient:            osvClient,
+		UpstreamURL:              *upstream,
+		ListenAddr:               ln.Addr().String(),
+		PublicBaseURL:            proxyURL,
+		Store:                    st,
+		Engine:                   engine,
+		OSVClient:                osvClient,
 		FailMode:                 proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
 		RequirePublishTimestamps: *requireTimestamps,
 		MaxConcurrentFetches:     *maxConcFetches,
-		MaxInFlightBytes:     mbToOptionBytes(*maxInFlightMB),
-		AllowPrivateUpstream: *allowPrivate,
-		AllowedTarballHosts:  splitCSV(*allowedHosts),
-		Logger:               logger,
+		MaxInFlightBytes:         mbToOptionBytes(*maxInFlightMB),
+		MaxPackumentBytes:        maxPackBytes,
+		TarballLimits:            tarballLimits,
+		AllowPrivateUpstream:     *allowPrivate,
+		AllowedTarballHosts:      splitCSV(*allowedHosts),
+		Logger:                   logger,
 	})
 	if err != nil {
 		_ = ln.Close()
@@ -386,6 +410,30 @@ func mbToOptionBytes(mb int64) int64 {
 		return -1
 	}
 	return mb * (1 << 20)
+}
+
+func parseArchiveLimits(maxPackMB, maxTarballMB, maxUncompMB, maxFileMB int64, maxFiles int) (int64, tarball.Limits, error) {
+	if maxPackMB <= 0 {
+		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-packument-mb %d (must be > 0)", maxPackMB)
+	}
+	if maxTarballMB <= 0 {
+		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-tarball-mb %d (must be > 0)", maxTarballMB)
+	}
+	if maxUncompMB <= 0 {
+		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-uncompressed-mb %d (must be > 0)", maxUncompMB)
+	}
+	if maxFiles <= 0 {
+		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-files %d (must be > 0)", maxFiles)
+	}
+	if maxFileMB <= 0 {
+		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-file-mb %d (must be > 0)", maxFileMB)
+	}
+	return maxPackMB << 20, tarball.Limits{
+		MaxCompressedBytes:   maxTarballMB << 20,
+		MaxUncompressedBytes: maxUncompMB << 20,
+		MaxFiles:             maxFiles,
+		MaxSingleFileBytes:   maxFileMB << 20,
+	}, nil
 }
 
 func splitCSV(raw string) []string {

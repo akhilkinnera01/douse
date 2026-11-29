@@ -18,14 +18,17 @@ import (
 )
 
 const (
-	// DefaultMaxCompressedBytes caps compressed .tgz input at 20 MiB.
-	DefaultMaxCompressedBytes int64 = 20 << 20
-	// DefaultMaxUncompressedBytes caps total decompressed archive bytes at 50 MiB.
-	DefaultMaxUncompressedBytes int64 = 50 << 20
-	// DefaultMaxFiles caps total archive entries at 5,000.
-	DefaultMaxFiles = 5000
-	// DefaultMaxSingleFileBytes caps any single extracted file at 5 MiB.
-	DefaultMaxSingleFileBytes int64 = 5 << 20
+	// DefaultMaxCompressedBytes caps compressed .tgz input at 32 MiB
+	// (accommodates large mainstream packages such as next while still bounding memory).
+	DefaultMaxCompressedBytes int64 = 32 << 20
+	// DefaultMaxUncompressedBytes caps total decompressed archive bytes at 150 MiB.
+	DefaultMaxUncompressedBytes int64 = 150 << 20
+	// DefaultMaxFiles caps total archive entries at 12,000
+	// (accommodates fine-grained utility libraries such as date-fns).
+	DefaultMaxFiles = 12000
+	// DefaultMaxSingleFileBytes caps any single extracted file at 16 MiB
+	// (accommodates large compiler bundles such as typescript/lib/typescript.js).
+	DefaultMaxSingleFileBytes int64 = 16 << 20
 )
 
 var (

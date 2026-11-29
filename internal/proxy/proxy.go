@@ -38,7 +38,7 @@ const (
 	defaultListenAddr         = "127.0.0.1:4873"
 	defaultUpstreamTimeout    = 30 * time.Second
 	defaultPackumentTTL       = 30 * time.Second
-	defaultMaxPackumentBytes  = 32 << 20 // 32 MiB cap on upstream packument JSON
+	defaultMaxPackumentBytes  = 64 << 20 // 64 MiB cap on upstream packument JSON (handles vite/next full packuments)
 	defaultMaxConcurrentFetch = 32       // bounds in-memory tarball downloads/decompressions
 	maxServerHeaderBytes      = 64 << 10 // 64 KiB cap on inbound HTTP headers
 	maxPassthroughReqBytes    = 4 << 20  // 4 MiB cap on audit request bodies
@@ -226,11 +226,18 @@ func NewServer(cfg Config) (*Server, error) {
 	default:
 		return nil, fmt.Errorf("proxy: invalid FailMode %q (want closed or open)", cfg.FailMode)
 	}
-	if cfg.TarballLimits.MaxCompressedBytes <= 0 &&
-		cfg.TarballLimits.MaxUncompressedBytes <= 0 &&
-		cfg.TarballLimits.MaxFiles <= 0 &&
-		cfg.TarballLimits.MaxSingleFileBytes <= 0 {
-		cfg.TarballLimits = tarball.DefaultLimits()
+	defLimits := tarball.DefaultLimits()
+	if cfg.TarballLimits.MaxCompressedBytes <= 0 {
+		cfg.TarballLimits.MaxCompressedBytes = defLimits.MaxCompressedBytes
+	}
+	if cfg.TarballLimits.MaxUncompressedBytes <= 0 {
+		cfg.TarballLimits.MaxUncompressedBytes = defLimits.MaxUncompressedBytes
+	}
+	if cfg.TarballLimits.MaxFiles <= 0 {
+		cfg.TarballLimits.MaxFiles = defLimits.MaxFiles
+	}
+	if cfg.TarballLimits.MaxSingleFileBytes <= 0 {
+		cfg.TarballLimits.MaxSingleFileBytes = defLimits.MaxSingleFileBytes
 	}
 	if cfg.Engine == nil {
 		opts := policy.DefaultOptions()
