@@ -175,7 +175,7 @@ func (s *Server) tryServeFromCAS(
 	// startTargetLookup and baselineMalware use: a client that hangs up must
 	// not cut that lookup short and change what is recorded. The cold path
 	// calls the engine on a detached context already.
-	decision := s.cfg.Engine.EvaluateWithContext(context.WithoutCancel(ctx), delta, fpCopy, prevFP, approval, nil)
+	decision, kept := s.evaluateTarget(context.WithoutCancel(ctx), delta, fpCopy, prevFP, approval)
 	if err := s.recordAudit(decision, prevFP, baselineSource, baselineOSV, true); err != nil {
 		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
 		if s.cfg.FailMode == FailClosed {
@@ -185,8 +185,10 @@ func (s *Server) tryServeFromCAS(
 			}
 		}
 	}
-	s.recordDurableDecision(pkg, vm.version, verifiedSHA, decision, baselineSource)
-	s.updateQuarantineState(pkg, vm.version, verifiedSHA, decision)
+	if !kept {
+		s.recordDurableDecision(pkg, vm.version, verifiedSHA, decision, baselineSource)
+		s.updateQuarantineState(pkg, vm.version, verifiedSHA, decision)
+	}
 
 	if decision.Decision == model.DecisionQuarantine {
 		return tarballEvalResult{decision: decision}, true, nil
@@ -380,7 +382,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	decision := s.cfg.Engine.EvaluateWithContext(ctx, delta, fp, prevFP, approval, nil)
+	decision, kept := s.evaluateTarget(ctx, delta, fp, prevFP, approval)
 	if err := s.recordAudit(decision, prevFP, baselineSource, baselineOSV, false); err != nil {
 		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
 		if s.cfg.FailMode == FailClosed {
@@ -390,8 +392,10 @@ func (s *Server) fetchAndEvaluateTarball(
 			}
 		}
 	}
-	s.recordDurableDecision(pkg, vm.version, sha512Hex, decision, baselineSource)
-	s.updateQuarantineState(pkg, vm.version, sha512Hex, decision)
+	if !kept {
+		s.recordDurableDecision(pkg, vm.version, sha512Hex, decision, baselineSource)
+		s.updateQuarantineState(pkg, vm.version, sha512Hex, decision)
+	}
 
 	if decision.Decision == model.DecisionQuarantine {
 		return tarballEvalResult{decision: decision}, nil

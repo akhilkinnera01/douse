@@ -87,7 +87,11 @@ func (fx baselineFixture) expectJudgedAgainst(t *testing.T, st *store.Store, ts 
 	t.Helper()
 	out := getTarball(t, ts, fx.pkg, "1.0.2")
 	ev := lastAuditFor(t, st, fx.pkg, "1.0.2")
-	if ev.PrevVersion != wantPrev || out.decision != string(want) {
+	got := model.DecisionKind(out.decision)
+	if out.status == http.StatusForbidden {
+		got = out.quarantine.Decision
+	}
+	if ev.PrevVersion != wantPrev || got != want {
 		t.Fatalf("1.0.2 was judged against %q (baseline source %s) with %d %s (%s), want baseline %q and %s",
 			ev.PrevVersion, ev.BaselineSource, out.status, ev.Decision, ev.Reason, wantPrev, want)
 	}

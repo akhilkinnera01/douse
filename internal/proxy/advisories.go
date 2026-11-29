@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/osv"
@@ -140,4 +141,69 @@ func (s *Server) applyTargetAdvisories(pkg, version string, res targetAdvisories
 		}
 	}
 	return nil
+}
+
+// evaluateTarget decides on the requested version. A version with a recorded
+// malware quarantine stays refused while this evaluation has no answer from
+// OSV for it, during an outage under osv-fail-mode open or with OSV turned
+// off: kept is then true and the decision is the quarantine, without asking
+// the policy engine. The engine would judge the version as if OSV had never
+// flagged it, so an approval would let it through and a release that is
+// zero-delta against its baseline would be admitted and could serve as a
+// baseline itself. With kept true the caller records the audit event only,
+// and leaves the durable decision and the quarantine set as they are. Only an
+// answer from OSV that lists no advisory for the version lets the engine
+// decide again.
+func (s *Server) evaluateTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval *model.ApprovalRecord) (decision model.PolicyDecision, kept bool) {
+	if delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(next.Package, next.Version) {
+		return s.keptMalwareQuarantine(delta, next), true
+	}
+	return s.cfg.Engine.EvaluateWithContext(ctx, delta, next, prev, approval, nil), false
+}
+
+// keptMalwareQuarantine is the decision for a version whose malware
+// quarantine stands because OSV gave no answer for it. The delta keeps the
+// status of this evaluation's lookup and lists no advisory, since OSV listed
+// none this time; the reason names the advisory on record.
+func (s *Server) keptMalwareQuarantine(delta model.DeltaReport, next model.Fingerprint) model.PolicyDecision {
+	if delta.Package == "" {
+		delta.Package = next.Package
+	}
+	if delta.NewVersion == "" {
+		delta.NewVersion = next.Version
+	}
+	if delta.NewSHA512 == "" {
+		delta.NewSHA512 = next.SHA512
+	}
+	advisory := malwareAdvisoryReason
+	if ids := s.recordedMalwareAdvisory(next.Package, next.Version); ids != "" {
+		advisory += " " + ids
+	}
+	why := fmt.Sprintf("OSV did not answer this time (osv_status %s)", delta.OSVStatus)
+	if delta.OSVStatus == model.OSVDisabled {
+		why = "OSV lookups are off (osv_status disabled)"
+	}
+	s.logger.Warn("keeping a recorded malware quarantine while OSV gives no answer", "pkg", next.Package, "version", next.Version, "osv_status", delta.OSVStatus)
+	return model.PolicyDecision{
+		Decision: model.DecisionQuarantine,
+		Reason:   fmt.Sprintf("%s recorded for this exact version still applies: %s", advisory, why),
+		ForensicLines: []string{
+			fmt.Sprintf("%s@%s stays quarantined until OSV answers for it without a malware advisory", next.Package, next.Version),
+			"SHA-512 approvals do not override a malware advisory; use a version without one",
+		},
+		Delta: delta,
+	}
+}
+
+// recordedMalwareAdvisory returns the advisory IDs that the malware
+// quarantine of pkg@version in decisions.json names, or "" if there is no
+// such record.
+func (s *Server) recordedMalwareAdvisory(pkg, version string) string {
+	rec, err := s.cfg.Store.GetDecision(pkg, version)
+	if err != nil || rec == nil || rec.State != model.TrustQuarantined || !isMalwareQuarantineReason(rec.Reason) {
+		return ""
+	}
+	ids := strings.TrimPrefix(strings.TrimPrefix(rec.Reason, predecessorRejectedPrefix), malwareAdvisoryReason+" ")
+	ids, _, _ = strings.Cut(ids, " flags this exact version")
+	return ids
 }
