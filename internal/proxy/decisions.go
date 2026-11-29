@@ -145,18 +145,21 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 		baselineSource = "none"
 	}
 	return s.cfg.Store.AppendAudit(model.AuditEvent{
-		Timestamp:      time.Now().UTC(),
-		Package:        decision.Delta.Package,
-		PrevVersion:    decision.Delta.PrevVersion,
-		BaselineSHA512: baseSHA,
-		BaselineSource: baselineSource,
-		NewVersion:     decision.Delta.NewVersion,
-		SHA512:         decision.Delta.NewSHA512,
-		Decision:       decision.Decision,
-		AddedCaps:      decision.Delta.Added.List(),
-		Reason:         decision.Reason,
-		LatencyMs:      decision.Delta.LatencyMs,
-		CacheHit:       cacheHit,
+		Timestamp:         time.Now().UTC(),
+		Package:           decision.Delta.Package,
+		PrevVersion:       decision.Delta.PrevVersion,
+		BaselineSHA512:    baseSHA,
+		BaselineSource:    baselineSource,
+		NewVersion:        decision.Delta.NewVersion,
+		SHA512:            decision.Delta.NewSHA512,
+		Decision:          decision.Decision,
+		AddedCaps:         decision.Delta.Added.List(),
+		Reason:            decision.Reason,
+		MalwareAdvisories: decision.Delta.MalwareAdvisories,
+		NewVersionCVEs:    decision.Delta.NewVersionCVEs,
+		OSVStatus:         decision.Delta.OSVStatus,
+		LatencyMs:         decision.Delta.LatencyMs,
+		CacheHit:          cacheHit,
 	})
 }
 
