@@ -138,7 +138,7 @@ func (s *Server) ensurePrevFingerprint(
 					SHA512:      fp.SHA512,
 					State:       model.TrustQuarantined,
 					Quarantined: true,
-					Reason:      "predecessor baseline rejected: " + srcOrReason,
+					Reason:      predecessorRejectedPrefix + srcOrReason,
 				})
 			} else {
 				// Bootstrap could not prove continuity (e.g. missing aged anchor or
@@ -199,20 +199,29 @@ func (s *Server) ensurePrevFingerprint(
 	return nil, "none", "", nil
 }
 
-// rejectMalwareBaseline quarantines a trusted baseline that OSV has since
-// flagged as malware, in memory and durably, the same way the walk records any
-// other hard-rejected predecessor, so it is skipped from then on.
+// Reasons recorded for rejected predecessors. isMalwareQuarantineReason and
+// store.PurgeBootstrapQuarantines read them back from decisions.json.
+const (
+	predecessorRejectedPrefix = "predecessor baseline rejected: "
+	malwareAdvisoryReason     = "OSV malware advisory"
+)
+
+// rejectMalwareBaseline quarantines a baseline candidate that OSV flags as
+// malware, in memory and durably, the same way the walk records any other
+// hard-rejected predecessor. No approval lifts that quarantine, so the
+// candidate is skipped from then on instead of being rejected again on every
+// request.
 func (s *Server) rejectMalwareBaseline(pkg, version, sha512Hex, malID string) {
-	reason := "OSV malware advisory " + malID
+	reason := malwareAdvisoryReason + " " + malID
 	s.logger.Warn("rejected untrusted predecessor baseline", "pkg", pkg, "predecessor", version, "hard_quarantine", true, "reason", reason)
-	s.markQuarantined(pkg, version, sha512Hex)
+	s.markMalwareQuarantined(pkg, version, sha512Hex)
 	_ = s.cfg.Store.PutDecision(model.DecisionRecord{
 		Package:     pkg,
 		Version:     version,
 		SHA512:      sha512Hex,
 		State:       model.TrustQuarantined,
 		Quarantined: true,
-		Reason:      "predecessor baseline rejected: " + reason,
+		Reason:      predecessorRejectedPrefix + reason,
 	})
 }
 

@@ -364,3 +364,43 @@ func waitForAudit(t *testing.T, st *store.Store, pkg, version string, n int) mod
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// A flagged baseline is rejected once. An approval used to lift its
+// quarantine, so every request put it back through the walk, which asked OSV
+// again, rewrote its decision and flushed the packument cache.
+func TestFlaggedApprovedBaselineIsRejectedOnce(t *testing.T) {
+	fx := newBaselineFixture(t, "osvbase-once")
+	reg := fx.registry(t, "1.0.0", "1.0.1", "1.0.2")
+	fake := newFakeOSV(t)
+	srv, st, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, fake.newClient(), nil)
+	fx.approve(t, st, "1.0.1")
+	fx.mustInstall(t, ts, "1.0.1", model.DecisionAllowApproved)
+	fake.flag(fx.pkg, "1.0.1")
+	fx.expectJudgedAgainst(t, st, ts, "1.0.0", model.DecisionAllowWarn)
+	fx.expectRejectedBaseline(t, st, "1.0.1")
+
+	rejected, _ := st.GetDecision(fx.pkg, "1.0.1")
+	epoch := srv.decisionEpoch.Load()
+	queries := fake.queriesFor(fx.pkg, "1.0.1")
+	for range 3 {
+		fx.expectJudgedAgainst(t, st, ts, "1.0.0", model.DecisionAllowWarn)
+	}
+	if got := srv.decisionEpoch.Load(); got != epoch {
+		t.Fatalf("the decision epoch moved from %d to %d although no quarantine changed", epoch, got)
+	}
+	if got := fake.queriesFor(fx.pkg, "1.0.1"); got != queries {
+		t.Fatalf("OSV was asked about the rejected baseline %d more times", got-queries)
+	}
+
+	// The same holds after a restart, when the mark comes from decisions.json.
+	restartedSrv, _, restarted := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, fake.newClient(), func(cfg *Config) {
+		cfg.Store = st
+	})
+	fx.expectJudgedAgainst(t, st, restarted, "1.0.0", model.DecisionAllowWarn)
+	if got := restartedSrv.decisionEpoch.Load(); got != 0 {
+		t.Fatalf("the decision epoch moved to %d after a restart although no quarantine changed", got)
+	}
+	if rec, _ := st.GetDecision(fx.pkg, "1.0.1"); !reflect.DeepEqual(rec, rejected) {
+		t.Fatalf("the rejected baseline's decision was rewritten: %+v -> %+v", rejected, rec)
+	}
+}

@@ -9,6 +9,25 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
+// quarantineEntry is a version in the in-memory quarantine set. A matching
+// SHA-512 approval normally lifts the quarantine for the packument rewrite and
+// the baseline walk, but not when malware is set: the policy engine refuses a
+// version with an OSV malware advisory whatever its approval, so advertising
+// it as latest or trusting it as a baseline would contradict the engine.
+type quarantineEntry struct {
+	sha512  string
+	malware bool
+}
+
+// isMalwareQuarantineReason reports whether a durable decision's reason is
+// that of a malware quarantine: the engine's verdict for a flagged version, or
+// the rejection of a flagged baseline. A predecessor refused because its
+// continuity anchor was flagged does not count; the anchor is the flagged one.
+func isMalwareQuarantineReason(reason string) bool {
+	reason = strings.TrimPrefix(reason, predecessorRejectedPrefix)
+	return strings.HasPrefix(reason, malwareAdvisoryReason+" ")
+}
+
 func (s *Server) seedQuarantineState() error {
 	// Primary source of truth: durable decisions.json (survives audit rotation
 	// and preserves Quarantined=true across temporary approvals).
@@ -22,7 +41,10 @@ func (s *Server) seedQuarantineState() error {
 			continue
 		}
 		if rec.Quarantined || rec.State.IsDisallowedBaseline() {
-			s.quarantined[rec.Package+"@"+rec.Version] = rec.SHA512
+			s.quarantined[rec.Package+"@"+rec.Version] = quarantineEntry{
+				sha512:  rec.SHA512,
+				malware: rec.State == model.TrustQuarantined && isMalwareQuarantineReason(rec.Reason),
+			}
 		}
 	}
 	s.quarMu.Unlock()
@@ -41,7 +63,7 @@ func (s *Server) seedQuarantineState() error {
 			}
 			key := ev.Package + "@" + ev.NewVersion
 			if ev.Decision == model.DecisionQuarantine {
-				s.quarantined[key] = ev.SHA512
+				s.quarantined[key] = quarantineEntry{sha512: ev.SHA512, malware: len(ev.MalwareAdvisories) > 0}
 			}
 		}
 		s.quarMu.Unlock()
@@ -86,15 +108,22 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 	key := pkg + "@" + version
 	s.quarMu.RLock()
-	qSHA, ok := s.quarantined[key]
+	entry, ok := s.quarantined[key]
 	s.quarMu.RUnlock()
 	if !ok {
 		return false
 	}
+	// The engine refuses a version with a malware advisory or a blocklist
+	// match whatever its approval, so the approval does not lift those
+	// quarantines here either. The blocklist is read live, so removing a
+	// pattern lets the approval count again.
+	if entry.malware || s.cfg.Engine.IsBlocked(pkg, version) {
+		return true
+	}
 
 	targetSHA := sha512Hex
 	if targetSHA == "" {
-		targetSHA = qSHA
+		targetSHA = entry.sha512
 	}
 	if approval, err := s.cfg.Store.GetApproval(pkg, version); err == nil && approval != nil {
 		if !approval.IsExpired(time.Now()) && targetSHA != "" && approval.SHA512 == targetSHA &&
@@ -107,23 +136,65 @@ func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 	return true
 }
 
-func (s *Server) updateQuarantineState(pkg, version, sha512Hex string, decision model.DecisionKind) {
-	switch decision {
+func (s *Server) updateQuarantineState(pkg, version, sha512Hex string, decision model.PolicyDecision) {
+	switch decision.Decision {
 	case model.DecisionQuarantine:
-		s.markQuarantined(pkg, version, sha512Hex)
+		if len(decision.Delta.MalwareAdvisories) > 0 {
+			s.markMalwareQuarantined(pkg, version, sha512Hex)
+		} else {
+			s.markQuarantined(pkg, version, sha512Hex)
+		}
 	case model.DecisionAllowApproved:
 		// Keep any recorded quarantine entry intact so expiry/revocation restores
-		// packument downgrade protection automatically.
+		// packument downgrade protection automatically. The approval was
+		// honored, so OSV listed no malware advisory this time; drop the mark
+		// that kept the approval from lifting the quarantine, as the durable
+		// decision now records the approval instead.
+		s.liftMalwareMark(pkg, version)
 	default:
 		s.clearQuarantined(pkg, version)
 	}
 }
 
+// markQuarantined adds pkg@version to the quarantine set, where a matching
+// approval lifts it, and replaces any malware mark the version had.
 func (s *Server) markQuarantined(pkg, version, sha512Hex string) {
+	s.setQuarantined(pkg, version, quarantineEntry{sha512: sha512Hex})
+}
+
+// markMalwareQuarantined adds pkg@version to the quarantine set for an OSV
+// malware advisory, which no approval lifts.
+func (s *Server) markMalwareQuarantined(pkg, version, sha512Hex string) {
+	s.setQuarantined(pkg, version, quarantineEntry{sha512: sha512Hex, malware: true})
+}
+
+// setQuarantined records entry for pkg@version and moves the decision epoch,
+// which invalidates rewritten packuments, only when the entry changed, so a
+// version refused again and again does not keep flushing the packument cache.
+func (s *Server) setQuarantined(pkg, version string, entry quarantineEntry) {
+	key := pkg + "@" + version
 	s.quarMu.Lock()
-	s.quarantined[pkg+"@"+version] = sha512Hex
+	old, existed := s.quarantined[key]
+	s.quarantined[key] = entry
 	s.quarMu.Unlock()
-	s.decisionEpoch.Add(1)
+	if !existed || old != entry {
+		s.decisionEpoch.Add(1)
+	}
+}
+
+func (s *Server) liftMalwareMark(pkg, version string) {
+	key := pkg + "@" + version
+	s.quarMu.Lock()
+	entry, ok := s.quarantined[key]
+	lifted := ok && entry.malware
+	if lifted {
+		entry.malware = false
+		s.quarantined[key] = entry
+	}
+	s.quarMu.Unlock()
+	if lifted {
+		s.decisionEpoch.Add(1)
+	}
 }
 
 func (s *Server) clearQuarantined(pkg, version string) {

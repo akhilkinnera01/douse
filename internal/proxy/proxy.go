@@ -198,7 +198,7 @@ type Server struct {
 	decisionEpoch  atomic.Uint64
 
 	quarMu      sync.RWMutex
-	quarantined map[string]string // pkg@version -> sha512
+	quarantined map[string]quarantineEntry // keyed by pkg@version
 }
 
 // NewServer constructs a proxy Server from cfg, applying sensible defaults for
@@ -288,7 +288,7 @@ func NewServer(cfg Config) (*Server, error) {
 		stopCh:         make(chan struct{}),
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),
-		quarantined:    make(map[string]string),
+		quarantined:    make(map[string]quarantineEntry),
 	}
 
 	// CG-05 / CG-15: Verify existing audit chain integrity on fail-closed startup
