@@ -378,7 +378,10 @@ func (s *Server) fetchPredecessorFingerprint(
 				return (*model.Fingerprint)(nil), fmt.Errorf("predecessor manifest identity mismatch for %s@%s: %w", pkg, prevMeta.version, err)
 			}
 		}
-		fp := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
+		fp, err := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
 		fp.PublishedAt = prevMeta.publishedAt
 		_ = s.cfg.Store.PutFingerprint(fp)
 		// Mark OBSERVED only — inspecting a tarball never grants baseline trust.

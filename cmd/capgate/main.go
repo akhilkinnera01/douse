@@ -1002,7 +1002,7 @@ func inspectTarballFile(path string) (model.Fingerprint, error) {
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
-	}), nil
+	})
 }
 
 func parsePkgVersion(spec string) (string, string, error) {
