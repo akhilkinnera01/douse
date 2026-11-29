@@ -50,25 +50,29 @@ const (
 
 // Config configures a capgate npm registry proxy Server.
 type Config struct {
-	UpstreamURL              string
-	ListenAddr               string
-	PublicBaseURL            string
-	Store                    *store.Store
-	Engine                   *policy.Engine
-	OSVClient                *osv.Client
-	UpstreamTimeout          time.Duration
-	PackumentTTL             time.Duration
-	MaxPackumentBytes        int64
-	MaxPackCacheBytes        int64
-	MaxInFlightBytes         int64
-	MaxConcurrentFetches     int
-	TarballLimits            tarball.Limits
-	FailMode                 FailMode
-	RequirePublishTimestamps bool
-	TrustProxyHeaders        bool
-	AllowPrivateUpstream     bool
-	AllowedTarballHosts      []string
-	Logger                   *slog.Logger
+	UpstreamURL          string
+	ListenAddr           string
+	PublicBaseURL        string
+	Store                *store.Store
+	Engine               *policy.Engine
+	OSVClient            *osv.Client
+	UpstreamTimeout      time.Duration
+	PackumentTTL         time.Duration
+	MaxPackumentBytes    int64
+	MaxPackCacheBytes    int64
+	MaxInFlightBytes     int64
+	MaxConcurrentFetches int
+	TarballLimits        tarball.Limits
+	FailMode             FailMode
+	// AllowMissingPublishTimestamps lets cold-cache continuity checks run
+	// without registry publish times, for private registries that omit the
+	// packument time map. The zero value is the safe one: without timestamps
+	// the 72h anchor cannot be verified, so unseen predecessors are not trusted.
+	AllowMissingPublishTimestamps bool
+	TrustProxyHeaders             bool
+	AllowPrivateUpstream          bool
+	AllowedTarballHosts           []string
+	Logger                        *slog.Logger
 }
 
 // MetricsSnapshot holds atomic counters exposed via GET /metrics.

@@ -185,21 +185,21 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	}
 
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:              *upstream,
-		ListenAddr:               *addr,
-		Store:                    st,
-		Engine:                   engine,
-		OSVClient:                osvClient,
-		FailMode:                 proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		RequirePublishTimestamps: *requireTimestamps,
-		MaxConcurrentFetches:     *maxConcFetches,
-		MaxInFlightBytes:         mbToOptionBytes(*maxInFlightMB),
-		MaxPackumentBytes:        maxPackBytes,
-		TarballLimits:            tarballLimits,
-		AllowPrivateUpstream:     *allowPrivate,
-		AllowedTarballHosts:      splitCSV(*allowedHosts),
-		TrustProxyHeaders:        *trustProxy,
-		Logger:                   logger,
+		UpstreamURL:                   *upstream,
+		ListenAddr:                    *addr,
+		Store:                         st,
+		Engine:                        engine,
+		OSVClient:                     osvClient,
+		FailMode:                      proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		AllowMissingPublishTimestamps: !*requireTimestamps,
+		MaxConcurrentFetches:          *maxConcFetches,
+		MaxInFlightBytes:              mbToOptionBytes(*maxInFlightMB),
+		MaxPackumentBytes:             maxPackBytes,
+		TarballLimits:                 tarballLimits,
+		AllowPrivateUpstream:          *allowPrivate,
+		AllowedTarballHosts:           splitCSV(*allowedHosts),
+		TrustProxyHeaders:             *trustProxy,
+		Logger:                        logger,
 	})
 	if err != nil {
 		return err
@@ -240,7 +240,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
-	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors")
+	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
@@ -297,21 +297,21 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	proxyURL := "http://" + ln.Addr().String()
 
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:              *upstream,
-		ListenAddr:               ln.Addr().String(),
-		PublicBaseURL:            proxyURL,
-		Store:                    st,
-		Engine:                   engine,
-		OSVClient:                osvClient,
-		FailMode:                 proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		RequirePublishTimestamps: *requireTimestamps,
-		MaxConcurrentFetches:     *maxConcFetches,
-		MaxInFlightBytes:         mbToOptionBytes(*maxInFlightMB),
-		MaxPackumentBytes:        maxPackBytes,
-		TarballLimits:            tarballLimits,
-		AllowPrivateUpstream:     *allowPrivate,
-		AllowedTarballHosts:      splitCSV(*allowedHosts),
-		Logger:                   logger,
+		UpstreamURL:                   *upstream,
+		ListenAddr:                    ln.Addr().String(),
+		PublicBaseURL:                 proxyURL,
+		Store:                         st,
+		Engine:                        engine,
+		OSVClient:                     osvClient,
+		FailMode:                      proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		AllowMissingPublishTimestamps: !*requireTimestamps,
+		MaxConcurrentFetches:          *maxConcFetches,
+		MaxInFlightBytes:              mbToOptionBytes(*maxInFlightMB),
+		MaxPackumentBytes:             maxPackBytes,
+		TarballLimits:                 tarballLimits,
+		AllowPrivateUpstream:          *allowPrivate,
+		AllowedTarballHosts:           splitCSV(*allowedHosts),
+		Logger:                        logger,
 	})
 	if err != nil {
 		_ = ln.Close()

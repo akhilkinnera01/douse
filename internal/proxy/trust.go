@@ -410,8 +410,8 @@ func (s *Server) loadContinuityAnchor(
 	authHeaders http.Header,
 	authScope string,
 ) (*model.Fingerprint, bool, string, error) {
-	if s.cfg.RequirePublishTimestamps && (fp.PublishedAt.IsZero() || anchorMeta.publishedAt.IsZero()) {
-		return nil, false, "publish timestamps unavailable (require-publish-timestamps enabled)", nil
+	if !s.cfg.AllowMissingPublishTimestamps && (fp.PublishedAt.IsZero() || anchorMeta.publishedAt.IsZero()) {
+		return nil, false, "publish timestamps unavailable (missing timestamps are not allowed)", nil
 	}
 	if !fp.PublishedAt.IsZero() && !anchorMeta.publishedAt.IsZero() {
 		gap := fp.PublishedAt.Sub(anchorMeta.publishedAt)
