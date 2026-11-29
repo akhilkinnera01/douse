@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/capability"
@@ -24,32 +25,16 @@ func (s *Server) ensurePrevFingerprint(
 	authHeaders http.Header,
 	authScope string,
 ) (*model.Fingerprint, string, error) {
-	isDisallowedBaseline := func(p, v, h string) bool {
-		if s.isVersionQuarantined(p, v, h) || s.cfg.Engine.IsBlocked(p, v) {
-			return true
-		}
-		if rec, err := s.cfg.Store.GetDecision(p, v); err == nil && rec != nil {
-			if rec.State == model.TrustRevoked || rec.State == model.TrustWarned {
-				// WARNED versions are never allowed to act as a trusted baseline
-				// unless explicitly approved via SHA-512 override.
-				if rec.State == model.TrustWarned {
-					if app, appErr := s.cfg.Store.GetApproval(p, v); appErr == nil && app != nil && !app.IsExpired(time.Now()) && (rec.SHA512 == "" || app.SHA512 == rec.SHA512) {
-						return false
-					}
-				}
-				return true
-			}
-			if rec.State == model.TrustQuarantined {
-				return s.isVersionQuarantined(p, v, rec.SHA512)
-			}
-		}
-		return false
-	}
-
 	if meta != nil {
-		candidates := listPreviousVersions(pkg, targetVer, meta.versions, isDisallowedBaseline)
+		candidates := listPreviousVersions(pkg, targetVer, meta.versions, s.isDisallowedBaseline)
+		// Versions whose tarball could not be fetched as a continuity anchor.
+		// They are skipped as candidates and never picked as anchors again.
+		unavailable := map[string]bool{}
 		hops := 0
 		for i, prevMeta := range candidates {
+			if unavailable[prevMeta.version] {
+				continue
+			}
 			if hops >= maxPredecessorBootstrapHops {
 				break
 			}
@@ -65,20 +50,34 @@ func (s *Server) ensurePrevFingerprint(
 			fp, err := s.fetchPredecessorFingerprint(ctx, pkg, prevMeta, authHeaders, authScope)
 			if err != nil {
 				s.metrics.prevFetchErrors.Add(1)
+				if len(unavailable) > 0 {
+					// The walk only got this far because an anchor was
+					// unavailable; a second failed download ends it without a
+					// baseline rather than failing the request.
+					s.logger.Warn("older predecessor unavailable; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
+					break
+				}
 				return nil, "none", fmt.Errorf("fetch predecessor %s@%s: %w", pkg, prevMeta.version, err)
 			}
 
 			// 3. CG-01 / Trust Bootstrap: verify whether prevMeta earns baseline trust
 			//    via explicit SHA-512 approval, lockfile TOFU seed, standalone clean
 			//    admission, or aged (>=72h) OSV-checked zero-escalation continuity.
-			anchorMeta := selectContinuityAnchor(prevMeta, candidates[i+1:])
+			older := candidates[i+1:]
+			if len(unavailable) > 0 {
+				older = slices.DeleteFunc(slices.Clone(older), func(m versionMeta) bool { return unavailable[m.version] })
+			}
+			anchorMeta := selectContinuityAnchor(prevMeta, older)
 			admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
 			if errors.Is(err, errYoungPredecessorUnverifiable) {
-				// Every candidate from here back would need the same missing
-				// anchor, so stop walking and evaluate with no baseline, which is
-				// stricter than any baseline could be.
+				// The anchor's tarball could not be fetched. Older candidates
+				// can still serve: an aged low-capability release needs no
+				// anchor at all, and a younger one can be checked against a
+				// different anchor. Skip this anchor from here on and keep
+				// walking; if nothing qualifies, the request is evaluated
+				// without a baseline.
 				s.metrics.prevFetchErrors.Add(1)
-				s.logger.Warn("young predecessor could not be verified; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
+				s.logger.Warn("young predecessor could not be verified; trying older releases", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
 				_ = s.cfg.Store.PutDecision(model.DecisionRecord{
 					Package: pkg,
 					Version: prevMeta.version,
@@ -86,10 +85,15 @@ func (s *Server) ensurePrevFingerprint(
 					State:   model.TrustObserved,
 					Reason:  "predecessor bootstrap skipped: " + err.Error(),
 				})
-				break
+				unavailable[anchorMeta.version] = true
+				continue
 			}
 			if err != nil {
 				s.metrics.prevFetchErrors.Add(1)
+				if len(unavailable) > 0 {
+					s.logger.Warn("older predecessor could not be verified; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
+					break
+				}
 				return nil, "none", fmt.Errorf("verify predecessor %s@%s: %w", pkg, prevMeta.version, err)
 			}
 			if admitted {
@@ -123,7 +127,7 @@ func (s *Server) ensurePrevFingerprint(
 
 	// Fallback: only consult strictly older locally trusted (ADMITTED/APPROVED) baselines.
 	if prevFP, err := s.cfg.Store.GetTrustedPrevFingerprint(pkg, targetVer); err == nil {
-		if prevFP.AnalyzerVersion == capability.AnalyzerVersion && !isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
+		if prevFP.AnalyzerVersion == capability.AnalyzerVersion && !s.isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
 			src := "cached_admitted"
 			if rec, decErr := s.cfg.Store.GetDecision(pkg, prevFP.Version); decErr == nil && rec != nil {
 				if rec.State == model.TrustApproved {
@@ -138,6 +142,55 @@ func (s *Server) ensurePrevFingerprint(
 		return nil, "none", err
 	}
 	return nil, "none", nil
+}
+
+// isDisallowedBaseline reports whether pkg@version may not serve as a
+// baseline: it is quarantined, blocked or revoked, or it was only allowed with
+// a warning and has no SHA-512 approval.
+func (s *Server) isDisallowedBaseline(p, v, h string) bool {
+	if s.isVersionQuarantined(p, v, h) || s.cfg.Engine.IsBlocked(p, v) {
+		return true
+	}
+	if rec, err := s.cfg.Store.GetDecision(p, v); err == nil && rec != nil {
+		if rec.State == model.TrustRevoked || rec.State == model.TrustWarned {
+			// WARNED versions are never allowed to act as a trusted baseline
+			// unless explicitly approved via SHA-512 override.
+			if rec.State == model.TrustWarned {
+				if app, appErr := s.cfg.Store.GetApproval(p, v); appErr == nil && app != nil && !app.IsExpired(time.Now()) && (rec.SHA512 == "" || app.SHA512 == rec.SHA512) {
+					return false
+				}
+			}
+			return true
+		}
+		if rec.State == model.TrustQuarantined {
+			return s.isVersionQuarantined(p, v, rec.SHA512)
+		}
+	}
+	return false
+}
+
+// hasAgedRelease reports whether pkg has a release older than targetVer that
+// has been public for at least continuityWindow and may serve as a baseline.
+// When missing publish timestamps are allowed, a release without one counts,
+// as it would when picked as a continuity anchor; otherwise an unknown publish
+// time never counts. A request left without a baseline is treated as a
+// brand-new package only when this is false: a package that has been public
+// for 72h is not brand-new just because no baseline could be verified.
+func (s *Server) hasAgedRelease(pkg, targetVer string, meta *packumentMeta) bool {
+	if meta == nil {
+		return false
+	}
+	for ver, vm := range meta.versions {
+		if ver == targetVer || compareSemver(ver, targetVer) >= 0 {
+			continue
+		}
+		aged := publishedOutsideWindow(vm.publishedAt) ||
+			(vm.publishedAt.IsZero() && s.cfg.AllowMissingPublishTimestamps)
+		if aged && !s.isDisallowedBaseline(pkg, ver, "") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) loadTrustedCachedFingerprint(pkg, version string) (*model.Fingerprint, string, bool) {
@@ -425,8 +478,9 @@ func (s *Server) verifyPredecessorTrust(
 
 // errYoungPredecessorUnverifiable means a predecessor inside the 72h window
 // could not be checked because its continuity anchor could not be fetched.
-// The bootstrap then falls back to no baseline instead of failing the request:
-// evaluating the requested version on its own is stricter than any baseline.
+// The bootstrap then skips that anchor and keeps walking older releases
+// instead of failing the request, and falls back to no baseline if none
+// qualifies.
 var errYoungPredecessorUnverifiable = errors.New("young predecessor could not be verified against an older release")
 
 // continuityWindow is how long a release must have been public before it can

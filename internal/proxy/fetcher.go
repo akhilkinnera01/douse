@@ -142,6 +142,9 @@ func (s *Server) tryServeFromCAS(
 	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
 	delta.LatencyMs = elapsedMs(start)
+	if prevFP == nil {
+		delta.Established = s.hasAgedRelease(pkg, vm.version, meta)
+	}
 
 	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -322,6 +325,9 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
 	delta.LatencyMs = elapsedMs(start)
+	if prevFP == nil {
+		delta.Established = s.hasAgedRelease(pkg, vm.version, meta)
+	}
 
 	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

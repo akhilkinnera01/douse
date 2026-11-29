@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/store"
 )
 
@@ -88,8 +89,14 @@ func coldDecisionWith(t *testing.T, upstream, pkg, version string, tweak func(*C
 	}
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
+	return requestDecision(t, ts.URL, pkg, version)
+}
 
-	resp, err := http.Get(ts.URL + "/" + pkg + "/-/" + pkg + "-" + version + ".tgz")
+// requestDecision fetches pkg@version through the proxy at proxyURL and
+// returns the decision header.
+func requestDecision(t *testing.T, proxyURL, pkg, version string) string {
+	t.Helper()
+	resp, err := http.Get(proxyURL + "/" + pkg + "/-/" + pkg + "-" + version + ".tgz")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +197,50 @@ func TestYoungPredecessorWithUnavailableAnchorDoesNotFailRequest(t *testing.T) {
 	}
 }
 
+// TestSeveralUnavailableReleasesDoNotFailRequest extends the case above. When
+// the anchor's tarball is gone the walk goes on to older releases. If one of
+// those, or the anchor it needs, cannot be downloaded either, the walk must end
+// without a baseline instead of failing the request.
+func TestSeveralUnavailableReleasesDoNotFailRequest(t *testing.T) {
+	now := time.Now()
+	days := func(n int) time.Time { return now.Add(-time.Duration(n) * 24 * time.Hour) }
+	cases := map[string]map[string]string{
+		"older release gone": {
+			"1.0.0": "",
+			"1.0.1": "",
+		},
+		"older release's anchor gone": {
+			"0.9.0": "",
+			"1.0.0": "module.exports = () => fetch(process.env.API_URL);\n",
+			"1.0.1": "",
+		},
+	}
+	for name, older := range cases {
+		t.Run(name, func(t *testing.T) {
+			pkg := "gone-anchors"
+			mk := func(ver, body string) []byte {
+				return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": body})
+			}
+			versions := map[string]timedVersion{
+				"1.0.2": {tgz: mk("1.0.2", "module.exports = (x) => (x | 0) + 1;\n"), publishedAt: now.Add(-3 * time.Hour)},
+				"1.0.3": {tgz: mk("1.0.3", "module.exports = (x) => Number(x) + 1;\n"), publishedAt: now.Add(-1 * time.Hour)},
+			}
+			age := map[string]int{"0.9.0": 60, "1.0.0": 40, "1.0.1": 20}
+			for ver, body := range older {
+				tv := timedVersion{publishedAt: days(age[ver])}
+				if body != "" {
+					tv.tgz = mk(ver, body)
+				}
+				versions[ver] = tv
+			}
+			reg := newTimedRegistry(t, pkg, "1.0.3", versions)
+			if got := coldDecision(t, reg.URL, pkg, "1.0.3"); got != string(model.DecisionAllowFastLane) {
+				t.Fatalf("expected ALLOW_FAST_LANE for a clean package whose older tarballs are gone, got %s", got)
+			}
+		})
+	}
+}
+
 // TestDoublePublishWithUnavailableAnchorStillNotFastLaned makes sure the
 // no-baseline fallback above cannot be used to launder a repeated payload by
 // making the clean anchor's tarball unavailable.
@@ -204,6 +255,118 @@ func TestDoublePublishWithUnavailableAnchorStillNotFastLaned(t *testing.T) {
 	})
 	if got := coldDecision(t, reg.URL, pkg, "1.0.2"); got == string(model.DecisionAllowFastLane) {
 		t.Fatalf("repeated payload fast-laned when the clean anchor's tarball was unavailable")
+	}
+}
+
+// TestCleanPackageWithUnavailableAnchorIsNotTreatedAsBrandNew covers a real
+// package two edits away from a popular name (react-dnd and react-dom). Its
+// young 16.0.1 cannot be checked because the anchor's tarball is gone, so no
+// baseline is verified. The request used to be judged as a brand-new package
+// then, and the name match quarantined a clean release. The package has been
+// public for months, so it is not brand-new, on a cold or a warm cache.
+func TestCleanPackageWithUnavailableAnchorIsNotTreatedAsBrandNew(t *testing.T) {
+	now := time.Now()
+	pkg := "react-dnd"
+	mk := func(ver string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": "module.exports = (x) => x + 1;\n"})
+	}
+	reg := newTimedRegistry(t, pkg, "16.0.2", map[string]timedVersion{
+		"16.0.0": {tgz: nil, publishedAt: now.Add(-90 * 24 * time.Hour)},
+		"16.0.1": {tgz: mk("16.0.1"), publishedAt: now.Add(-26 * time.Hour)},
+		"16.0.2": {tgz: mk("16.0.2"), publishedAt: now.Add(-1 * time.Hour)},
+	})
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{UpstreamURL: reg.URL, Store: st, FailMode: FailClosed, AllowPrivateUpstream: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	for _, pass := range []string{"cold", "warm"} {
+		if got := requestDecision(t, ts.URL, pkg, "16.0.2"); got != string(model.DecisionAllowFastLane) {
+			t.Fatalf("%s: clean release of a long-published package got %s, want ALLOW_FAST_LANE", pass, got)
+		}
+	}
+}
+
+// TestYoungLookalikeWithSeveralReleasesIsStillCaught keeps what requiring an
+// aged anchor added: a look-alike name whose releases are all younger than 72h
+// gets no baseline and is judged as a brand-new package however many releases
+// it has, so the name match still applies.
+func TestYoungLookalikeWithSeveralReleasesIsStillCaught(t *testing.T) {
+	now := time.Now()
+	pkg := "lodahs"
+	mk := func(ver string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": "module.exports = (x) => x + 1;\n"})
+	}
+	reg := newTimedRegistry(t, pkg, "1.0.2", map[string]timedVersion{
+		"1.0.0": {tgz: mk("1.0.0"), publishedAt: now.Add(-50 * time.Hour)},
+		"1.0.1": {tgz: mk("1.0.1"), publishedAt: now.Add(-20 * time.Hour)},
+		"1.0.2": {tgz: mk("1.0.2"), publishedAt: now.Add(-1 * time.Hour)},
+	})
+	if got := coldDecision(t, reg.URL, pkg, "1.0.2"); got != string(model.DecisionQuarantine) {
+		t.Fatalf("young look-alike of lodash got %s, want QUARANTINE", got)
+	}
+}
+
+// TestOlderReleaseServesAsBaselineWhenAnchorIsGone covers a young predecessor
+// whose anchor's tarball is gone while an even older release is available.
+// 1.0.2 cannot be checked against 1.0.1, but 1.0.0 is aged and needs no
+// anchor, so it becomes the baseline. The walk used to stop at the first
+// missing anchor, which left a network library without a baseline: a warning
+// in the balanced profile and a quarantine in the strict one.
+func TestOlderReleaseServesAsBaselineWhenAnchorIsGone(t *testing.T) {
+	now := time.Now()
+	pkg := "older-usable"
+	mk := func(ver string, n int) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{
+			"index.js": fmt.Sprintf(`const https = require("https"); module.exports = (u) => https.get(u + "%d");`, n),
+		})
+	}
+	reg := newTimedRegistry(t, pkg, "1.0.3", map[string]timedVersion{
+		"1.0.0": {tgz: mk("1.0.0", 0), publishedAt: now.Add(-40 * 24 * time.Hour)},
+		"1.0.1": {tgz: nil, publishedAt: now.Add(-20 * 24 * time.Hour)},
+		"1.0.2": {tgz: mk("1.0.2", 2), publishedAt: now.Add(-3 * time.Hour)},
+		"1.0.3": {tgz: mk("1.0.3", 3), publishedAt: now.Add(-1 * time.Hour)},
+	})
+	for _, prof := range []policy.Profile{policy.ProfileBalanced, policy.ProfileStrict} {
+		opts, err := policy.OptionsForProfile(prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Only a baseline that already holds network access fast-lanes this
+		// request in the strict profile.
+		got := coldDecisionWith(t, reg.URL, pkg, "1.0.3", func(c *Config) { c.Engine = policy.NewEngine(opts) })
+		if got != string(model.DecisionAllowFastLane) {
+			t.Fatalf("%s: got %s, want ALLOW_FAST_LANE against the aged 1.0.0", prof, got)
+		}
+	}
+}
+
+// TestPublishTimesDecideWhetherAPackageWithoutBaselineIsBrandNew pins what an
+// unknown publish time means once no baseline is found. By default publish
+// timestamps are required, so a registry that sends none cannot show that any
+// release is 72h old and the package is judged as brand-new. With missing
+// timestamps allowed, an older release without a publish time counts as aged,
+// as it does when picked as a continuity anchor.
+func TestPublishTimesDecideWhetherAPackageWithoutBaselineIsBrandNew(t *testing.T) {
+	pkg := "react-dnd"
+	mk := func(ver string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": "module.exports = (x) => x + 1;\n"})
+	}
+	reg := newTimedRegistry(t, pkg, "16.0.1", map[string]timedVersion{
+		"16.0.0": {tgz: mk("16.0.0")},
+		"16.0.1": {tgz: mk("16.0.1")},
+	})
+	if got := coldDecision(t, reg.URL, pkg, "16.0.1"); got != string(model.DecisionQuarantine) {
+		t.Fatalf("timestamps required, none sent: got %s, want QUARANTINE", got)
+	}
+	allowMissing := func(c *Config) { c.AllowMissingPublishTimestamps = true }
+	if got := coldDecisionWith(t, reg.URL, pkg, "16.0.1", allowMissing); got != string(model.DecisionAllowFastLane) {
+		t.Fatalf("missing timestamps allowed: got %s, want ALLOW_FAST_LANE", got)
 	}
 }
 

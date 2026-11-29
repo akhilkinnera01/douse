@@ -89,7 +89,7 @@ func (e *Engine) EvaluateWithContext(
 		delta.NewSHA512 = next.SHA512
 	}
 
-	if prev == nil && delta.SlopsquatMatch == "" && e.opts.MaxSlopsquatDistance > 0 {
+	if prev == nil && !delta.Established && delta.SlopsquatMatch == "" && e.opts.MaxSlopsquatDistance > 0 {
 		if match, dist := CheckSlopsquat(next.Package, e.opts.MaxSlopsquatDistance); match != "" {
 			delta.SlopsquatMatch = match
 			delta.SlopsquatDist = dist
@@ -287,7 +287,11 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 		reasons = append(reasons, fmt.Sprintf("MCP rug-pull detected (%d suspicious artifact change(s))", len(delta.MCPDiffs)))
 	}
 
-	if prev == nil {
+	// The slopsquatting and brand-new rules are for packages with no history.
+	// A package with no baseline but an older release public for 72h is not
+	// brand-new; its capabilities all count as added, so the strict
+	// added-capability rule covers it instead.
+	if prev == nil && !delta.Established {
 		if delta.SlopsquatMatch != "" {
 			reasons = append(reasons, fmt.Sprintf("potential slopsquatting (%q is edit distance %d from %q)", next.Package, delta.SlopsquatDist, delta.SlopsquatMatch))
 		}
@@ -309,7 +313,9 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 
 func buildFastLaneReason(prev *model.Fingerprint, delta model.DeltaReport, cves []string) string {
 	var base string
-	if prev == nil {
+	if prev == nil && delta.Established {
+		base = "zero-delta fast lane: no verified baseline, and the package declares no sensitive capabilities"
+	} else if prev == nil {
 		base = "zero-delta fast lane: brand-new package introduces no sensitive capabilities"
 	} else {
 		base = fmt.Sprintf("zero-delta fast lane: no new capabilities added vs %s", prev.Version)
