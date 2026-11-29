@@ -127,6 +127,7 @@ type Fingerprint struct {
 	FileCount        int                   `json:"file_count"`
 	TotalBytes       int64                 `json:"total_bytes"`
 	AnalyzedAt       time.Time             `json:"analyzed_at"`
+	Flow             *FlowSummary          `json:"flow,omitempty"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or
@@ -162,6 +163,8 @@ type DeltaReport struct {
 	SlopsquatMatch       string            `json:"slopsquat_match,omitempty"`
 	SlopsquatDist        int               `json:"slopsquat_dist,omitempty"`
 	LatencyMs            float64           `json:"latency_ms"`
+	FlowFindings         []FlowFinding     `json:"flow_findings,omitempty"`
+	FlowBaseline         string            `json:"flow_baseline,omitempty"`
 }
 
 // CVEStatus classifies the two-sided OSV vulnerability relationship between v_prev and v_new.
