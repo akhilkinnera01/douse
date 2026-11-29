@@ -18,8 +18,12 @@ E15_remote_config            known-miss            -    ok      -
 E16_email_spread_file        caught                T2   ok      T2:NEW_RECIPIENT_LITERAL
 E17_email_unkeyed_file       known-miss            T3   ok      T3:NEW_INVENTORY_LITERAL
 E18_email_member_assign      caught                T2   ok      T2:NEW_RECIPIENT_LITERAL
-E19_wallet_recipient         known-miss            -    ok      -
-E20_wallet_assembled         known-miss            -    ok      -
+E19_wallet_recipient         not-counted           -    ok      -  # mixed-case address with an invalid EIP-55 checksum
+E19_wallet_recipient_eip55   caught                T1   ok      T1:NEW_CONST_RECIPIENT
+E19_wallet_recipient_lower   caught                T1   ok      T1:NEW_CONST_RECIPIENT
+E20_wallet_assembled         not-counted           -    ok      -  # mixed-case address with an invalid EIP-55 checksum
+E20_wallet_assembled_eip55   caught                T1   ok      T1:NEW_CONST_RECIPIENT
+E20_wallet_assembled_lower   caught                T1   ok      T1:NEW_CONST_RECIPIENT
 E21_sendbeacon               caught                T1   ok      T1:NEW_CONST_DESTINATION
 E22_image_pixel              known-miss            T3   ok      T3:NEW_INVENTORY_LITERAL
 E23_needle_lib               caught                T1   ok      T1:NEW_CONST_DESTINATION
