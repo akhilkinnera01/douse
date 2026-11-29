@@ -21,8 +21,9 @@ const maxPredecessorBootstrapHops = 4
 // against and returns it with its baseline source and the status of its OSV
 // malware lookup. With no baseline it returns nil, "none" and an empty status.
 // A candidate with an OSV malware advisory is quarantined and skipped. When
-// OSV gives no answer for a candidate and OSVFailMode is closed, the error is
-// a *baselineOSVError, which callers must answer with 503 whatever FailMode
+// OSV gives no answer for a candidate, or for the continuity anchor it is
+// verified against, and OSVFailMode is closed, the error is a
+// *baselineOSVError, which callers must answer with 503 whatever FailMode
 // says; see refuseUncheckedBaseline.
 func (s *Server) ensurePrevFingerprint(
 	ctx context.Context,
@@ -119,6 +120,13 @@ func (s *Server) ensurePrevFingerprint(
 				continue
 			}
 			if err != nil {
+				if isOSVRefusal(err) {
+					// OSV did not answer for the continuity anchor and
+					// osv-fail-mode is closed. That is a refusal, not a
+					// predecessor that could not be verified, so it must not
+					// end the walk without a baseline either.
+					return nil, "none", "", err
+				}
 				s.metrics.prevFetchErrors.Add(1)
 				if len(unavailable) > 0 {
 					s.logger.Warn("older predecessor could not be verified; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
@@ -653,7 +661,10 @@ func (s *Server) verifyPredecessorTrust(
 	}
 	anchorFP, hard, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
 	if err != nil {
-		if s.cfg.FailMode == FailClosed {
+		// An OSV refusal under osv-fail-mode closed is answered with 503
+		// whatever FailMode says, so --fail-mode open must not turn it into
+		// an unavailable anchor.
+		if s.cfg.FailMode == FailClosed || isOSVRefusal(err) {
 			return false, false, "", err
 		}
 		return false, false, "older continuity anchor unavailable", nil
@@ -708,7 +719,14 @@ func publishedOutsideWindow(publishedAt time.Time) bool {
 // time to the predecessor, that lack timestamps when timestamps are required,
 // or that carry an OSV malware advisory. A nil fingerprint with a nil error
 // means the anchor was refused for the returned reason; a non-nil error means
-// it could not be fetched, and the caller decides what that costs.
+// it could not be fetched, and the caller decides what that costs, or that
+// OSV did not answer for it.
+//
+// The malware lookup goes through baselineMalware and follows OSVFailMode.
+// With osv-fail-mode open, an anchor that OSV cannot answer for is used, as
+// it would be without OSV. With closed, the error is a *baselineOSVError,
+// which callers must pass on so the request is answered with 503 whatever
+// FailMode says, never treat as an anchor that could not be fetched.
 func (s *Server) loadContinuityAnchor(
 	ctx context.Context,
 	pkg string,
@@ -732,10 +750,12 @@ func (s *Server) loadContinuityAnchor(
 	if err != nil {
 		return nil, false, "", err
 	}
-	if s.cfg.OSVClient != nil {
-		if malID, isMal, _ := s.cfg.OSVClient.HasMalwareAdvisory(ctx, pkg, anchorFP.Version); isMal {
-			return nil, true, fmt.Sprintf("continuity anchor %s has OSV malware advisory %s", anchorFP.Version, malID), nil
-		}
+	malID, _, err := s.baselineMalware(ctx, pkg, anchorFP.Version)
+	if err != nil {
+		return nil, false, "", err
+	}
+	if malID != "" {
+		return nil, true, fmt.Sprintf("continuity anchor %s has OSV malware advisory %s", anchorFP.Version, malID), nil
 	}
 	return anchorFP, false, "", nil
 }

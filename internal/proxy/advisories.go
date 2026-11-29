@@ -45,9 +45,10 @@ func (s *Server) startTargetLookup(ctx context.Context, pkg, version string) <-c
 // requested version depends on and returns the first malware advisory it
 // lists ("" if none) with the status of the lookup. That is a release about
 // to serve as the baseline, which is never trusted when flagged, whatever its
-// approval, lockfile seed or cached trust state, or an aged release that
-// keeps a package without a baseline from being judged brand-new
-// (hasAgedRelease).
+// approval, lockfile seed or cached trust state; the continuity anchor that
+// an unseen candidate is verified against (loadContinuityAnchor); or an aged
+// release that keeps a package without a baseline from being judged
+// brand-new (hasAgedRelease).
 //
 // The lookup ignores the client's cancellation, as the requested version's
 // own lookup does, so a client that hangs up cannot turn into "OSV
@@ -88,6 +89,12 @@ func (e *baselineOSVError) Error() string {
 }
 
 func (e *baselineOSVError) Unwrap() error { return e.err }
+
+// isOSVRefusal reports whether err is, or wraps, a *baselineOSVError.
+func isOSVRefusal(err error) bool {
+	var be *baselineOSVError
+	return errors.As(err, &be)
+}
 
 // refuseUncheckedBaseline turns a *baselineOSVError from ensurePrevFingerprint
 // or hasAgedRelease into the 503 for the requested version and returns nil

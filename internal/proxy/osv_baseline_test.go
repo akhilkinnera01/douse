@@ -620,3 +620,201 @@ func TestAgedReleaseCheckStopsAfterFourLookups(t *testing.T) {
 		}
 	}
 }
+
+// anchorScenario is a package whose baseline, when OSV answers, is a
+// predecessor holding ENV+NET that is verified against the aged continuity
+// anchor 1.0.0.
+type anchorScenario struct {
+	name     string
+	pkg      string
+	versions map[string]timedVersion
+	request  string
+	baseline string // what request is judged against when OSV answers
+}
+
+func anchorScenarios(t *testing.T) []anchorScenario {
+	t.Helper()
+	now := time.Now()
+	day := 24 * time.Hour
+	sensitive := `const https = require("https"); module.exports = () => https.get(process.env.HELPER_URL);` + "\n"
+	plain := "module.exports = (x) => x + 1;\n"
+	build := func(pkg string, spec map[string]struct {
+		body string
+		age  time.Duration
+	}) map[string]timedVersion {
+		versions := map[string]timedVersion{}
+		for ver, v := range spec {
+			tv := timedVersion{publishedAt: now.Add(-v.age)}
+			if v.body != "" {
+				tv.tgz = buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": v.body})
+			}
+			versions[ver] = tv
+		}
+		return versions
+	}
+	type spec = map[string]struct {
+		body string
+		age  time.Duration
+	}
+	return []anchorScenario{
+		{
+			// Four releases a few hours apart all take 1.0.0 as their anchor,
+			// so the walk spends its four hops on them and never reaches
+			// 1.0.0 as a candidate, where its own lookup would refuse. Only
+			// the caller of the anchor check can pass the refusal on, and
+			// with --fail-mode open it used to read it as an unavailable
+			// anchor.
+			name: "walk ends before the anchor", pkg: "anchor-osv-hops", request: "1.0.5", baseline: "1.0.4",
+			versions: build("anchor-osv-hops", spec{
+				"1.0.0": {sensitive, 60 * day},
+				"1.0.1": {sensitive, 30 * day},
+				"1.0.2": {sensitive, 30*day - time.Hour},
+				"1.0.3": {sensitive, 30*day - 2*time.Hour},
+				"1.0.4": {sensitive, 30*day - 3*time.Hour},
+				"1.0.5": {sensitive, time.Hour},
+			}),
+		},
+		{
+			// The young 1.0.3 cannot be verified because its anchor's tarball
+			// is gone, and a predecessor that cannot be verified after that
+			// used to end the walk without a baseline.
+			name: "after an unavailable anchor", pkg: "anchor-osv-gone", request: "1.0.4", baseline: "1.0.1",
+			versions: build("anchor-osv-gone", spec{
+				"1.0.0": {sensitive, 60 * day},
+				"1.0.1": {sensitive, 30 * day},
+				"1.0.2": {"", 20 * day},
+				"1.0.3": {plain, 2 * time.Hour},
+				"1.0.4": {plain, time.Hour},
+			}),
+		},
+	}
+}
+
+// The malware check on a continuity anchor ignored OSV errors in both modes,
+// so with osv-fail-mode closed an anchor OSV could not answer for was used
+// and its predecessor became the baseline. Under closed the request is now
+// refused with 503 whatever fail-mode says and leaves nothing behind. Under
+// open the anchor is still used.
+func TestOSVErrorOnContinuityAnchorFollowsOSVFailMode(t *testing.T) {
+	faults := []struct {
+		name  string
+		fault osvFault
+	}{
+		{"OSV answers 503", osvErrors},
+		{"OSV hangs", osvHangs},
+	}
+	const lookupTimeout = 200 * time.Millisecond
+	modes := []struct {
+		name                  string
+		osvFailMode, failMode FailMode
+	}{
+		{"osv-fail-mode closed, fail-mode closed", FailClosed, FailClosed},
+		{"osv-fail-mode closed, fail-mode open", FailClosed, FailOpen},
+		{"osv-fail-mode open", FailOpen, FailClosed},
+	}
+
+	for _, sc := range anchorScenarios(t) {
+		for _, fault := range faults {
+			for _, mode := range modes {
+				t.Run(sc.name+"/"+fault.name+"/"+mode.name, func(t *testing.T) {
+					fake := newFakeOSV(t)
+					fake.setFault(sc.pkg, "1.0.0", fault.fault)
+					reg := newTimedRegistry(t, sc.pkg, sc.request, sc.versions)
+					srv, st, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, fake.clientWithTimeout(lookupTimeout), func(cfg *Config) {
+						cfg.OSVFailMode = mode.osvFailMode
+						cfg.FailMode = mode.failMode
+					})
+					expectBaseline := func(when string) {
+						t.Helper()
+						out := getTarball(t, ts, sc.pkg, sc.request)
+						ev := lastAuditFor(t, st, sc.pkg, sc.request)
+						if out.decision != string(model.DecisionAllowFastLane) || ev.PrevVersion != sc.baseline {
+							t.Fatalf("%s: %s got %d %q against %q (%s), want ALLOW_FAST_LANE against %s",
+								when, sc.request, out.status, out.decision, ev.PrevVersion, ev.Reason, sc.baseline)
+						}
+					}
+					lookupErrors := srv.Metrics().OSVLookupErrors
+
+					if mode.osvFailMode == FailOpen {
+						expectBaseline("osv-fail-mode open")
+					} else {
+						out := getTarball(t, ts, sc.pkg, sc.request)
+						if out.status != http.StatusServiceUnavailable {
+							t.Fatalf("expected 503 when OSV gives no answer for the anchor, got %d %q", out.status, out.decision)
+						}
+						if !strings.Contains(out.body, sc.pkg+"@1.0.0") || !strings.Contains(out.body, "osv-fail-mode closed") {
+							t.Fatalf("the 503 should name the anchor and osv-fail-mode, got %s", out.body)
+						}
+						if got := len(auditFor(t, st, sc.pkg, sc.request)); got != 0 {
+							t.Fatalf("a refused request must not record a decision, got %d audit events", got)
+						}
+						if rec, err := st.GetDecision(sc.pkg, sc.request); err == nil && rec != nil {
+							t.Fatalf("a refused request must not write a durable decision, got %+v", rec)
+						}
+						if rec, err := st.GetDecision(sc.pkg, sc.baseline); err == nil && rec != nil && rec.State.IsTrustedBaseline() {
+							t.Fatalf("%s was trusted against an anchor OSV did not answer for: %+v", sc.baseline, rec)
+						}
+					}
+					if got := srv.Metrics().OSVLookupErrors; got != lookupErrors+1 {
+						t.Fatalf("osv_lookup_errors went from %d to %d, want one more", lookupErrors, got)
+					}
+
+					// Nothing was decided, so once OSV answers, the request is
+					// judged against the verified baseline as usual.
+					fake.setFault(sc.pkg, "1.0.0", osvAnswers)
+					expectBaseline("once OSV answers")
+				})
+			}
+		}
+	}
+}
+
+// A client that hangs up while OSV is still answering for the continuity
+// anchor must not make a flagged anchor count as clean. A cache hit is
+// evaluated on the request's own context, which ends when the client hangs
+// up, and the anchor check read the cancelled lookup as no advisory, so the
+// young 1.0.1 was admitted against the flagged 1.0.0 and became 1.0.2's
+// baseline.
+func TestContinuityAnchorCheckOutlivesClientHangUp(t *testing.T) {
+	now := time.Now()
+	pkg := "anchor-hangup"
+	versions := map[string]timedVersion{}
+	for ver, age := range map[string]time.Duration{"1.0.0": 30 * 24 * time.Hour, "1.0.1": 3 * time.Hour, "1.0.2": time.Hour} {
+		versions[ver] = timedVersion{
+			tgz:         buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": "module.exports = (x) => x + 1;\n"}),
+			publishedAt: now.Add(-age),
+		}
+	}
+	listing := func(vers ...string) *httptest.Server {
+		listed := map[string]timedVersion{}
+		for _, v := range vers {
+			listed[v] = versions[v]
+		}
+		return newTimedRegistry(t, pkg, "1.0.2", listed)
+	}
+	fake := newFakeOSV(t)
+
+	// Cache 1.0.2 while the registry does not list 1.0.1 yet, so that 1.0.1
+	// is still unseen, and has to be checked against its anchor, when 1.0.2
+	// is served from the cache.
+	_, st, before := newOSVTestProxy(t, listing("1.0.0", "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), nil)
+	if out := getTarball(t, before, pkg, "1.0.2"); out.decision != string(model.DecisionAllowFastLane) {
+		t.Fatalf("precondition: 1.0.2 should install as ALLOW_FAST_LANE, got %d %q", out.status, out.decision)
+	}
+	_, _, after := newOSVTestProxy(t, listing("1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), func(cfg *Config) {
+		cfg.Store = st
+	})
+
+	fake.flag(pkg, "1.0.0")
+	fake.delay(pkg, "1.0.0", 500*time.Millisecond)
+	hangUp(t, after, pkg, "1.0.2", 100*time.Millisecond)
+
+	ev := waitForAudit(t, st, pkg, "1.0.2", 2)
+	if !ev.CacheHit || ev.PrevVersion != "" {
+		t.Fatalf("after the hang-up 1.0.2 was judged against %q (cache hit %v: %s), want no baseline on a cache hit",
+			ev.PrevVersion, ev.CacheHit, ev.Reason)
+	}
+	if rec, err := st.GetDecision(pkg, "1.0.1"); err != nil || rec == nil || rec.State != model.TrustObserved {
+		t.Fatalf("1.0.1 must stay OBSERVED when its anchor is flagged, got %+v (err %v)", rec, err)
+	}
+}
