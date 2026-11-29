@@ -98,7 +98,7 @@ func (s *Server) ensurePrevFingerprint(
 				older = slices.DeleteFunc(slices.Clone(older), func(m versionMeta) bool { return unavailable[m.version] })
 			}
 			anchorMeta := selectContinuityAnchor(prevMeta, older)
-			admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
+			admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, pkg, fp, osvStatus, anchorMeta, authHeaders, authScope)
 			if errors.Is(err, errYoungPredecessorUnverifiable) {
 				// The anchor's tarball could not be fetched. Older candidates
 				// can still serve: an aged low-capability release needs no
@@ -489,11 +489,16 @@ func (s *Server) fetchPredecessorFingerprint(
 //     younger than 72h or of unknown age must first earn ALLOW_FAST_LANE against a
 //     continuity anchor.
 //
+// osvStatus is the status of fp's own OSV malware lookup. A young predecessor
+// is judged by the policy engine against its anchor, and the engine takes
+// that status instead of looking fp up again.
+//
 // Returns (admitted, hardQuarantine, baselineSourceOrReason, err).
 func (s *Server) verifyPredecessorTrust(
 	ctx context.Context,
 	pkg string,
 	fp *model.Fingerprint,
+	osvStatus model.OSVStatus,
 	anchorMeta *versionMeta,
 	authHeaders http.Header,
 	authScope string,
@@ -601,8 +606,13 @@ func (s *Server) verifyPredecessorTrust(
 			}
 			next := *fp
 			delta := ComputeFullDelta(anchorFP, &next)
-			// A non-nil empty CVE list skips the engine's OSV round trips: CVE
+			// With OSV enabled, the walk has already asked about fp: OSV
+			// listed no malware advisory or, with osv-fail-mode open, did not
+			// answer, and fp is then judged as it would be without OSV.
+			// Passing that status spares the engine a second lookup, and a
+			// non-nil empty CVE list skips the engine's CVE lookups: CVE
 			// status never changes whether a delta qualifies for the fast lane.
+			delta.OSVStatus = osvStatus
 			verdict := s.cfg.Engine.EvaluateWithContext(ctx, delta, next, anchorFP, nil, []string{})
 			if verdict.Decision != model.DecisionAllowFastLane {
 				return false, false, fmt.Sprintf("predecessor %s %s and would get %s against anchor %s (%s)", fp.Version, age, verdict.Decision, anchorFP.Version, verdict.Reason), nil

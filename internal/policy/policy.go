@@ -70,10 +70,13 @@ func (e *Engine) Evaluate(
 	return e.EvaluateWithContext(context.Background(), delta, next, prev, approval, cves)
 }
 
-// EvaluateWithContext computes the policy verdict, using ctx for any optional
-// fail-open OSV lookup when cves is nil and OSVClient is configured. When the
-// caller has already looked next.Version up in OSV (delta.OSVStatus is set),
-// that answer is used and next.Version is not queried again.
+// EvaluateWithContext computes the policy verdict, using ctx for its OSV
+// lookups, which fail open. With OSVClient configured, the engine looks
+// next.Version up itself unless the caller already has (delta.OSVStatus is
+// set, and that answer is used), so a malware advisory on next.Version is
+// enforced whatever the delta. When cves is nil and next is a zero-delta
+// update of prev, it also asks OSV about prev.Version to tell a remediated
+// CVE from one that persists or is introduced.
 func (e *Engine) EvaluateWithContext(
 	ctx context.Context,
 	delta model.DeltaReport,
@@ -99,6 +102,11 @@ func (e *Engine) EvaluateWithContext(
 		}
 	}
 
+	// Step 0b needs OSV's answer for next.Version whatever the delta.
+	nextKnown := false
+	if e.opts.OSVClient != nil {
+		nextKnown = e.lookupTarget(ctx, &delta, next)
+	}
 	if len(cves) == 0 && len(delta.CVEList) > 0 {
 		cves = delta.CVEList
 	} else if cves == nil && e.opts.OSVClient != nil && prev != nil && delta.Added == 0 {
@@ -106,7 +114,6 @@ func (e *Engine) EvaluateWithContext(
 		// vulnerabilities (fail-open) so we distinguish CVE_REMEDIATED vs
 		// CVE_PERSISTS vs CVE_INTRODUCED.
 		prevCVEs, prevErr := e.opts.OSVClient.QueryNPM(ctx, next.Package, prev.Version)
-		nextKnown := e.lookupTarget(ctx, &delta, next)
 		nextCVEs := delta.NewVersionCVEs
 		if prevErr == nil && len(prevCVEs) > 0 {
 			cves = prevCVEs
