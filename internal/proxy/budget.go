@@ -83,6 +83,12 @@ func (b *byteBudget) InUse() int64 {
 // tarball is held decompressed and lexed. Heap profiles of real cold installs
 // (next, typescript, the AWS SDK) show the unpacked sources plus their token
 // streams reaching well over ten times the gzip size.
+//
+// This is an estimate for typical packages, not a bound. Highly compressible
+// sources that lex into many tokens can use hundreds of times their
+// uncompressed size: a 16 KiB tarball with a 16 MiB file of one-character
+// statements grows the heap by about 5 GB. Only the archive limits bound that
+// today; a real cap needs inspection to stop holding every token at once.
 const inspectionMemoryFactor = 16
 
 // inspectionReservation is the in-flight budget weight charged while a
