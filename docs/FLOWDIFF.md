@@ -20,14 +20,17 @@ release and changes no decision until you turn it on.
      `sendBeacon`, `child_process`, `eval`, `script.src`, `sendEmail`,
      `eth_sendTransaction` and similar);
    - email literals under recipient keys (`to`, `cc`, `bcc`, ...);
-   - a package-wide inventory of host and email literals, and hashes of
-     wallet address literals;
+   - a package-wide inventory of host and email literals (the first 256
+     keys by name, up to 4,096 in all with the rest as 8-byte hashes), and
+     hashes of wallet address literals;
    - global APIs the package replaces (`window.fetch`,
      `XMLHttpRequest.prototype.open`, `ethereum.request`, `Module._load`).
 
    Each file path is stored once per summary. On 104 real benign package
    versions the stored summary is 247 B at the median, 1,617 B at p90 and
-   14,808 B at the maximum (`viem`, mostly wallet hashes). Extraction runs
+   28,883 B at the maximum (`viem`, about 1,600 inventory identities and
+   380 wallet addresses, mostly as hashes). Only `viem` has more than 256
+   inventory identities among the 873 benign versions measured. Extraction runs
    under a time valve; a summary that hit it is marked `Partial`.
 2. The policy engine diffs the release's summary against its **trusted
    predecessor's** and attaches the findings to the decision's delta. The

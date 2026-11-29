@@ -1,11 +1,13 @@
 package flowdiff
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -186,16 +188,37 @@ func TestFileTableStoresEachPathOnce(t *testing.T) {
 }
 
 func TestInventoryCap(t *testing.T) {
-	var b strings.Builder
-	for i := 0; i < 3*maxInventoryFacts; i++ {
-		fmt.Fprintf(&b, "u%d = 'https://h%04d.io';\n", i, i)
-	}
-	s := Summarize(map[string][]byte{"big.js": []byte(b.String())}, Frontend{}, Limits{})
-	if len(s.Inventory) != maxInventoryFacts || !s.InventoryTruncated {
+	n := 3 * maxInventoryFacts
+	s := Summarize(map[string][]byte{"big.js": []byte(hostTable(n))}, Frontend{}, Limits{})
+	if len(s.Inventory) != maxInventoryFacts || s.InventoryTruncated {
 		t.Fatalf("len=%d truncated=%v", len(s.Inventory), s.InventoryTruncated)
 	}
 	if s.Inventory[len(s.Inventory)-1].Key != fmt.Sprintf("host|h%04d.io", maxInventoryFacts-1) {
 		t.Fatalf("last kept = %s", s.Inventory[len(s.Inventory)-1].Key)
+	}
+	// Every identity past the named list is kept as a hash.
+	hs := unpackHashes(s.InventoryHashes)
+	if len(hs) != n-maxInventoryFacts || !slices.IsSorted(hs) {
+		t.Fatalf("hashes = %d, want %d sorted", len(hs), n-maxInventoryFacts)
+	}
+	if !slices.Contains(hs, inventoryHash(fmt.Sprintf("host|h%04d.io", n-1))) {
+		t.Fatal("last identity not hashed")
+	}
+	if len(s.InventoryKeys) != n || !slices.IsSorted(s.InventoryKeys) {
+		t.Fatalf("keys = %d, want %d sorted", len(s.InventoryKeys), n)
+	}
+
+	// Past the hash cap, the lowest hashes are kept whatever the file order.
+	big := hostTable(maxInventoryHashes + 300)
+	lines := strings.Split(strings.TrimSpace(big), "\n")
+	slices.Reverse(lines)
+	a := Summarize(map[string][]byte{"big.js": []byte(big)}, Frontend{}, Limits{})
+	b := Summarize(map[string][]byte{"big.js": []byte(strings.Join(lines, "\n"))}, Frontend{}, Limits{})
+	if !a.InventoryTruncated || len(a.InventoryKeys) > maxInventoryHashes+maxInventoryFacts {
+		t.Fatalf("truncated=%v keys=%d", a.InventoryTruncated, len(a.InventoryKeys))
+	}
+	if !bytes.Equal(a.InventoryHashes, b.InventoryHashes) || !slices.Equal(a.InventoryKeys, b.InventoryKeys) {
+		t.Fatal("kept hashes depend on file order")
 	}
 }
 
@@ -278,6 +301,9 @@ func FuzzSummarize(f *testing.F) {
 			if s.Inventory[i-1].Key >= s.Inventory[i].Key {
 				t.Fatalf("inventory not sorted at %d", i)
 			}
+		}
+		if len(s.InventoryKeys) != len(s.Inventory)+len(s.InventoryHashes)/8 {
+			t.Fatalf("keys = %d, named = %d, hashed = %d", len(s.InventoryKeys), len(s.Inventory), len(s.InventoryHashes)/8)
 		}
 	})
 }

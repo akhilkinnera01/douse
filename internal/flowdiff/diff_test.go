@@ -2,6 +2,7 @@ package flowdiff
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -264,11 +265,96 @@ func TestOverflow(t *testing.T) {
 	if len(rules) != 1 {
 		t.Fatalf("no overflow finding: %v", renderFindings(fs, ""))
 	}
-	// Against a truncated predecessor, keys past its last kept key are not
-	// reported: the predecessor may have dropped them.
+	// Against a truncated predecessor, sink keys past its last kept key are
+	// not reported: the predecessor may have dropped them. The inventory,
+	// which is complete here, still shows the host is new.
 	fs, _ = Diff(big, summarize(b.String()+"fetch('https://zz.io');"), Context{})
-	if len(fs) != 0 {
-		t.Fatalf("truncated prev: %v", renderFindings(fs, ""))
+	if got := renderFindings(fs, "")[1:]; !reflect.DeepEqual(got, []string{"T3 NEW_INVENTORY_LITERAL host|zz.io"}) {
+		t.Fatalf("truncated prev: %v", got)
+	}
+}
+
+// hostTable is a script with n distinct host literals h0000.io and up.
+func hostTable(n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "u%d = 'https://h%04d.io';\n", i, i)
+	}
+	return b.String()
+}
+
+// reload returns the summary as a store would give it back.
+func reload(t *testing.T, s *model.FlowSummary) *model.FlowSummary {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out model.FlowSummary
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	return &out
+}
+
+func TestInventoryPastNamedList(t *testing.T) {
+	// More hosts than the named list keeps, and the new one sorts last, so
+	// a cut at the named list would hide it.
+	table := hostTable(maxInventoryFacts + 100)
+	prev := summarize(table)
+	next := summarize(table + "w = 'https://zzz-new.io';")
+	want := []string{"T3 NEW_INVENTORY_LITERAL host|zzz-new.io"}
+	fs, _ := Diff(prev, next, Context{})
+	if got := renderFindings(fs, "")[1:]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("fresh next: %v", got)
+	}
+	// The predecessor comes from the store; the release is built fresh.
+	fs, _ = Diff(reload(t, prev), next, Context{})
+	if got := renderFindings(fs, "")[1:]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored prev: %v", got)
+	}
+	// A stored release names only its sample, so the new hashed identity is
+	// counted, not dropped.
+	fs, _ = Diff(reload(t, prev), reload(t, next), Context{})
+	if got := renderFindings(fs, "")[1:]; !reflect.DeepEqual(got, []string{"T3 NEW_INVENTORY_LITERAL inventory|1 new"}) {
+		t.Fatalf("stored next: %v", got)
+	}
+	// A new key within the named list is named either way.
+	fs, _ = Diff(reload(t, prev), reload(t, summarize(table+"w = 'https://a-new.io';")), Context{})
+	if got := renderFindings(fs, "")[1:]; !reflect.DeepEqual(got, []string{"T3 NEW_INVENTORY_LITERAL host|a-new.io"}) {
+		t.Fatalf("named: %v", got)
+	}
+	// Nothing new, nothing reported, fresh or stored.
+	for _, n := range []*model.FlowSummary{summarize(table), reload(t, summarize(table))} {
+		if fs, _ := Diff(reload(t, prev), n, Context{}); len(fs) != 0 {
+			t.Fatalf("unchanged: %v", renderFindings(fs, ""))
+		}
+	}
+}
+
+func TestInventoryHashOverflow(t *testing.T) {
+	// Past the hash cap, an identity whose hash sorts after the last stored
+	// one may have been dropped by the predecessor and is not reported.
+	table := hostTable(maxInventoryHashes + 500)
+	prev := summarize(table)
+	if !prev.InventoryTruncated {
+		t.Fatal("hashes did not overflow")
+	}
+	hs := unpackHashes(prev.InventoryHashes)
+	last := hs[len(hs)-1]
+	var above, below string
+	for i := 0; above == "" || below == ""; i++ {
+		k := fmt.Sprintf("zz%d.io", i)
+		switch h := inventoryHash("host|" + k); {
+		case h > last && above == "":
+			above = k
+		case h < last && below == "":
+			below = k
+		}
+	}
+	fs, _ := Diff(prev, summarize(table+fmt.Sprintf("a = 'https://%s'; b = 'https://%s';", above, below)), Context{})
+	if got := renderFindings(fs, "")[1:]; !reflect.DeepEqual(got, []string{"T3 NEW_INVENTORY_LITERAL host|" + below}) {
+		t.Fatalf("got %v, want only %s (%s may have been dropped)", got, below, above)
 	}
 }
 

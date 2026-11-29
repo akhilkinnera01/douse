@@ -63,18 +63,21 @@ type baseline struct {
 	orgDomains map[string]bool // registrable domains of plain hosts at net, exec and code sinks
 	mailKnown  map[string]bool // emails at mail sinks or under recipient keys
 	recipients map[string]bool
-	inventory  map[string]bool
+	inventory  map[string]bool // named inventory keys
+	invHashes  map[uint64]bool // hashes of every stored inventory identity, named or not
 	wallets    map[uint64]bool
 	walletN    int
 
 	sinkMax, recipientMax, inventoryMax string // last kept key of a truncated list, else ""
+	invHashMax                          uint64 // last stored hash when the inventory hashes overflowed
+	invTruncated                        bool
 }
 
 func newBaseline(s *model.FlowSummary) *baseline {
 	b := &baseline{
 		sinkKeys: map[string]bool{}, sinkIDs: map[string]bool{}, orgDomains: map[string]bool{},
 		mailKnown: map[string]bool{}, recipients: map[string]bool{}, inventory: map[string]bool{},
-		wallets: map[uint64]bool{},
+		invHashes: map[uint64]bool{}, wallets: map[uint64]bool{},
 	}
 	for _, f := range s.Sinks {
 		b.sinkKeys[f.Key] = true
@@ -96,6 +99,19 @@ func newBaseline(s *model.FlowSummary) *baseline {
 	}
 	for _, f := range s.Inventory {
 		b.inventory[f.Key] = true
+		b.invHashes[inventoryHash(f.Key)] = true
+	}
+	hashes := unpackHashes(s.InventoryHashes)
+	for _, h := range hashes {
+		b.invHashes[h] = true
+	}
+	if len(hashes) > 0 {
+		// The named list overflowed: it holds every key up to its last one,
+		// and the hashes hold the rest.
+		b.inventoryMax = lastKey(s.Inventory)
+	}
+	if s.InventoryTruncated && len(hashes) > 0 {
+		b.invTruncated, b.invHashMax = true, hashes[len(hashes)-1]
 	}
 	if w := s.Wallets; w != nil {
 		for _, h := range unpackHashes(w.Exact) {
@@ -109,10 +125,35 @@ func newBaseline(s *model.FlowSummary) *baseline {
 	if s.Truncated {
 		b.sinkMax, b.recipientMax = lastKey(s.Sinks), lastKey(s.Recipients)
 	}
-	if s.InventoryTruncated {
-		b.inventoryMax = lastKey(s.Inventory)
-	}
 	return b
+}
+
+// inventoryState says whether a predecessor had an inventory key.
+type inventoryState int
+
+const (
+	invKnown   inventoryState = iota // the predecessor had it
+	invNew                           // the predecessor did not have it
+	invDropped                       // the predecessor may have dropped it
+)
+
+// inventoryKey looks an inventory key up in the predecessor. A key that
+// sorts within the named list is new unless named; past it, the hashes
+// decide, unless they overflowed below the key's hash.
+func (b *baseline) inventoryKey(key string) inventoryState {
+	return b.inventoryHash(inventoryHash(key), key != "" && b.inventoryMax != "" && key < b.inventoryMax)
+}
+
+// inventoryHash is inventoryKey for an identity known only by its hash.
+// withinNamed is true when its key is known to sort within the named list.
+func (b *baseline) inventoryHash(h uint64, withinNamed bool) inventoryState {
+	switch {
+	case b.invHashes[h]:
+		return invKnown
+	case !withinNamed && b.invTruncated && h > b.invHashMax:
+		return invDropped
+	}
+	return invNew
 }
 
 func lastKey(fs []model.FlowFact) string {
@@ -343,16 +384,50 @@ func (d *differ) wallets() {
 	d.add(f)
 }
 
+// inventory reports host and email literals the predecessor did not have.
+// A summary built in this process knows every kept identity by name; a
+// reloaded one names only its sample, so new hashed identities are counted
+// in one finding.
 func (d *differ) inventory() {
-	for _, f := range d.next.Inventory {
-		if d.base.inventory[f.Key] || beyond(f.Key, d.base.inventoryMax, d.prev.InventoryTruncated) {
+	keys := d.next.InventoryKeys
+	fresh := keys != nil
+	if !fresh {
+		for _, f := range d.next.Inventory {
+			keys = append(keys, f.Key)
+		}
+	}
+	for _, k := range keys {
+		if d.base.inventoryKey(k) != invNew {
 			continue
 		}
-		kind, id := splitKey(f.Key)
+		kind, id := splitKey(k)
 		if d.reported[id] || d.base.sinkIDs[id] {
 			continue
 		}
-		d.add(d.site(f, 3, RuleNewInventoryLiteral, fmt.Sprintf("new %s literal %q outside any recognized sink", kind, id)))
+		d.add(d.site(model.FlowFact{Key: k}, 3, RuleNewInventoryLiteral, fmt.Sprintf("new %s literal %q outside any recognized sink", kind, id)))
+	}
+	if fresh {
+		return
+	}
+	// Identities already reported or used at a sink are not counted.
+	skip := map[uint64]bool{}
+	for _, m := range []map[string]bool{d.reported, d.base.sinkIDs} {
+		for id := range m {
+			skip[inventoryHash("host|"+id)] = true
+			skip[inventoryHash("email|"+id)] = true
+		}
+	}
+	n := 0
+	for _, h := range unpackHashes(d.next.InventoryHashes) {
+		if !skip[h] && d.base.inventoryHash(h, false) == invNew {
+			n++
+		}
+	}
+	if n > 0 {
+		d.add(model.FlowFinding{
+			Tier: 3, Rule: RuleNewInventoryLiteral, Key: fmt.Sprintf("inventory|%d new", n),
+			Reason: fmt.Sprintf("%d new host or email literals outside any recognized sink, stored by hash only", n),
+		})
 	}
 }
 

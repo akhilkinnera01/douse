@@ -3,6 +3,7 @@ package flowdiff
 import (
 	"encoding/binary"
 	"hash/fnv"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -21,6 +22,10 @@ const (
 	maxWalletHashes   = 4096
 	maxWalletSample   = 8
 )
+
+// maxInventoryHashes bounds the inventory identities tracked in all, named
+// or hashed. The largest real package measured (viem) has about 1,600.
+const maxInventoryHashes = 4096
 
 // Frontend hands Summarize the analyzer's own file filter, token stream and
 // static decoder, so that flowdiff sees exactly what the capability analyzer
@@ -121,7 +126,7 @@ type builder struct {
 	sinks      factSet
 	recipients factSet
 	sinkProv   map[string]uint16
-	inventory  factSet
+	inventory  inventorySet
 	wallets    walletSet
 	hooks      factSet
 }
@@ -134,7 +139,7 @@ func newBuilder(fe Frontend, lim Limits) *builder {
 		sinks:      newFactSet(maxSinkFacts),
 		recipients: newFactSet(maxRecipientFacts),
 		sinkProv:   make(map[string]uint16),
-		inventory:  newFactSet(maxInventoryFacts),
+		inventory:  newInventorySet(),
 		hooks:      newFactSet(maxHookFacts),
 	}
 }
@@ -175,19 +180,15 @@ func (b *builder) finish() *model.FlowSummary {
 	s := &model.FlowSummary{Version: Version, Partial: b.partial}
 	sinks, st := b.sinks.facts()
 	recipients, rt := b.recipients.facts()
-	inventory, it := b.inventory.facts()
-	// Inventory facts back Tier 3 findings at most and are the bulk of a
-	// summary, so they keep their identity only: no site and no file count.
-	// The literal itself is what a reviewer searches the package for.
-	for i := range inventory {
-		inventory[i] = sited{fact: model.FlowFact{Key: inventory[i].fact.Key}}
-	}
+	inventory, invHashes, invKeys, it := b.inventory.finish()
 	hooks, ht := b.hooks.facts()
 	files := newFileTable(sinks, recipients, inventory, b.wallets.sample, hooks)
 	s.Files = files.paths
 	s.Sinks = files.resolve(sinks)
 	s.Recipients = files.resolve(recipients)
 	s.Inventory = files.resolve(inventory)
+	s.InventoryHashes = invHashes
+	s.InventoryKeys = invKeys
 	s.Truncated = st || rt
 	s.InventoryTruncated = it
 	s.Hooks = files.resolve(hooks)
@@ -316,7 +317,84 @@ func (b *builder) addInventory(f *file, line int, l literal) {
 		b.wallets.add(f, line, l)
 		return
 	}
-	b.inventory.add(key, f.name, func() model.FlowFact { return model.FlowFact{Key: key} })
+	b.inventory.add(key, f.name)
+}
+
+// inventorySet tracks inventory identities: the lowest maxInventoryFacts
+// keys by name, and every identity, up to maxInventoryHashes of them, by
+// hash. Pruning keeps the lowest hashes, so what is dropped does not depend
+// on file order and a diff can tell a dropped identity from a new one.
+type inventorySet struct {
+	named     factSet
+	byHash    map[uint64]string
+	ceiling   uint64 // when truncated, hashes at or above it were dropped
+	truncated bool
+}
+
+func newInventorySet() inventorySet {
+	return inventorySet{named: newFactSet(maxInventoryFacts), byHash: make(map[uint64]string)}
+}
+
+// inventoryHash is the hash an inventory identity is stored as.
+func inventoryHash(key string) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(key))
+	return h.Sum64()
+}
+
+func (s *inventorySet) add(key, file string) {
+	s.named.add(key, file, func() model.FlowFact { return model.FlowFact{Key: key} })
+	h := inventoryHash(key)
+	if s.truncated && h >= s.ceiling {
+		return
+	}
+	if _, ok := s.byHash[h]; ok {
+		return
+	}
+	s.byHash[h] = key
+	if len(s.byHash) > 2*maxInventoryHashes {
+		s.prune()
+	}
+}
+
+func (s *inventorySet) prune() {
+	hs := slices.Sorted(maps.Keys(s.byHash))
+	for _, h := range hs[maxInventoryHashes:] {
+		delete(s.byHash, h)
+	}
+	s.ceiling = hs[maxInventoryHashes]
+	s.truncated = true
+}
+
+// finish returns the named facts, the packed hashes of the kept identities
+// that are not named, every kept key sorted, and whether identities were
+// dropped. Inventory facts back Tier 3 findings at most and are the bulk of
+// a summary, so the named ones keep their identity only: no site and no
+// file count. The literal itself is what a reviewer searches the package
+// for.
+func (s *inventorySet) finish() ([]sited, []byte, []string, bool) {
+	if len(s.byHash) > maxInventoryHashes {
+		s.prune()
+	}
+	named, _ := s.named.facts()
+	isNamed := make(map[string]bool, len(named))
+	for i := range named {
+		named[i] = sited{fact: model.FlowFact{Key: named[i].fact.Key}}
+		isNamed[named[i].fact.Key] = true
+	}
+	rest := map[uint64]bool{}
+	keys := slices.Collect(maps.Keys(isNamed))
+	for h, k := range s.byHash {
+		if !isNamed[k] {
+			rest[h] = true
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	if len(keys) == 0 {
+		keys = nil
+	}
+	return named, packHashes(rest), keys, s.truncated
 }
 
 // staticDecode recognizes atob("...") and Buffer.from("...", "enc") starting

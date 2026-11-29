@@ -54,15 +54,28 @@ type FlowSummary struct {
 	Sinks []FlowFact `json:"sd,omitempty"`
 	// Recipients are email literals under recipient keys, wherever they sit.
 	Recipients []FlowFact `json:"rc,omitempty"`
-	// Inventory lists hosts and emails anywhere in the package. Its facts
-	// carry only their key, with no site, to keep summaries small.
-	Inventory []FlowFact       `json:"in,omitempty"`
-	Wallets   *WalletInventory `json:"w,omitempty"`
+	// Inventory lists hosts and emails anywhere in the package by name: the
+	// lowest keys, up to a cap. Its facts carry only their key, with no
+	// site, to keep summaries small.
+	Inventory []FlowFact `json:"in,omitempty"`
+	// InventoryHashes holds the inventory identities past the named list,
+	// each as an 8-byte FNV-64a hash of its key in sorted, packed form, so
+	// a diff knows the whole inventory of a large package without storing
+	// every literal. InventoryTruncated is set when the hashes overflowed
+	// too: an identity whose hash sorts after the last one stored may have
+	// been dropped.
+	InventoryHashes []byte           `json:"ih,omitempty"`
+	Wallets         *WalletInventory `json:"w,omitempty"`
 	// SinkProv maps a sink name to the union of provenance bits seen at its
 	// destination slot, including dynamic kinds that produce no fact.
 	SinkProv           map[string]uint16 `json:"sp,omitempty"`
 	Truncated          bool              `json:"t,omitempty"`
 	InventoryTruncated bool              `json:"it,omitempty"`
+	// InventoryKeys lists every inventory identity the summary kept, named
+	// or hashed, sorted. Only a summary built in this process has it; it is
+	// not stored, so a diff against a reloaded summary can count new hashed
+	// identities but not name them.
+	InventoryKeys []string `json:"-"`
 	// Hooks are global APIs the version replaces, keyed "hook|global.fetch"
 	// ("?" suffix: a guarded polyfill), with the first site and the way it
 	// was written (assign, Object.defineProperty, ...) in Slot.
