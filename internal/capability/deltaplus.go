@@ -497,9 +497,8 @@ func extractEgressDestinations(text string) (hosts []string, suspicious []string
 	seenHost := map[string]bool{}
 	seenSusp := map[string]bool{}
 
-	lower := strings.ToLower(text)
-	for pos := 0; pos < len(lower); {
-		idx := findNextURLScheme(lower, pos)
+	for pos := 0; pos < len(text); {
+		idx := findNextURLScheme(text, pos)
 		if idx < 0 {
 			break
 		}
@@ -602,17 +601,50 @@ func boundEgressName(name string) string {
 	return prefix + name[start:]
 }
 
-func findNextURLScheme(lower string, from int) int {
-	best := -1
-	for _, scheme := range []string{"https://", "http://", "wss://", "ws://"} {
-		if idx := strings.Index(lower[from:], scheme); idx >= 0 {
-			abs := from + idx
-			if best < 0 || abs < best {
-				best = abs
+// urlSchemes are the URL schemes extractEgressDestinations looks for, in
+// lowercase. None ends with another, so at most one ends at a given "://".
+var urlSchemes = [...]string{"https", "http", "wss", "ws"}
+
+// findNextURLScheme returns the offset in text of the next http, https, ws
+// or wss URL that starts at or after from, or -1 if there is none. Schemes
+// match in any ASCII case, as URL parsers read them. It searches text
+// itself, not a lowercased copy, whose offsets differ wherever lowercasing
+// changes a character's length, and it finds each "://" once and checks
+// the letters before it, so a scan of the whole text is linear in its
+// length however many URLs it holds.
+func findNextURLScheme(text string, from int) int {
+	for search := from; search < len(text); {
+		i := strings.Index(text[search:], "://")
+		if i < 0 {
+			return -1
+		}
+		sep := search + i
+		for _, scheme := range urlSchemes {
+			if start := sep - len(scheme); start >= from && asciiEqualFold(text[start:sep], scheme) {
+				return start
 			}
 		}
+		search = sep + len("://")
 	}
-	return best
+	return -1
+}
+
+// asciiEqualFold reports whether s equals lower, a lowercase ASCII word,
+// when ASCII letters in s are lowercased. Other bytes must match exactly.
+func asciiEqualFold(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func isURLStopByte(b byte) bool {
