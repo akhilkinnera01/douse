@@ -22,15 +22,17 @@ func TestFlowSummaryJSONRoundTrip(t *testing.T) {
 				Key: "net|collector.io", Sink: "net:fetch", Prov: 1,
 				File: 1, Line: 3, Files: 1, Snippet: `fetch("https://collector.io")`,
 			}},
-			Recipients: []model.FlowFact{{Key: "rcpt|a@b.io", Slot: "Bcc", File: 2, Line: 9, Files: 2}},
-			Inventory:  []model.FlowFact{{Key: "host|docs.vendor.io", File: 3, Line: 1, Files: 1}},
+			Recipients:      []model.FlowFact{{Key: "rcpt|a@b.io", Slot: "Bcc", File: 2, Line: 9, Files: 2}},
+			Inventory:       []model.FlowFact{{Key: "host|docs.vendor.io", File: 3, Line: 1, Files: 1}},
+			InventoryHashes: []byte{8, 7, 6, 5, 4, 3, 2, 1},
 			Wallets: &model.WalletInventory{
 				Exact:  []byte{1, 2, 3, 4, 5, 6, 7, 8},
 				Sample: []model.FlowFact{{Key: "trx|T..."}},
 			},
-			SinkProv:  map[string]uint16{"net:fetch": 1 | 16},
-			Truncated: true,
-			Partial:   true,
+			SinkProv:           map[string]uint16{"net:fetch": 1 | 16},
+			Truncated:          true,
+			InventoryTruncated: true,
+			Partial:            true,
 		},
 	}
 	b, err := json.Marshal(in)
@@ -43,6 +45,11 @@ func TestFlowSummaryJSONRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(in.Flow, out.Flow) {
 		t.Fatalf("round trip changed the summary:\n in: %+v\nout: %+v", in.Flow, out.Flow)
+	}
+	// The in-process key list is never stored.
+	in.Flow.InventoryKeys = []string{"host|docs.vendor.io"}
+	if b2, _ := json.Marshal(in); string(b2) != string(b) {
+		t.Fatalf("InventoryKeys encoded: %s", b2)
 	}
 }
 
