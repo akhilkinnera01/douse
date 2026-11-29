@@ -170,16 +170,71 @@ func (b *builder) scanFile(f *file) {
 
 func (b *builder) finish() *model.FlowSummary {
 	s := &model.FlowSummary{Version: Version, Partial: b.partial}
-	var st, rt bool
-	s.Sinks, st = b.sinks.facts()
-	s.Recipients, rt = b.recipients.facts()
+	sinks, st := b.sinks.facts()
+	recipients, rt := b.recipients.facts()
+	inventory, it := b.inventory.facts()
+	// Inventory facts back Tier 3 findings at most and are the bulk of a
+	// summary, so they keep their identity only: no site and no file count.
+	// The literal itself is what a reviewer searches the package for.
+	for i := range inventory {
+		inventory[i] = sited{fact: model.FlowFact{Key: inventory[i].fact.Key}}
+	}
+	files := newFileTable(sinks, recipients, inventory, b.wallets.sample)
+	s.Files = files.paths
+	s.Sinks = files.resolve(sinks)
+	s.Recipients = files.resolve(recipients)
+	s.Inventory = files.resolve(inventory)
 	s.Truncated = st || rt
+	s.InventoryTruncated = it
 	if len(b.sinkProv) > 0 {
 		s.SinkProv = b.sinkProv
 	}
-	s.Inventory, s.InventoryTruncated = b.inventory.facts()
-	s.Wallets = b.wallets.inventory()
+	s.Wallets = b.wallets.inventory(files)
 	return s
+}
+
+// sited is a fact with the path of its first site, before the summary's file
+// table exists.
+type sited struct {
+	fact model.FlowFact
+	file string
+}
+
+// fileTable assigns every path that a fact refers to a 1-based index, in
+// sorted path order, so the table depends only on the facts.
+type fileTable struct {
+	paths []string
+	index map[string]int
+}
+
+func newFileTable(sets ...[]sited) fileTable {
+	t := fileTable{index: map[string]int{}}
+	for _, set := range sets {
+		for _, x := range set {
+			if x.file != "" && t.index[x.file] == 0 {
+				t.index[x.file] = -1
+				t.paths = append(t.paths, x.file)
+			}
+		}
+	}
+	slices.Sort(t.paths)
+	for i, p := range t.paths {
+		t.index[p] = i + 1
+	}
+	return t
+}
+
+// resolve returns the facts with their File index set.
+func (t fileTable) resolve(set []sited) []model.FlowFact {
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]model.FlowFact, len(set))
+	for i, x := range set {
+		out[i] = x.fact
+		out[i].File = t.index[x.file]
+	}
+	return out
 }
 
 // isStringish reports tokens whose value is literal text: strings and the
@@ -255,7 +310,7 @@ func (b *builder) addInventory(f *file, line int, l literal) {
 		b.wallets.add(f, line, l)
 		return
 	}
-	b.inventory.add(key, f.name, func() model.FlowFact { return model.FlowFact{Key: key, File: f.name, Line: line} })
+	b.inventory.add(key, f.name, func() model.FlowFact { return model.FlowFact{Key: key} })
 }
 
 // staticDecode recognizes atob("...") and Buffer.from("...", "enc") starting
@@ -319,6 +374,7 @@ type factSet struct {
 
 type factAcc struct {
 	fact     model.FlowFact
+	file     string // the first site's path
 	lastFile string
 }
 
@@ -341,7 +397,7 @@ func (s *factSet) add(key, file string, mk func() model.FlowFact) {
 	}
 	fact := mk()
 	fact.Files = 1
-	s.m[key] = &factAcc{fact: fact, lastFile: file}
+	s.m[key] = &factAcc{fact: fact, file: file, lastFile: file}
 	if len(s.m) > 2*s.cap {
 		s.prune()
 	}
@@ -361,18 +417,18 @@ func (s *factSet) prune() {
 }
 
 // facts returns the kept facts sorted by key and whether any were dropped.
-func (s *factSet) facts() ([]model.FlowFact, bool) {
+func (s *factSet) facts() ([]sited, bool) {
 	if len(s.m) > s.cap {
 		s.prune()
 	}
 	if len(s.m) == 0 {
 		return nil, s.truncated
 	}
-	out := make([]model.FlowFact, 0, len(s.m))
+	out := make([]sited, 0, len(s.m))
 	for _, a := range s.m {
-		out = append(out, a.fact)
+		out = append(out, sited{fact: a.fact, file: a.file})
 	}
-	slices.SortFunc(out, func(a, b model.FlowFact) int { return strings.Compare(a.Key, b.Key) })
+	slices.SortFunc(out, func(a, b sited) int { return strings.Compare(a.fact.Key, b.fact.Key) })
 	return out, s.truncated
 }
 
@@ -380,7 +436,7 @@ func (s *factSet) facts() ([]model.FlowFact, bool) {
 // may count them, plus the first few sites for evidence.
 type walletSet struct {
 	exact, other map[uint64]bool
-	sample       []model.FlowFact
+	sample       []sited
 	truncated    bool
 }
 
@@ -410,18 +466,18 @@ func (w *walletSet) add(f *file, line int, l literal) {
 	}
 	set[h] = true
 	if len(w.sample) < maxWalletSample {
-		w.sample = append(w.sample, model.FlowFact{Key: l.class.String() + "|" + l.value, File: f.name, Line: line, Files: 1})
+		w.sample = append(w.sample, sited{fact: model.FlowFact{Key: l.class.String() + "|" + l.value, Line: line, Files: 1}, file: f.name})
 	}
 }
 
-func (w *walletSet) inventory() *model.WalletInventory {
+func (w *walletSet) inventory(files fileTable) *model.WalletInventory {
 	if len(w.exact) == 0 && len(w.other) == 0 {
 		return nil
 	}
 	return &model.WalletInventory{
 		Exact:     packHashes(w.exact),
 		Other:     packHashes(w.other),
-		Sample:    w.sample,
+		Sample:    files.resolve(w.sample),
 		Truncated: w.truncated,
 	}
 }

@@ -162,7 +162,7 @@ func TestSinkSiteAndSnippet(t *testing.T) {
 		t.Fatalf("sinks = %v", renderSinks(s.Sinks))
 	}
 	f := s.Sinks[0]
-	if f.File != "package/index.js" || f.Line != 2 || f.Files != 1 {
+	if s.FilePath(f.File) != "package/index.js" || f.Line != 2 || f.Files != 1 {
 		t.Fatalf("site = %+v", f)
 	}
 	if len(f.Snippet) > snippetLen || !strings.Contains(f.Snippet, `fetch("https://min.io/c"`) {
@@ -203,7 +203,7 @@ func TestSinkCap(t *testing.T) {
 func TestBundleCopiesShareAFact(t *testing.T) {
 	src := []byte(`fetch("https://sol-rpc.org/x")`)
 	s := Summarize(map[string][]byte{"package/a.js": src, "package/b.mjs": src, "package/c.cjs": src}, Frontend{}, Limits{})
-	if len(s.Sinks) != 1 || s.Sinks[0].Files != 3 || s.Sinks[0].File != "package/a.js" {
+	if len(s.Sinks) != 1 || s.Sinks[0].Files != 3 || s.FilePath(s.Sinks[0].File) != "package/a.js" {
 		t.Fatalf("sinks = %+v", s.Sinks)
 	}
 }

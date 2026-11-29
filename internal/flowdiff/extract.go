@@ -465,7 +465,7 @@ func (x *extractor) record(s sink, prov uint16, lits []literal, slot string, at 
 		}
 		key := cls + "|" + identity(l)
 		x.b.sinks.add(key, x.f.name, func() model.FlowFact {
-			return model.FlowFact{Key: key, Sink: s.id, Prov: prov, Slot: slot, File: x.f.name, Line: at.Line, Snippet: x.snippet(at)}
+			return model.FlowFact{Key: key, Sink: s.id, Prov: prov, Slot: slot, Line: at.Line, Snippet: x.snippet(at)}
 		})
 	}
 }
@@ -531,7 +531,7 @@ func (x *extractor) addRecipients(v []lexer.Token, slot string, at lexer.Token) 
 	for _, l := range lits {
 		key := "rcpt|" + l.value
 		x.b.recipients.add(key, x.f.name, func() model.FlowFact {
-			return model.FlowFact{Key: key, Prov: prov, Slot: slot, File: x.f.name, Line: at.Line, Snippet: x.snippet(at)}
+			return model.FlowFact{Key: key, Prov: prov, Slot: slot, Line: at.Line, Snippet: x.snippet(at)}
 		})
 	}
 }
