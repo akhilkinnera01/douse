@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"container/list"
 	"context"
 	"sync"
 )
@@ -8,26 +9,35 @@ import (
 // byteBudget enforces a global byte-weighted in-flight memory budget across
 // concurrent tarball downloads and archive inspections (CG-13), supporting
 // backpressure and context cancellation without third-party dependencies.
+//
+// Waiters are served in arrival order. A request that cannot fit queues behind
+// everyone already waiting, and only the oldest waiter may take budget, so a
+// steady stream of small reservations cannot keep a large one waiting forever.
 type byteBudget struct {
 	limit int64
 
-	mu     sync.Mutex
-	inUse  int64
-	notify chan struct{}
+	mu      sync.Mutex
+	inUse   int64
+	waiters list.List // *budgetWaiter, oldest first
+}
+
+type budgetWaiter struct {
+	weight int64
+	// ready is closed once the waiter's weight has been added to inUse.
+	ready chan struct{}
 }
 
 func newByteBudget(limit int64) *byteBudget {
 	if limit <= 0 {
 		return nil
 	}
-	return &byteBudget{
-		limit:  limit,
-		notify: make(chan struct{}),
-	}
+	return &byteBudget{limit: limit}
 }
 
 // Acquire reserves weight bytes (clamped to limit so a single valid artifact
 // never deadlocks the pool) or returns ctx.Err() if cancelled while waiting.
+// It takes budget immediately only when nobody is queued and the weight fits;
+// otherwise it waits its turn.
 func (b *byteBudget) Acquire(ctx context.Context, weight int64) (func(), error) {
 	if b == nil || weight <= 0 {
 		return func() {}, nil
@@ -36,26 +46,41 @@ func (b *byteBudget) Acquire(ctx context.Context, weight int64) (func(), error) 
 		weight = b.limit
 	}
 
-	for {
-		b.mu.Lock()
-		if b.inUse+weight <= b.limit {
-			b.inUse += weight
-			b.mu.Unlock()
-			var once sync.Once
-			return func() {
-				once.Do(func() {
-					b.release(weight)
-				})
-			}, nil
-		}
-		waitCh := b.notify
+	b.mu.Lock()
+	if b.waiters.Len() == 0 && b.inUse+weight <= b.limit {
+		b.inUse += weight
 		b.mu.Unlock()
+		return b.releaser(weight), nil
+	}
+	w := &budgetWaiter{weight: weight, ready: make(chan struct{})}
+	elem := b.waiters.PushBack(w)
+	b.mu.Unlock()
 
+	select {
+	case <-w.ready:
+		return b.releaser(weight), nil
+	case <-ctx.Done():
+		b.mu.Lock()
 		select {
-		case <-waitCh:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-w.ready:
+			// Granted while the context ended. Give the bytes back.
+			b.inUse -= weight
+		default:
+			b.waiters.Remove(elem)
 		}
+		// Either way the queue head may now fit.
+		b.grantLocked()
+		b.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (b *byteBudget) releaser(weight int64) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.release(weight)
+		})
 	}
 }
 
@@ -65,9 +90,27 @@ func (b *byteBudget) release(weight int64) {
 	if b.inUse < 0 {
 		b.inUse = 0
 	}
-	close(b.notify)
-	b.notify = make(chan struct{})
+	b.grantLocked()
 	b.mu.Unlock()
+}
+
+// grantLocked hands budget to queued waiters in order, stopping at the first
+// one that does not fit so that nobody behind it can jump the queue. The
+// caller must hold b.mu.
+func (b *byteBudget) grantLocked() {
+	for {
+		front := b.waiters.Front()
+		if front == nil {
+			return
+		}
+		w := front.Value.(*budgetWaiter)
+		if b.inUse+w.weight > b.limit {
+			return
+		}
+		b.inUse += w.weight
+		b.waiters.Remove(front)
+		close(w.ready)
+	}
 }
 
 func (b *byteBudget) InUse() int64 {
