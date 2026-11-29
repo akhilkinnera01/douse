@@ -613,12 +613,44 @@ func ShannonEntropy(s string) float64 {
 	return entropy
 }
 
-type parenKind uint8
+// bitStack is a stack of bits. The scanner keeps one per open brace and one
+// per open paren rather than a word each, so even a file that is nothing but
+// nested templates or parens needs state of under a quarter of its size.
+type bitStack struct {
+	words []uint64
+	n     int
+}
 
-const (
-	parenExpr parenKind = iota
-	parenControl
-)
+func (b *bitStack) push(bit bool) {
+	if b.n == len(b.words)*64 {
+		b.words = append(b.words, 0)
+	}
+	mask := uint64(1) << (b.n % 64)
+	if bit {
+		b.words[b.n/64] |= mask
+	} else {
+		b.words[b.n/64] &^= mask
+	}
+	b.n++
+}
+
+// top reports the innermost bit, and whether the stack holds any.
+func (b *bitStack) top() (bit, ok bool) {
+	if b.n == 0 {
+		return false, false
+	}
+	i := b.n - 1
+	return b.words[i/64]&(uint64(1)<<(i%64)) != 0, true
+}
+
+// pop removes the innermost bit, if any, and returns it.
+func (b *bitStack) pop() bool {
+	bit, ok := b.top()
+	if ok {
+		b.n--
+	}
+	return bit
+}
 
 type scanner struct {
 	src       []byte
@@ -632,10 +664,13 @@ type scanner struct {
 	count         int
 	countOnly     bool
 	prevControlKw bool // last emitted token was if, while, for or with
-	braceDepth    int
-	templateStack []int
-	parenStack    []parenKind
-	lastAllowReg  bool
+	// braces holds a bit per open brace, set when it opened a template
+	// substitution, so the brace that closes it resumes the template.
+	braces bitStack
+	// parens holds a bit per open paren, set when it follows if, while,
+	// for or with, after which a slash starts a regex.
+	parens       bitStack
+	lastAllowReg bool
 }
 
 func lexRaw(src []byte) []Token {
@@ -721,9 +756,8 @@ func (s *scanner) run() {
 		}
 
 		// Template expression closing brace resumes template scanning.
-		if ch == '}' && len(s.templateStack) > 0 && s.braceDepth == s.templateStack[len(s.templateStack)-1]+1 {
-			s.templateStack = s.templateStack[:len(s.templateStack)-1]
-			s.braceDepth--
+		if inTemplate, _ := s.braces.top(); ch == '}' && inTemplate {
+			s.braces.pop()
 			s.scanTemplate(false)
 			continue
 		}
@@ -849,27 +883,16 @@ func (s *scanner) emit(tok Token) {
 	case TokenPunct:
 		switch tok.Value {
 		case "{":
-			s.braceDepth++
+			s.braces.push(false)
 			s.lastAllowReg = true
 		case "}":
-			if s.braceDepth > 0 {
-				s.braceDepth--
-			}
+			s.braces.pop()
 			s.lastAllowReg = true
 		case "(":
-			pk := parenExpr
-			if s.prevControlKw {
-				pk = parenControl
-			}
-			s.parenStack = append(s.parenStack, pk)
+			s.parens.push(s.prevControlKw)
 			s.lastAllowReg = true
 		case ")":
-			pk := parenExpr
-			if len(s.parenStack) > 0 {
-				pk = s.parenStack[len(s.parenStack)-1]
-				s.parenStack = s.parenStack[:len(s.parenStack)-1]
-			}
-			s.lastAllowReg = pk == parenControl
+			s.lastAllowReg = s.parens.pop()
 		case "]", "++", "--":
 			s.lastAllowReg = false
 		default:
@@ -1005,12 +1028,10 @@ func (s *scanner) scanTemplate(opening bool) {
 		kind = TokenTemplate
 	case opening && hasInterp:
 		kind = TokenTemplateHead
-		s.templateStack = append(s.templateStack, s.braceDepth)
-		s.braceDepth++
+		s.braces.push(true)
 	case !opening && hasInterp:
 		kind = TokenTemplateMiddle
-		s.templateStack = append(s.templateStack, s.braceDepth)
-		s.braceDepth++
+		s.braces.push(true)
 	default:
 		kind = TokenTemplateTail
 	}
