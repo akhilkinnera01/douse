@@ -5,7 +5,7 @@ All notable changes to `capgate` are documented in this file. The project follow
 ## [Unreleased]
 
 ### Fixed
-- **Double-publish laundering on a cold cache:** a predecessor published less than 72 hours ago is no longer accepted as a `standalone_clean` baseline on its own. It must show zero capability escalation against an aged anchor release first, so publishing the same dropper twice in a row no longer lets the second copy ride the zero-delta fast lane.
+- **Double-publish laundering on a cold cache:** a predecessor published less than 72 hours ago is no longer accepted as a `standalone_clean` baseline on its own. It must show zero capability escalation against an aged anchor release first, so publishing the same dropper several times in a row no longer lets a later copy ride the zero-delta fast lane. With `--require-publish-timestamps=false` and no publish times, the anchor is the next older release, which stops a double publish but not a third copy.
 - **In-flight memory budget now covers decompression:** tarball and predecessor inspection reserve budget for their decompressed working set, not just the downloaded bytes, so the budget limits what inspection actually holds in memory.
 
 ### Changed

@@ -351,8 +351,15 @@ func (s *Server) verifyPredecessorTrust(
 		// whose age is unknown) has had no time to be caught by OSV or the
 		// community. Admitting it on its own would let an attacker publish the
 		// same payload twice and have the first copy vouch for the second, so it
-		// must first earn ALLOW_FAST_LANE against an aged anchor, exactly as it
-		// would if it were requested directly.
+		// must first earn ALLOW_FAST_LANE against a continuity anchor, exactly as
+		// it would if it were requested directly.
+		//
+		// With publish timestamps (the default) the anchor is at least 72h older
+		// than the predecessor, so no burst of rapid copies can supply it. When
+		// missing timestamps are allowed and a version has none, the anchor is
+		// simply the next older release. That still stops a payload published
+		// twice, but a payload published three or more times in a row can
+		// supply its own anchor and get through.
 		if !publishedOutsideWindow(fp.PublishedAt) {
 			if anchorMeta == nil {
 				return false, false, fmt.Sprintf("predecessor %s is younger than 72h and has no older release to verify against", fp.Version), nil
