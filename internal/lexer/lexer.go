@@ -4,6 +4,7 @@ package lexer
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -58,13 +59,15 @@ func (k TokenKind) String() string {
 }
 
 // Token represents a single lexed (and possibly constant-folded) JS/TS token.
+// The analyzer holds every token of a file at once, so the small fields sit
+// together at the end to keep the struct at 56 bytes instead of 64.
 type Token struct {
-	Kind         TokenKind
 	Value        string // Unquoted/unescaped value for strings/templates/idents; lexeme otherwise.
 	Raw          string // Original source text slice (or joined span when folded).
 	Line         int    // 1-based starting line number.
 	Col          int    // 1-based starting column number (in bytes on the line).
-	EscapedIdent bool   // True when a JS identifier contained \uXXXX or \u{...} escapes.
+	Kind         TokenKind
+	EscapedIdent bool // True when a JS identifier contained \uXXXX or \u{...} escapes.
 }
 
 // IsStringLiteral reports whether the token represents a static string value
@@ -161,9 +164,8 @@ var regexPrecedingKeywords = map[string]bool{
 // adjacent string concatenations (e.g. "child_" + "process" -> "child_process").
 func ExtractTokens(filename string, src []byte) []Token {
 	_ = filename
-	raw := lexRaw(src)
-	folded := FoldArrayJoins(raw)
-	return FoldStringConcats(folded)
+	// The raw tokens are private here, so both folds reuse their array.
+	return foldStringConcats(foldArrayJoins(lexRaw(src)))
 }
 
 // FoldArrayJoins folds static string-array joins such as
@@ -173,8 +175,17 @@ func FoldArrayJoins(tokens []Token) []Token {
 	if len(tokens) < 6 {
 		return tokens
 	}
+	return foldArrayJoins(slices.Clone(tokens))
+}
+
+// foldArrayJoins is FoldArrayJoins writing its output over tokens. A fold
+// only ever merges tokens, so the output index never passes the input index.
+func foldArrayJoins(tokens []Token) []Token {
+	if len(tokens) < 6 {
+		return tokens
+	}
 	const maxArrayElems = 256
-	out := make([]Token, 0, len(tokens))
+	out := tokens[:0]
 	i := 0
 	for i < len(tokens) {
 		if tokens[i].Kind == TokenPunct && tokens[i].Value == "[" && !isBracketSubscriptContext(out) {
@@ -187,6 +198,7 @@ func FoldArrayJoins(tokens []Token) []Token {
 		out = append(out, tokens[i])
 		i++
 	}
+	clear(tokens[len(out):])
 	return out
 }
 
@@ -306,7 +318,21 @@ func FoldStringConcats(tokens []Token) []Token {
 	if len(tokens) < 3 {
 		return tokens
 	}
-	out := make([]Token, 0, len(tokens))
+	return foldStringConcats(slices.Clone(tokens))
+}
+
+// FoldStringConcatsInPlace is FoldStringConcats writing its output over the
+// array of tokens, for callers that own the slice and no longer need it. It
+// saves a copy of the whole token stream.
+func FoldStringConcatsInPlace(tokens []Token) []Token {
+	return foldStringConcats(tokens)
+}
+
+func foldStringConcats(tokens []Token) []Token {
+	if len(tokens) < 3 {
+		return tokens
+	}
+	out := tokens[:0]
 	i := 0
 	for i < len(tokens) {
 		if tokens[i].IsStringLiteral() && i+2 < len(tokens) &&
@@ -355,6 +381,7 @@ func FoldStringConcats(tokens []Token) []Token {
 		out = append(out, tokens[i])
 		i++
 	}
+	clear(tokens[len(out):])
 	return out
 }
 
@@ -524,7 +551,9 @@ type scanner struct {
 
 func lexRaw(src []byte) []Token {
 	s := newScanner(src, false)
-	s.tokens = make([]Token, 0, max(16, len(src)/8))
+	// Counting first sizes the slice exactly. Growing it by appends would
+	// leave a trail of discarded copies about as large again as the result.
+	s.tokens = make([]Token, 0, CountTokens(src))
 	s.run()
 	return s.tokens
 }

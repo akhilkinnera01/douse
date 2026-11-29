@@ -93,7 +93,9 @@ var suspiciousEgressHostPaths = []struct {
 
 // propagateConstStrings performs single-pass constant string propagation for
 // simple local declarations (`const a = "child_"; const b = "process"; require(a + b)`),
-// then re-runs lexer.FoldStringConcats so split module names and properties resolve.
+// then re-runs string concatenation folding so split module names and
+// properties resolve. It rewrites tokens in place, so callers must use the
+// returned slice and not reuse the argument.
 func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 	if len(tokens) < 4 {
 		return tokens
@@ -138,11 +140,11 @@ func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 
 	// Pass 2: substitute constant string identifiers in expression positions
 	// (never replacing property names after '.', declaration LHS, or object keys).
-	out := make([]lexer.Token, len(tokens))
-	copy(out, tokens)
+	// Substitution rewrites tokens in place: the caller hands over the slice,
+	// and a copy would double the memory held for the largest file.
 	changed := false
-	for i := 0; i < len(out); i++ {
-		tok := out[i]
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
 		if tok.Kind != lexer.TokenIdent {
 			continue
 		}
@@ -150,10 +152,10 @@ func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 		if !ok {
 			continue
 		}
-		if !isSafeConstSubPosition(out, i) {
+		if !isSafeConstSubPosition(tokens, i) {
 			continue
 		}
-		out[i] = lexer.Token{
+		tokens[i] = lexer.Token{
 			Kind:  lexer.TokenString,
 			Value: val,
 			Raw:   tok.Raw,
@@ -165,7 +167,7 @@ func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 	if !changed {
 		return tokens
 	}
-	return lexer.FoldStringConcats(out)
+	return lexer.FoldStringConcatsInPlace(tokens)
 }
 
 func isConstDeclTerminator(tok lexer.Token) bool {
