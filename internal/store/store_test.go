@@ -475,6 +475,55 @@ func TestStoreReadIntegrityVerificationAndAuditTamperDetection(t *testing.T) {
 	}
 }
 
+// An audit log written before the OSV fields existed must keep verifying.
+// VerifyAuditChain hashes each entry again as the current AuditEvent
+// marshals it, so a field added without omitempty would change the hash of
+// every older entry and report the log as tampered. The entries in
+// testdata/audit_before_osv.jsonl were written by AppendAudit at 9a6f817,
+// the commit before the OSV fields were added.
+func TestVerifyAuditChain_EntriesFromBeforeTheOSVFields(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	old, err := os.ReadFile(filepath.Join("testdata", "audit_before_osv.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, auditFile), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(dir)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	vr, err := s.VerifyAuditChain()
+	if err != nil || !vr.Valid || vr.ChainedEvents != 3 {
+		t.Fatalf("expected the 3 older entries to verify, got res=%+v err=%v", vr, err)
+	}
+
+	// An entry with every OSV field set chains onto them.
+	if err := s.AppendAudit(model.AuditEvent{
+		Package:           "left-pad",
+		PrevVersion:       "1.3.1",
+		NewVersion:        "1.3.3",
+		SHA512:            SHA512Hex([]byte("left-pad-1.3.3")),
+		Decision:          model.DecisionQuarantine,
+		Reason:            "OSV malware advisory MAL-2026-1 and 2 more flags this exact version as malicious",
+		MalwareAdvisories: []string{"MAL-2026-1"},
+		MalwareOmitted:    2,
+		NewVersionCVEs:    []string{"CVE-2026-1"},
+		NewCVEsOmitted:    1,
+		OSVStatus:         model.OSVAnswered,
+		BaselineOSVStatus: model.OSVUnavailable,
+	}); err != nil {
+		t.Fatalf("AppendAudit: %v", err)
+	}
+	vr, err = s.VerifyAuditChain()
+	if err != nil || !vr.Valid || vr.ChainedEvents != 4 {
+		t.Fatalf("expected a valid chain of 4 events, got res=%+v err=%v", vr, err)
+	}
+}
+
 func TestStoreAuditPrefixTruncationAndMultiStoreConcurrency(t *testing.T) {
 	t.Parallel()
 

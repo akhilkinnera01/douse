@@ -253,6 +253,40 @@ func TestSplitAdvisories_MalwareAliasWinsAnywhere(t *testing.T) {
 	}
 }
 
+// OSV writes ID prefixes in upper case, but nothing enforces it, and a
+// malware record must not pass for a vulnerability, or for nothing, because
+// its prefix is written in another case.
+func TestSplitAdvisories_PrefixesIgnoreCase(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want Advisories
+	}{
+		{
+			name: "lowercase mal record id",
+			body: `{"vulns":[{"id":"mal-2025-12345"}]}`,
+			want: Advisories{Malware: []string{"mal-2025-12345"}},
+		},
+		{
+			name: "mixed-case mal alias behind a cve alias",
+			body: `{"vulns":[{"id":"GHSA-aaaa-bbbb-cccc","aliases":["CVE-2025-0001","Mal-2025-23456"]}]}`,
+			want: Advisories{Malware: []string{"Mal-2025-23456"}},
+		},
+		{
+			name: "lowercase cve alias",
+			body: `{"vulns":[{"id":"GHSA-dddd-eeee-ffff","aliases":["cve-2025-0002"]}]}`,
+			want: Advisories{Vulns: []string{"cve-2025-0002"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := split(t, tc.body); !equalAdvisories(got, tc.want) {
+				t.Fatalf("splitAdvisories = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 // An advisory ID ends up in quarantine reasons, 403 bodies and the audit log,
 // so only IDs shaped like OSV IDs are listed. A record with no such ID is
 // counted instead, and one with a MAL- ID stays a malware advisory, so a
