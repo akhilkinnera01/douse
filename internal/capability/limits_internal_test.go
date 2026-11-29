@@ -208,18 +208,74 @@ func TestFingerprintCapsEgressHosts(t *testing.T) {
 	}
 }
 
-// TestFingerprintSkipsOverlongHosts checks that a URL whose host is longer
-// than DNS allows names no egress host, while one at the limit does.
-func TestFingerprintSkipsOverlongHosts(t *testing.T) {
+// TestFingerprintBoundsOverlongHosts checks that a host at the length DNS
+// allows is kept as it is, that longer hosts are kept as distinct bounded
+// stand-ins ending in their domains, and that a suspicious sink is flagged
+// however long its host is.
+func TestFingerprintBoundsOverlongHosts(t *testing.T) {
 	t.Parallel()
 	longest := strings.Repeat("a", maxHostLen-len(".com")) + ".com"
-	src := fmt.Sprintf("fetch(\"https://%s/\");\nfetch(\"https://a%s/\");\n", longest, longest)
-	fp, err := buildFiles(map[string][]byte{"package/index.js": []byte(src)})
+	longer := []string{"a" + longest, "b" + longest, strings.Repeat("\u00e9", 200) + ".io"}
+	sink := strings.Repeat("x", 300) + ".oast.fun"
+	var src strings.Builder
+	for _, h := range append([]string{longest, sink}, longer...) {
+		fmt.Fprintf(&src, "fetch(\"https://%s/\");\n", h)
+	}
+	fp, err := buildFiles(map[string][]byte{"package/index.js": []byte(src.String())})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(fp.EgressHosts, []string{longest}) {
-		t.Fatalf("egress hosts %q, want only the %d-byte host", fp.EgressHosts, maxHostLen)
+	want := []string{longest, boundEgressName(sink)}
+	for _, h := range longer {
+		want = append(want, boundEgressName(h))
+	}
+	slices.Sort(want)
+	if !slices.Equal(fp.EgressHosts, want) {
+		t.Fatalf("egress hosts %q, want %q", fp.EgressHosts, want)
+	}
+	if !slices.Equal(fp.SuspiciousEgress, []string{boundEgressName(sink)}) {
+		t.Fatalf("suspicious egress %q, want the overlong oast.fun host", fp.SuspiciousEgress)
+	}
+	for _, h := range append([]string{sink}, longer...) {
+		kept := boundEgressName(h)
+		if len(kept) <= maxHostLen || len(kept) > maxHostLen+utf8.UTFMax || !utf8.ValidString(kept) {
+			t.Fatalf("stand-in for a %d-byte host is %d bytes (valid UTF-8 %v), want %d to %d", len(h), len(kept), utf8.ValidString(kept), maxHostLen+1, maxHostLen+utf8.UTFMax)
+		}
+		if !strings.HasSuffix(kept, h[len(h)-200:]) {
+			t.Fatalf("stand-in %q does not end in its host's domain", kept)
+		}
+	}
+}
+
+// TestSuspiciousSinkHostsAreNormalized checks that a sink is flagged when a
+// URL parser reduces its host to a suspicious name: soft hyphens padding it
+// past the length DNS allows or splitting its domain, other code points
+// IDNA ignores, uppercase, fullwidth letters, long s, ideographic full
+// stops, and non-ASCII labels whose UTF-8 is longer than DNS allows though
+// their encoded form is not.
+func TestSuspiciousSinkHostsAreNormalized(t *testing.T) {
+	t.Parallel()
+	cjk := strings.Repeat("\u4e2d", 20)
+	cjkHost := strings.Join([]string{cjk, cjk, cjk, cjk}, ".") + ".abc.oast.fun"
+	cases := []struct{ name, host, want string }{
+		{"soft hyphen padding", "x" + strings.Repeat("\u00ad", 120) + ".abc.oast.fun", "x.abc.oast.fun"},
+		{"soft hyphen in the domain", "x.abc.oa\u00adst.fun", "x.abc.oast.fun"},
+		{"ignored code points", "x.oast\u200b\u2060\ufe0f\ufeff.fun", "x.oast.fun"},
+		{"uppercase", "X.ABC.OAST.FUN", "x.abc.oast.fun"},
+		{"fullwidth", "x.\uff4f\uff21\uff53\uff54\uff0efun", "x.oast.fun"},
+		{"long s", "x.oa\u017ft.fun", "x.oast.fun"},
+		{"ideographic full stops", "x\u3002oast\uff61fun", "x.oast.fun"},
+		{"long non-ASCII labels", cjkHost, boundEgressName(cjkHost)},
+	}
+	for _, tc := range cases {
+		src := fmt.Sprintf("fetch(\"https://%s/x\");\n", tc.host)
+		fp, err := buildFiles(map[string][]byte{"package/index.js": []byte(src)})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !slices.Equal(fp.SuspiciousEgress, []string{tc.want}) || !slices.Equal(fp.EgressHosts, []string{tc.want}) {
+			t.Errorf("%s: suspicious egress %q, egress hosts %q, want both %q", tc.name, fp.SuspiciousEgress, fp.EgressHosts, tc.want)
+		}
 	}
 }
 
