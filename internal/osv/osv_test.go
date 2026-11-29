@@ -267,3 +267,74 @@ func equalStrings(a, b []string) bool {
 	}
 	return true
 }
+
+func TestClient_Lookup_KeepsMalwareApartFromVulns(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"vulns":[
+			{"id":"GHSA-1111-2222-3333","aliases":["CVE-2025-0100"]},
+			{"id":"MAL-2025-99999"},
+			{"id":"GHSA-4444-5555-6666","aliases":["CVE-2025-0101","MAL-2025-12345"]},
+			{"id":"CVE-2025-0102"}
+		]}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
+	adv, err := client.Lookup(context.Background(), "evil-pkg", "1.0.0")
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if want := []string{"MAL-2025-99999", "MAL-2025-12345"}; !equalStrings(adv.Malware, want) {
+		t.Fatalf("Malware = %v, want %v", adv.Malware, want)
+	}
+	if want := []string{"CVE-2025-0100", "CVE-2025-0102"}; !equalStrings(adv.Vulns, want) {
+		t.Fatalf("Vulns = %v, want %v", adv.Vulns, want)
+	}
+
+	// Callers get copies: changing them must not change the cached answer.
+	adv.Malware[0] = "MUTATED"
+	adv.Vulns[0] = "MUTATED"
+
+	vulns, err := client.QueryNPM(context.Background(), "evil-pkg", "1.0.0")
+	if err != nil {
+		t.Fatalf("QueryNPM: %v", err)
+	}
+	if want := []string{"CVE-2025-0100", "CVE-2025-0102"}; !equalStrings(vulns, want) {
+		t.Fatalf("QueryNPM = %v, want only the vulnerability IDs %v", vulns, want)
+	}
+	id, found, err := client.HasMalwareAdvisory(context.Background(), "evil-pkg", "1.0.0")
+	if err != nil || !found || id != "MAL-2025-99999" {
+		t.Fatalf("HasMalwareAdvisory = (%q, %v, %v), want (MAL-2025-99999, true, nil)", id, found, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected one OSV request shared through the cache, got %d", hits.Load())
+	}
+}
+
+func TestClient_Lookup_FailureIsReportedAndNotCached(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"vulns":[{"id":"MAL-2025-99999"}]}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
+	adv, err := client.Lookup(context.Background(), "evil-pkg", "1.0.0")
+	if err == nil {
+		t.Fatal("expected an error for HTTP 500")
+	}
+	if len(adv.Malware) != 0 || len(adv.Vulns) != 0 {
+		t.Fatalf("expected empty advisories on failure, got %+v", adv)
+	}
+	adv, err = client.Lookup(context.Background(), "evil-pkg", "1.0.0")
+	if err != nil || !equalStrings(adv.Malware, []string{"MAL-2025-99999"}) {
+		t.Fatalf("expected the failure not to be cached, got %+v err=%v", adv, err)
+	}
+}

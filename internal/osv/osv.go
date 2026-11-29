@@ -1,5 +1,7 @@
-// Package osv provides a lightweight, bounded-timeout, fail-open HTTP client
-// with an in-memory TTL cache for querying the OSV.dev vulnerability API.
+// Package osv provides a lightweight, bounded-timeout HTTP client with an
+// in-memory TTL cache for querying the OSV.dev vulnerability API. Failed
+// lookups are returned to the caller and never cached, so each caller decides
+// whether to fail open or closed.
 package osv
 
 import (
@@ -35,8 +37,22 @@ type Options struct {
 	HTTPClient *http.Client
 }
 
+// Advisories lists what OSV knows about one npm package version, split by
+// kind so a malicious-package finding is never mistaken for an ordinary
+// vulnerability.
+type Advisories struct {
+	// Malware holds OpenSSF Malicious Packages IDs (MAL-*).
+	Malware []string
+	// Vulns holds every other advisory, as a CVE ID where the record has one.
+	Vulns []string
+}
+
+func (a Advisories) clone() Advisories {
+	return Advisories{Malware: copySlice(a.Malware), Vulns: copySlice(a.Vulns)}
+}
+
 type cacheEntry struct {
-	cves      []string
+	adv       Advisories
 	expiresAt time.Time
 }
 
@@ -101,17 +117,19 @@ func NewClient(opts Options) *Client {
 	}
 }
 
-// QueryNPM queries OSV for known vulnerabilities affecting pkg@version on npm.
-// On timeout, offline errors, or non-200 HTTP responses it fails open by
-// returning nil CVEs alongside the error so the caller can continue safely.
-func (c *Client) QueryNPM(ctx context.Context, pkg, version string) ([]string, error) {
+// Lookup queries OSV for pkg@version on npm and returns its advisories with
+// malware and vulnerability IDs kept apart. Answers, including empty ones,
+// are cached for the TTL. On timeout, offline errors, non-200 responses or an
+// undecodable body it returns empty Advisories and the error, caching
+// nothing, so the caller decides whether to fail open or closed.
+func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, error) {
 	if c == nil {
-		return nil, errors.New("osv: nil client")
+		return Advisories{}, errors.New("osv: nil client")
 	}
 	pkg = strings.TrimSpace(pkg)
 	version = strings.TrimSpace(version)
 	if pkg == "" || version == "" {
-		return nil, errors.New("osv: package and version are required")
+		return Advisories{}, errors.New("osv: package and version are required")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -130,40 +148,53 @@ func (c *Client) QueryNPM(ctx context.Context, pkg, version string) ([]string, e
 		Version: version,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("osv: marshal query: %w", err)
+		return Advisories{}, fmt.Errorf("osv: marshal query: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+"/v1/query", bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("osv: build request: %w", err)
+		return Advisories{}, fmt.Errorf("osv: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("osv: request failed (fail-open): %w", err)
+		return Advisories{}, fmt.Errorf("osv: request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("osv: unexpected HTTP status %d (fail-open)", resp.StatusCode)
+		return Advisories{}, fmt.Errorf("osv: unexpected HTTP status %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return nil, fmt.Errorf("osv: read response (fail-open): %w", err)
+		return Advisories{}, fmt.Errorf("osv: read response: %w", err)
 	}
 
 	var parsed queryResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("osv: decode response (fail-open): %w", err)
+		return Advisories{}, fmt.Errorf("osv: decode response: %w", err)
 	}
 
-	cves := extractIDs(parsed)
-	c.putCached(key, cves)
-	return copySlice(cves), nil
+	adv := splitAdvisories(parsed)
+	c.putCached(key, adv)
+	return adv.clone(), nil
+}
+
+// QueryNPM returns the vulnerability advisories (CVE IDs where available)
+// affecting pkg@version on npm. Malware advisories are not included; Lookup
+// and HasMalwareAdvisory report those. On timeout, offline errors, or non-200
+// HTTP responses it fails open by returning nil alongside the error so the
+// caller can continue safely.
+func (c *Client) QueryNPM(ctx context.Context, pkg, version string) ([]string, error) {
+	adv, err := c.Lookup(ctx, pkg, version)
+	if err != nil {
+		return nil, err
+	}
+	return adv.Vulns, nil
 }
 
 // HasMalwareAdvisory checks OSV.dev (reusing the bounded TTL cache) for known
@@ -173,16 +204,28 @@ func (c *Client) HasMalwareAdvisory(ctx context.Context, pkg, version string) (s
 	if c == nil {
 		return "", false, nil
 	}
-	ids, err := c.QueryNPM(ctx, pkg, version)
+	adv, err := c.Lookup(ctx, pkg, version)
 	if err != nil {
 		return "", false, err
 	}
-	for _, id := range ids {
-		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(id)), "MAL-") {
-			return id, true, nil
+	if len(adv.Malware) == 0 {
+		return "", false, nil
+	}
+	return adv.Malware[0], true, nil
+}
+
+// splitAdvisories sorts each record's chosen ID (see recordID) into the
+// malware or vulnerability list, keeping response order within each.
+func splitAdvisories(resp queryResponse) Advisories {
+	var adv Advisories
+	for _, id := range extractIDs(resp) {
+		if hasIDPrefix(id, "MAL-") {
+			adv.Malware = append(adv.Malware, id)
+		} else {
+			adv.Vulns = append(adv.Vulns, id)
 		}
 	}
-	return "", false, nil
+	return adv
 }
 
 // extractIDs reduces an OSV response to one identifier per record (see
@@ -245,18 +288,18 @@ func hasIDPrefix(id, prefix string) bool {
 	return len(id) >= len(prefix) && strings.EqualFold(id[:len(prefix)], prefix)
 }
 
-func (c *Client) getCached(key string) ([]string, bool) {
+func (c *Client) getCached(key string) (Advisories, bool) {
 	now := c.now()
 	c.mu.RLock()
 	entry, ok := c.cache[key]
 	c.mu.RUnlock()
 	if !ok || !now.Before(entry.expiresAt) {
-		return nil, false
+		return Advisories{}, false
 	}
-	return copySlice(entry.cves), true
+	return entry.adv.clone(), true
 }
 
-func (c *Client) putCached(key string, cves []string) {
+func (c *Client) putCached(key string, adv Advisories) {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -273,7 +316,7 @@ func (c *Client) putCached(key string, cves []string) {
 	}
 
 	c.cache[key] = cacheEntry{
-		cves:      copySlice(cves),
+		adv:       adv.clone(),
 		expiresAt: now.Add(c.cacheTTL),
 	}
 }
