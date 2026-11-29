@@ -129,11 +129,12 @@ Usage:
                 [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true]
                 [--fail-mode closed|open] [--require-publish-timestamps=true]
                 [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256]
+                [--max-memory-mb 512]
                 [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256]
                 [--max-files 12000] [--max-file-mb 16]
                 [--allow-private-upstream=false] [--allowed-tarball-hosts ""]
                 [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [proxy flags...] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
@@ -146,6 +147,8 @@ Usage:
   capgate calibrate [--packages "..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--json]
   capgate version
 ```
+
+`--max-memory-mb` sets the Go soft heap limit (`0` turns it off). When the flag is not given and `GOMEMLIMIT` is already set in the environment, the environment value is used instead.
 
 ---
 
