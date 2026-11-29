@@ -363,8 +363,8 @@ func (s *Server) fetchPredecessorFingerprint(
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
-		// Charge the decompress-and-lex working set, as the primary path does.
-		releaseInspect, err := s.memBudget.Acquire(sfCtx, inspectionReservation(len(tgzBytes)))
+		// Charge the inspection working set, as the primary path does.
+		releaseInspect, err := s.reserveInspection(sfCtx, pkg, prevMeta.version, tgzBytes)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
