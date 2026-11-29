@@ -30,7 +30,7 @@ import (
 const (
 	defaultUpstreamURL        = "https://registry.npmjs.org"
 	defaultListenAddr         = "127.0.0.1:4873"
-	defaultUpstreamTimeout    = 30 * time.Second
+	defaultUpstreamTimeout    = 60 * time.Second
 	defaultPackumentTTL       = 30 * time.Second
 	defaultMaxPackumentBytes  = 64 << 20 // 64 MiB cap on upstream packument JSON (handles vite/next full packuments)
 	defaultMaxConcurrentFetch = 32       // bounds in-memory tarball downloads/decompressions
@@ -295,7 +295,7 @@ func (s *Server) StartListener(ln net.Listener) error {
 		MaxHeaderBytes:    maxServerHeaderBytes,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      90 * time.Second,
+		WriteTimeout:      180 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 

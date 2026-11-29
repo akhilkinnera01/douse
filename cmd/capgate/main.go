@@ -105,8 +105,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--max-packument-mb 64] [--max-tarball-mb 32] [--max-uncompressed-mb 150] [--max-files 12000] [--max-file-mb 16] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-packument-mb 64] [--max-tarball-mb 32] [--max-uncompressed-mb 150] [--max-files 12000] [--max-file-mb 16] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
@@ -141,8 +141,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive memory budget in MiB")
 	maxPackumentMB := fs.Int64("max-packument-mb", 64, "maximum upstream packument JSON payload size in MiB")
-	maxTarballMB := fs.Int64("max-tarball-mb", 32, "maximum compressed tarball size in MiB")
-	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 150, "maximum decompressed tarball size in MiB")
+	maxTarballMB := fs.Int64("max-tarball-mb", 48, "maximum compressed tarball size in MiB")
+	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 256, "maximum decompressed tarball size in MiB")
 	maxFiles := fs.Int("max-files", tarball.DefaultMaxFiles, "maximum file entries allowed inside a tarball")
 	maxFileMB := fs.Int64("max-file-mb", 16, "maximum single extracted file size in MiB")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
@@ -244,8 +244,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive memory budget in MiB")
 	maxPackumentMB := fs.Int64("max-packument-mb", 64, "maximum upstream packument JSON payload size in MiB")
-	maxTarballMB := fs.Int64("max-tarball-mb", 32, "maximum compressed tarball size in MiB")
-	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 150, "maximum decompressed tarball size in MiB")
+	maxTarballMB := fs.Int64("max-tarball-mb", 48, "maximum compressed tarball size in MiB")
+	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 256, "maximum decompressed tarball size in MiB")
 	maxFiles := fs.Int("max-files", tarball.DefaultMaxFiles, "maximum file entries allowed inside a tarball")
 	maxFileMB := fs.Int64("max-file-mb", 16, "maximum single extracted file size in MiB")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets")

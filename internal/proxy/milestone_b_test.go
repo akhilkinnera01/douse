@@ -360,11 +360,11 @@ func TestB2_SafeDefaultsAndPartialTarballLimits(t *testing.T) {
 	if srv.cfg.TarballLimits.MaxFiles != 25000 {
 		t.Fatalf("MaxFiles = %d, want 25000", srv.cfg.TarballLimits.MaxFiles)
 	}
-	if srv.cfg.TarballLimits.MaxCompressedBytes != 32<<20 {
-		t.Fatalf("MaxCompressedBytes = %d, want 32 MiB", srv.cfg.TarballLimits.MaxCompressedBytes)
+	if srv.cfg.TarballLimits.MaxCompressedBytes != 48<<20 {
+		t.Fatalf("MaxCompressedBytes = %d, want 48 MiB", srv.cfg.TarballLimits.MaxCompressedBytes)
 	}
-	if srv.cfg.TarballLimits.MaxUncompressedBytes != 150<<20 {
-		t.Fatalf("MaxUncompressedBytes = %d, want 150 MiB", srv.cfg.TarballLimits.MaxUncompressedBytes)
+	if srv.cfg.TarballLimits.MaxUncompressedBytes != 256<<20 {
+		t.Fatalf("MaxUncompressedBytes = %d, want 256 MiB", srv.cfg.TarballLimits.MaxUncompressedBytes)
 	}
 	if srv.cfg.TarballLimits.MaxSingleFileBytes != 16<<20 {
 		t.Fatalf("MaxSingleFileBytes = %d, want 16 MiB", srv.cfg.TarballLimits.MaxSingleFileBytes)

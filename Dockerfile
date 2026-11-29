@@ -16,6 +16,7 @@ LABEL org.opencontainers.image.title="capgate" \
 
 USER nonroot:nonroot
 WORKDIR /var/lib/capgate
+ENV GOMEMLIMIT=384MiB
 
 COPY --from=builder /out/capgate /capgate
 
