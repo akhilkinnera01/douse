@@ -4,6 +4,7 @@ package capability
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -154,8 +155,6 @@ func sourceTokens(filename string, src []byte, budget *lexer.FoldBudget) ([]lexe
 }
 
 func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
-	lines := buildLineOffsets(src)
-
 	var (
 		evidence         []model.Evidence
 		caps             model.Capability
@@ -169,13 +168,13 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 			return
 		}
 		// Reasons quote identifiers and hosts from the source, which can be as
-		// long as the file, so they are truncated like snippets.
+		// long as the file, so they are truncated like snippets. Snippets are
+		// filled in once the file's evidence is known.
 		evidence = append(evidence, model.Evidence{
 			Capability: capBit,
 			CapName:    capBit.String(),
 			File:       filename,
 			Line:       line,
-			Snippet:    snippetAtLine(src, lines, line),
 			Reason:     truncateSnippet(reason),
 		})
 	}
@@ -392,6 +391,7 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 		addEvidence(model.CapObfuscation, 1, fmt.Sprintf("minified single-line blob (%d bytes on %d lines with short identifiers)", len(src), countSourceLines(src)))
 	}
 
+	fillSnippets(src, evidence)
 	artifacts := extractMCPArtifacts(filename, tokens)
 	return evidence, caps, artifacts, egressHosts, suspiciousEgress
 }
@@ -1506,24 +1506,46 @@ func hasShortIdentifiers(tokens []lexer.Token) bool {
 	return avg <= 3.5 || shortRatio >= 0.5
 }
 
-func buildLineOffsets(src []byte) []int {
-	offsets := []int{0}
-	for i, b := range src {
-		if b == '\n' {
-			offsets = append(offsets, i+1)
-		}
+// fillSnippets sets the snippet of each evidence item to the source line it
+// points at, finding the lines in one pass over src. Indexing every line
+// start instead costs 8 bytes a line: a 16 MiB file of newlines, which gzips
+// to 16 KiB, grew the heap by 280 MiB. Items on one line share a snippet.
+func fillSnippets(src []byte, evidence []model.Evidence) {
+	order := make([]int, len(evidence))
+	for i := range order {
+		order[i] = i
 	}
-	return offsets
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(evidence[a].Line, evidence[b].Line) })
+	line, start := 1, 0 // start is the offset at which line begins
+	lastLine, lastSnippet := 0, ""
+	for _, i := range order {
+		want := evidence[i].Line
+		if want < 1 {
+			continue
+		}
+		if want == lastLine {
+			evidence[i].Snippet = lastSnippet
+			continue
+		}
+		for line < want {
+			nl := bytes.IndexByte(src[start:], '\n')
+			if nl < 0 {
+				return // past the last line, so no snippet
+			}
+			start += nl + 1
+			line++
+		}
+		lastLine, lastSnippet = want, snippetAt(src, start)
+		evidence[i].Snippet = lastSnippet
+	}
 }
 
-func snippetAtLine(src []byte, lineOffsets []int, line int) string {
-	if line < 1 || line > len(lineOffsets) {
-		return ""
-	}
-	start := lineOffsets[line-1]
+// snippetAt returns the trimmed and truncated text of the line that begins at
+// offset start of src.
+func snippetAt(src []byte, start int) string {
 	end := len(src)
-	if line < len(lineOffsets) {
-		end = lineOffsets[line] - 1
+	if nl := bytes.IndexByte(src[start:], '\n'); nl >= 0 {
+		end = start + nl
 	}
 	if end > start && src[end-1] == '\r' {
 		end--
