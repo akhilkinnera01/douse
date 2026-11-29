@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -38,6 +39,66 @@ func (s *Server) startTargetLookup(ctx context.Context, pkg, version string) <-c
 		ch <- targetAdvisories{status: model.OSVAnswered, adv: adv}
 	}()
 	return ch
+}
+
+// baselineMalware asks OSV about a release that is about to serve as the
+// baseline for another and returns the first malware advisory it lists ("" if
+// none) with the status of the lookup. A flagged release is never trusted as a
+// baseline, whatever its approval, lockfile seed or cached trust state.
+//
+// The lookup ignores the client's cancellation, as the requested version's
+// own lookup does, so a client that hangs up cannot turn into "OSV
+// unavailable"; the OSV client's timeout still bounds it. A failed lookup is
+// counted in osv_lookup_errors and logged. With OSVFailMode closed it returns
+// a *baselineOSVError, which the evaluation paths answer with 503. With
+// OSVFailMode open the release is trusted as it would be without OSV, and the
+// caller records the "unavailable" status in the audit event.
+func (s *Server) baselineMalware(ctx context.Context, pkg, version string) (string, model.OSVStatus, error) {
+	if s.cfg.OSVClient == nil {
+		return "", model.OSVDisabled, nil
+	}
+	malID, _, err := s.cfg.OSVClient.HasMalwareAdvisory(context.WithoutCancel(ctx), pkg, version)
+	if err != nil {
+		s.metrics.osvLookupErrors.Add(1)
+		s.logger.Warn("OSV advisory lookup failed for a baseline", "pkg", pkg, "baseline", version, "osv_fail_mode", s.cfg.OSVFailMode, "error", err)
+		if s.cfg.OSVFailMode == FailClosed {
+			return "", model.OSVUnavailable, &baselineOSVError{pkg: pkg, version: version, err: err}
+		}
+		return "", model.OSVUnavailable, nil
+	}
+	return malID, model.OSVAnswered, nil
+}
+
+// baselineOSVError means OSV did not answer for a release about to serve as a
+// baseline while OSVFailMode is closed. The evaluation paths answer it with
+// 503 whatever FailMode says, as they do when the requested version's own
+// lookup fails, so it must not be handled like other predecessor failures.
+type baselineOSVError struct {
+	pkg     string
+	version string
+	err     error
+}
+
+func (e *baselineOSVError) Error() string {
+	return fmt.Sprintf("OSV advisory lookup failed for baseline %s@%s: %v", e.pkg, e.version, e.err)
+}
+
+func (e *baselineOSVError) Unwrap() error { return e.err }
+
+// refuseUncheckedBaseline turns a *baselineOSVError from ensurePrevFingerprint
+// into the 503 for the requested version and returns nil for any other error.
+// Like a failed lookup for the requested version, the refusal writes no audit
+// event or durable decision, because nothing was decided. The cause is logged
+// where the lookup failed and kept out of the response body.
+func refuseUncheckedBaseline(pkg, version string, err error) error {
+	var be *baselineOSVError
+	if !errors.As(err, &be) {
+		return nil
+	}
+	return &httpStatusError{
+		code: http.StatusServiceUnavailable,
+		msg:  fmt.Sprintf("OSV advisory lookup failed for %s@%s, the baseline for %s@%s (osv-fail-mode closed)", be.pkg, be.version, pkg, version),
+	}
 }
 
 // applyTargetAdvisories copies OSV's answer for the requested version onto

@@ -68,11 +68,13 @@ type Config struct {
 	TarballLimits        tarball.Limits
 	FailMode             FailMode
 	// OSVFailMode decides what happens when the OSV advisory lookup for a
-	// requested version fails. The zero value is FailOpen: the version is
-	// evaluated without OSV's answer and osv_status "unavailable" is recorded
-	// in the decision and the audit log. FailClosed refuses the request with
-	// 503 instead, for CI runs that must not install anything OSV has not
-	// checked. It is separate from FailMode, whose default is closed.
+	// requested version, or for the baseline it is judged against, fails.
+	// The zero value is FailOpen: the version is evaluated without OSV's
+	// answer, the baseline is trusted as it would be without OSV, and the
+	// status "unavailable" is recorded in the audit log (osv_status for the
+	// version, baseline_osv_status for the baseline). FailClosed refuses the
+	// request with 503 instead, for CI runs that must not install anything OSV
+	// has not checked. It is separate from FailMode, whose default is closed.
 	OSVFailMode FailMode
 	// AllowMissingPublishTimestamps lets cold-cache continuity checks run
 	// without registry publish times, for private registries that omit the
@@ -793,7 +795,7 @@ func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) 
 	b.WriteString("# HELP capgate_prev_fetch_errors_total Predecessor baseline fetch failures.\n")
 	b.WriteString("# TYPE capgate_prev_fetch_errors_total counter\n")
 	fmt.Fprintf(&b, "capgate_prev_fetch_errors_total %d\n", m.PrevFetchErrors)
-	b.WriteString("# HELP capgate_osv_lookup_errors_total OSV advisory lookups for requested versions that got no answer.\n")
+	b.WriteString("# HELP capgate_osv_lookup_errors_total OSV advisory lookups for requested versions and their baselines that got no answer.\n")
 	b.WriteString("# TYPE capgate_osv_lookup_errors_total counter\n")
 	fmt.Fprintf(&b, "capgate_osv_lookup_errors_total %d\n", m.OSVLookupErrors)
 

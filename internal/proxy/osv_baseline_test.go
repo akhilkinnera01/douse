@@ -1,0 +1,366 @@
+package proxy
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/osv"
+	"github.com/akhilkinnera01/capgate/internal/policy"
+	"github.com/akhilkinnera01/capgate/internal/store"
+)
+
+// baselineFixture is a package whose 1.0.1 release can serve as the baseline
+// for the requested 1.0.2. Version 1.0.0 is plain, while 1.0.1 and 1.0.2 both
+// make HTTPS requests, so 1.0.2 is zero-delta against 1.0.1 but adds network
+// egress against 1.0.0. Only 1.0.2 is younger than the 72h window.
+type baselineFixture struct {
+	pkg      string
+	versions map[string]timedVersion
+}
+
+func newBaselineFixture(t *testing.T, pkg string) baselineFixture {
+	t.Helper()
+	now := time.Now()
+	plain := "module.exports = (x) => x + 1;\n"
+	egress := `const https = require("https"); module.exports = (u) => https.get(u);` + "\n"
+	fx := baselineFixture{pkg: pkg, versions: map[string]timedVersion{}}
+	for v, spec := range map[string]struct {
+		body string
+		age  time.Duration
+	}{
+		"1.0.0": {plain, 60 * 24 * time.Hour},
+		"1.0.1": {egress, 30 * 24 * time.Hour},
+		"1.0.2": {egress, 2 * time.Hour},
+	} {
+		fx.versions[v] = timedVersion{
+			tgz:         buildTestTarball(t, pkg, v, nil, map[string]string{"index.js": spec.body}),
+			publishedAt: now.Add(-spec.age),
+		}
+	}
+	return fx
+}
+
+// registry serves only the listed versions, the last one as latest.
+func (fx baselineFixture) registry(t *testing.T, versions ...string) *httptest.Server {
+	t.Helper()
+	listed := map[string]timedVersion{}
+	for _, v := range versions {
+		listed[v] = fx.versions[v]
+	}
+	return newTimedRegistry(t, fx.pkg, versions[len(versions)-1], listed)
+}
+
+func (fx baselineFixture) sha(version string) string {
+	return store.SHA512Hex(fx.versions[version].tgz)
+}
+
+func (fx baselineFixture) approve(t *testing.T, st *store.Store, version string) {
+	t.Helper()
+	if err := st.PutApproval(model.ApprovalRecord{
+		Package:    fx.pkg,
+		Version:    version,
+		SHA512:     fx.sha(version),
+		ApprovedBy: "reviewer",
+		Reason:     "reviewed before the advisory was published",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mustInstall requests version and stops the test unless it gets want.
+func (fx baselineFixture) mustInstall(t *testing.T, ts *httptest.Server, version string, want model.DecisionKind) {
+	t.Helper()
+	if out := getTarball(t, ts, fx.pkg, version); out.decision != string(want) {
+		t.Fatalf("precondition: %s should install as %s, got %d %q", version, want, out.status, out.decision)
+	}
+}
+
+// expectJudgedAgainst requests 1.0.2, checks which baseline it was compared
+// with and the verdict that came out, and returns the audit event.
+func (fx baselineFixture) expectJudgedAgainst(t *testing.T, st *store.Store, ts *httptest.Server, wantPrev string, want model.DecisionKind) model.AuditEvent {
+	t.Helper()
+	out := getTarball(t, ts, fx.pkg, "1.0.2")
+	ev := lastAuditFor(t, st, fx.pkg, "1.0.2")
+	if ev.PrevVersion != wantPrev || out.decision != string(want) {
+		t.Fatalf("1.0.2 was judged against %q (baseline source %s) with %d %s (%s), want baseline %q and %s",
+			ev.PrevVersion, ev.BaselineSource, out.status, ev.Decision, ev.Reason, wantPrev, want)
+	}
+	return ev
+}
+
+func (fx baselineFixture) expectRejectedBaseline(t *testing.T, st *store.Store, version string) {
+	t.Helper()
+	rec, err := st.GetDecision(fx.pkg, version)
+	if err != nil || rec == nil {
+		t.Fatalf("no durable decision for %s@%s: %v", fx.pkg, version, err)
+	}
+	if rec.State != model.TrustQuarantined || !strings.Contains(rec.Reason, "OSV malware advisory "+testMalwareID) {
+		t.Fatalf("%s@%s should be recorded as a rejected baseline naming the advisory, got %s %q", fx.pkg, version, rec.State, rec.Reason)
+	}
+}
+
+func TestOSVMalwareOnBaselineIsNotTrusted(t *testing.T) {
+	t.Run("control: clean approved predecessor is the baseline", func(t *testing.T) {
+		fx := newBaselineFixture(t, "osvbase-control")
+		fake := newFakeOSV(t)
+		_, st, ts := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), nil)
+		fx.approve(t, st, "1.0.1")
+		if ev := fx.expectJudgedAgainst(t, st, ts, "1.0.1", model.DecisionAllowFastLane); ev.BaselineOSVStatus != model.OSVAnswered {
+			t.Fatalf("audit baseline_osv_status = %q, want %q", ev.BaselineOSVStatus, model.OSVAnswered)
+		}
+	})
+
+	t.Run("approved predecessor seen for the first time", func(t *testing.T) {
+		fx := newBaselineFixture(t, "osvbase-unseen")
+		fake := newFakeOSV(t)
+		fake.flag(fx.pkg, "1.0.1")
+		_, st, ts := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), nil)
+		fx.approve(t, st, "1.0.1")
+		fx.expectJudgedAgainst(t, st, ts, "1.0.0", model.DecisionAllowWarn)
+		fx.expectRejectedBaseline(t, st, "1.0.1")
+	})
+
+	t.Run("lockfile-seeded predecessor seen for the first time", func(t *testing.T) {
+		fx := newBaselineFixture(t, "osvbase-seeded")
+		fake := newFakeOSV(t)
+		fake.flag(fx.pkg, "1.0.1")
+		_, st, ts := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), nil)
+		if err := st.PutDecision(model.DecisionRecord{
+			Package:        fx.pkg,
+			Version:        "1.0.1",
+			SHA512:         fx.sha("1.0.1"),
+			State:          model.TrustAdmitted,
+			BaselineSource: "lockfile_seed",
+			Reason:         "seeded from package-lock.json (TOFU)",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fx.expectJudgedAgainst(t, st, ts, "1.0.0", model.DecisionAllowWarn)
+		fx.expectRejectedBaseline(t, st, "1.0.1")
+	})
+
+	t.Run("cached approved baseline flagged later", func(t *testing.T) {
+		fx := newBaselineFixture(t, "osvbase-cached")
+		fake := newFakeOSV(t)
+		_, st, ts := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), nil)
+		fx.approve(t, st, "1.0.1")
+		fx.mustInstall(t, ts, "1.0.1", model.DecisionAllowApproved)
+		fake.flag(fx.pkg, "1.0.1")
+		fx.expectJudgedAgainst(t, st, ts, "1.0.0", model.DecisionAllowWarn)
+		fx.expectRejectedBaseline(t, st, "1.0.1")
+	})
+
+	t.Run("trusted baseline no longer listed by the registry", func(t *testing.T) {
+		// The registry pulls a malicious release once it is reported, so the
+		// local trusted record is reached only through the store fallback.
+		fx := newBaselineFixture(t, "osvbase-pulled")
+		fake := newFakeOSV(t)
+		_, st, before := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1").URL, policy.ProfileBalanced, fake.newClient(), nil)
+		fx.approve(t, st, "1.0.1")
+		fx.mustInstall(t, before, "1.0.1", model.DecisionAllowApproved)
+		fake.flag(fx.pkg, "1.0.1")
+		_, _, after := newOSVTestProxy(t, fx.registry(t, "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), func(cfg *Config) {
+			cfg.Store = st
+		})
+		fx.expectJudgedAgainst(t, st, after, "1.0.0", model.DecisionAllowWarn)
+		fx.expectRejectedBaseline(t, st, "1.0.1")
+	})
+}
+
+func TestOSVBaselineStatusIsRecorded(t *testing.T) {
+	fx := newBaselineFixture(t, "osvbase-disabled")
+	_, st, ts := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, nil, nil)
+	fx.approve(t, st, "1.0.1")
+	if ev := fx.expectJudgedAgainst(t, st, ts, "1.0.1", model.DecisionAllowFastLane); ev.BaselineOSVStatus != model.OSVDisabled {
+		t.Fatalf("with OSV disabled, audit baseline_osv_status = %q, want %q", ev.BaselineOSVStatus, model.OSVDisabled)
+	}
+}
+
+// baselineRoute is one way ensurePrevFingerprint reaches 1.0.1 as the
+// baseline for 1.0.2. setup leaves a proxy that judges 1.0.2 against 1.0.1
+// when OSV answers for it.
+type baselineRoute struct {
+	name       string
+	wantSource string // baseline_source when 1.0.1 is trusted
+	cacheHit   bool   // 1.0.2 is already in the CAS
+	setup      func(t *testing.T, fx baselineFixture, client *osv.Client, tweak func(*Config)) (*Server, *store.Store, *httptest.Server)
+}
+
+func baselineRoutes() []baselineRoute {
+	everything := func(t *testing.T, fx baselineFixture, client *osv.Client, tweak func(*Config)) (*Server, *store.Store, *httptest.Server) {
+		return newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, client, tweak)
+	}
+	return []baselineRoute{
+		{
+			name: "cached trusted baseline", wantSource: "cached_approved",
+			setup: func(t *testing.T, fx baselineFixture, client *osv.Client, tweak func(*Config)) (*Server, *store.Store, *httptest.Server) {
+				srv, st, ts := everything(t, fx, client, tweak)
+				fx.approve(t, st, "1.0.1")
+				fx.mustInstall(t, ts, "1.0.1", model.DecisionAllowApproved)
+				return srv, st, ts
+			},
+		},
+		{
+			name: "unseen predecessor", wantSource: "standalone_clean",
+			setup: everything,
+		},
+		{
+			name: "store fallback", wantSource: "cached_approved",
+			setup: func(t *testing.T, fx baselineFixture, client *osv.Client, tweak func(*Config)) (*Server, *store.Store, *httptest.Server) {
+				_, st, before := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1").URL, policy.ProfileBalanced, client, tweak)
+				fx.approve(t, st, "1.0.1")
+				fx.mustInstall(t, before, "1.0.1", model.DecisionAllowApproved)
+				return newOSVTestProxy(t, fx.registry(t, "1.0.2").URL, policy.ProfileBalanced, client, func(cfg *Config) {
+					if tweak != nil {
+						tweak(cfg)
+					}
+					cfg.Store = st
+				})
+			},
+		},
+		{
+			name: "cache hit", wantSource: "cached_approved", cacheHit: true,
+			setup: func(t *testing.T, fx baselineFixture, client *osv.Client, tweak func(*Config)) (*Server, *store.Store, *httptest.Server) {
+				srv, st, ts := everything(t, fx, client, tweak)
+				fx.approve(t, st, "1.0.1")
+				fx.mustInstall(t, ts, "1.0.1", model.DecisionAllowApproved)
+				fx.mustInstall(t, ts, "1.0.2", model.DecisionAllowFastLane)
+				return srv, st, ts
+			},
+		},
+	}
+}
+
+func TestOSVBaselineLookupFailure(t *testing.T) {
+	faults := []struct {
+		name  string
+		fault osvFault
+	}{
+		{"OSV answers 503", osvErrors},
+		{"OSV hangs", osvHangs},
+	}
+	// A hanging query fails when the client gives up, so keep that short.
+	const lookupTimeout = 200 * time.Millisecond
+
+	for _, route := range baselineRoutes() {
+		for _, fault := range faults {
+			// osv-fail-mode closed refuses whatever fail-mode says.
+			for _, failMode := range []FailMode{FailClosed, FailOpen} {
+				t.Run(route.name+"/"+fault.name+"/osv-fail-mode closed, fail-mode "+string(failMode), func(t *testing.T) {
+					fx := newBaselineFixture(t, "osvbase-closed")
+					fake := newFakeOSV(t)
+					srv, st, ts := route.setup(t, fx, fake.clientWithTimeout(lookupTimeout), func(cfg *Config) {
+						cfg.OSVFailMode = FailClosed
+						cfg.FailMode = failMode
+					})
+					fake.setFault(fx.pkg, "1.0.1", fault.fault)
+					audits := len(auditFor(t, st, fx.pkg, "1.0.2"))
+					decision, _ := st.GetDecision(fx.pkg, "1.0.2")
+					lookupErrors := srv.Metrics().OSVLookupErrors
+
+					out := getTarball(t, ts, fx.pkg, "1.0.2")
+					if out.status != http.StatusServiceUnavailable {
+						t.Fatalf("expected 503 when OSV gives no answer for the baseline, got %d %q", out.status, out.decision)
+					}
+					if !strings.Contains(out.body, fx.pkg+"@1.0.1") || !strings.Contains(out.body, "osv-fail-mode closed") {
+						t.Fatalf("the 503 should name the baseline and osv-fail-mode, got %s", out.body)
+					}
+					if strings.Contains(out.body, fake.srv.URL) || strings.Contains(out.body, "osv:") {
+						t.Fatalf("the 503 must not carry the OSV client's error, got %s", out.body)
+					}
+					if got := len(auditFor(t, st, fx.pkg, "1.0.2")); got != audits {
+						t.Fatalf("a refused request must not record a decision (audit events for 1.0.2: %d -> %d)", audits, got)
+					}
+					if rec, _ := st.GetDecision(fx.pkg, "1.0.2"); !reflect.DeepEqual(rec, decision) {
+						t.Fatalf("a refused request must not touch the durable decision: %+v -> %+v", decision, rec)
+					}
+					if got := srv.Metrics().OSVLookupErrors; got != lookupErrors+1 {
+						t.Fatalf("osv_lookup_errors went from %d to %d, want one more", lookupErrors, got)
+					}
+					if srv.isVersionQuarantined(fx.pkg, "1.0.1", "") {
+						t.Fatal("a baseline OSV did not answer for must not be quarantined")
+					}
+
+					// Nothing was decided, so once OSV answers, 1.0.2 is judged as usual.
+					fake.setFault(fx.pkg, "1.0.1", osvAnswers)
+					fx.expectJudgedAgainst(t, st, ts, "1.0.1", model.DecisionAllowFastLane)
+				})
+			}
+
+			t.Run(route.name+"/"+fault.name+"/osv-fail-mode open", func(t *testing.T) {
+				fx := newBaselineFixture(t, "osvbase-open")
+				fake := newFakeOSV(t)
+				srv, st, ts := route.setup(t, fx, fake.clientWithTimeout(lookupTimeout), nil)
+				fake.setFault(fx.pkg, "1.0.1", fault.fault)
+				lookupErrors := srv.Metrics().OSVLookupErrors
+
+				ev := fx.expectJudgedAgainst(t, st, ts, "1.0.1", model.DecisionAllowFastLane)
+				if ev.BaselineSource != route.wantSource || ev.CacheHit != route.cacheHit {
+					t.Fatalf("1.0.2 took the wrong route: baseline source %s, cache hit %v; want %s, %v", ev.BaselineSource, ev.CacheHit, route.wantSource, route.cacheHit)
+				}
+				if ev.OSVStatus != model.OSVAnswered || ev.BaselineOSVStatus != model.OSVUnavailable {
+					t.Fatalf("audit osv_status = %q, baseline_osv_status = %q; want %q, %q", ev.OSVStatus, ev.BaselineOSVStatus, model.OSVAnswered, model.OSVUnavailable)
+				}
+				if got := srv.Metrics().OSVLookupErrors; got != lookupErrors+1 {
+					t.Fatalf("osv_lookup_errors went from %d to %d, want one more", lookupErrors, got)
+				}
+			})
+		}
+	}
+}
+
+// A client that gives up while OSV is still answering for the baseline must
+// not make the flagged baseline count as clean. A cache hit is evaluated on the
+// request's own context, which ends when the client hangs up.
+func TestOSVBaselineCheckOutlivesClientHangUp(t *testing.T) {
+	fx := newBaselineFixture(t, "osvbase-hangup")
+	fake := newFakeOSV(t)
+	_, st, ts := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), nil)
+	fx.approve(t, st, "1.0.1")
+	fx.mustInstall(t, ts, "1.0.1", model.DecisionAllowApproved)
+	fx.mustInstall(t, ts, "1.0.2", model.DecisionAllowFastLane)
+
+	fake.flag(fx.pkg, "1.0.1")
+	fake.delay(fx.pkg, "1.0.1", 500*time.Millisecond)
+	hangUp(t, ts, fx.pkg, "1.0.2", 100*time.Millisecond)
+
+	ev := waitForAudit(t, st, fx.pkg, "1.0.2", 2)
+	if !ev.CacheHit || ev.PrevVersion != "1.0.0" || ev.Decision != model.DecisionAllowWarn {
+		t.Fatalf("after the hang-up 1.0.2 was judged against %q with %s (cache hit %v: %s), want 1.0.0 and %s on a cache hit",
+			ev.PrevVersion, ev.Decision, ev.CacheHit, ev.Reason, model.DecisionAllowWarn)
+	}
+	fx.expectRejectedBaseline(t, st, "1.0.1")
+}
+
+// hangUp requests pkg@version with a client that gives up after timeout and
+// leaves capgate to finish the evaluation on its own.
+func hangUp(t *testing.T, ts *httptest.Server, pkg, version string, timeout time.Duration) {
+	t.Helper()
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Get(ts.URL + "/" + pkg + "/-/" + pkg + "-" + version + ".tgz")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("expected the client to give up before capgate answered, got %d", resp.StatusCode)
+	}
+}
+
+// waitForAudit waits until pkg@version has n audit events and returns the
+// last one.
+func waitForAudit(t *testing.T, st *store.Store, pkg, version string, n int) model.AuditEvent {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if events := auditFor(t, st, pkg, version); len(events) >= n {
+			return events[len(events)-1]
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for audit event %d for %s@%s", n, pkg, version)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

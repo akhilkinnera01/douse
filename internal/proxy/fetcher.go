@@ -126,8 +126,11 @@ func (s *Server) tryServeFromCAS(
 	// A cached tarball was clean when it was stored, but OSV can flag the
 	// version later, so every cache hit asks again (through the client cache).
 	osvResult := s.startTargetLookup(ctx, pkg, vm.version)
-	prevFP, baselineSource, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
+	prevFP, baselineSource, baselineOSV, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
 	if err != nil {
+		if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
+			return tarballEvalResult{}, false, refusal
+		}
 		s.logger.Warn("predecessor baseline fetch failed", "pkg", pkg, "version", vm.version, "fail_mode", s.cfg.FailMode, "error", err)
 		if s.cfg.FailMode == FailClosed {
 			return tarballEvalResult{}, false, &httpStatusError{
@@ -137,6 +140,7 @@ func (s *Server) tryServeFromCAS(
 		}
 		prevFP = nil
 		baselineSource = "none"
+		baselineOSV = ""
 	}
 	fpCopy := *fp
 	// Bind cached fingerprint identity to the requested package@version so two
@@ -159,7 +163,7 @@ func (s *Server) tryServeFromCAS(
 	}
 
 	decision := s.cfg.Engine.EvaluateWithContext(ctx, delta, fpCopy, prevFP, approval, nil)
-	if err := s.recordAudit(decision, prevFP, baselineSource, true); err != nil {
+	if err := s.recordAudit(decision, prevFP, baselineSource, baselineOSV, true); err != nil {
 		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
 		if s.cfg.FailMode == FailClosed {
 			return tarballEvalResult{}, false, &httpStatusError{
@@ -323,8 +327,11 @@ func (s *Server) fetchAndEvaluateTarball(
 	// and predecessor work share the budget without deadlock.
 	releaseInspect()
 
-	prevFP, baselineSource, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
+	prevFP, baselineSource, baselineOSV, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
 	if err != nil {
+		if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
+			return tarballEvalResult{}, refusal
+		}
 		s.logger.Warn("predecessor baseline fetch failed", "pkg", pkg, "version", vm.version, "fail_mode", s.cfg.FailMode, "error", err)
 		if s.cfg.FailMode == FailClosed {
 			return tarballEvalResult{}, &httpStatusError{
@@ -334,6 +341,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 		prevFP = nil
 		baselineSource = "none"
+		baselineOSV = ""
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
 	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
@@ -353,7 +361,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 
 	decision := s.cfg.Engine.EvaluateWithContext(ctx, delta, fp, prevFP, approval, nil)
-	if err := s.recordAudit(decision, prevFP, baselineSource, false); err != nil {
+	if err := s.recordAudit(decision, prevFP, baselineSource, baselineOSV, false); err != nil {
 		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
 		if s.cfg.FailMode == FailClosed {
 			return tarballEvalResult{}, &httpStatusError{

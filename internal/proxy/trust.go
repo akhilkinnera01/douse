@@ -17,6 +17,13 @@ import (
 
 const maxPredecessorBootstrapHops = 4
 
+// ensurePrevFingerprint finds the trusted baseline that targetVer is judged
+// against and returns it with its baseline source and the status of its OSV
+// malware lookup. With no baseline it returns nil, "none" and an empty status.
+// A candidate with an OSV malware advisory is quarantined and skipped. When
+// OSV gives no answer for a candidate and OSVFailMode is closed, the error is
+// a *baselineOSVError, which callers must answer with 503 whatever FailMode
+// says; see refuseUncheckedBaseline.
 func (s *Server) ensurePrevFingerprint(
 	ctx context.Context,
 	pkg string,
@@ -24,7 +31,7 @@ func (s *Server) ensurePrevFingerprint(
 	meta *packumentMeta,
 	authHeaders http.Header,
 	authScope string,
-) (*model.Fingerprint, string, error) {
+) (*model.Fingerprint, string, model.OSVStatus, error) {
 	if meta != nil {
 		candidates := listPreviousVersions(pkg, targetVer, meta.versions, s.isDisallowedBaseline)
 		// Versions whose tarball could not be fetched as a continuity anchor.
@@ -42,9 +49,18 @@ func (s *Server) ensurePrevFingerprint(
 
 			// 1. If this predecessor is already durably ADMITTED or APPROVED (non-expired)
 			//    with a current cached fingerprint, reuse it immediately, unless an
-			//    earlier version admitted it while it was young (needsReverification).
+			//    earlier version admitted it while it was young (needsReverification)
+			//    or OSV has flagged it as malware since it was trusted.
 			if trustedFP, src, ok := s.loadTrustedCachedFingerprint(pkg, prevMeta.version, prevMeta.publishedAt); ok {
-				return trustedFP, src, nil
+				malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevMeta.version)
+				if err != nil {
+					return nil, "none", "", err
+				}
+				if malID == "" {
+					return trustedFP, src, osvStatus, nil
+				}
+				s.rejectMalwareBaseline(pkg, prevMeta.version, trustedFP.SHA512, malID)
+				continue
 			}
 
 			// 2. Fetch and fingerprint the unseen predecessor (state = OBSERVED until verified).
@@ -58,10 +74,23 @@ func (s *Server) ensurePrevFingerprint(
 					s.logger.Warn("older predecessor unavailable; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
 					break
 				}
-				return nil, "none", fmt.Errorf("fetch predecessor %s@%s: %w", pkg, prevMeta.version, err)
+				return nil, "none", "", fmt.Errorf("fetch predecessor %s@%s: %w", pkg, prevMeta.version, err)
 			}
 
-			// 3. CG-01 / Trust Bootstrap: verify whether prevMeta earns baseline trust
+			// 3. Neither an approval nor a lockfile seed lifts an OSV malware
+			//    advisory, just as neither does for the requested version: a
+			//    baseline that holds the payload would let the next copy of it
+			//    through as zero delta.
+			malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevMeta.version)
+			if err != nil {
+				return nil, "none", "", err
+			}
+			if malID != "" {
+				s.rejectMalwareBaseline(pkg, prevMeta.version, fp.SHA512, malID)
+				continue
+			}
+
+			// 4. CG-01 / Trust Bootstrap: verify whether prevMeta earns baseline trust
 			//    via explicit SHA-512 approval, lockfile TOFU seed, standalone clean
 			//    admission, or aged (>=72h) OSV-checked zero-escalation continuity.
 			older := candidates[i+1:]
@@ -95,10 +124,10 @@ func (s *Server) ensurePrevFingerprint(
 					s.logger.Warn("older predecessor could not be verified; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
 					break
 				}
-				return nil, "none", fmt.Errorf("verify predecessor %s@%s: %w", pkg, prevMeta.version, err)
+				return nil, "none", "", fmt.Errorf("verify predecessor %s@%s: %w", pkg, prevMeta.version, err)
 			}
 			if admitted {
-				return fp, srcOrReason, nil
+				return fp, srcOrReason, osvStatus, nil
 			}
 			s.logger.Warn("rejected untrusted predecessor baseline", "pkg", pkg, "predecessor", prevMeta.version, "hard_quarantine", hardQuarantine, "reason", srcOrReason)
 			if hardQuarantine {
@@ -128,7 +157,9 @@ func (s *Server) ensurePrevFingerprint(
 
 	// Fallback: only consult strictly older locally trusted (ADMITTED/APPROVED)
 	// baselines. Nothing can be verified here, so an ADMITTED record that would
-	// have to be verified again is passed over for an older one.
+	// have to be verified again is passed over for an older one. One that OSV
+	// has flagged as malware since it was trusted is rejected as above, which
+	// drops it from the store's trusted set, and the next older one is tried.
 	usable := func(rec model.DecisionRecord, fp *model.Fingerprint) bool {
 		if meta != nil {
 			cp := withPublishTime(*fp, meta.versions[rec.Version].publishedAt)
@@ -136,22 +167,53 @@ func (s *Server) ensurePrevFingerprint(
 		}
 		return !needsReverification(rec, fp)
 	}
-	if prevFP, err := s.cfg.Store.GetTrustedPrevFingerprint(pkg, targetVer, usable); err == nil {
-		if prevFP.AnalyzerVersion == capability.AnalyzerVersion && !s.isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
-			src := "cached_admitted"
-			if rec, decErr := s.cfg.Store.GetDecision(pkg, prevFP.Version); decErr == nil && rec != nil {
-				if rec.State == model.TrustApproved {
-					src = "cached_approved"
-				} else if rec.BaselineSource == "lockfile_seed" {
-					src = "lockfile_seed"
-				}
+	for range maxPredecessorBootstrapHops {
+		prevFP, err := s.cfg.Store.GetTrustedPrevFingerprint(pkg, targetVer, usable)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				break
 			}
-			return prevFP, src, nil
+			return nil, "none", "", err
 		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return nil, "none", err
+		if prevFP.AnalyzerVersion != capability.AnalyzerVersion || s.isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
+			break
+		}
+		malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevFP.Version)
+		if err != nil {
+			return nil, "none", "", err
+		}
+		if malID != "" {
+			s.rejectMalwareBaseline(pkg, prevFP.Version, prevFP.SHA512, malID)
+			continue
+		}
+		src := "cached_admitted"
+		if rec, decErr := s.cfg.Store.GetDecision(pkg, prevFP.Version); decErr == nil && rec != nil {
+			if rec.State == model.TrustApproved {
+				src = "cached_approved"
+			} else if rec.BaselineSource == "lockfile_seed" {
+				src = "lockfile_seed"
+			}
+		}
+		return prevFP, src, osvStatus, nil
 	}
-	return nil, "none", nil
+	return nil, "none", "", nil
+}
+
+// rejectMalwareBaseline quarantines a trusted baseline that OSV has since
+// flagged as malware, in memory and durably, the same way the walk records any
+// other hard-rejected predecessor, so it is skipped from then on.
+func (s *Server) rejectMalwareBaseline(pkg, version, sha512Hex, malID string) {
+	reason := "OSV malware advisory " + malID
+	s.logger.Warn("rejected untrusted predecessor baseline", "pkg", pkg, "predecessor", version, "hard_quarantine", true, "reason", reason)
+	s.markQuarantined(pkg, version, sha512Hex)
+	_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+		Package:     pkg,
+		Version:     version,
+		SHA512:      sha512Hex,
+		State:       model.TrustQuarantined,
+		Quarantined: true,
+		Reason:      "predecessor baseline rejected: " + reason,
+	})
 }
 
 // isDisallowedBaseline reports whether pkg@version may not serve as a
@@ -404,10 +466,13 @@ func (s *Server) fetchPredecessorFingerprint(
 }
 
 // verifyPredecessorTrust enforces an explicit trust-root state machine on cold caches:
+//  0. The policy blocklist, which no approval or seed lifts -> hard quarantine,
+//     as for the requested version (ensurePrevFingerprint has already rejected
+//     a predecessor with an OSV malware advisory)
 //  1. Explicit non-expired SHA-512 approval -> TrustApproved ("cached_approved")
 //  2. Lockfile TOFU seed matching exact SHA-512 -> TrustAdmitted ("lockfile_seed")
-//  3. Unconditional hard disqualifiers -> hard quarantine (policy blocklist, OSV MAL-*
-//     malware advisory, suspicious static egress sink, non-registry deps)
+//  3. Remaining hard disqualifiers -> hard quarantine (suspicious static egress
+//     sink, non-registry deps)
 //  4. Established capability-bearing packages (ENV+NET, SECRET_PATHS, NATIVE_BINARY,
 //     PHANTOM_GYP, INSTALL_HOOK, CODE_EXEC+OBFUSCATION, DYNAMIC_REFLECTION+OBFUSCATION) ->
 //     require aged (>=72h) OSV-clean zero-escalation continuity against an older anchor release.
@@ -424,6 +489,13 @@ func (s *Server) verifyPredecessorTrust(
 	authHeaders http.Header,
 	authScope string,
 ) (bool, bool, string, error) {
+	// 0. Neither an approval nor a lockfile seed lifts the blocklist, just as
+	//    neither does for the requested version. Blocked versions never get
+	//    here as candidates; the check stays as a backstop.
+	if s.cfg.Engine.IsBlocked(pkg, fp.Version) {
+		return false, true, "matches policy blocklist", nil
+	}
+
 	// 1. Explicit SHA-512 approval promotes predecessor directly to APPROVED.
 	if approval, err := s.cfg.Store.GetApproval(pkg, fp.Version); err == nil && approval != nil {
 		if !approval.IsExpired(time.Now()) && approval.SHA512 == fp.SHA512 &&
@@ -448,15 +520,7 @@ func (s *Server) verifyPredecessorTrust(
 		}
 	}
 
-	// 3. Unconditional hard disqualifiers for an unapproved unseen predecessor.
-	if s.cfg.Engine.IsBlocked(pkg, fp.Version) {
-		return false, true, "matches policy blocklist", nil
-	}
-	if s.cfg.OSVClient != nil {
-		if malID, isMal, _ := s.cfg.OSVClient.HasMalwareAdvisory(ctx, pkg, fp.Version); isMal {
-			return false, true, fmt.Sprintf("OSV malware advisory %s", malID), nil
-		}
-	}
+	// 3. Remaining hard disqualifiers for an unapproved unseen predecessor.
 	if len(fp.SuspiciousEgress) > 0 {
 		return false, true, "contains suspicious static egress sink", nil
 	}
