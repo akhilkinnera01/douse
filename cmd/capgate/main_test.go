@@ -438,3 +438,41 @@ func TestCLIReplay(t *testing.T) {
 		t.Fatalf("unexpected replay report: %+v", rep)
 	}
 }
+
+func TestCLIOSVFailModeFlag(t *testing.T) {
+	// start and run both reject an unknown mode before serving anything.
+	for _, args := range [][]string{
+		{"start", "--data-dir", t.TempDir(), "--addr", "127.0.0.1:0", "--osv-fail-mode", "sometimes"},
+		{"run", "--data-dir", t.TempDir(), "--osv-fail-mode", "sometimes", "--", "true"},
+	} {
+		var out, errBuf bytes.Buffer
+		err := run(args, &out, &errBuf)
+		if err == nil || !strings.Contains(err.Error(), "OSVFailMode") {
+			t.Fatalf("%v: expected an invalid OSVFailMode error, got %v (stderr=%s)", args[0], err, errBuf.String())
+		}
+	}
+
+	// A valid mode is accepted and the wrapped command runs.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"name":"child-pkg","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/child-pkg/-/child-pkg-1.0.0.tgz"}}}}`)
+	}))
+	defer upstream.Close()
+	t.Setenv("GO_WANT_CAPGATE_CHILD", "1")
+	t.Setenv("WANT_IGNORE_SCRIPTS", "true")
+	t.Setenv("CHILD_EXIT_CODE", "")
+
+	var out, errBuf bytes.Buffer
+	err := run([]string{
+		"run",
+		"--upstream", upstream.URL,
+		"--data-dir", t.TempDir(),
+		"--osv=false",
+		"--osv-fail-mode", "Closed",
+		"--",
+		os.Args[0], "-test.run=^TestHelperChildProcess$",
+	}, &out, &errBuf)
+	if err != nil {
+		t.Fatalf("capgate run --osv-fail-mode closed failed: %v\nstderr:\n%s", err, errBuf.String())
+	}
+}
