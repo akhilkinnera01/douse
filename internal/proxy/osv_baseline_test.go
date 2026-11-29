@@ -456,3 +456,167 @@ func TestYoungPredecessorCheckReusesItsOSVAnswer(t *testing.T) {
 		t.Fatalf("OSV was asked about 1.0.1 %d time(s) when it was young and %d when it was aged, want the same nonzero count", young, aged)
 	}
 }
+
+// agedReleaseRegistry serves react-dnd, two edits from react-dom, with an aged
+// 16.0.0 whose tarball is gone and a young 16.0.1 that cannot be verified
+// without it. 16.0.2 is then evaluated with no baseline, and only the aged
+// 16.0.0 keeps it from being judged as a brand-new package and quarantined as
+// a possible slopsquat.
+func agedReleaseRegistry(t *testing.T) (string, *httptest.Server) {
+	t.Helper()
+	now := time.Now()
+	pkg := "react-dnd"
+	mk := func(ver string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": "module.exports = (x) => x + 1;\n"})
+	}
+	return pkg, newTimedRegistry(t, pkg, "16.0.2", map[string]timedVersion{
+		"16.0.0": {tgz: nil, publishedAt: now.Add(-90 * 24 * time.Hour)},
+		"16.0.1": {tgz: mk("16.0.1"), publishedAt: now.Add(-26 * time.Hour)},
+		"16.0.2": {tgz: mk("16.0.2"), publishedAt: now.Add(-1 * time.Hour)},
+	})
+}
+
+// The malware check on the aged release that keeps a package without a
+// baseline from being judged brand-new ignored OSV errors, so with
+// osv-fail-mode closed a release OSV could not answer for still counted and
+// 16.0.2 got ALLOW_FAST_LANE without OSV. Under closed the request is refused
+// with 503 and leaves nothing behind, as when OSV cannot answer for a
+// baseline. Under open the release still counts.
+func TestOSVErrorOnAgedReleaseFollowsOSVFailMode(t *testing.T) {
+	faults := []struct {
+		name  string
+		fault osvFault
+	}{
+		{"OSV answers 503", osvErrors},
+		{"OSV hangs", osvHangs},
+	}
+	const lookupTimeout = 200 * time.Millisecond
+
+	for _, cacheHit := range []bool{false, true} {
+		route := "cold"
+		if cacheHit {
+			route = "cache hit"
+		}
+		for _, fault := range faults {
+			for _, osvFailMode := range []FailMode{FailClosed, FailOpen} {
+				t.Run(route+"/"+fault.name+"/osv-fail-mode "+string(osvFailMode), func(t *testing.T) {
+					pkg, reg := agedReleaseRegistry(t)
+					fake := newFakeOSV(t)
+					srv, st, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, fake.clientWithTimeout(lookupTimeout), func(cfg *Config) {
+						cfg.OSVFailMode = osvFailMode
+					})
+					expectFastLane := func(when string, wantCacheHit bool) {
+						t.Helper()
+						out := getTarball(t, ts, pkg, "16.0.2")
+						ev := lastAuditFor(t, st, pkg, "16.0.2")
+						if out.decision != string(model.DecisionAllowFastLane) || ev.PrevVersion != "" || ev.CacheHit != wantCacheHit {
+							t.Fatalf("%s: 16.0.2 got %d %q against %q (cache hit %v: %s), want ALLOW_FAST_LANE with no baseline (cache hit %v)",
+								when, out.status, out.decision, ev.PrevVersion, ev.CacheHit, ev.Reason, wantCacheHit)
+						}
+					}
+					if cacheHit {
+						if out := getTarball(t, ts, pkg, "16.0.2"); out.decision != string(model.DecisionAllowFastLane) {
+							t.Fatalf("precondition: 16.0.2 should install as ALLOW_FAST_LANE, got %d %q", out.status, out.decision)
+						}
+					}
+					fake.setFault(pkg, "16.0.0", fault.fault)
+					audits := len(auditFor(t, st, pkg, "16.0.2"))
+					decision, _ := st.GetDecision(pkg, "16.0.2")
+					lookupErrors := srv.Metrics().OSVLookupErrors
+
+					if osvFailMode == FailOpen {
+						expectFastLane("osv-fail-mode open", cacheHit)
+					} else {
+						out := getTarball(t, ts, pkg, "16.0.2")
+						if out.status != http.StatusServiceUnavailable {
+							t.Fatalf("expected 503 when OSV gives no answer for the aged release, got %d %q", out.status, out.decision)
+						}
+						if !strings.Contains(out.body, pkg+"@16.0.0") || !strings.Contains(out.body, "osv-fail-mode closed") {
+							t.Fatalf("the 503 should name the aged release and osv-fail-mode, got %s", out.body)
+						}
+						if strings.Contains(out.body, fake.srv.URL) || strings.Contains(out.body, "osv:") {
+							t.Fatalf("the 503 must not carry the OSV client's error, got %s", out.body)
+						}
+						if got := len(auditFor(t, st, pkg, "16.0.2")); got != audits {
+							t.Fatalf("a refused request must not record a decision (audit events for 16.0.2: %d -> %d)", audits, got)
+						}
+						if rec, _ := st.GetDecision(pkg, "16.0.2"); !reflect.DeepEqual(rec, decision) {
+							t.Fatalf("a refused request must not touch the durable decision: %+v -> %+v", decision, rec)
+						}
+					}
+					if got := srv.Metrics().OSVLookupErrors; got != lookupErrors+1 {
+						t.Fatalf("osv_lookup_errors went from %d to %d, want one more", lookupErrors, got)
+					}
+
+					// Nothing was decided, so once OSV answers, 16.0.2 is judged as
+					// usual. Under open it was installed above and is cached now.
+					fake.setFault(pkg, "16.0.0", osvAnswers)
+					expectFastLane("once OSV answers", cacheHit || osvFailMode == FailOpen)
+				})
+			}
+		}
+	}
+}
+
+// A client that hangs up while OSV is still answering for the aged release
+// must not make a flagged release count. A cache hit is evaluated on the
+// request's own context, which ends when the client hangs up, and the check
+// used to read the cancelled lookup as no advisory, so react-dnd kept the
+// fast lane instead of being checked as a possible slopsquat of react-dom.
+func TestAgedReleaseCheckOutlivesClientHangUp(t *testing.T) {
+	pkg, reg := agedReleaseRegistry(t)
+	fake := newFakeOSV(t)
+	_, st, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, fake.newClient(), nil)
+	if out := getTarball(t, ts, pkg, "16.0.2"); out.decision != string(model.DecisionAllowFastLane) {
+		t.Fatalf("precondition: 16.0.2 should install as ALLOW_FAST_LANE, got %d %q", out.status, out.decision)
+	}
+
+	fake.flag(pkg, "16.0.0")
+	fake.delay(pkg, "16.0.0", 500*time.Millisecond)
+	hangUp(t, ts, pkg, "16.0.2", 100*time.Millisecond)
+
+	ev := waitForAudit(t, st, pkg, "16.0.2", 2)
+	if !ev.CacheHit || ev.Decision != model.DecisionQuarantine || !strings.Contains(ev.Reason, "slopsquatting") {
+		t.Fatalf("after the hang-up 16.0.2 got %s (cache hit %v: %s), want %s as a possible slopsquat on a cache hit",
+			ev.Decision, ev.CacheHit, ev.Reason, model.DecisionQuarantine)
+	}
+}
+
+// Only a flagged release sends the aged-release check on to the next older
+// one, and it used to ask OSV about every release in turn. Here all six aged
+// releases of a look-alike are flagged and the young releases keep the walk
+// from reaching them, so each request made six lookups. The check now stops
+// after four, and the package is judged as brand-new either way.
+func TestAgedReleaseCheckStopsAfterFourLookups(t *testing.T) {
+	now := time.Now()
+	pkg := "lodahs"
+	fake := newFakeOSV(t)
+	mk := func(ver string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": "module.exports = (x) => x + 1;\n"})
+	}
+	versions := map[string]timedVersion{
+		"1.1.0": {tgz: mk("1.1.0"), publishedAt: now.Add(-30 * time.Minute)},
+	}
+	for patch := 0; patch <= 9; patch++ {
+		ver := fmt.Sprintf("1.0.%d", patch)
+		if patch <= 5 {
+			versions[ver] = timedVersion{tgz: mk(ver), publishedAt: now.Add(-time.Duration(30-patch) * 24 * time.Hour)}
+			fake.flag(pkg, ver)
+		} else {
+			versions[ver] = timedVersion{tgz: mk(ver), publishedAt: now.Add(-time.Duration(12-patch) * time.Hour)}
+		}
+	}
+	_, _, ts := newOSVTestProxy(t, newTimedRegistry(t, pkg, "1.1.0", versions).URL, policy.ProfileBalanced, fake.newClient(), nil)
+
+	if out := getTarball(t, ts, pkg, "1.1.0"); out.status != http.StatusForbidden || out.quarantine.Delta.SlopsquatMatch != "lodash" {
+		t.Fatalf("1.1.0 got %d (%s), want QUARANTINE as a possible slopsquat of lodash", out.status, out.quarantine.Reason)
+	}
+	if fake.queriesFor(pkg, "1.0.2") == 0 {
+		t.Fatal("the fourth newest aged release, 1.0.2, was never looked up")
+	}
+	for _, ver := range []string{"1.0.1", "1.0.0"} {
+		if got := fake.queriesFor(pkg, ver); got != 0 {
+			t.Fatalf("OSV was asked about %s %d time(s); the check should stop after four flagged releases", ver, got)
+		}
+	}
+}

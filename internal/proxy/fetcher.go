@@ -154,7 +154,14 @@ func (s *Server) tryServeFromCAS(
 	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
-		delta.Established = s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		established, err := s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		if err != nil {
+			if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
+				err = refusal
+			}
+			return tarballEvalResult{}, false, err
+		}
+		delta.Established = established
 	}
 
 	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
@@ -349,7 +356,14 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
-		delta.Established = s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		established, err := s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		if err != nil {
+			if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
+				err = refusal
+			}
+			return tarballEvalResult{}, err
+		}
+		delta.Established = established
 	}
 
 	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
