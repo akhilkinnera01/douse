@@ -69,12 +69,55 @@ func TestGetTrustedPrevFingerprint_ExcludesObservedQuarantinedAndRevoked(t *test
 		}
 	}
 
-	prev, err := st.GetTrustedPrevFingerprint("pkg", "1.0.4")
+	prev, err := st.GetTrustedPrevFingerprint("pkg", "1.0.4", nil)
 	if err != nil {
 		t.Fatalf("GetTrustedPrevFingerprint: %v", err)
 	}
 	if prev.Version != "1.0.0" {
 		t.Fatalf("expected only ADMITTED 1.0.0 as trusted baseline, got %s", prev.Version)
+	}
+}
+
+func TestGetTrustedPrevFingerprint_SkipsVersionsTheCallerRejects(t *testing.T) {
+	st, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ver := range []string{"1.0.0", "1.0.1", "1.0.2"} {
+		sha := SHA512Hex([]byte(ver))
+		if err := st.PutFingerprint(model.Fingerprint{Package: "pkg", Version: ver, SHA512: sha}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutDecision(model.DecisionRecord{
+			Package:        "pkg",
+			Version:        ver,
+			SHA512:         sha,
+			State:          model.TrustAdmitted,
+			BaselineSource: "standalone_clean",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var seen []string
+	rejectNewest := func(rec model.DecisionRecord, fp *model.Fingerprint) bool {
+		seen = append(seen, rec.Version+"="+fp.Version)
+		return fp.Version != "1.0.2"
+	}
+	prev, err := st.GetTrustedPrevFingerprint("pkg", "1.0.3", rejectNewest)
+	if err != nil {
+		t.Fatalf("GetTrustedPrevFingerprint: %v", err)
+	}
+	if prev.Version != "1.0.1" {
+		t.Fatalf("expected the search to move past the rejected 1.0.2 to 1.0.1, got %s", prev.Version)
+	}
+	if len(seen) != 2 || seen[0] != "1.0.2=1.0.2" || seen[1] != "1.0.1=1.0.1" {
+		t.Fatalf("accept saw %v, want each record paired with its own fingerprint, newest first", seen)
+	}
+
+	rejectAll := func(model.DecisionRecord, *model.Fingerprint) bool { return false }
+	if prev, err := st.GetTrustedPrevFingerprint("pkg", "1.0.3", rejectAll); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when every version is rejected, got prev=%+v err=%v", prev, err)
 	}
 }
 

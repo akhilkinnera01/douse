@@ -41,7 +41,8 @@ func (s *Server) ensurePrevFingerprint(
 			hops++
 
 			// 1. If this predecessor is already durably ADMITTED or APPROVED (non-expired)
-			//    with a current cached fingerprint, reuse it immediately.
+			//    with a current cached fingerprint, reuse it immediately, unless an
+			//    earlier version admitted it while it was young (needsReverification).
 			if trustedFP, src, ok := s.loadTrustedCachedFingerprint(pkg, prevMeta.version); ok {
 				return trustedFP, src, nil
 			}
@@ -125,8 +126,11 @@ func (s *Server) ensurePrevFingerprint(
 		}
 	}
 
-	// Fallback: only consult strictly older locally trusted (ADMITTED/APPROVED) baselines.
-	if prevFP, err := s.cfg.Store.GetTrustedPrevFingerprint(pkg, targetVer); err == nil {
+	// Fallback: only consult strictly older locally trusted (ADMITTED/APPROVED)
+	// baselines. Nothing can be verified here, so an ADMITTED record that would
+	// have to be verified again is passed over for an older one.
+	usable := func(rec model.DecisionRecord, fp *model.Fingerprint) bool { return !needsReverification(rec, fp) }
+	if prevFP, err := s.cfg.Store.GetTrustedPrevFingerprint(pkg, targetVer, usable); err == nil {
 		if prevFP.AnalyzerVersion == capability.AnalyzerVersion && !s.isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
 			src := "cached_admitted"
 			if rec, decErr := s.cfg.Store.GetDecision(pkg, prevFP.Version); decErr == nil && rec != nil {
@@ -217,13 +221,37 @@ func (s *Server) loadTrustedCachedFingerprint(pkg, version string) (*model.Finge
 		return nil, "", false
 	}
 	prevFP, err := s.cfg.Store.GetFingerprint(prevSHA)
-	if err != nil || prevFP.AnalyzerVersion != capability.AnalyzerVersion {
+	if err != nil || prevFP.AnalyzerVersion != capability.AnalyzerVersion || needsReverification(*rec, prevFP) {
 		return nil, "", false
 	}
 	cp := *prevFP
 	cp.Package = pkg
 	cp.Version = version
 	return &cp, src, true
+}
+
+// trustRules is the revision of the admission rules this version applies, and
+// is stored on every ADMITTED record it writes. Revision 1 is the first that
+// checks a release younger than 72h against an aged anchor before trusting it.
+const trustRules = 1
+
+// needsReverification reports whether a stored ADMITTED record must be
+// verified again before it may serve as a baseline. Versions before trust
+// rules revision 1 admitted a low-capability release on its own however new it
+// was, and a release that then got the fast lane against it was admitted in
+// turn, so such a record does not show that the release would pass today.
+// While the release is younger than 72h, or of unknown age, it is verified
+// like a predecessor seen for the first time; a record that passes is
+// rewritten under the current revision, so this happens once. From 72h on the
+// current rules admit a clean low-capability release on its own, so the old
+// record grants nothing they would not. Approvals are re-checked separately
+// and lockfile seeds are trust roots the operator chose, so neither is
+// affected.
+func needsReverification(rec model.DecisionRecord, fp *model.Fingerprint) bool {
+	return rec.State == model.TrustAdmitted &&
+		rec.TrustRules < trustRules &&
+		rec.BaselineSource != "lockfile_seed" &&
+		!publishedOutsideWindow(fp.PublishedAt)
 }
 
 func (s *Server) fetchPredecessorFingerprint(
@@ -445,6 +473,7 @@ func (s *Server) verifyPredecessorTrust(
 			State:          model.TrustAdmitted,
 			BaselineSource: "standalone_clean",
 			Reason:         "predecessor passed standalone baseline check",
+			TrustRules:     trustRules,
 		})
 		return true, false, "standalone_clean", nil
 	}
@@ -477,6 +506,7 @@ func (s *Server) verifyPredecessorTrust(
 		State:          model.TrustAdmitted,
 		BaselineSource: "aged_anchor_verified",
 		Reason:         fmt.Sprintf("predecessor verified zero-delta continuity vs aged anchor %s", anchorFP.Version),
+		TrustRules:     trustRules,
 	})
 	return true, false, "aged_anchor_verified", nil
 }

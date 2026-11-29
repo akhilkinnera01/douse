@@ -556,6 +556,10 @@ func measureProxyLatencyTiers(fixtures []builtFixture) (coldP50, coldP95, warmP5
 		tarballs[fmt.Sprintf("/%s/-/%s-%s.tgz", b.name, b.name, b.nextVer)] = b.nextTgz
 	}
 
+	// The seeded predecessors are established releases, published two weeks
+	// before the version under test.
+	prevPublishedAt := time.Now().UTC().Add(-14 * 24 * time.Hour)
+
 	var upstream *httptest.Server
 	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if body, ok := tarballs[r.URL.Path]; ok {
@@ -576,7 +580,7 @@ func measureProxyLatencyTiers(fixtures []builtFixture) (coldP50, coldP95, warmP5
 				"latest": entry.nextVer,
 			},
 			"time": map[string]string{
-				entry.prevVer: now.Add(-14 * 24 * time.Hour).Format(time.RFC3339),
+				entry.prevVer: prevPublishedAt.Format(time.RFC3339),
 				entry.nextVer: now.Format(time.RFC3339),
 			},
 			"versions": map[string]any{
@@ -675,6 +679,9 @@ func measureProxyLatencyTiers(fixtures []builtFixture) (coldP50, coldP95, warmP5
 		if err != nil {
 			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy seed fingerprint %s@%s: %w", b.name, b.prevVer, err)
 		}
+		// The proxy stores the packument's publish time with each fingerprint;
+		// without it an admitted baseline is of unknown age and is verified again.
+		prevFP.PublishedAt = prevPublishedAt
 		if _, err := st.PutTarball(prevFP.SHA512, b.prevTgz); err != nil {
 			return 0, 0, 0, 0, 0, fmt.Errorf("eval: proxy seed tarball %s@%s: %w", b.name, b.prevVer, err)
 		}

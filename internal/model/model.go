@@ -245,6 +245,10 @@ type DecisionRecord struct {
 	Quarantined    bool       `json:"quarantined,omitempty"`
 	Reason         string     `json:"reason,omitempty"`
 	UpdatedAt      time.Time  `json:"updated_at"`
+	// TrustRules is the revision of the admission rules that the capgate
+	// version writing an ADMITTED record applied. Zero means the record was
+	// written before revisions existed or by a version that does not set it.
+	TrustRules int `json:"trust_rules,omitempty"`
 }
 
 // IsExpired reports whether the approval record has passed its ExpiresAt deadline.
