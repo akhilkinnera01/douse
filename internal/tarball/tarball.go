@@ -177,14 +177,23 @@ type Stats struct {
 	// entry but a directory, and the contents of source files and agent
 	// artifacts.
 	RetainedBytes int64
+	// Entries counts the entries whose paths RetainedBytes includes.
+	Entries int
 	// SourceFiles counts the files kept for analysis (Result.SourceFiles).
 	SourceFiles int
-	// SourceTokens sums lexer.CountTokens over those files.
+	// SourceBytes and SourceTokens sum the sizes of those files and
+	// lexer.CountTokens over them.
+	SourceBytes  int64
 	SourceTokens int64
 	// MaxFileTokens and MaxFileBytes are the largest token count and the
 	// largest size among those files, not necessarily from the same file.
 	MaxFileTokens int
 	MaxFileBytes  int64
+	// ManifestBytes is the size of the largest package.json at the root of
+	// the archive, which bounds the one Inspect decodes. ArtifactBytes sums
+	// the sizes of the agent artifacts, whose text Inspect searches for URLs.
+	ManifestBytes int64
+	ArtifactBytes int64
 }
 
 var (
@@ -236,15 +245,27 @@ func ScanBytes(data []byte, limits Limits) (Stats, error) {
 }
 
 // Scan walks a .tgz archive under the same limits as Inspect and returns the
-// Stats Inspect would report, holding at most one file in memory at a time.
-// It does not parse package.json or extract artifacts, so Inspect can still
-// reject an archive that Scan accepts.
+// Stats Inspect would report, holding at most one file in memory at a time;
+// ScanMemory bounds what it holds. It does not parse package.json or extract
+// artifacts, so Inspect can still reject an archive that Scan accepts.
 func Scan(r io.Reader, limits Limits) (Stats, error) {
 	res, err := inspect(r, limits, false)
 	if err != nil {
 		return Stats{}, err
 	}
 	return res.Stats, nil
+}
+
+// ScanMemory bounds the memory Scan holds beyond its input under limits: the
+// contents of one file and the lexer's state while counting its tokens, the
+// path of every entry, and the state of the gzip and tar readers, which
+// read a special tar entry such as a PAX header of up to 1 MiB whole.
+func ScanMemory(limits Limits) int64 {
+	const perEntry = 256 // map entry and allocation slack of each path
+	const readers = 4 << 20
+	limits = limits.withDefaults()
+	return limits.MaxSingleFileBytes + limits.MaxSingleFileBytes/4 +
+		int64(limits.MaxFiles)*(maxArchivePathLen+perEntry) + readers
 }
 
 // inspect implements Inspect, and Scan when keep is false: Scan reads only
@@ -311,6 +332,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 
 		if hdr.Typeflag != tar.TypeDir {
 			res.Stats.RetainedBytes += int64(len(cleanName))
+			res.Stats.Entries++
 		}
 
 		switch hdr.Typeflag {
@@ -379,6 +401,11 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 		}
 		var buf []byte
 		if !keep {
+			// A larger file replaces the scratch buffer rather than being
+			// read while it is still held.
+			if needsContent && int64(cap(scratch)) < hdr.Size {
+				scratch = nil
+			}
 			buf = scratch
 		}
 		n, content, err := readBoundedEntry(tr, hdr.Size, limits.MaxSingleFileBytes, needsContent, buf)
@@ -425,8 +452,12 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			}
 		}
 
+		if isRootPackageJSON(cleanName) {
+			res.Stats.ManifestBytes = max(res.Stats.ManifestBytes, n)
+		}
 		if isArtifact {
 			res.Stats.RetainedBytes += n
+			res.Stats.ArtifactBytes += n
 		}
 		if keep && isArtifact {
 			text := string(content)
@@ -483,6 +514,7 @@ func (st *Stats) addSource(name string, content []byte, limits Limits) error {
 		return fmt.Errorf("%w: source files exceed %d tokens", ErrLimitExceeded, limits.MaxArchiveTokens)
 	}
 	st.SourceFiles++
+	st.SourceBytes += int64(len(content))
 	st.RetainedBytes += int64(len(content))
 	st.MaxFileTokens = max(st.MaxFileTokens, tokens)
 	st.MaxFileBytes = max(st.MaxFileBytes, int64(len(content)))
