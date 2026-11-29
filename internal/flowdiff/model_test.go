@@ -79,3 +79,25 @@ func TestEmptySummaryIsSmall(t *testing.T) {
 		t.Fatalf("empty summary = %s", b)
 	}
 }
+
+func TestFlowAuditStrings(t *testing.T) {
+	if (model.DeltaReport{}).FlowAuditStrings() != nil {
+		t.Fatal("no findings must render nil, so audit events keep their shape")
+	}
+	d := model.DeltaReport{FlowFindings: []model.FlowFinding{
+		{Tier: 1, Rule: RuleNewConstDestination, Key: "net|sol-rpc.xyz", File: "package/index.js", Line: 4},
+		{Tier: 3, Rule: RuleNewInventoryLiteral, Key: "host|docs.io"},
+	}}
+	got := d.FlowAuditStrings()
+	want := []string{"T1 NEW_CONST_DESTINATION net|sol-rpc.xyz package/index.js:4", "T3 NEW_INVENTORY_LITERAL host|docs.io"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q", got)
+	}
+	for i := 0; i < 40; i++ {
+		d.FlowFindings = append(d.FlowFindings, model.FlowFinding{Tier: 3, Rule: RuleNewInventoryLiteral, Key: "host|x.io"})
+	}
+	got = d.FlowAuditStrings()
+	if len(got) != 33 || got[32] != "+10 more" {
+		t.Fatalf("cap: len=%d last=%q", len(got), got[len(got)-1])
+	}
+}

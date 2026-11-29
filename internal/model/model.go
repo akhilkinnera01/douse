@@ -268,6 +268,7 @@ type AuditEvent struct {
 	Reason         string       `json:"reason"`
 	LatencyMs      float64      `json:"latency_ms"`
 	CacheHit       bool         `json:"cache_hit"`
+	FlowFindings   []string     `json:"flow_findings,omitempty"`
 	PrevHash       string       `json:"prev_hash,omitempty"`
 	EntryHash      string       `json:"entry_hash,omitempty"`
 }

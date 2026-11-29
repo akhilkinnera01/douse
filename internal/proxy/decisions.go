@@ -152,6 +152,7 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 		Reason:         decision.Reason,
 		LatencyMs:      decision.Delta.LatencyMs,
 		CacheHit:       cacheHit,
+		FlowFindings:   decision.Delta.FlowAuditStrings(),
 	})
 }
 
