@@ -136,10 +136,15 @@ func (s *Server) clearQuarantined(pkg, version string) {
 	}
 }
 
-func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Fingerprint, baselineSource string, cacheHit bool) error {
+// recordAudit appends the audit event for decision. baselineOSV is the status
+// of the baseline's own OSV malware lookup and is recorded only when there is
+// a baseline.
+func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Fingerprint, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) error {
 	baseSHA := ""
 	if prevFP != nil {
 		baseSHA = prevFP.SHA512
+	} else {
+		baselineOSV = ""
 	}
 	if baselineSource == "" {
 		baselineSource = "none"
@@ -158,6 +163,7 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 		MalwareAdvisories: decision.Delta.MalwareAdvisories,
 		NewVersionCVEs:    decision.Delta.NewVersionCVEs,
 		OSVStatus:         decision.Delta.OSVStatus,
+		BaselineOSVStatus: baselineOSV,
 		LatencyMs:         decision.Delta.LatencyMs,
 		CacheHit:          cacheHit,
 	})

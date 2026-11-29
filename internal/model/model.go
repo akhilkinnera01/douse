@@ -278,8 +278,10 @@ func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 
 // AuditEvent is an append-only structured log record written for every policy decision.
 // PrevHash and EntryHash form a tamper-evident SHA-256 hash chain across entries.
-// The OSV fields are omitempty so entries written before they existed still
-// hash to the same value and the chain keeps verifying.
+// OSVStatus is the status of the requested version's own OSV lookup, and
+// BaselineOSVStatus that of the baseline's malware lookup, which is empty when
+// there is no baseline. The OSV fields are omitempty so entries written before
+// they existed still hash to the same value and the chain keeps verifying.
 type AuditEvent struct {
 	Timestamp         time.Time    `json:"timestamp"`
 	Package           string       `json:"package"`
@@ -294,6 +296,7 @@ type AuditEvent struct {
 	MalwareAdvisories []string     `json:"malware_advisories,omitempty"`
 	NewVersionCVEs    []string     `json:"new_version_cves,omitempty"`
 	OSVStatus         OSVStatus    `json:"osv_status,omitempty"`
+	BaselineOSVStatus OSVStatus    `json:"baseline_osv_status,omitempty"`
 	LatencyMs         float64      `json:"latency_ms"`
 	CacheHit          bool         `json:"cache_hit"`
 	PrevHash          string       `json:"prev_hash,omitempty"`
