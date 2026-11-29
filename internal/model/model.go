@@ -139,6 +139,8 @@ type MCPDiffEntry struct {
 }
 
 // DeltaReport describes the capability and metadata delta between PrevVersion and NewVersion.
+// MalwareOmitted and NewCVEsOmitted count the OSV advisories for NewVersion that
+// MalwareAdvisories and NewVersionCVEs leave out (see osv.Advisories).
 type DeltaReport struct {
 	Package             string         `json:"package"`
 	PrevVersion         string         `json:"prev_version,omitempty"`
@@ -158,8 +160,10 @@ type DeltaReport struct {
 	MCPDiffs             []MCPDiffEntry    `json:"mcp_diffs,omitempty"`
 	CVEList              []string          `json:"cve_list,omitempty"`
 	NewVersionCVEs       []string          `json:"new_version_cves,omitempty"`
+	NewCVEsOmitted       int               `json:"new_version_cves_omitted,omitempty"`
 	CVEStatus            CVEStatus         `json:"cve_status,omitempty"`
 	MalwareAdvisories    []string          `json:"malware_advisories,omitempty"`
+	MalwareOmitted       int               `json:"malware_advisories_omitted,omitempty"`
 	OSVStatus            OSVStatus         `json:"osv_status,omitempty"`
 	SlopsquatMatch       string            `json:"slopsquat_match,omitempty"`
 	SlopsquatDist        int               `json:"slopsquat_dist,omitempty"`
@@ -185,8 +189,9 @@ const (
 type OSVStatus string
 
 const (
-	// OSVAnswered means OSV replied; MalwareAdvisories and NewVersionCVEs hold
-	// its answer (both may be empty).
+	// OSVAnswered means OSV replied; MalwareAdvisories and NewVersionCVEs,
+	// with the counts of advisories they leave out, hold its answer (all may
+	// be empty).
 	OSVAnswered OSVStatus = "answered"
 	// OSVUnavailable means the lookup failed (timeout, network error, non-200
 	// status or unreadable body), so nothing is known about NewVersion.
@@ -280,8 +285,10 @@ func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 // PrevHash and EntryHash form a tamper-evident SHA-256 hash chain across entries.
 // OSVStatus is the status of the requested version's own OSV lookup, and
 // BaselineOSVStatus that of the baseline's malware lookup, which is empty when
-// there is no baseline. The OSV fields are omitempty so entries written before
-// they existed still hash to the same value and the chain keeps verifying.
+// there is no baseline. MalwareOmitted and NewCVEsOmitted count the advisories
+// OSV gave that the lists before them leave out (see osv.Advisories). The OSV
+// fields are omitempty so entries written before they existed still hash to
+// the same value and the chain keeps verifying.
 type AuditEvent struct {
 	Timestamp         time.Time    `json:"timestamp"`
 	Package           string       `json:"package"`
@@ -294,7 +301,9 @@ type AuditEvent struct {
 	AddedCaps         []string     `json:"added_caps,omitempty"`
 	Reason            string       `json:"reason"`
 	MalwareAdvisories []string     `json:"malware_advisories,omitempty"`
+	MalwareOmitted    int          `json:"malware_advisories_omitted,omitempty"`
 	NewVersionCVEs    []string     `json:"new_version_cves,omitempty"`
+	NewCVEsOmitted    int          `json:"new_version_cves_omitted,omitempty"`
 	OSVStatus         OSVStatus    `json:"osv_status,omitempty"`
 	BaselineOSVStatus OSVStatus    `json:"baseline_osv_status,omitempty"`
 	LatencyMs         float64      `json:"latency_ms"`

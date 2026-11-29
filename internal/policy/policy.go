@@ -147,10 +147,11 @@ func (e *Engine) EvaluateWithContext(
 	//     SHA-512 approval overrides it. The advisory is a third-party finding
 	//     about name@version that an approval usually predates, and a reviewer
 	//     who approved the tarball's capabilities has not cleared it of malware.
-	if mal := delta.MalwareAdvisories; len(mal) > 0 {
+	//     An advisory whose ID is too malformed to list still counts.
+	if mal := delta.MalwareAdvisories; len(mal) > 0 || delta.MalwareOmitted > 0 {
 		return model.PolicyDecision{
 			Decision:      model.DecisionQuarantine,
-			Reason:        fmt.Sprintf("OSV malware advisory %s flags this exact version as malicious", strings.Join(mal, ", ")),
+			Reason:        fmt.Sprintf("OSV malware advisory %s flags this exact version as malicious", listIDs(mal, delta.MalwareOmitted)),
 			ForensicLines: malwareForensicLines(mal, next),
 			Delta:         delta,
 		}
@@ -226,9 +227,27 @@ func (e *Engine) lookupTarget(ctx context.Context, delta *model.DeltaReport, nex
 		}
 		delta.OSVStatus = model.OSVAnswered
 		delta.MalwareAdvisories = adv.Malware
+		delta.MalwareOmitted = adv.MalwareOmitted
 		delta.NewVersionCVEs = adv.Vulns
+		delta.NewCVEsOmitted = adv.VulnsOmitted
 	}
 	return delta.OSVStatus == model.OSVAnswered
+}
+
+// listIDs renders advisory IDs for a reason: the listed ones, then how many
+// more OSV gave. With none listed, every ID OSV gave was invalid, and it says
+// so instead (see osv.Advisories).
+func listIDs(ids []string, omitted int) string {
+	switch {
+	case omitted == 0:
+		return strings.Join(ids, ", ")
+	case len(ids) > 0:
+		return fmt.Sprintf("%s and %d more", strings.Join(ids, ", "), omitted)
+	case omitted == 1:
+		return osv.InvalidIDLabel
+	default:
+		return fmt.Sprintf("(%d invalid IDs)", omitted)
+	}
 }
 
 func malwareForensicLines(ids []string, next model.Fingerprint) []string {
@@ -369,9 +388,9 @@ func buildFastLaneReason(prev *model.Fingerprint, delta model.DeltaReport, cves 
 	case model.CVERemediated:
 		return fmt.Sprintf("%s (emergency CVE fix verified: %s)", base, strings.Join(cves, ", "))
 	case model.CVEPersists:
-		return fmt.Sprintf("%s (warning: CVE persists in %s: %s)", base, delta.NewVersion, strings.Join(delta.NewVersionCVEs, ", "))
+		return fmt.Sprintf("%s (warning: CVE persists in %s: %s)", base, delta.NewVersion, listIDs(delta.NewVersionCVEs, delta.NewCVEsOmitted))
 	case model.CVEIntroduced:
-		return fmt.Sprintf("%s (warning: known CVE in %s: %s)", base, delta.NewVersion, strings.Join(delta.NewVersionCVEs, ", "))
+		return fmt.Sprintf("%s (warning: known CVE in %s: %s)", base, delta.NewVersion, listIDs(delta.NewVersionCVEs, delta.NewCVEsOmitted))
 	default:
 		if len(cves) > 0 {
 			return fmt.Sprintf("%s (emergency CVE fix context: %s)", base, strings.Join(cves, ", "))

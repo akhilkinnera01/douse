@@ -112,7 +112,9 @@ func (s *Server) applyTargetAdvisories(pkg, version string, res targetAdvisories
 	switch res.status {
 	case model.OSVAnswered:
 		delta.MalwareAdvisories = res.adv.Malware
+		delta.MalwareOmitted = res.adv.MalwareOmitted
 		delta.NewVersionCVEs = res.adv.Vulns
+		delta.NewCVEsOmitted = res.adv.VulnsOmitted
 	case model.OSVUnavailable:
 		s.metrics.osvLookupErrors.Add(1)
 		s.logger.Warn("OSV advisory lookup failed", "pkg", pkg, "version", version, "osv_fail_mode", s.cfg.OSVFailMode, "error", res.err)
