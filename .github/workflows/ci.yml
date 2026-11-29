@@ -18,21 +18,30 @@ jobs:
         with:
           go-version: "1.26.x"
           cache: false
-      - name: Vet and race tests
+      - name: Vet, race tests, and coverage
         run: |
           go vet ./...
           GOOS=windows go vet ./...
-          go test -race -count=1 ./...
+          go test -race -count=1 -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
+      - name: Staticcheck and govulncheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          staticcheck ./...
+          govulncheck ./...
       - name: Native fuzz smoke tests (execution-bounded workaround for golang/go#75804 / #82362)
         run: |
           go test -fuzz=FuzzExtractTokens -fuzztime=20000x -fuzzminimizetime=100x ./internal/lexer
           go test -fuzz=FuzzInspectBytes -fuzztime=20000x -fuzzminimizetime=100x ./internal/tarball
           go test -fuzz=FuzzDiffArtifacts -fuzztime=20000x -fuzzminimizetime=100x ./internal/mcpdiff
           go test -fuzz=FuzzCapabilityExtraction -fuzztime=10000x -fuzzminimizetime=100x ./internal/capability
-      - name: Build and offline adversarial benchmark
+      - name: Build, offline benchmark, and real-proxy incident replay
         run: |
           make build
           ./bin/capgate bench
+          ./bin/capgate replay
+          ./bin/capgate replay --profile strict
           ./bin/capgate version
 
   live-benign-smoke:

@@ -76,7 +76,6 @@ type replayVersionSpec struct {
 	version     string
 	publishedAt time.Time
 	scripts     map[string]string
-	deps        map[string]string
 	files       map[string]string
 }
 
