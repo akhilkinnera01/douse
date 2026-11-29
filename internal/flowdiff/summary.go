@@ -123,6 +123,7 @@ type builder struct {
 	sinkProv   map[string]uint16
 	inventory  factSet
 	wallets    walletSet
+	hooks      factSet
 }
 
 func newBuilder(fe Frontend, lim Limits) *builder {
@@ -134,6 +135,7 @@ func newBuilder(fe Frontend, lim Limits) *builder {
 		recipients: newFactSet(maxRecipientFacts),
 		sinkProv:   make(map[string]uint16),
 		inventory:  newFactSet(maxInventoryFacts),
+		hooks:      newFactSet(maxHookFacts),
 	}
 }
 
@@ -166,6 +168,7 @@ func (b *builder) tick() bool {
 func (b *builder) scanFile(f *file) {
 	b.scanSinks(f)
 	b.scanInventory(f)
+	b.scanHooks(f)
 }
 
 func (b *builder) finish() *model.FlowSummary {
@@ -179,13 +182,16 @@ func (b *builder) finish() *model.FlowSummary {
 	for i := range inventory {
 		inventory[i] = sited{fact: model.FlowFact{Key: inventory[i].fact.Key}}
 	}
-	files := newFileTable(sinks, recipients, inventory, b.wallets.sample)
+	hooks, ht := b.hooks.facts()
+	files := newFileTable(sinks, recipients, inventory, b.wallets.sample, hooks)
 	s.Files = files.paths
 	s.Sinks = files.resolve(sinks)
 	s.Recipients = files.resolve(recipients)
 	s.Inventory = files.resolve(inventory)
 	s.Truncated = st || rt
 	s.InventoryTruncated = it
+	s.Hooks = files.resolve(hooks)
+	s.HooksTruncated = ht
 	if len(b.sinkProv) > 0 {
 		s.SinkProv = b.sinkProv
 	}

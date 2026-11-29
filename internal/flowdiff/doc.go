@@ -12,13 +12,16 @@
 //     recipients and remote code sources found at the destination slots of
 //     known sinks (fetch, http.request, axios, sendEmail, eth_sendTransaction,
 //     script.src and so on), recipient-keyed email literals, and a
-//     package-wide inventory of host, email and wallet address literals.
+//     package-wide inventory of host, email and wallet address literals,
+//     plus the global APIs the package replaces (window.fetch,
+//     XMLHttpRequest.prototype.open, ethereum.request and the like).
 //   - Diff compares the summary of a release with the summary of its trusted
 //     predecessor and reports tiered findings. Tier 1 is quarantine grade: a
 //     sink slot gained an identity the predecessor never used at any sink.
 //     Tier 2 is warn grade. Tier 3 is information, chiefly new literals in the
 //     inventory, which cannot tell a destination from a docs link or a data
-//     table.
+//     table, and new global API hooks, which stay at Tier 3 until that rule
+//     is calibrated.
 //
 // Identities are exact. A URL is reduced to its host, or to its host plus the
 // tenant part of the path on shared infrastructure (a CDN package, a Discord
