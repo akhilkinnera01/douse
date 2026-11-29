@@ -1,5 +1,7 @@
 package model
 
+import "fmt"
+
 // FlowFact is one constant destination, recipient or inventory literal in a
 // flow summary. Keys carry the class and the identity the literal is compared
 // by, such as "net|collector.example" or "rcpt|ops@vendor.example". JSON
@@ -86,4 +88,30 @@ type FlowFinding struct {
 	Files   int    `json:"files,omitempty"`
 	Snippet string `json:"snippet,omitempty"`
 	Reason  string `json:"reason"`
+}
+
+// maxFlowAuditLines caps the flow lines one audit event carries.
+const maxFlowAuditLines = 32
+
+// FlowAuditStrings renders the delta's flow findings as one short line each,
+// "T1 NEW_CONST_DESTINATION net|host file:line", for the audit log. Past
+// maxFlowAuditLines the rest are counted in a final line. It returns nil
+// when there are no findings, so audit events without them are unchanged.
+func (d DeltaReport) FlowAuditStrings() []string {
+	if len(d.FlowFindings) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(d.FlowFindings), maxFlowAuditLines+1))
+	for i, f := range d.FlowFindings {
+		if i == maxFlowAuditLines {
+			out = append(out, fmt.Sprintf("+%d more", len(d.FlowFindings)-i))
+			break
+		}
+		line := fmt.Sprintf("T%d %s %s", f.Tier, f.Rule, f.Key)
+		if f.File != "" {
+			line += fmt.Sprintf(" %s:%d", f.File, f.Line)
+		}
+		out = append(out, line)
+	}
+	return out
 }

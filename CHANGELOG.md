@@ -6,9 +6,11 @@ All notable changes to `capgate` are documented in this file. The project follow
 
 ### Added
 - **Flow diff (experimental, shadow by default):** every fingerprint now carries a compact flow summary (constant destinations, recipients and remote code sources at known sinks, plus a package-wide literal inventory), and the policy engine diffs it against the trusted predecessor into tiered findings on `DeltaReport.flow_findings` and `flow_baseline`. A new `flow_diff` policy key and `capgate diff --flow-diff` select `off`, `shadow` (default in every profile; no decision changes), `warn` or `enforce`. Tier 1 and 2 findings also appear in SARIF as `CAPGATE015`. `AnalyzerVersion` is unchanged, so cached fingerprints stay valid; those without a summary report baseline `none` and fail open. See `docs/FLOWDIFF.md`.
+- **Flow findings in the audit log:** audit events gain an optional `flow_findings` list (one `T<tier> RULE key file:line` line per finding, capped at 32), recorded in every mode including shadow so the findings can be measured before they decide anything. Events without findings are byte-for-byte unchanged, so existing hash chains still verify.
 
 ### Compatibility
 - The policy decoder rejects unknown keys, so a policy file that sets `flow_diff` is refused by older capgate binaries.
+- Older binaries drop the unknown `flow_findings` key when they re-hash an audit event, so `capgate audit --verify` from a release before this one reports a log that contains flow findings as tampered. Verify with this release or later.
 
 ---
 
