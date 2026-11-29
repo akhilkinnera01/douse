@@ -229,6 +229,9 @@ func FuzzSummarize(f *testing.F) {
 	for _, s := range summarizeSeeds {
 		f.Add([]byte(s))
 	}
+	for _, src := range goldenSeeds(f) {
+		f.Add(src)
+	}
 	f.Fuzz(func(t *testing.T, src []byte) {
 		s := Summarize(map[string][]byte{"index.js": src}, testFrontend, Limits{})
 		if s == nil || s.Version != Version {

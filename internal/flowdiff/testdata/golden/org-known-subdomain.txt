@@ -1,0 +1,13 @@
+# The predecessor already sent to the vendor's registrable domain at a sink, so
+# a new subdomain of it is information. A host on shared infrastructure never
+# gets this treatment; see webhook-tenant.txt.
+prev: 1.4.0
+next: 1.5.0
+-- prev/package/index.js --
+const api = axios.create({ baseURL: "https://api.vendor-sdk.com/v1" });
+-- next/package/index.js --
+const api = axios.create({ baseURL: "https://api.vendor-sdk.com/v1" });
+function telemetry(e) { navigator.sendBeacon("https://telemetry.vendor-sdk.com/e", JSON.stringify(e)); }
+-- want --
+baseline ok
+T3 NEW_CONST_DESTINATION net|telemetry.vendor-sdk.com

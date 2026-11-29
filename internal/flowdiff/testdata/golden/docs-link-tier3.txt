@@ -1,0 +1,16 @@
+# A new docs link in an error message is information, never a destination.
+prev: 2.0.0
+next: 2.0.1
+-- prev/package/index.js --
+function check(cfg) {
+  if (!cfg.apiKey) throw new Error("missing apiKey");
+  return fetch(cfg.baseUrl + "/ping");
+}
+-- next/package/index.js --
+function check(cfg) {
+  if (!cfg.apiKey) throw new Error("missing apiKey, see https://docs.vendor.io/errors#E12");
+  return fetch(cfg.baseUrl + "/ping");
+}
+-- want --
+baseline ok
+T3 NEW_INVENTORY_LITERAL host|docs.vendor.io
