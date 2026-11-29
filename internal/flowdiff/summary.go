@@ -180,7 +180,7 @@ func (b *builder) finish() *model.FlowSummary {
 	s := &model.FlowSummary{Version: Version, Partial: b.partial}
 	sinks, st := b.sinks.facts()
 	recipients, rt := b.recipients.facts()
-	inventory, invHashes, invKeys, it := b.inventory.finish()
+	inventory, invHashes, invSites, it := b.inventory.finish()
 	hooks, ht := b.hooks.facts()
 	files := newFileTable(sinks, recipients, inventory, b.wallets.sample, hooks)
 	s.Files = files.paths
@@ -188,7 +188,7 @@ func (b *builder) finish() *model.FlowSummary {
 	s.Recipients = files.resolve(recipients)
 	s.Inventory = files.resolve(inventory)
 	s.InventoryHashes = invHashes
-	s.InventoryKeys = invKeys
+	s.InventorySites = invSites
 	s.Truncated = st || rt
 	s.InventoryTruncated = it
 	s.Hooks = files.resolve(hooks)
@@ -317,22 +317,28 @@ func (b *builder) addInventory(f *file, line int, l literal) {
 		b.wallets.add(f, line, l)
 		return
 	}
-	b.inventory.add(key, f.name)
+	b.inventory.add(key, f.name, line)
 }
 
 // inventorySet tracks inventory identities: the lowest maxInventoryFacts
 // keys by name, and every identity, up to maxInventoryHashes of them, by
-// hash. Pruning keeps the lowest hashes, so what is dropped does not depend
-// on file order and a diff can tell a dropped identity from a new one.
+// hash, each with its first site. Pruning keeps the lowest hashes, so what
+// is dropped does not depend on file order and a diff can tell a dropped
+// identity from a new one.
 type inventorySet struct {
 	named     factSet
-	byHash    map[uint64]string
+	byHash    map[uint64]*inventoryAcc
 	ceiling   uint64 // when truncated, hashes at or above it were dropped
 	truncated bool
 }
 
+type inventoryAcc struct {
+	site     model.FlowSite
+	lastFile string
+}
+
 func newInventorySet() inventorySet {
-	return inventorySet{named: newFactSet(maxInventoryFacts), byHash: make(map[uint64]string)}
+	return inventorySet{named: newFactSet(maxInventoryFacts), byHash: make(map[uint64]*inventoryAcc)}
 }
 
 // inventoryHash is the hash an inventory identity is stored as.
@@ -342,16 +348,22 @@ func inventoryHash(key string) uint64 {
 	return h.Sum64()
 }
 
-func (s *inventorySet) add(key, file string) {
-	s.named.add(key, file, func() model.FlowFact { return model.FlowFact{Key: key} })
+// add records a site for key. The first site wins; later files only raise
+// the file count.
+func (s *inventorySet) add(key, file string, line int) {
+	s.named.add(key, file, func() model.FlowFact { return model.FlowFact{Key: key, Line: line} })
 	h := inventoryHash(key)
 	if s.truncated && h >= s.ceiling {
 		return
 	}
-	if _, ok := s.byHash[h]; ok {
+	if a := s.byHash[h]; a != nil {
+		if a.lastFile != file {
+			a.lastFile = file
+			a.site.Files++
+		}
 		return
 	}
-	s.byHash[h] = key
+	s.byHash[h] = &inventoryAcc{site: model.FlowSite{Key: key, File: file, Line: line, Files: 1}, lastFile: file}
 	if len(s.byHash) > 2*maxInventoryHashes {
 		s.prune()
 	}
@@ -367,34 +379,35 @@ func (s *inventorySet) prune() {
 }
 
 // finish returns the named facts, the packed hashes of the kept identities
-// that are not named, every kept key sorted, and whether identities were
-// dropped. Inventory facts back Tier 3 findings at most and are the bulk of
-// a summary, so the named ones keep their identity only: no site and no
-// file count. The literal itself is what a reviewer searches the package
-// for.
-func (s *inventorySet) finish() ([]sited, []byte, []string, bool) {
+// that are not named, every kept identity with its site sorted by key, and
+// whether identities were dropped. Inventory facts back Tier 3 findings at
+// most and are the bulk of a summary, so the stored ones keep their
+// identity only: no site and no file count. Sites stay in memory, for a
+// diff against this summary.
+func (s *inventorySet) finish() ([]sited, []byte, []model.FlowSite, bool) {
 	if len(s.byHash) > maxInventoryHashes {
 		s.prune()
 	}
 	named, _ := s.named.facts()
 	isNamed := make(map[string]bool, len(named))
-	for i := range named {
-		named[i] = sited{fact: model.FlowFact{Key: named[i].fact.Key}}
-		isNamed[named[i].fact.Key] = true
+	var sites []model.FlowSite
+	for i, x := range named {
+		isNamed[x.fact.Key] = true
+		if s.byHash[inventoryHash(x.fact.Key)] == nil {
+			// Named, but its hash was pruned: its site comes from the list.
+			sites = append(sites, model.FlowSite{Key: x.fact.Key, File: x.file, Line: x.fact.Line, Files: x.fact.Files})
+		}
+		named[i] = sited{fact: model.FlowFact{Key: x.fact.Key}}
 	}
 	rest := map[uint64]bool{}
-	keys := slices.Collect(maps.Keys(isNamed))
-	for h, k := range s.byHash {
-		if !isNamed[k] {
+	for h, a := range s.byHash {
+		if !isNamed[a.site.Key] {
 			rest[h] = true
-			keys = append(keys, k)
 		}
+		sites = append(sites, a.site)
 	}
-	slices.Sort(keys)
-	if len(keys) == 0 {
-		keys = nil
-	}
-	return named, packHashes(rest), keys, s.truncated
+	slices.SortFunc(sites, func(a, b model.FlowSite) int { return strings.Compare(a.Key, b.Key) })
+	return named, packHashes(rest), sites, s.truncated
 }
 
 // staticDecode recognizes atob("...") and Buffer.from("...", "enc") starting

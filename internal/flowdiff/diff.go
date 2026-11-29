@@ -385,26 +385,32 @@ func (d *differ) wallets() {
 }
 
 // inventory reports host and email literals the predecessor did not have.
-// A summary built in this process knows every kept identity by name; a
-// reloaded one names only its sample, so new hashed identities are counted
-// in one finding.
+// A summary built in this process knows every kept identity by name, with
+// its first site; a reloaded one names only its sample, without sites, so
+// new hashed identities are counted in one finding.
 func (d *differ) inventory() {
-	keys := d.next.InventoryKeys
-	fresh := keys != nil
+	sites := d.next.InventorySites
+	fresh := sites != nil
 	if !fresh {
 		for _, f := range d.next.Inventory {
-			keys = append(keys, f.Key)
+			sites = append(sites, model.FlowSite{Key: f.Key})
 		}
 	}
-	for _, k := range keys {
-		if d.base.inventoryKey(k) != invNew {
+	for _, x := range sites {
+		if d.base.inventoryKey(x.Key) != invNew {
 			continue
 		}
-		kind, id := splitKey(k)
+		kind, id := splitKey(x.Key)
 		if d.reported[id] || d.base.sinkIDs[id] {
 			continue
 		}
-		d.add(d.site(model.FlowFact{Key: k}, 3, RuleNewInventoryLiteral, fmt.Sprintf("new %s literal %q outside any recognized sink", kind, id)))
+		reason := fmt.Sprintf("new %s literal %q outside any recognized sink", kind, id)
+		if x.Files > 1 {
+			reason += fmt.Sprintf(" (+%d more files)", x.Files-1)
+		}
+		d.add(model.FlowFinding{
+			Tier: 3, Rule: RuleNewInventoryLiteral, Key: x.Key, File: x.File, Line: x.Line, Files: x.Files, Reason: reason,
+		})
 	}
 	if fresh {
 		return

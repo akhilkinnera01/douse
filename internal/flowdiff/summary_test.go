@@ -32,6 +32,14 @@ func testDecode(raw, enc string) (string, bool) {
 
 var testFrontend = Frontend{Decode: testDecode}
 
+func siteKeys(ss []model.FlowSite) []string {
+	out := make([]string, 0, len(ss))
+	for _, x := range ss {
+		out = append(out, x.Key)
+	}
+	return out
+}
+
 func keys(fs []model.FlowFact) []string {
 	out := make([]string, 0, len(fs))
 	for _, f := range fs {
@@ -65,7 +73,11 @@ func TestInventory(t *testing.T) {
 	if got := keys(s.Inventory); !reflect.DeepEqual(got, want) {
 		t.Fatalf("inventory = %q\nwant %q", got, want)
 	}
-	// Inventory facts keep their identity only.
+	// The site list keeps the first site and the file count in memory.
+	if got := s.InventorySites[3]; got != (model.FlowSite{Key: "host|docs.vendor.io", File: "package/a.js", Line: 1, Files: 2}) {
+		t.Fatalf("site = %+v", got)
+	}
+	// Stored inventory facts keep their identity only.
 	for _, f := range s.Inventory {
 		if f != (model.FlowFact{Key: f.Key}) {
 			t.Fatalf("inventory fact carries more than its key: %+v", f)
@@ -204,8 +216,8 @@ func TestInventoryCap(t *testing.T) {
 	if !slices.Contains(hs, inventoryHash(fmt.Sprintf("host|h%04d.io", n-1))) {
 		t.Fatal("last identity not hashed")
 	}
-	if len(s.InventoryKeys) != n || !slices.IsSorted(s.InventoryKeys) {
-		t.Fatalf("keys = %d, want %d sorted", len(s.InventoryKeys), n)
+	if len(s.InventorySites) != n || !slices.IsSorted(siteKeys(s.InventorySites)) {
+		t.Fatalf("keys = %d, want %d sorted", len(s.InventorySites), n)
 	}
 
 	// Past the hash cap, the lowest hashes are kept whatever the file order.
@@ -214,11 +226,17 @@ func TestInventoryCap(t *testing.T) {
 	slices.Reverse(lines)
 	a := Summarize(map[string][]byte{"big.js": []byte(big)}, Frontend{}, Limits{})
 	b := Summarize(map[string][]byte{"big.js": []byte(strings.Join(lines, "\n"))}, Frontend{}, Limits{})
-	if !a.InventoryTruncated || len(a.InventoryKeys) > maxInventoryHashes+maxInventoryFacts {
-		t.Fatalf("truncated=%v keys=%d", a.InventoryTruncated, len(a.InventoryKeys))
+	if !a.InventoryTruncated || len(a.InventorySites) > maxInventoryHashes+maxInventoryFacts {
+		t.Fatalf("truncated=%v keys=%d", a.InventoryTruncated, len(a.InventorySites))
 	}
-	if !bytes.Equal(a.InventoryHashes, b.InventoryHashes) || !slices.Equal(a.InventoryKeys, b.InventoryKeys) {
+	if !bytes.Equal(a.InventoryHashes, b.InventoryHashes) || !slices.Equal(siteKeys(a.InventorySites), siteKeys(b.InventorySites)) {
 		t.Fatal("kept hashes depend on file order")
+	}
+	// Named keys whose hash was pruned still have a site.
+	for _, x := range a.InventorySites {
+		if x.File != "big.js" || x.Line == 0 {
+			t.Fatalf("no site: %+v", x)
+		}
 	}
 }
 
@@ -302,8 +320,8 @@ func FuzzSummarize(f *testing.F) {
 				t.Fatalf("inventory not sorted at %d", i)
 			}
 		}
-		if len(s.InventoryKeys) != len(s.Inventory)+len(s.InventoryHashes)/8 {
-			t.Fatalf("keys = %d, named = %d, hashed = %d", len(s.InventoryKeys), len(s.Inventory), len(s.InventoryHashes)/8)
+		if len(s.InventorySites) != len(s.Inventory)+len(s.InventoryHashes)/8 {
+			t.Fatalf("keys = %d, named = %d, hashed = %d", len(s.InventorySites), len(s.Inventory), len(s.InventoryHashes)/8)
 		}
 	})
 }
