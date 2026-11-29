@@ -169,7 +169,13 @@ func (s *Server) tryServeFromCAS(
 		return tarballEvalResult{}, false, err
 	}
 
-	decision := s.cfg.Engine.EvaluateWithContext(ctx, delta, fpCopy, prevFP, approval, nil)
+	// For a zero-delta update the engine asks OSV about prevFP to tell a
+	// remediated CVE from one that persists. A cache hit runs on the
+	// request's own context, so give the engine the detached context that
+	// startTargetLookup and baselineMalware use: a client that hangs up must
+	// not cut that lookup short and change what is recorded. The cold path
+	// calls the engine on a detached context already.
+	decision := s.cfg.Engine.EvaluateWithContext(context.WithoutCancel(ctx), delta, fpCopy, prevFP, approval, nil)
 	if err := s.recordAudit(decision, prevFP, baselineSource, baselineOSV, true); err != nil {
 		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
 		if s.cfg.FailMode == FailClosed {

@@ -832,3 +832,30 @@ func TestContinuityAnchorCheckOutlivesClientHangUp(t *testing.T) {
 		t.Fatalf("1.0.1 must stay OBSERVED when its anchor is flagged, got %+v (err %v)", rec, err)
 	}
 }
+
+// On a cache hit the engine was called with the request's own context, and
+// for a zero-delta update it asks OSV about the baseline to tell a remediated
+// CVE from one that persists. A client that hung up cut that lookup short, so
+// the audit event lost the CVE context that the same request records on a
+// cold cache. The engine now gets the detached context the other lookups use.
+func TestEngineOSVLookupOnCacheHitOutlivesClientHangUp(t *testing.T) {
+	fx := newBaselineFixture(t, "osvwarm-cve")
+	fake := newFakeOSV(t)
+	fake.answer(fx.pkg, "1.0.1", `{"vulns":[{"id":"GHSA-aaaa-bbbb-cccc","aliases":["CVE-2025-0002"]}]}`)
+	_, st, ts := newOSVTestProxy(t, fx.registry(t, "1.0.0", "1.0.1", "1.0.2").URL, policy.ProfileBalanced, fake.newClient(), nil)
+	cold := fx.expectJudgedAgainst(t, st, ts, "1.0.1", model.DecisionAllowFastLane)
+	if !strings.Contains(cold.Reason, "emergency CVE fix verified: CVE-2025-0002") {
+		t.Fatalf("precondition: the fast lane should note the CVE fixed since 1.0.1, got %q", cold.Reason)
+	}
+
+	// Every lookup for 1.0.1 now outlasts the client, the baseline's own
+	// malware check first and then the engine's CVE comparison.
+	fake.delay(fx.pkg, "1.0.1", 500*time.Millisecond)
+	hangUp(t, ts, fx.pkg, "1.0.2", 100*time.Millisecond)
+
+	ev := waitForAudit(t, st, fx.pkg, "1.0.2", 2)
+	if !ev.CacheHit || ev.PrevVersion != "1.0.1" || ev.Reason != cold.Reason {
+		t.Fatalf("after the hang-up 1.0.2 was judged against %q with reason %q (cache hit %v), want 1.0.1 with reason %q on a cache hit",
+			ev.PrevVersion, ev.Reason, ev.CacheHit, cold.Reason)
+	}
+}
