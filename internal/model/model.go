@@ -112,23 +112,24 @@ type MCPArtifact struct {
 
 // Fingerprint summarizes the static security footprint of a single package version.
 type Fingerprint struct {
-	AnalyzerVersion  int                   `json:"analyzer_version,omitempty"`
-	Package          string                `json:"package"`
-	Version          string                `json:"version"`
-	SHA512           string                `json:"sha512"`
-	PublishedAt      time.Time             `json:"published_at,omitempty"`
-	Capabilities     Capability            `json:"capabilities"`
-	FileCaps         map[string]Capability `json:"file_caps,omitempty"`
-	EgressHosts      []string              `json:"egress_hosts,omitempty"`
-	SuspiciousEgress []string              `json:"suspicious_egress,omitempty"`
-	NonRegistryDeps  map[string]string     `json:"non_registry_deps,omitempty"`
-	Evidence         []Evidence            `json:"evidence,omitempty"`
-	Scripts          map[string]string     `json:"scripts,omitempty"`
-	HasBindingGyp    bool                  `json:"has_binding_gyp"`
-	MCPArtifacts     []MCPArtifact         `json:"mcp_artifacts,omitempty"`
-	FileCount        int                   `json:"file_count"`
-	TotalBytes       int64                 `json:"total_bytes"`
-	AnalyzedAt       time.Time             `json:"analyzed_at"`
+	AnalyzerVersion    int                   `json:"analyzer_version,omitempty"`
+	Package            string                `json:"package"`
+	Version            string                `json:"version"`
+	SHA512             string                `json:"sha512"`
+	PublishedAt        time.Time             `json:"published_at,omitempty"`
+	Capabilities       Capability            `json:"capabilities"`
+	FileCaps           map[string]Capability `json:"file_caps,omitempty"`
+	EgressHosts        []string              `json:"egress_hosts,omitempty"`
+	SuspiciousEgress   []string              `json:"suspicious_egress,omitempty"`
+	NonstandardModules []string              `json:"nonstandard_modules,omitempty"`
+	NonRegistryDeps    map[string]string     `json:"non_registry_deps,omitempty"`
+	Evidence           []Evidence            `json:"evidence,omitempty"`
+	Scripts            map[string]string     `json:"scripts,omitempty"`
+	HasBindingGyp      bool                  `json:"has_binding_gyp"`
+	MCPArtifacts       []MCPArtifact         `json:"mcp_artifacts,omitempty"`
+	FileCount          int                   `json:"file_count"`
+	TotalBytes         int64                 `json:"total_bytes"`
+	AnalyzedAt         time.Time             `json:"analyzed_at"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or
@@ -147,39 +148,40 @@ type MCPDiffEntry struct {
 // NewVersion, from an earlier answer from OSV, when they keep it quarantined
 // because OSV gave no answer this time; they are empty otherwise.
 type DeltaReport struct {
-	Package             string         `json:"package"`
-	PrevVersion         string         `json:"prev_version,omitempty"`
-	NewVersion          string         `json:"new_version"`
-	NewSHA512           string         `json:"new_sha512"`
-	Added               Capability     `json:"added"`
-	Removed             Capability     `json:"removed"`
-	AddedEvidence       []Evidence     `json:"added_evidence,omitempty"`
-	ScriptsChanged      []string       `json:"scripts_changed,omitempty"`
-	BehavioralCoupling   bool              `json:"behavioral_coupling"`
-	FileCouplingAdded    bool              `json:"file_coupling_added,omitempty"`
-	PrevCoupledCount     int               `json:"prev_coupled_count,omitempty"`
-	CoupledFilesAdded    []string          `json:"coupled_files_added,omitempty"`
-	NewEgressHosts       []string          `json:"new_egress_hosts,omitempty"`
-	NewSuspiciousEgress  []string          `json:"new_suspicious_egress,omitempty"`
-	AddedNonRegistryDeps map[string]string `json:"added_non_registry_deps,omitempty"`
-	MCPDiffs             []MCPDiffEntry    `json:"mcp_diffs,omitempty"`
-	CVEList              []string          `json:"cve_list,omitempty"`
-	NewVersionCVEs       []string          `json:"new_version_cves,omitempty"`
-	NewCVEsOmitted       int               `json:"new_version_cves_omitted,omitempty"`
-	CVEStatus            CVEStatus         `json:"cve_status,omitempty"`
-	MalwareAdvisories    []string          `json:"malware_advisories,omitempty"`
-	MalwareOmitted       int               `json:"malware_advisories_omitted,omitempty"`
-	MalwareOnRecord      []string          `json:"malware_advisories_on_record,omitempty"`
-	OnRecordOmitted      int               `json:"malware_advisories_on_record_omitted,omitempty"`
-	OSVStatus            OSVStatus         `json:"osv_status,omitempty"`
-	SlopsquatMatch       string            `json:"slopsquat_match,omitempty"`
-	SlopsquatDist        int               `json:"slopsquat_dist,omitempty"`
+	Package                 string            `json:"package"`
+	PrevVersion             string            `json:"prev_version,omitempty"`
+	NewVersion              string            `json:"new_version"`
+	NewSHA512               string            `json:"new_sha512"`
+	Added                   Capability        `json:"added"`
+	Removed                 Capability        `json:"removed"`
+	AddedEvidence           []Evidence        `json:"added_evidence,omitempty"`
+	ScriptsChanged          []string          `json:"scripts_changed,omitempty"`
+	BehavioralCoupling      bool              `json:"behavioral_coupling"`
+	FileCouplingAdded       bool              `json:"file_coupling_added,omitempty"`
+	PrevCoupledCount        int               `json:"prev_coupled_count,omitempty"`
+	CoupledFilesAdded       []string          `json:"coupled_files_added,omitempty"`
+	NewEgressHosts          []string          `json:"new_egress_hosts,omitempty"`
+	NewSuspiciousEgress     []string          `json:"new_suspicious_egress,omitempty"`
+	AddedNonstandardModules []string          `json:"added_nonstandard_modules,omitempty"`
+	AddedNonRegistryDeps    map[string]string `json:"added_non_registry_deps,omitempty"`
+	MCPDiffs                []MCPDiffEntry    `json:"mcp_diffs,omitempty"`
+	CVEList                 []string          `json:"cve_list,omitempty"`
+	NewVersionCVEs          []string          `json:"new_version_cves,omitempty"`
+	NewCVEsOmitted          int               `json:"new_version_cves_omitted,omitempty"`
+	CVEStatus               CVEStatus         `json:"cve_status,omitempty"`
+	MalwareAdvisories       []string          `json:"malware_advisories,omitempty"`
+	MalwareOmitted          int               `json:"malware_advisories_omitted,omitempty"`
+	MalwareOnRecord         []string          `json:"malware_advisories_on_record,omitempty"`
+	OnRecordOmitted         int               `json:"malware_advisories_on_record_omitted,omitempty"`
+	OSVStatus               OSVStatus         `json:"osv_status,omitempty"`
+	SlopsquatMatch          string            `json:"slopsquat_match,omitempty"`
+	SlopsquatDist           int               `json:"slopsquat_dist,omitempty"`
 	// Established marks a delta with no baseline (PrevVersion empty) for a
 	// package that has an older release public for at least 72h. Such a
 	// package is not brand-new, so the slopsquatting and brand-new rules do
 	// not apply to it; every capability it declares still counts as added.
-	Established          bool              `json:"established,omitempty"`
-	LatencyMs            float64           `json:"latency_ms"`
+	Established bool    `json:"established,omitempty"`
+	LatencyMs   float64 `json:"latency_ms"`
 }
 
 // CVEStatus classifies the two-sided OSV vulnerability relationship between v_prev and v_new.

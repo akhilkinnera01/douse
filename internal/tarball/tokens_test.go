@@ -117,6 +117,7 @@ func TestScanReportsInspectStats(t *testing.T) {
 	var want Stats
 	for _, e := range entries {
 		if e.typeflag != tar.TypeDir {
+			want.ScratchBytes = max(want.ScratchBytes, int64(len(e.body)))
 			want.RetainedBytes += int64(len(e.name))
 			want.Entries++
 		}

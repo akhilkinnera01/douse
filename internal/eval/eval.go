@@ -379,6 +379,7 @@ func fingerprintFromTarball(pkg, ver string, tgzBytes []byte, limits tarball.Lim
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,
+		ReachableFiles:       res.ReachableFiles,
 		ExtraArtifacts:       res.MCPArtifacts,
 		NativeBinaries:       res.NativeBinaries,
 		WasmModules:          res.WasmModules,
