@@ -11,18 +11,21 @@ import (
 
 // Unclassified members can precede their importers. Keep their bytes in one
 // private scratch file and follow the module graph only after the archive ends.
+const maxModuleReferenceBytes = 2 << 20
+
 type moduleLocation struct {
 	offset int64
 	size   int
 }
 type moduleGraph struct {
-	limits    Limits
-	file      *os.File
-	size      int64
-	locations map[string]moduleLocation
-	wanted    map[string]bool
-	queue     []string
-	err       error
+	limits         Limits
+	file           *os.File
+	size           int64
+	referenceBytes int64
+	locations      map[string]moduleLocation
+	wanted         map[string]bool
+	queue          []string
+	err            error
 }
 
 func newModuleGraph(limits Limits) *moduleGraph {
@@ -59,7 +62,8 @@ func (g *moduleGraph) want(name string) {
 	if g.err != nil || g.wanted[name] {
 		return
 	}
-	if len(name) > maxArchivePathLen || len(g.wanted) >= g.limits.MaxFiles*4 {
+	g.referenceBytes += int64(len(name) + 128) // path, map entry, and work queue
+	if g.referenceBytes > maxModuleReferenceBytes || len(name) > maxArchivePathLen || len(g.wanted) >= g.limits.MaxFiles*4 {
 		g.err = fmt.Errorf("%w: module references exceed inspection limits", ErrLimitExceeded)
 		return
 	}
@@ -113,7 +117,7 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 	// The manifest supplies roots even when it is the last tar entry.
 	patterns := map[string]bool{}
 	root := func(raw string) {
-		if raw == "" || raw == "." || strings.HasPrefix(raw, "/") {
+		if g.err != nil || raw == "" || raw == "." || strings.HasPrefix(raw, "/") {
 			return
 		}
 		rel := normalizeBinTarget(raw)
@@ -122,15 +126,22 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 		}
 		name := path.Join(dir, rel)
 		if strings.Contains(name, "*") {
-			patterns[name] = true
+			if !patterns[name] {
+				g.referenceBytes += int64(len(name) + 128)
+				if g.referenceBytes > maxModuleReferenceBytes || len(name) > maxArchivePathLen {
+					g.err = fmt.Errorf("%w: export patterns exceed inspection limits", ErrLimitExceeded)
+					return
+				}
+				patterns[name] = true
+			}
 			return
 		}
 		g.want(name)
 	}
-	root(r.PackageJSON.Main)
-	root(r.PackageJSON.Module)
-	for _, target := range r.PackageJSON.BinTargets() {
-		root(target)
+	root(string(r.PackageJSON.Main))
+	root(string(r.PackageJSON.Module))
+	if err := manifestStrings(r.PackageJSON.Bin, false, root); err != nil {
+		return err
 	}
 	if err := manifestStrings(r.PackageJSON.Exports, false, root); err != nil {
 		return err
@@ -155,6 +166,14 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 			return g.err
 		}
 		name := g.queue[i]
+		// An executable under bin/ may already have been counted and retained.
+		if _, ok := r.SourceFiles[name]; keep && ok {
+			if r.ReachableFiles == nil {
+				r.ReachableFiles = map[string]bool{}
+			}
+			r.ReachableFiles[name] = true
+			continue
+		}
 		member, ok := g.locations[name]
 		if !ok {
 			continue
