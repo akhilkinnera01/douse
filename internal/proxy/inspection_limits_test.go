@@ -104,6 +104,15 @@ func TestOverLimitAnalysisIsRefusedLikeAnOverLimitTarball(t *testing.T) {
 				if !strings.Contains(string(body), "tarball inspection failed") || !strings.Contains(string(body), tc.want) {
 					t.Fatalf("body %s does not report the failed inspection (%q)", body, tc.want)
 				}
+				beforeRetry := srv.metrics.upstreamFetches.Load()
+				retry, err := http.Get(ts.URL + "/" + pkg + "/-/" + pkg + "-1.0.0.tgz")
+				if err != nil {
+					t.Fatal(err)
+				}
+				retry.Body.Close()
+				if retry.StatusCode != http.StatusBadGateway || srv.metrics.upstreamFetches.Load() != beforeRetry {
+					t.Fatalf("retry fetched an unchanged refused archive or returned %d", retry.StatusCode)
+				}
 				if events, err := st.QueryAudit(10); err != nil || len(events) != 0 {
 					t.Fatalf("audit events = %d (err %v), want none", len(events), err)
 				}

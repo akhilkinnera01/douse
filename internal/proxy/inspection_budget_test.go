@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -69,7 +70,7 @@ func TestTarballInspectionIsChargedForItsWorkingSet(t *testing.T) {
 		{need - 1, http.StatusServiceUnavailable},
 		{need, http.StatusOK},
 	} {
-		hold, err := srv.memBudget.Acquire(context.Background(), budget-tc.free)
+		hold, err := srv.memBudget.Acquire(context.Background(), srv.memBudget.limit-tc.free)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +136,7 @@ func TestTarballScanIsCharged(t *testing.T) {
 		{inspect, http.StatusServiceUnavailable},
 		{scan, http.StatusOK},
 	} {
-		hold, err := srv.memBudget.Acquire(context.Background(), budget-tc.free)
+		hold, err := srv.memBudget.Acquire(context.Background(), srv.memBudget.limit-tc.free)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,5 +253,50 @@ func TestPanicReleasesBudgetAndFetchSlot(t *testing.T) {
 				t.Fatalf("%d fetch slots still held after the panic", held)
 			}
 		})
+	}
+}
+
+func TestMetadataProceedsWhileArchiveBudgetIsFull(t *testing.T) {
+	const pkg = "metadata-available"
+	tgz := buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": "module.exports = 1"})
+	srv, _, ts := newSingleVersionServer(t, pkg, tgz, tarball.Limits{})
+	release, err := srv.memBudget.Acquire(context.Background(), srv.memBudget.limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	client := http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(ts.URL + "/" + pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("metadata status = %d", resp.StatusCode)
+	}
+}
+
+func TestStagedInspectionLeavesNoFileAfterCancellation(t *testing.T) {
+	const pkg = "queued-archive"
+	tgz := buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": "module.exports = 1"})
+	srv, st, _ := newSingleVersionServer(t, pkg, tgz, tarball.Limits{})
+	a, err := stageArchive(st.BaseDir(), tgz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := srv.memBudget.Acquire(context.Background(), srv.memBudget.limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = srv.reserveInspection(ctx, pkg, "1.0.0", "", a)
+	a.remove()
+	if err == nil {
+		t.Fatal("inspection accepted after cancellation")
+	}
+	if _, err := os.Stat(a.Name()); !os.IsNotExist(err) {
+		t.Fatalf("temporary archive: %v", err)
 	}
 }
