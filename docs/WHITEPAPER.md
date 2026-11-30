@@ -205,7 +205,7 @@ Reproducible via `make bench-datadog` ([`bench/datadog/`](../bench/datadog/READM
 | **`capgate v0.8.0` (`strict`, empty `v_prev`)** | 20 / 20 | 100.0% `[83.16%, 100.0%]` | 92 / 100 | 92.0% `[84.84%, 96.48%]` | 82.14% | 86.79% |
 
 **Statistical & Architectural Findings:**
-- Even with **exact Clopper–Pearson 95% CIs**, `capgate balanced` (`87.0%`, `[78.80%, 92.89%]`) and `strict` (`92.0%`, `[84.84%, 96.48%]`) exceed GuardDog `threat-*` (`66.0%`, `[55.85%, 75.18%]`) by **+21.0 to +26.0 percentage points** with **completely non-overlapping 95% confidence intervals**, while running **109× faster at `p50`** (`4.7 ms` vs `513.3 ms`).
+- Even with **exact Clopper–Pearson 95% CIs**, `capgate balanced` (`87.0%`, `[78.80%, 92.89%]`) and `strict` (`92.0%`, `[84.84%, 96.48%]`) exceed GuardDog `threat-*` (`66.0%`, `[55.85%, 75.18%]`) by **+21.0 to +26.0 percentage points** with **completely non-overlapping 95% confidence intervals**. GuardDog timing included Python and Semgrep startup.
 - Comparing Tables A and B proves empirically that `capgate`'s low benign FPR comes from **$\Delta\text{Cap}^+$ delta architecture**, not weaker detection rules: without `v_prev`, `capgate` flags 70%–100% of capability-rich packages; with `v_prev`, `balanced` drops benign FP to `0/20` (and `strict` to `2/20`: `dotenv@18.0.10` adding `dist/cli.cjs` and `vite@8.4.0` adding `dist/node/cli.js`, both triaged as `ALLOW_WARN` in `balanced`).
 
 #### Honest False-Negative Error Analysis (`N = 100` Datadog Malware)
