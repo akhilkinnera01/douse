@@ -15,24 +15,18 @@ import (
 // version with an OSV malware advisory whatever its approval, so advertising
 // it as latest or trusting it as a baseline would contradict the engine. The
 // malware mark stays until OSV answers for the version without an advisory;
-// see evaluateTarget and updateQuarantineState.
+// see evaluateTarget and updateQuarantineState. A restart rebuilds it from the
+// malware advisories on record in decisions.json, which every write keeps.
 type quarantineEntry struct {
 	sha512  string
 	malware bool
 }
 
-// isMalwareQuarantineReason reports whether a durable decision's reason is
-// that of a malware quarantine: the engine's verdict for a flagged version, or
-// the rejection of a flagged baseline. A predecessor refused because its
-// continuity anchor was flagged does not count; the anchor is the flagged one.
-func isMalwareQuarantineReason(reason string) bool {
-	reason = strings.TrimPrefix(reason, predecessorRejectedPrefix)
-	return strings.HasPrefix(reason, malwareAdvisoryReason+" ")
-}
-
 func (s *Server) seedQuarantineState() error {
 	// Primary source of truth: durable decisions.json (survives audit rotation
-	// and preserves Quarantined=true across temporary approvals).
+	// and preserves Quarantined=true across temporary approvals). A malware
+	// advisory on record marks the version whatever its state: a revocation
+	// or a blocklist verdict replaces the state but keeps the advisory.
 	decisions, err := s.cfg.Store.ListDecisions()
 	if err != nil {
 		return err
@@ -42,10 +36,10 @@ func (s *Server) seedQuarantineState() error {
 		if rec.Package == "" || rec.Version == "" {
 			continue
 		}
-		if rec.Quarantined || rec.State.IsDisallowedBaseline() {
+		if rec.Quarantined || rec.State.IsDisallowedBaseline() || rec.HasMalwareAdvisory() {
 			s.quarantined[rec.Package+"@"+rec.Version] = quarantineEntry{
 				sha512:  rec.SHA512,
-				malware: rec.State == model.TrustQuarantined && isMalwareQuarantineReason(rec.Reason),
+				malware: rec.HasMalwareAdvisory(),
 			}
 		}
 	}
@@ -99,7 +93,7 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 	if state == model.TrustAdmitted {
 		rules = trustRules
 	}
-	if err := s.cfg.Store.PutDecision(model.DecisionRecord{
+	rec := model.DecisionRecord{
 		Package:        pkg,
 		Version:        version,
 		SHA512:         sha512Hex,
@@ -108,7 +102,20 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 		Quarantined:    quarantined,
 		Reason:         decision.Reason,
 		TrustRules:     rules,
-	}); err != nil {
+	}
+	var err error
+	if decision.Delta.OSVStatus == model.OSVAnswered {
+		// OSV's answer for this exact version sets the malware advisories on
+		// record, or clears them when it lists none. That holds whatever the
+		// verdict names: the blocklist, checked before malware, still leaves
+		// the advisory on record for when the pattern is removed.
+		rec.MalwareAdvisories = decision.Delta.MalwareAdvisories
+		rec.MalwareOmitted = decision.Delta.MalwareOmitted
+		err = s.cfg.Store.PutDecisionAfterOSVAnswer(rec)
+	} else {
+		err = s.cfg.Store.PutDecision(rec)
+	}
+	if err != nil {
 		s.logger.Warn("failed to persist durable decision", "pkg", pkg, "version", version, "error", err)
 	}
 }

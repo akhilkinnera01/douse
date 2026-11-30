@@ -8,15 +8,45 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/osv"
 )
+
+// ErrMalwareOnRecord is returned for a decision that would make a version
+// with an OSV malware advisory on record a trusted baseline (ADMITTED or
+// APPROVED). No approval, lockfile seed or admission lifts the advisory; only
+// an answer from OSV that lists none clears it (PutDecisionAfterOSVAnswer).
+var ErrMalwareOnRecord = errors.New("store: an OSV malware advisory is on record for this version")
 
 // PutDecision atomically persists a durable security decision / trust-state
 // record for pkg@version in decisions.json, independent of audit.jsonl rotation.
+//
+// The OSV malware advisories on record for the version stay as they are,
+// under the same lock as the write, whatever the record says: a revocation,
+// a verdict reached without an answer from OSV or the predecessor walk must
+// not drop them. A record that carries advisories itself is refused; they are
+// set only from OSV's answer, through PutDecisionAfterOSVAnswer.
 func (s *Store) PutDecision(rec model.DecisionRecord) error {
+	if rec.HasMalwareAdvisory() {
+		return errors.New("store: malware advisories are recorded only from an OSV answer; use PutDecisionAfterOSVAnswer")
+	}
+	return s.putDecision(rec, false)
+}
+
+// PutDecisionAfterOSVAnswer persists a decision reached with OSV's answer for
+// this exact version. The malware advisories the record carries replace the
+// ones on record, so an answer that lists none clears them: OSV's query API
+// leaves withdrawn advisories out. This is the only write that sets or clears
+// them.
+func (s *Store) PutDecisionAfterOSVAnswer(rec model.DecisionRecord) error {
+	return s.putDecision(rec, true)
+}
+
+func (s *Store) putDecision(rec model.DecisionRecord, osvAnswered bool) error {
 	if strings.TrimSpace(rec.Package) == "" || strings.TrimSpace(rec.Version) == "" {
 		return errors.New("store: decision package and version are required")
 	}
@@ -43,9 +73,17 @@ func (s *Store) PutDecision(rec model.DecisionRecord) error {
 		return err
 	}
 	key := pkgVersionKey(rec.Package, rec.Version)
+	existing, found := decisions[key]
+	if !osvAnswered {
+		rec.MalwareAdvisories = existing.MalwareAdvisories
+		rec.MalwareOmitted = existing.MalwareOmitted
+	}
+	if rec.HasMalwareAdvisory() && rec.State.IsTrustedBaseline() {
+		return ErrMalwareOnRecord
+	}
 	// Preserve historical Quarantined flag when a quarantined version receives
 	// a temporary approval override so expiry/revocation restores quarantine across restarts.
-	if existing, ok := decisions[key]; ok && existing.Quarantined && rec.State == model.TrustApproved {
+	if found && existing.Quarantined && rec.State == model.TrustApproved {
 		rec.Quarantined = true
 	}
 	if rec.State == model.TrustQuarantined || rec.State == model.TrustRevoked {
@@ -100,7 +138,8 @@ func (s *Store) ListDecisions() ([]model.DecisionRecord, error) {
 }
 
 // MarkRevoked transitions pkg@version to REVOKED in the durable decision ledger
-// so it can no longer serve as a trusted baseline or bypass quarantine.
+// so it can no longer serve as a trusted baseline or bypass quarantine. The
+// OSV malware advisories on record stay (see PutDecision).
 func (s *Store) MarkRevoked(pkg, version, reason string) error {
 	sha := ""
 	if existing, err := s.GetDecision(pkg, version); err == nil && existing != nil {
@@ -145,10 +184,11 @@ func (s *Store) PurgeBootstrapQuarantines() (int, error) {
 	purged := 0
 	for k, rec := range decisions {
 		if rec.State == model.TrustQuarantined && strings.HasPrefix(rec.Reason, "predecessor baseline rejected:") {
-			// Preserve genuine escalation or blocklist quarantines; purge legacy
-			// capability-presence bootstrap rejections (SECRET_PATHS, NATIVE_BINARY,
-			// INSTALL_HOOK, missing anchor).
-			if strings.Contains(rec.Reason, "matches policy blocklist") ||
+			// Preserve genuine escalation, blocklist and malware quarantines;
+			// purge legacy capability-presence bootstrap rejections
+			// (SECRET_PATHS, NATIVE_BINARY, INSTALL_HOOK, missing anchor).
+			if rec.HasMalwareAdvisory() ||
+				strings.Contains(rec.Reason, "matches policy blocklist") ||
 				strings.Contains(rec.Reason, "unreviewed capability escalation") ||
 				strings.Contains(rec.Reason, "suspicious static egress") ||
 				strings.Contains(rec.Reason, "OSV malware advisory") {
@@ -194,5 +234,72 @@ func (s *Store) loadDecisionsLocked() (map[string]model.DecisionRecord, error) {
 	if decisions == nil {
 		decisions = make(map[string]model.DecisionRecord)
 	}
+	for key, rec := range decisions {
+		if rec.State != model.TrustQuarantined || rec.HasMalwareAdvisory() {
+			continue
+		}
+		if ids, omitted, ok := legacyMalwareAdvisories(rec.Reason); ok {
+			rec.MalwareAdvisories, rec.MalwareOmitted = ids, omitted
+			decisions[key] = rec
+		}
+	}
 	return decisions, nil
+}
+
+// The reasons that QUARANTINED records written before malware_advisories
+// existed give for an OSV malware advisory on the version itself: the policy
+// engine's "OSV malware advisory <IDs> flags this exact version as malicious"
+// and the predecessor walk's "predecessor baseline rejected: OSV malware
+// advisory <ID>". loadDecisionsLocked reads the advisories back from them, so
+// every reader and writer sees them in the record's own fields and the next
+// write stores them there.
+const (
+	legacyRejectedPrefix = "predecessor baseline rejected: "
+	legacyMalwarePrefix  = "OSV malware advisory "
+	legacyMalwareSuffix  = " flags this exact version as malicious"
+	legacyInvalidSuffix  = " invalid IDs)"
+)
+
+// legacyMalwareAdvisories returns the advisories that a legacy malware reason
+// names, listed as the policy engine lists them: valid IDs, then "and N more";
+// or "(invalid ID)" or "(N invalid IDs)" when none was valid. Anything else in
+// the list, such as an ID that an older version took from OSV without
+// validating it, counts as one advisory that is not listed, and so does a
+// reason that names none, so a malware quarantine never reads as clean. A
+// predecessor refused because its continuity anchor is flagged ("continuity
+// anchor ... has OSV malware advisory ...") does not count: the anchor is the
+// flagged one.
+func legacyMalwareAdvisories(reason string) (ids []string, omitted int, ok bool) {
+	list, found := strings.CutPrefix(strings.TrimPrefix(reason, legacyRejectedPrefix), legacyMalwarePrefix)
+	if !found {
+		return nil, 0, false
+	}
+	list = strings.TrimSuffix(list, legacyMalwareSuffix)
+	if head, tail, cut := strings.Cut(list, " and "); cut && strings.HasSuffix(tail, " more") {
+		if n, err := strconv.Atoi(strings.TrimSuffix(tail, " more")); err == nil && n > 0 {
+			list, omitted = head, n
+		}
+	}
+	switch {
+	case list == osv.InvalidIDLabel:
+		omitted++
+	case strings.HasPrefix(list, "(") && strings.HasSuffix(list, legacyInvalidSuffix):
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(list, "("), legacyInvalidSuffix))
+		if err != nil || n < 1 {
+			n = 1
+		}
+		omitted += n
+	default:
+		for _, id := range strings.Split(list, ", ") {
+			if osv.ValidID(id) && len(ids) < osv.MaxListedIDs {
+				ids = append(ids, id)
+			} else {
+				omitted++
+			}
+		}
+	}
+	if len(ids) == 0 && omitted == 0 {
+		omitted = 1
+	}
+	return ids, omitted, true
 }

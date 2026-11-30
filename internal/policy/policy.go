@@ -158,7 +158,7 @@ func (e *Engine) EvaluateWithContext(
 	if mal := delta.MalwareAdvisories; len(mal) > 0 || delta.MalwareOmitted > 0 {
 		return model.PolicyDecision{
 			Decision:      model.DecisionQuarantine,
-			Reason:        fmt.Sprintf("OSV malware advisory %s flags this exact version as malicious", listIDs(mal, delta.MalwareOmitted)),
+			Reason:        fmt.Sprintf("OSV malware advisory %s flags this exact version as malicious", FormatAdvisoryIDs(mal, delta.MalwareOmitted)),
 			ForensicLines: malwareForensicLines(mal, next),
 			Delta:         delta,
 		}
@@ -241,10 +241,10 @@ func (e *Engine) lookupTarget(ctx context.Context, delta *model.DeltaReport, nex
 	return delta.OSVStatus == model.OSVAnswered
 }
 
-// listIDs renders advisory IDs for a reason: the listed ones, then how many
-// more OSV gave. With none listed, every ID OSV gave was invalid, and it says
-// so instead (see osv.Advisories).
-func listIDs(ids []string, omitted int) string {
+// FormatAdvisoryIDs renders advisory IDs for a reason: the listed ones, then
+// how many more OSV gave. With none listed, every ID OSV gave was invalid, and
+// it says so instead (see osv.Advisories).
+func FormatAdvisoryIDs(ids []string, omitted int) string {
 	switch {
 	case omitted == 0:
 		return strings.Join(ids, ", ")
@@ -395,9 +395,9 @@ func buildFastLaneReason(prev *model.Fingerprint, delta model.DeltaReport, cves 
 	case model.CVERemediated:
 		return fmt.Sprintf("%s (emergency CVE fix verified: %s)", base, strings.Join(cves, ", "))
 	case model.CVEPersists:
-		return fmt.Sprintf("%s (warning: CVE persists in %s: %s)", base, delta.NewVersion, listIDs(delta.NewVersionCVEs, delta.NewCVEsOmitted))
+		return fmt.Sprintf("%s (warning: CVE persists in %s: %s)", base, delta.NewVersion, FormatAdvisoryIDs(delta.NewVersionCVEs, delta.NewCVEsOmitted))
 	case model.CVEIntroduced:
-		return fmt.Sprintf("%s (warning: known CVE in %s: %s)", base, delta.NewVersion, listIDs(delta.NewVersionCVEs, delta.NewCVEsOmitted))
+		return fmt.Sprintf("%s (warning: known CVE in %s: %s)", base, delta.NewVersion, FormatAdvisoryIDs(delta.NewVersionCVEs, delta.NewCVEsOmitted))
 	default:
 		if len(cves) > 0 {
 			return fmt.Sprintf("%s (emergency CVE fix context: %s)", base, strings.Join(cves, ", "))
