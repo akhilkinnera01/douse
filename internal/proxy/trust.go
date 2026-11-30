@@ -101,6 +101,12 @@ func (s *Server) ensurePrevFingerprint(
 			}
 			anchorMeta := selectContinuityAnchor(prevMeta, older)
 			admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, pkg, fp, osvStatus, anchorMeta, authHeaders, authScope)
+			if errors.Is(err, errCandidateFlagged) {
+				// A concurrent evaluation recorded a malware advisory for
+				// the candidate after the walk asked OSV about it.
+				s.logger.Warn("predecessor got a malware mark while it was verified; trying older releases", "pkg", pkg, "predecessor", prevMeta.version)
+				continue
+			}
 			if errors.Is(err, errYoungPredecessorUnverifiable) {
 				// The anchor's tarball could not be fetched. Older candidates
 				// can still serve: an aged low-capability release needs no
@@ -110,13 +116,13 @@ func (s *Server) ensurePrevFingerprint(
 				// without a baseline.
 				s.metrics.prevFetchErrors.Add(1)
 				s.logger.Warn("young predecessor could not be verified; trying older releases", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
-				_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+				_ = s.recordCandidate(model.DecisionRecord{
 					Package: pkg,
 					Version: prevMeta.version,
 					SHA512:  fp.SHA512,
 					State:   model.TrustObserved,
 					Reason:  "predecessor bootstrap skipped: " + err.Error(),
-				})
+				}, false)
 				unavailable[anchorMeta.version] = true
 				continue
 			}
@@ -140,26 +146,25 @@ func (s *Server) ensurePrevFingerprint(
 			}
 			s.logger.Warn("rejected untrusted predecessor baseline", "pkg", pkg, "predecessor", prevMeta.version, "hard_quarantine", hardQuarantine, "reason", srcOrReason)
 			if hardQuarantine {
-				s.markQuarantined(pkg, prevMeta.version, fp.SHA512)
-				_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+				_ = s.recordCandidate(model.DecisionRecord{
 					Package:     pkg,
 					Version:     prevMeta.version,
 					SHA512:      fp.SHA512,
 					State:       model.TrustQuarantined,
 					Quarantined: true,
 					Reason:      predecessorRejectedPrefix + srcOrReason,
-				})
+				}, false)
 			} else {
 				// Bootstrap could not prove continuity (e.g. missing aged anchor or
 				// missing timestamps): leave as OBSERVED so legitimate packages are
 				// never falsely poisoned as QUARANTINED in decisions.json.
-				_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+				_ = s.recordCandidate(model.DecisionRecord{
 					Package: pkg,
 					Version: prevMeta.version,
 					SHA512:  fp.SHA512,
 					State:   model.TrustObserved,
 					Reason:  "predecessor bootstrap skipped: " + srcOrReason,
-				})
+				}, false)
 			}
 		}
 	}
@@ -220,8 +225,15 @@ const (
 // malware, in memory and durably, the same way the walk records any other
 // hard-rejected predecessor, and records the advisory OSV named. No approval
 // lifts that quarantine, so the candidate is skipped from then on instead of
-// being rejected again on every request.
+// being rejected again on every request. A candidate that already holds a
+// malware mark, recorded by a concurrent evaluation or kept while OSV gives
+// no answer (see baselineMalware), keeps its record as it is.
 func (s *Server) rejectMalwareBaseline(pkg, version, sha512Hex, malID string) {
+	unlock := s.lockVersion(pkg, version)
+	defer unlock()
+	if s.hasMalwareMark(pkg, version) {
+		return
+	}
 	reason := malwareAdvisoryReason + " " + malID
 	s.logger.Warn("rejected untrusted predecessor baseline", "pkg", pkg, "predecessor", version, "hard_quarantine", true, "reason", reason)
 	s.markMalwareQuarantined(pkg, version, sha512Hex)
@@ -239,6 +251,46 @@ func (s *Server) rejectMalwareBaseline(pkg, version, sha512Hex, malID string) {
 		MalwareAdvisories: ids,
 		MalwareOmitted:    omitted,
 	})
+}
+
+// errCandidateFlagged means a baseline candidate holds a malware mark, which a
+// concurrent evaluation recorded after the walk asked OSV about it. The walk
+// skips the candidate.
+var errCandidateFlagged = errors.New("baseline candidate has an OSV malware advisory on record")
+
+// recordCandidate writes the walk's decision about a baseline candidate to
+// decisions.json, and puts a QUARANTINED candidate in the quarantine set. It
+// holds the version lock, so the write cannot fall between a concurrent
+// evaluation's check for a malware mark and its own writes, and it leaves a
+// candidate with a malware mark as it is: trusting it (ADMITTED or APPROVED)
+// fails with errCandidateFlagged, which the walk must answer by skipping the
+// candidate, and any other record would say less than the malware quarantine
+// on record. With ifAbsent the record is written only if the version has
+// none. Other write errors are ignored, as the walk always has: its records
+// cache what it found, and it checks again on the next request.
+func (s *Server) recordCandidate(rec model.DecisionRecord, ifAbsent bool) error {
+	unlock := s.lockVersion(rec.Package, rec.Version)
+	defer unlock()
+	if s.hasMalwareMark(rec.Package, rec.Version) {
+		if rec.State.IsTrustedBaseline() {
+			return errCandidateFlagged
+		}
+		return nil
+	}
+	if ifAbsent {
+		if existing, err := s.cfg.Store.GetDecision(rec.Package, rec.Version); err == nil && existing != nil {
+			return nil
+		}
+	}
+	if rec.State == model.TrustQuarantined {
+		s.markQuarantined(rec.Package, rec.Version, rec.SHA512)
+	}
+	if err := s.cfg.Store.PutDecision(rec); errors.Is(err, store.ErrMalwareOnRecord) {
+		// The advisory is on record without a mark: rebuild the mark.
+		s.markMalwareQuarantined(rec.Package, rec.Version, rec.SHA512)
+		return errCandidateFlagged
+	}
+	return nil
 }
 
 // isDisallowedBaseline reports whether pkg@version may not serve as a
@@ -487,15 +539,13 @@ func (s *Server) fetchPredecessorFingerprint(
 		fp.PublishedAt = prevMeta.publishedAt
 		_ = s.cfg.Store.PutFingerprint(fp)
 		// Mark OBSERVED only — inspecting a tarball never grants baseline trust.
-		if existing, decErr := s.cfg.Store.GetDecision(pkg, prevMeta.version); decErr != nil || existing == nil {
-			_ = s.cfg.Store.PutDecision(model.DecisionRecord{
-				Package: pkg,
-				Version: prevMeta.version,
-				SHA512:  sha512Hex,
-				State:   model.TrustObserved,
-				Reason:  "observed as candidate predecessor",
-			})
-		}
+		_ = s.recordCandidate(model.DecisionRecord{
+			Package: pkg,
+			Version: prevMeta.version,
+			SHA512:  sha512Hex,
+			State:   model.TrustObserved,
+			Reason:  "observed as candidate predecessor",
+		}, true)
 		return &fp, nil
 	})
 	if err != nil {
@@ -527,7 +577,9 @@ func (s *Server) fetchPredecessorFingerprint(
 // is judged by the policy engine against its anchor, and the engine takes
 // that status instead of looking fp up again.
 //
-// Returns (admitted, hardQuarantine, baselineSourceOrReason, err).
+// Returns (admitted, hardQuarantine, baselineSourceOrReason, err). err is
+// errCandidateFlagged when a concurrent evaluation recorded a malware
+// advisory for fp before it could be trusted.
 func (s *Server) verifyPredecessorTrust(
 	ctx context.Context,
 	pkg string,
@@ -548,14 +600,16 @@ func (s *Server) verifyPredecessorTrust(
 	if approval, err := s.cfg.Store.GetApproval(pkg, fp.Version); err == nil && approval != nil {
 		if !approval.IsExpired(time.Now()) && approval.SHA512 == fp.SHA512 &&
 			(approval.Version == "" || approval.Version == fp.Version) {
-			_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+			if err := s.recordCandidate(model.DecisionRecord{
 				Package:        pkg,
 				Version:        fp.Version,
 				SHA512:         fp.SHA512,
 				State:          model.TrustApproved,
 				BaselineSource: "cached_approved",
 				Reason:         "approved predecessor via SHA-512 override",
-			})
+			}, false); err != nil {
+				return false, false, "", err
+			}
 			return true, false, "cached_approved", nil
 		}
 	}
@@ -659,7 +713,7 @@ func (s *Server) verifyPredecessorTrust(
 				return false, false, fmt.Sprintf("predecessor %s %s and would get %s against anchor %s (%s)", fp.Version, age, verdict.Decision, anchorFP.Version, verdict.Reason), nil
 			}
 		}
-		_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+		if err := s.recordCandidate(model.DecisionRecord{
 			Package:        pkg,
 			Version:        fp.Version,
 			SHA512:         fp.SHA512,
@@ -667,7 +721,9 @@ func (s *Server) verifyPredecessorTrust(
 			BaselineSource: "standalone_clean",
 			Reason:         "predecessor passed standalone baseline check",
 			TrustRules:     trustRules,
-		})
+		}, false); err != nil {
+			return false, false, "", err
+		}
 		return true, false, "standalone_clean", nil
 	}
 
@@ -699,7 +755,7 @@ func (s *Server) verifyPredecessorTrust(
 		return false, true, fmt.Sprintf("unreviewed capability escalation vs %s (%s)", anchorFP.Version, anchorDelta.Added.String()), nil
 	}
 
-	_ = s.cfg.Store.PutDecision(model.DecisionRecord{
+	if err := s.recordCandidate(model.DecisionRecord{
 		Package:        pkg,
 		Version:        fp.Version,
 		SHA512:         fp.SHA512,
@@ -707,7 +763,9 @@ func (s *Server) verifyPredecessorTrust(
 		BaselineSource: "aged_anchor_verified",
 		Reason:         fmt.Sprintf("predecessor verified zero-delta continuity vs aged anchor %s", anchorFP.Version),
 		TrustRules:     trustRules,
-	})
+	}, false); err != nil {
+		return false, false, "", err
+	}
 	return true, false, "aged_anchor_verified", nil
 }
 

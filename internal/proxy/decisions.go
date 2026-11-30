@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"strings"
 	"time"
@@ -67,12 +69,90 @@ func (s *Server) seedQuarantineState() error {
 	return nil
 }
 
+// versionLockStripes is how many locks the versions share; see lockVersion.
+const versionLockStripes = 64
+
+// lockVersion locks pkg@version against any other commit for it and returns
+// the unlock function. A commit is a verdict's audit event, durable decision
+// and quarantine entry (decideTarget), or a write of the predecessor walk
+// about a baseline candidate (recordCandidate, rejectMalwareBaseline). Each
+// checks for a malware mark under the lock, so no other commit can record or
+// clear the mark between the check and the writes. The versions share a fixed
+// set of locks, picked by a hash of pkg@version, so two versions may wait for
+// each other; no caller holds two of them at once, so they cannot deadlock.
+// The store serializes its writes under locks of its own anyway, so the
+// stripes add little waiting.
+func (s *Server) lockVersion(pkg, version string) (unlock func()) {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(pkg))
+	_, _ = h.Write([]byte{'@'})
+	_, _ = h.Write([]byte(version))
+	mu := &s.versionLocks[h.Sum32()%versionLockStripes]
+	mu.Lock()
+	return mu.Unlock
+}
+
+// commitHooks are the test hooks of a commit, called with the package and
+// version being committed.
+type commitHooks struct {
+	// beforeCommit runs once a verdict is reached and before the commit
+	// takes the version lock.
+	beforeCommit func(pkg, version string)
+	// beforeDurableWrite runs in recordDurableDecision after the check for
+	// a malware mark and before the write.
+	beforeDurableWrite func(pkg, version string)
+}
+
+// decideTarget evaluates the requested version (see evaluateTarget) and
+// commits the verdict: the audit event and, unless a recorded malware
+// quarantine was kept, the durable decision and the quarantine entry. The
+// evaluation runs without a lock; the commit holds the version lock, so no
+// other verdict or walk write for the version falls between the check for a
+// malware mark and these writes, and the audit log records the verdicts in
+// the order they took effect. A verdict reached without an answer from OSV
+// is kept as the malware quarantine when a concurrent evaluation recorded
+// the mark after this one checked for it. The verdict is recorded under
+// next.SHA512, the digest of the requested version's tarball. With FailMode
+// closed, a failed audit write is returned as a 500 and nothing else is
+// written.
+func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval *model.ApprovalRecord, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) (model.PolicyDecision, error) {
+	pkg, version := next.Package, next.Version
+	decision, kept := s.evaluateTarget(ctx, delta, next, prev, approval)
+	if s.hooks.beforeCommit != nil {
+		s.hooks.beforeCommit(pkg, version)
+	}
+	unlock := s.lockVersion(pkg, version)
+	defer unlock()
+	if !kept && delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(pkg, version) {
+		decision, kept = s.keptMalwareQuarantine(delta, next), true
+	}
+	if err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit); err != nil {
+		s.logger.Error("failed to append audit record", "pkg", pkg, "version", version, "error", err)
+		if s.cfg.FailMode == FailClosed {
+			return model.PolicyDecision{}, &httpStatusError{
+				code: http.StatusInternalServerError,
+				msg:  fmt.Sprintf("audit log write failed (fail-closed): %v", err),
+			}
+		}
+	}
+	if !kept {
+		s.recordDurableDecision(pkg, version, next.SHA512, decision, baselineSource)
+		s.updateQuarantineState(pkg, version, next.SHA512, decision)
+	}
+	return decision, nil
+}
+
+// recordDurableDecision writes the verdict for pkg@version to decisions.json.
+// The caller holds the version lock (decideTarget).
 func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision model.PolicyDecision, baselineSource string) {
 	// A verdict reached without an answer from OSV for this version knows
 	// nothing about its malware advisory, so it must not replace the malware
 	// quarantine on record, which a restart rebuilds the mark from.
 	if decision.Delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(pkg, version) {
 		return
+	}
+	if s.hooks.beforeDurableWrite != nil {
+		s.hooks.beforeDurableWrite(pkg, version)
 	}
 	var state model.TrustState
 	quarantined := false
@@ -157,8 +237,8 @@ func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 // advisory: during an OSV outage under osv-fail-mode open, or with OSV turned
 // off, the verdict knows nothing about the advisory and the mark stays. The
 // evaluation paths do not even ask the engine about such a version
-// (evaluateTarget), so this guards a mark that a concurrent evaluation
-// recorded meanwhile.
+// (evaluateTarget), and decideTarget keeps such a verdict as the malware
+// quarantine under the version lock, so this only backs that up.
 func (s *Server) updateQuarantineState(pkg, version, sha512Hex string, decision model.PolicyDecision) {
 	answered := decision.Delta.OSVStatus == model.OSVAnswered
 	malware := len(decision.Delta.MalwareAdvisories) > 0 || decision.Delta.MalwareOmitted > 0
@@ -189,10 +269,11 @@ func (s *Server) hasMalwareMark(pkg, version string) bool {
 }
 
 // markQuarantined adds pkg@version to the quarantine set, where a matching
-// approval lifts it, and replaces any malware mark the version had.
+// approval lifts it. A malware mark the version holds stays: no approval
+// lifts that one.
 func (s *Server) markQuarantined(pkg, version, sha512Hex string) {
-	s.changeQuarantine(pkg, version, func(quarantineEntry, bool) (quarantineEntry, bool) {
-		return quarantineEntry{sha512: sha512Hex}, true
+	s.changeQuarantine(pkg, version, func(old quarantineEntry, existed bool) (quarantineEntry, bool) {
+		return quarantineEntry{sha512: sha512Hex, malware: existed && old.malware}, true
 	})
 }
 
