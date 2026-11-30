@@ -161,6 +161,11 @@ type DeltaReport struct {
 	CVEStatus            CVEStatus         `json:"cve_status,omitempty"`
 	SlopsquatMatch       string            `json:"slopsquat_match,omitempty"`
 	SlopsquatDist        int               `json:"slopsquat_dist,omitempty"`
+	// Established marks a delta with no baseline (PrevVersion empty) for a
+	// package that has an older release public for at least 72h. Such a
+	// package is not brand-new, so the slopsquatting and brand-new rules do
+	// not apply to it; every capability it declares still counts as added.
+	Established          bool              `json:"established,omitempty"`
 	LatencyMs            float64           `json:"latency_ms"`
 }
 
@@ -240,6 +245,10 @@ type DecisionRecord struct {
 	Quarantined    bool       `json:"quarantined,omitempty"`
 	Reason         string     `json:"reason,omitempty"`
 	UpdatedAt      time.Time  `json:"updated_at"`
+	// TrustRules is the revision of the admission rules that the capgate
+	// version writing an ADMITTED record applied. Zero means the record was
+	// written before revisions existed or by a version that does not set it.
+	TrustRules int `json:"trust_rules,omitempty"`
 }
 
 // IsExpired reports whether the approval record has passed its ExpiresAt deadline.

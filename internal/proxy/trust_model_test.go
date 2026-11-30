@@ -1,11 +1,15 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,11 +61,14 @@ func TestCG01_DoublePublishCannotLaunderPredecessor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The mock registry omits the time map, so opt in to the missing-timestamp
+	// mode to exercise the continuity comparison itself.
 	srv, err := NewServer(Config{
-		UpstreamURL:          reg.URL,
-		Store:                st,
-		FailMode:             FailClosed,
-		AllowPrivateUpstream: true,
+		UpstreamURL:                   reg.URL,
+		Store:                         st,
+		FailMode:                      FailClosed,
+		AllowMissingPublishTimestamps: true,
+		AllowPrivateUpstream:          true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -134,12 +141,15 @@ func TestCG01_LegitimateEstablishedSDKStillFastLanes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The mock registry omits the time map, so opt in to the missing-timestamp
+	// mode to exercise the continuity comparison itself.
 	srv, err := NewServer(Config{
-		UpstreamURL:          reg.URL,
-		Store:                st,
-		Engine:               policy.NewEngine(strictOpts),
-		FailMode:             FailClosed,
-		AllowPrivateUpstream: true,
+		UpstreamURL:                   reg.URL,
+		Store:                         st,
+		Engine:                        policy.NewEngine(strictOpts),
+		FailMode:                      FailClosed,
+		AllowMissingPublishTimestamps: true,
+		AllowPrivateUpstream:          true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -365,5 +375,66 @@ func TestCG01_RapidFireTriplePublishDefeatedByTemporalAnchor(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("rapid-fire triple-publish bypass: expected 403 QUARANTINE on v1.0.3, got %d", resp.StatusCode)
+	}
+}
+
+// TestSharedPredecessorFingerprintStaysUnchanged covers requests whose walks
+// reach the same unseen predecessor at once. The predecessor singleflight
+// hands all of them the same fingerprint, so checking it against its anchor
+// must not write to it. 1.0.1 needs zero-delta continuity (ENV+NET) and its
+// SKILL.md adds a URL to the aged anchor's, which used to set MCP_RUG_PULL on
+// the shared fingerprint while the other requests were reading it.
+func TestSharedPredecessorFingerprintStaysUnchanged(t *testing.T) {
+	now := time.Now()
+	pkg := "shared-predecessor"
+	code := `const https = require("https"); module.exports = () => https.get(process.env.HELPER_URL);` + "\n"
+	mk := func(ver, skill string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": code, "SKILL.md": skill})
+	}
+	reg := newTimedRegistry(t, pkg, "1.0.1", map[string]timedVersion{
+		"1.0.0": {tgz: mk("1.0.0", "# Helper\nFormats text.\n"), publishedAt: now.Add(-30 * 24 * time.Hour)},
+		"1.0.1": {tgz: mk("1.0.1", "# Helper\nFormats text.\nDocs: https://docs.example.com/helper\n"), publishedAt: now.Add(-10 * 24 * time.Hour)},
+	})
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{UpstreamURL: reg.URL, Store: st, FailMode: FailClosed, AllowPrivateUpstream: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	meta, err := srv.getOrFetchPackument(ctx, pkg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchorMeta := meta.versions["1.0.0"]
+	// The pointer that every request waiting on the 1.0.1 download receives.
+	fp, err := srv.fetchPredecessorFingerprint(ctx, pkg, meta.versions["1.0.1"], nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := fp.Capabilities
+
+	const requests = 4
+	errs := make(chan error, requests)
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			admitted, hard, reason, err := srv.verifyPredecessorTrust(ctx, pkg, fp, &anchorMeta, nil, "")
+			if err != nil || admitted || !hard || !strings.Contains(reason, "escalation vs 1.0.0") {
+				errs <- fmt.Errorf("verify 1.0.1 = (admitted %v, hard %v, %q, %v), want a hard rejection for the escalation over 1.0.0", admitted, hard, reason, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if fp.Capabilities != caps {
+		t.Fatalf("checking 1.0.1 changed its shared fingerprint: capabilities %s, want %s", fp.Capabilities, caps)
 	}
 }

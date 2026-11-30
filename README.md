@@ -116,7 +116,7 @@ Observing or fingerprinting an artifact (`OBSERVED`) never makes it a trusted ba
 
 1. **Explicit SHA-512 Approval (`APPROVED`):** Operator approved the exact digest via `capgate approve <pkg>@<ver> --sha512 <hex>`.
 2. **Lockfile TOFU Seed (`lockfile_seed`):** Operator seeded existing lockfile SHA-512 hashes via `capgate seed --lockfile package-lock.json`.
-3. **Standalone Clean Admission (`standalone_clean`):** Predecessor holds no sensitive/coupled capabilities, hooks, native binaries, or disqualifiers.
+3. **Standalone Clean Admission (`standalone_clean`):** Predecessor holds no sensitive/coupled capabilities, hooks, native binaries, or disqualifiers. If it was published less than 72h ago (or its publish time is unknown), it must also earn `ALLOW_FAST_LANE` against an anchor release that has been public for at least 72h, so a burst of copies of the same payload cannot vouch for itself. That check compares the predecessor with the anchor rather than with its own predecessor, so a capability the anchor already had does not count against it even if a release in between dropped it. With `--require-publish-timestamps=false` and no publish times, the anchor is just the next older release: that stops a payload published twice in a row, but not three or more times. If that anchor's tarball cannot be downloaded, the walk skips it and keeps looking for an older baseline instead of failing the install; if none qualifies, the requested version is evaluated with no baseline. A package left without a baseline is still not judged as brand-new if it has an older release published at least 72h ago (with `--require-publish-timestamps=false`, an older release with no publish time also counts): the slopsquatting and brand-new rules then do not apply, and all of its capabilities count as newly added. An aged release that has an OSV `MAL-*` advisory, or that is quarantined, blocked, revoked or warned without an approval, does not count, so a look-alike whose only aged release is flagged as malware is still checked as brand-new. If OSV cannot be reached, the release counts, as OSV lookups fail open throughout the bootstrap.
 4. **Aged Continuity Anchor (`aged_anchor_verified`):** Predecessor holding established sensitive capabilities (e.g. `axios`, `@aws-sdk/*`, `sharp`) passes OSV `MAL-*` screening and exhibits zero capability escalation against an older anchor release aged `>= 72h` (verified using `capgate`'s own `Accept: application/json` full packument fetch so abbreviated `pnpm` clients cannot strip `time` metadata).
 
 ---
@@ -129,11 +129,12 @@ Usage:
                 [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true]
                 [--fail-mode closed|open] [--require-publish-timestamps=true]
                 [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256]
+                [--max-memory-mb 512]
                 [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256]
                 [--max-files 12000] [--max-file-mb 16]
                 [--allow-private-upstream=false] [--allowed-tarball-hosts ""]
                 [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [proxy flags...] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
@@ -146,6 +147,8 @@ Usage:
   capgate calibrate [--packages "..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--json]
   capgate version
 ```
+
+`--max-memory-mb` sets the Go soft heap limit (`0` turns it off, and so does a value too large to count in bytes, with a warning). When the flag is not given and `GOMEMLIMIT` is set to a non-empty value, the environment value is used instead.
 
 ---
 

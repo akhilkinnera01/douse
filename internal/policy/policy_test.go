@@ -285,6 +285,32 @@ func TestEvaluate_SlopsquattingAndBrandNewRules(t *testing.T) {
 	}
 }
 
+// TestEvaluate_EstablishedPackageWithoutBaselineIsNotBrandNew checks that a
+// delta with no baseline but marked Established skips the slopsquatting and
+// brand-new rules, while every capability still counts as added.
+func TestEvaluate_EstablishedPackageWithoutBaselineIsNotBrandNew(t *testing.T) {
+	balanced := NewEngine(DefaultOptions())
+	clean := model.Fingerprint{Package: "lodahs", Version: "2.0.0", SHA512: "establishedhash"}
+	dec := balanced.Evaluate(model.DeltaReport{Established: true}, clean, nil, nil, nil)
+	if dec.Decision != model.DecisionAllowFastLane || dec.Delta.SlopsquatMatch != "" {
+		t.Fatalf("established clean package: got %s (slopsquat match %q), want ALLOW_FAST_LANE and no match", dec.Decision, dec.Delta.SlopsquatMatch)
+	}
+
+	netLib := model.Fingerprint{Package: "lodahs", Version: "2.0.0", SHA512: "nethash", Capabilities: model.CapNetEgress}
+	delta := model.DeltaReport{Added: model.CapNetEgress, Established: true}
+	if dec := balanced.Evaluate(delta, netLib, nil, nil, nil); dec.Decision != model.DecisionAllowWarn {
+		t.Fatalf("balanced: got %s (%s), want ALLOW_WARN for a capability counted as added", dec.Decision, dec.Reason)
+	}
+	strictOpts, err := OptionsForProfile(ProfileStrict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec = NewEngine(strictOpts).Evaluate(delta, netLib, nil, nil, nil)
+	if dec.Decision != model.DecisionQuarantine || !strings.Contains(dec.Reason, "newly added capability") {
+		t.Fatalf("strict: got %s (%s), want QUARANTINE under the added-capability rule", dec.Decision, dec.Reason)
+	}
+}
+
 func TestEvaluate_ForensicLinesBoundedAndCapped(t *testing.T) {
 	engine := NewEngine(DefaultOptions())
 	var evs []model.Evidence
