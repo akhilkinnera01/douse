@@ -131,8 +131,18 @@ func (b *byteBudget) InUse() int64 {
 // the fingerprint keeps. inspectionReservation prices each from the archive's
 // tarball.Stats at the most it cost in the cases measured for #42: crafted
 // archives that push every term to its limit, and 28 large npm packages.
-// Every one stayed under its reservation; the closest used 84% of it, the
-// closest real package 71%.
+//
+// What it prices is the live heap, the objects a collection finds in use. At
+// its peak, that came to 84% to 100% of the reservation from run to run for
+// the closest crafted archive, 2,000 files at the evidence cap, and to 73%
+// for the closest real package. It is an estimate, not a bound. The
+// allocator rounds each kept file up to a size class, which RetainedBytes
+// does not count and which adds a quarter to a file just over 32 KiB.
+// Between collections the heap also holds garbage, which under the default
+// GOGC took it past the reservation for most of the npm packages, and to 2.4
+// times it for a crafted archive. The soft memory limit that capgate run and
+// start set (--max-memory-mb) bounds the heap as a whole, by collecting more
+// often as it nears the limit.
 const (
 	// inspectionBase covers the gzip and tar readers, which read a PAX
 	// header of up to 1 MiB whole, and the fingerprint's fixed state.
@@ -171,8 +181,9 @@ func scanReservation(compressed int, limits tarball.Limits) int64 {
 // inspected and fingerprinted. It follows what the archive holds rather than
 // its compressed size, which says little: 16 MiB of one-character statements
 // compresses to 16 KiB. The budget clamps it to its limit, so a package that
-// needs more than the whole budget still proceeds, alone, and the token
-// limits bound what that can use.
+// needs more than the whole budget still proceeds, alone. The tarball limits
+// bound what that can use: the token limits bound the analysis of its source
+// files, and the size limits its manifest, agent artifacts and kept files.
 func inspectionReservation(compressed int, st tarball.Stats) int64 {
 	outputs := min(maxOutputBytes, st.SourceTokens*outputBytesPerToken+st.SourceBytes*outputBytesPerByte)
 	return int64(compressed) + inspectionBase +
