@@ -175,8 +175,13 @@ func (s *Server) evaluateTarget(ctx context.Context, delta model.DeltaReport, ne
 
 // keptMalwareQuarantine is the decision for a version whose malware
 // quarantine stands because OSV gave no answer for it. The delta keeps the
-// status of this evaluation's lookup and lists no advisory, since OSV listed
-// none this time; the reason names the advisory on record.
+// status of this evaluation's lookup and lists no advisory in
+// MalwareAdvisories, since OSV listed none this time; MalwareOnRecord and
+// OnRecordOmitted list the advisories on record, which the reason names, and
+// the audit event records them. A mark with no advisory on record, such as
+// one rebuilt from the audit log, counts as one advisory not listed, so the
+// event still marks the version for the next restart from the audit log.
+// The forensic lines say what clears the mark.
 func (s *Server) keptMalwareQuarantine(delta model.DeltaReport, next model.Fingerprint) model.PolicyDecision {
 	if delta.Package == "" {
 		delta.Package = next.Package
@@ -188,9 +193,13 @@ func (s *Server) keptMalwareQuarantine(delta model.DeltaReport, next model.Finge
 		delta.NewSHA512 = next.SHA512
 	}
 	advisory := malwareAdvisoryReason
-	if ids := s.recordedMalwareAdvisory(next.Package, next.Version); ids != "" {
-		advisory += " " + ids
+	ids, omitted := s.recordedMalware(next.Package, next.Version)
+	if len(ids) > 0 || omitted > 0 {
+		advisory += " " + policy.FormatAdvisoryIDs(ids, omitted)
+	} else {
+		omitted = 1
 	}
+	delta.MalwareOnRecord, delta.OnRecordOmitted = ids, omitted
 	why := fmt.Sprintf("OSV did not answer this time (osv_status %s)", delta.OSVStatus)
 	if delta.OSVStatus == model.OSVDisabled {
 		why = "OSV lookups are off (osv_status disabled)"
@@ -200,8 +209,8 @@ func (s *Server) keptMalwareQuarantine(delta model.DeltaReport, next model.Finge
 		Decision: model.DecisionQuarantine,
 		Reason:   fmt.Sprintf("%s recorded for this exact version still applies: %s", advisory, why),
 		ForensicLines: []string{
-			fmt.Sprintf("%s@%s stays quarantined until OSV answers for it without a malware advisory", next.Package, next.Version),
-			"SHA-512 approvals do not override a malware advisory; use a version without one",
+			fmt.Sprintf("%s@%s stays quarantined until an OSV lookup for it is answered without a malware advisory; OSV's query API leaves withdrawn advisories out, so the first answer OSV gives after the advisory is withdrawn clears the mark", next.Package, next.Version),
+			"SHA-512 approvals and policy files do not clear the mark; use a version without a malware advisory",
 		},
 		Delta: delta,
 	}
@@ -216,23 +225,23 @@ const unrecordedAdvisoryLabel = "(ID not recorded)"
 // pkg@version: its first ID, osv.InvalidIDLabel when none of its IDs was
 // valid, or unrecordedAdvisoryLabel when none is on record.
 func (s *Server) recordedMalwareID(pkg, version string) string {
-	rec, err := s.cfg.Store.GetDecision(pkg, version)
+	ids, omitted := s.recordedMalware(pkg, version)
 	switch {
-	case err != nil || rec == nil || !rec.HasMalwareAdvisory():
-		return unrecordedAdvisoryLabel
-	case len(rec.MalwareAdvisories) > 0:
-		return rec.MalwareAdvisories[0]
+	case len(ids) > 0:
+		return ids[0]
+	case omitted > 0:
+		return osv.InvalidIDLabel
 	}
-	return osv.InvalidIDLabel
+	return unrecordedAdvisoryLabel
 }
 
-// recordedMalwareAdvisory returns the malware advisories on record for
-// pkg@version in decisions.json, listed as in a quarantine reason, or "" if
-// none is on record.
-func (s *Server) recordedMalwareAdvisory(pkg, version string) string {
+// recordedMalware returns the malware advisories on record for pkg@version in
+// decisions.json and the count of those not listed, or nil and 0 if none is
+// on record.
+func (s *Server) recordedMalware(pkg, version string) (ids []string, omitted int) {
 	rec, err := s.cfg.Store.GetDecision(pkg, version)
 	if err != nil || rec == nil || !rec.HasMalwareAdvisory() {
-		return ""
+		return nil, 0
 	}
-	return policy.FormatAdvisoryIDs(rec.MalwareAdvisories, rec.MalwareOmitted)
+	return rec.MalwareAdvisories, rec.MalwareOmitted
 }

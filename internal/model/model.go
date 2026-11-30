@@ -141,6 +141,9 @@ type MCPDiffEntry struct {
 // DeltaReport describes the capability and metadata delta between PrevVersion and NewVersion.
 // MalwareOmitted and NewCVEsOmitted count the OSV advisories for NewVersion that
 // MalwareAdvisories and NewVersionCVEs leave out (see osv.Advisories).
+// MalwareOnRecord and OnRecordOmitted are the malware advisories on record for
+// NewVersion, from an earlier answer from OSV, when they keep it quarantined
+// because OSV gave no answer this time; they are empty otherwise.
 type DeltaReport struct {
 	Package             string         `json:"package"`
 	PrevVersion         string         `json:"prev_version,omitempty"`
@@ -164,6 +167,8 @@ type DeltaReport struct {
 	CVEStatus            CVEStatus         `json:"cve_status,omitempty"`
 	MalwareAdvisories    []string          `json:"malware_advisories,omitempty"`
 	MalwareOmitted       int               `json:"malware_advisories_omitted,omitempty"`
+	MalwareOnRecord      []string          `json:"malware_advisories_on_record,omitempty"`
+	OnRecordOmitted      int               `json:"malware_advisories_on_record_omitted,omitempty"`
 	OSVStatus            OSVStatus         `json:"osv_status,omitempty"`
 	SlopsquatMatch       string            `json:"slopsquat_match,omitempty"`
 	SlopsquatDist        int               `json:"slopsquat_dist,omitempty"`
@@ -303,9 +308,13 @@ func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 // OSVStatus is the status of the requested version's own OSV lookup, and
 // BaselineOSVStatus that of the baseline's malware lookup, which is empty when
 // there is no baseline. MalwareOmitted and NewCVEsOmitted count the advisories
-// OSV gave that the lists before them leave out (see osv.Advisories). The OSV
-// fields are omitempty so entries written before they existed still hash to
-// the same value and the chain keeps verifying.
+// OSV gave that the lists before them leave out (see osv.Advisories).
+// MalwareOnRecord and OnRecordOmitted name the malware advisories on record
+// that kept the version quarantined while OSV gave no answer for it (see
+// DeltaReport); OnRecordOmitted is 1 with no ID listed for a mark that has no
+// advisory on record, such as one rebuilt from this log. The OSV fields are
+// omitempty so entries written before they existed still hash to the same
+// value and the chain keeps verifying.
 type AuditEvent struct {
 	Timestamp         time.Time    `json:"timestamp"`
 	Package           string       `json:"package"`
@@ -319,6 +328,8 @@ type AuditEvent struct {
 	Reason            string       `json:"reason"`
 	MalwareAdvisories []string     `json:"malware_advisories,omitempty"`
 	MalwareOmitted    int          `json:"malware_advisories_omitted,omitempty"`
+	MalwareOnRecord   []string     `json:"malware_advisories_on_record,omitempty"`
+	OnRecordOmitted   int          `json:"malware_advisories_on_record_omitted,omitempty"`
 	NewVersionCVEs    []string     `json:"new_version_cves,omitempty"`
 	NewCVEsOmitted    int          `json:"new_version_cves_omitted,omitempty"`
 	OSVStatus         OSVStatus    `json:"osv_status,omitempty"`
