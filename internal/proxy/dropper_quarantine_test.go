@@ -229,3 +229,58 @@ module.exports = async () => {
 	_, _, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, nil, nil)
 	expectAllowed(t, getTarball(t, ts, pkg, "1.0.0"), model.DecisionAllowWarn)
 }
+
+// dropperHistory builds a registry for a package with a clean or dropper
+// 0.9.0 published 60 days ago, a dropper 1.0.0 published 10 days ago and a
+// dropper 1.0.1 published an hour ago.
+func dropperHistory(t *testing.T, pkg, payload string, dropperFrom0 bool) string {
+	t.Helper()
+	now := time.Now()
+	first := "module.exports = (x) => x + 1;\n"
+	if dropperFrom0 {
+		first = payload + first
+	}
+	return newTimedRegistry(t, pkg, "1.0.1", map[string]timedVersion{
+		"0.9.0": {tgz: buildTestTarball(t, pkg, "0.9.0", nil, map[string]string{"index.js": first}), publishedAt: now.Add(-60 * 24 * time.Hour)},
+		"1.0.0": {tgz: buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": payload + "module.exports = (x) => x + 2;\n"}), publishedAt: now.Add(-10 * 24 * time.Hour)},
+		"1.0.1": {tgz: buildTestTarball(t, pkg, "1.0.1", nil, map[string]string{"index.js": payload + "module.exports = (x) => x + 3;\n"}), publishedAt: now.Add(-1 * time.Hour)},
+	}).URL
+}
+
+// TestAgedDropperCannotVouchForTheNextCopy covers a dropper that went
+// unnoticed past the 72h window and is published again. An aged release
+// without a capability that needs continuity is admitted as a baseline on
+// its own, so the first copy used to vouch for the second, which then rode
+// the zero-delta fast lane in both profiles.
+func TestAgedDropperCannotVouchForTheNextCopy(t *testing.T) {
+	for payloadName, payload := range dropperPayloads {
+		for _, profile := range dropperProfiles {
+			t.Run(payloadName+"/"+string(profile), func(t *testing.T) {
+				pkg := "dlx-aged"
+				_, st, ts := newOSVTestProxy(t, dropperHistory(t, pkg, payload, false), profile, nil, nil)
+				expectQuarantineFor(t, getTarball(t, ts, pkg, "1.0.1"), "download-and-execute pattern introduced")
+				if ev := lastAuditFor(t, st, pkg, "1.0.1"); ev.PrevVersion != "0.9.0" {
+					t.Fatalf("judged against %q, want the clean 0.9.0", ev.PrevVersion)
+				}
+			})
+		}
+	}
+}
+
+// TestLongStandingDropperStaysInherited keeps a pattern that every release
+// has had inherited: the aged anchor holds it too, so the baseline verifies
+// and the update adds nothing.
+func TestLongStandingDropperStaysInherited(t *testing.T) {
+	for payloadName, payload := range dropperPayloads {
+		for _, profile := range dropperProfiles {
+			t.Run(payloadName+"/"+string(profile), func(t *testing.T) {
+				pkg := "dlx-inherited"
+				_, st, ts := newOSVTestProxy(t, dropperHistory(t, pkg, payload, true), profile, nil, nil)
+				expectAllowed(t, getTarball(t, ts, pkg, "1.0.1"), model.DecisionAllowFastLane)
+				if ev := lastAuditFor(t, st, pkg, "1.0.1"); ev.PrevVersion != "1.0.0" {
+					t.Fatalf("judged against %q, want 1.0.0", ev.PrevVersion)
+				}
+			})
+		}
+	}
+}
