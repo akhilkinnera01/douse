@@ -899,7 +899,7 @@ func (s *Server) verifyPredecessorTrust(
 	// given, so compare a copy.
 	next := *fp
 	anchorDelta := ComputeFullDelta(anchorFP, &next)
-	if anchorDelta.Added != 0 || anchorDelta.BehavioralCoupling || anchorDelta.FileCouplingAdded ||
+	if len(anchorDelta.ChangedBinaries) != 0 || anchorDelta.Added != 0 || anchorDelta.BehavioralCoupling || anchorDelta.FileCouplingAdded ||
 		len(anchorDelta.NewSuspiciousEgress) > 0 || len(anchorDelta.AddedNonRegistryDeps) > 0 ||
 		len(anchorDelta.MCPDiffs) > 0 || len(anchorDelta.ScriptsChanged) > 0 {
 		return false, true, fmt.Sprintf("unreviewed capability escalation vs %s (%s)", anchorFP.Version, anchorDelta.Added.String()), nil
