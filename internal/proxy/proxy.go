@@ -318,8 +318,15 @@ func NewServer(cfg Config) (*Server, error) {
 	} else if purged > 0 {
 		s.logger.Info("migrated legacy bootstrap-rejected decision records to OBSERVED", "count", purged)
 	}
-	if err := s.seedQuarantineState(); err != nil && cfg.FailMode == FailClosed {
-		return nil, fmt.Errorf("proxy: load durable decision state: %w", err)
+	if err := s.seedQuarantineState(); err != nil {
+		if cfg.FailMode == FailClosed {
+			return nil, fmt.Errorf("proxy: load durable decision state: %w", err)
+		}
+		// The process starts without the quarantines on record. A malware
+		// mark is still rebuilt from decisions.json, once it can be read,
+		// before its version is served while OSV gives no answer and before
+		// a packument rewrite (markFromRecord, rebuildRecordedMarks).
+		s.logger.Error("failed to load durable decision state; starting without the quarantines on record (fail-open)", "error", err)
 	}
 	return s, nil
 }
