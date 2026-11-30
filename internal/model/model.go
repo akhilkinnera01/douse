@@ -112,25 +112,27 @@ type MCPArtifact struct {
 
 // Fingerprint summarizes the static security footprint of a single package version.
 type Fingerprint struct {
-	BinaryDigests      map[string]string     `json:"binary_digests,omitempty"`
-	AnalyzerVersion    int                   `json:"analyzer_version,omitempty"`
-	Package            string                `json:"package"`
-	Version            string                `json:"version"`
-	SHA512             string                `json:"sha512"`
-	PublishedAt        time.Time             `json:"published_at,omitempty"`
-	Capabilities       Capability            `json:"capabilities"`
-	FileCaps           map[string]Capability `json:"file_caps,omitempty"`
-	EgressHosts        []string              `json:"egress_hosts,omitempty"`
-	SuspiciousEgress   []string              `json:"suspicious_egress,omitempty"`
-	NonstandardModules []string              `json:"nonstandard_modules,omitempty"`
-	NonRegistryDeps    map[string]string     `json:"non_registry_deps,omitempty"`
-	Evidence           []Evidence            `json:"evidence,omitempty"`
-	Scripts            map[string]string     `json:"scripts,omitempty"`
-	HasBindingGyp      bool                  `json:"has_binding_gyp"`
-	MCPArtifacts       []MCPArtifact         `json:"mcp_artifacts,omitempty"`
-	FileCount          int                   `json:"file_count"`
-	TotalBytes         int64                 `json:"total_bytes"`
-	AnalyzedAt         time.Time             `json:"analyzed_at"`
+	RegistryDependencies map[string]string     `json:"registry_dependencies,omitempty"`
+	ImportedDependencies []string              `json:"imported_dependencies,omitempty"`
+	BinaryDigests        map[string]string     `json:"binary_digests,omitempty"`
+	AnalyzerVersion      int                   `json:"analyzer_version,omitempty"`
+	Package              string                `json:"package"`
+	Version              string                `json:"version"`
+	SHA512               string                `json:"sha512"`
+	PublishedAt          time.Time             `json:"published_at,omitempty"`
+	Capabilities         Capability            `json:"capabilities"`
+	FileCaps             map[string]Capability `json:"file_caps,omitempty"`
+	EgressHosts          []string              `json:"egress_hosts,omitempty"`
+	SuspiciousEgress     []string              `json:"suspicious_egress,omitempty"`
+	NonstandardModules   []string              `json:"nonstandard_modules,omitempty"`
+	NonRegistryDeps      map[string]string     `json:"non_registry_deps,omitempty"`
+	Evidence             []Evidence            `json:"evidence,omitempty"`
+	Scripts              map[string]string     `json:"scripts,omitempty"`
+	HasBindingGyp        bool                  `json:"has_binding_gyp"`
+	MCPArtifacts         []MCPArtifact         `json:"mcp_artifacts,omitempty"`
+	FileCount            int                   `json:"file_count"`
+	TotalBytes           int64                 `json:"total_bytes"`
+	AnalyzedAt           time.Time             `json:"analyzed_at"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or
@@ -149,6 +151,11 @@ type MCPDiffEntry struct {
 // NewVersion, from an earlier answer from OSV, when they keep it quarantined
 // because OSV gave no answer this time; they are empty otherwise.
 type DeltaReport struct {
+	AddedRegistryDependencies []string `json:"added_registry_dependencies,omitempty"`
+	YoungDependencies         []string `json:"young_dependencies,omitempty"`
+	UnimportedDependencies    []string `json:"unimported_dependencies,omitempty"`
+	UnverifiedDependencies    []string `json:"unverified_dependencies,omitempty"`
+
 	ChangedBinaries         []string          `json:"changed_binaries,omitempty"`
 	Package                 string            `json:"package"`
 	PrevVersion             string            `json:"prev_version,omitempty"`
@@ -327,6 +334,11 @@ func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 // fields are omitempty so entries written before they existed still hash to
 // the same value and the chain keeps verifying.
 type AuditEvent struct {
+	AddedRegistryDependencies []string `json:"added_registry_dependencies,omitempty"`
+	YoungDependencies         []string `json:"young_dependencies,omitempty"`
+	UnimportedDependencies    []string `json:"unimported_dependencies,omitempty"`
+	UnverifiedDependencies    []string `json:"unverified_dependencies,omitempty"`
+
 	Timestamp         time.Time    `json:"timestamp"`
 	Package           string       `json:"package"`
 	PrevVersion       string       `json:"prev_version,omitempty"`

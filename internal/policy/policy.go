@@ -201,6 +201,16 @@ func (e *Engine) EvaluateWithContext(
 		}
 	}
 
+	if len(delta.UnimportedDependencies) > 0 || len(delta.UnverifiedDependencies) > 0 {
+		var warnings []string
+		if len(delta.UnimportedDependencies) > 0 {
+			warnings = append(warnings, "new registry dependencies without a static import: "+strings.Join(delta.UnimportedDependencies, ", "))
+		}
+		if len(delta.UnverifiedDependencies) > 0 {
+			warnings = append(warnings, "dependency history unavailable: "+strings.Join(delta.UnverifiedDependencies, ", "))
+		}
+		return model.PolicyDecision{Decision: model.DecisionAllowWarn, Reason: strings.Join(warnings, "; "), Delta: delta, ForensicLines: buildEvidenceLines(delta, next, false)}
+	}
 	// 3. Zero-delta Fast Lane (0-minute instant allow).
 	if delta.Added == 0 && !delta.FileCouplingAdded {
 		reason := buildFastLaneReason(prev, delta, cves)
@@ -333,6 +343,9 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 		if unapproved := unapprovedEgressHosts(delta.NewEgressHosts, e.opts.AllowedEgressHosts); len(unapproved) > 0 {
 			reasons = append(reasons, fmt.Sprintf("unapproved new external egress destination(s) introduced (%s)", strings.Join(unapproved, ", ")))
 		}
+	}
+	if len(delta.YoungDependencies) > 0 {
+		reasons = append(reasons, "new registry dependency has no established release history: "+strings.Join(delta.YoungDependencies, ", "))
 	}
 	if len(delta.AddedNonRegistryDeps) > 0 {
 		keys := make([]string, 0, len(delta.AddedNonRegistryDeps))
