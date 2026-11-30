@@ -1003,9 +1003,7 @@ func firstStringArg(tokens []lexer.Token, openParenIdx int) (string, int, bool) 
 }
 
 // requireArg returns the first string argument of the require call whose
-// "(" is at openParenIdx, counting the tokens it looks at as steps: the
-// braces that strings hold before a destructuring pattern share its
-// closing brace, and so its require.
+// "(" is at openParenIdx, counting the tokens it looks at as steps.
 func (s *fileScan) requireArg(openParenIdx int) (string, bool) {
 	if s.over() {
 		return "", false
@@ -1021,6 +1019,12 @@ func isNonEmptyCall(tokens []lexer.Token, openParenIdx int) bool {
 
 func (s *fileScan) collectModuleBindings(osAliases, osFnAliases, vmAliases map[string]bool) {
 	tokens := s.tokens
+	// osRequires records, by the closing brace of a destructuring pattern,
+	// whether the pattern is assigned from require("os"). Every brace inside
+	// a string before the pattern closes where the pattern does, so looking
+	// for the require again from each took steps in the braces times the
+	// require's tokens.
+	osRequires := map[int]bool{}
 	for i := 0; i < len(tokens); i++ {
 		// `const alias = require("os"|"vm")`
 		if tokens[i].Kind == lexer.TokenIdent && i+4 < len(tokens) &&
@@ -1043,7 +1047,13 @@ func (s *fileScan) collectModuleBindings(osAliases, osFnAliases, vmAliases map[s
 				tokens[closeBrace+1].Value == "=" &&
 				tokens[closeBrace+2].Value == "require" &&
 				tokens[closeBrace+3].Value == "(" {
-				if mod, ok := s.requireArg(closeBrace + 3); ok && (mod == "os" || mod == "node:os") {
+				isOS, seen := osRequires[closeBrace]
+				if !seen {
+					mod, ok := s.requireArg(closeBrace + 3)
+					isOS = ok && (mod == "os" || mod == "node:os")
+					osRequires[closeBrace] = isOS
+				}
+				if isOS {
 					s.recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
 				}
 			}
