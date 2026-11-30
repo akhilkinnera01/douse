@@ -2,6 +2,7 @@ package capability
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -100,6 +101,28 @@ func TestExprEndIsLinearInNestedExpressions(t *testing.T) {
 		a := newDXAnalysis(toks)
 		if limit := 4 * len(toks); a.endSteps > limit {
 			t.Errorf("%s: exprEnd scanned %d tokens for a file of %d, want at most %d", name, a.endSteps, len(toks), limit)
+		}
+	}
+}
+
+// TestStaticTextIsBuiltOnlyUpToItsLimit keeps the static text of a variable
+// from growing with its expression. A 43 KB file whose variable repeats a
+// 4096-byte constant 10000 times allocated 240 MB building text that was then
+// found too long to keep.
+func TestStaticTextIsBuiltOnlyUpToItsLimit(t *testing.T) {
+	src := `const x = "` + strings.Repeat("A", 4096) + `";` + "\nconst y = " + strings.Repeat("x + ", 9999) + "x;\n"
+	toks := lexer.ExtractTokens("x.js", []byte(src))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	a := newDXAnalysis(toks)
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
+		t.Fatalf("analysis set-up allocated %d MB for a %d KB file, want at most 16", got>>20, len(src)>>10)
+	}
+	for _, b := range a.binds {
+		if b.name == "y" && b.hasStatic {
+			t.Fatalf("y has static text of %d bytes, want none past %d", len(b.static), maxStaticText)
 		}
 	}
 }
