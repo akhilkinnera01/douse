@@ -55,16 +55,17 @@ var ErrFingerprintLimit = errors.New("fingerprint exceeds limit")
 // analysisWorkBase and analysisWorkPerToken bound the steps that analyzing a
 // file may take: a bounded analysis refuses a file whose scans take more
 // than analysisWorkBase steps plus analysisWorkPerToken steps per token.
-// A scan that can run past the token it starts from, such as matching a
-// brace, counts each token it visits as a step, and each 64 bytes of text
-// it hashes or sorts; other work is linear in the tokens. Without the
-// limit, a file of unclosed braces, or of calls nested in calls, takes
-// time quadratic in its tokens while holding its share of the inspection
-// budget: 100,000 unclosed braces took 18 s. The most among 31 large npm
-// packages was 66 steps per token (pdfjs-dist).
+// A scan that can run past the token it starts from, such as splitting a
+// call's arguments, counts each token it visits as a step, and each 64
+// bytes of text it hashes or sorts; other work is linear in the tokens.
+// Most of these scans are linear too, but splitting calls nested in calls,
+// or walking objects whose depth a stray closing bracket lowers, takes
+// steps quadratic in the tokens, and without the limit the time to match.
+// The most among 31 large npm packages is 2.03 steps per token, and a file
+// made only of MCP tool definitions takes 2.60.
 const (
-	analysisWorkBase     = 1 << 16
-	analysisWorkPerToken = 512
+	analysisWorkBase     = 1 << 12
+	analysisWorkPerToken = 32
 )
 
 // ErrAnalysisLimit is returned when analyzing a file takes more steps than

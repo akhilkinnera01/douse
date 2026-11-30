@@ -145,3 +145,37 @@ func TestAnalysisWorkLimitRefusesQuadraticScans(t *testing.T) {
 		}
 	}
 }
+
+// TestBracketScansStayWithinTheWorkLimit covers files on which analysis
+// scanned from every bracket to the end of the file, or of the object
+// around it, taking steps quadratic in the tokens: braces or calls left
+// open, and objects or tool schemas nested in one another. Each fits the
+// work limit, and its bounded fingerprint matches the unbounded one.
+func TestBracketScansStayWithinTheWorkLimit(t *testing.T) {
+	t.Parallel()
+	for name, src := range map[string]string{
+		"unclosed braces":     strings.Repeat("{", 200_000),
+		"unclosed calls":      strings.Repeat("String.fromCharCode(", 50_000),
+		"nested objects":      strings.Repeat("{a: 'b', c: ", 20_000) + "1" + strings.Repeat("}", 20_000),
+		"nested tool schemas": strings.Repeat("{name: 'a', description: 'b', inputSchema: ", 2_000) + "{}" + strings.Repeat("}", 2_000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string][]byte{"package/index.js": []byte(src)}
+			got, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+				Package: "brackets",
+				Version: "1.0.0",
+				SHA512:  "sha",
+				Files:   files,
+			})
+			if err != nil {
+				t.Fatalf("%d-byte source: %v", len(src), err)
+			}
+			want := capability.BuildFingerprint("brackets", "1.0.0", "sha", nil, false, files, nil)
+			got.AnalyzedAt = want.AnalyzedAt
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("bounded fingerprint differs:\n got %d artifacts, %s\nwant %d artifacts, %s", len(got.MCPArtifacts), got.Capabilities, len(want.MCPArtifacts), want.Capabilities)
+			}
+		})
+	}
+}

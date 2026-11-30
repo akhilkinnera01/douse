@@ -258,108 +258,55 @@ func (s *fileScan) extractJSONSchemaObject(schemaObj span) (fields, required []s
 }
 
 func (s *fileScan) extractObjectNestedProp(obj span, targetKey string) (span, bool) {
-	if s.over() {
-		return span{}, false
-	}
-	objTokens := s.tokens[obj.open : obj.close+1]
-	depth := 0
-	for i := 0; i < len(objTokens); i++ {
-		tok := objTokens[i]
-		if tok.Kind == lexer.TokenPunct {
-			switch tok.Value {
-			case "{", "[", "(":
-				depth++
-				continue
-			case "}", "]", ")":
-				depth--
-				continue
-			}
-		}
-		if depth != 1 {
-			continue
-		}
+	tokens := s.tokens
+	for k := range s.topLevel(obj) {
+		tok := tokens[k]
 		if (tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) && tok.Value == targetKey &&
-			i+2 < len(objTokens) && objTokens[i+1].Kind == lexer.TokenPunct && objTokens[i+1].Value == ":" &&
-			objTokens[i+2].Kind == lexer.TokenPunct && objTokens[i+2].Value == "{" {
-			open := obj.open + i + 2
-			if end := s.findMatchingBrace(open, obj.close+1); end > open {
-				s.spend(i + 1)
-				return span{open, end}, true
+			k+2 <= obj.close && tokens[k+1].Kind == lexer.TokenPunct && tokens[k+1].Value == ":" &&
+			tokens[k+2].Kind == lexer.TokenPunct && tokens[k+2].Value == "{" {
+			if end := s.findMatchingBrace(k+2, obj.close+1); end > k+2 {
+				return span{k + 2, end}, true
 			}
 		}
 	}
-	s.spend(len(objTokens))
 	return span{}, false
 }
 
 func (s *fileScan) extractObjectArrayStrings(obj span, targetKey string) ([]string, bool) {
-	if s.over() {
-		return nil, false
-	}
-	objTokens := s.tokens[obj.open : obj.close+1]
-	depth := 0
-	for i := 0; i < len(objTokens); i++ {
-		tok := objTokens[i]
-		if tok.Kind == lexer.TokenPunct {
-			switch tok.Value {
-			case "{", "[", "(":
-				depth++
-				continue
-			case "}", "]", ")":
-				depth--
-				continue
-			}
-		}
-		if depth != 1 {
-			continue
-		}
-		if (tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) && tok.Value == targetKey &&
-			i+2 < len(objTokens) && objTokens[i+1].Kind == lexer.TokenPunct && objTokens[i+1].Value == ":" &&
-			objTokens[i+2].Kind == lexer.TokenPunct && objTokens[i+2].Value == "[" {
+	tokens := s.tokens
+	// Once no "]" follows a "[" within obj, none follows a later one.
+	unclosed := false
+	for k := range s.topLevel(obj) {
+		tok := tokens[k]
+		if !unclosed && (tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) && tok.Value == targetKey &&
+			k+2 <= obj.close && tokens[k+1].Kind == lexer.TokenPunct && tokens[k+1].Value == ":" &&
+			tokens[k+2].Kind == lexer.TokenPunct && tokens[k+2].Value == "[" {
 			var out []string
-			for j := i + 3; j < len(objTokens); j++ {
-				if objTokens[j].Kind == lexer.TokenPunct && objTokens[j].Value == "]" {
-					s.spend(j + 1)
+			for j := k + 3; j <= obj.close; j++ {
+				if tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "]" {
+					s.spend(j - k)
 					s.sortText(out)
 					return out, true
 				}
-				if objTokens[j].IsStringLiteral() && objTokens[j].Value != "" {
-					out = append(out, objTokens[j].Value)
+				if tokens[j].IsStringLiteral() && tokens[j].Value != "" {
+					out = append(out, tokens[j].Value)
 				}
 			}
-			s.spend(len(objTokens) - i - 3)
+			s.spend(obj.close - k)
+			unclosed = true
 		}
 	}
-	s.spend(len(objTokens))
 	return nil, false
 }
 
 func (s *fileScan) extractObjectTopLevelKeys(obj span) []string {
-	if s.over() {
-		return nil
-	}
-	objTokens := s.tokens[obj.open : obj.close+1]
-	s.spend(len(objTokens))
+	tokens := s.tokens
 	seen := make(map[string]bool)
 	var keys []string
-	depth := 0
-	for i := 0; i < len(objTokens); i++ {
-		tok := objTokens[i]
-		if tok.Kind == lexer.TokenPunct {
-			switch tok.Value {
-			case "{", "[", "(":
-				depth++
-				continue
-			case "}", "]", ")":
-				depth--
-				continue
-			}
-		}
-		if depth != 1 {
-			continue
-		}
+	for k := range s.topLevel(obj) {
+		tok := tokens[k]
 		if (tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) &&
-			i+1 < len(objTokens) && objTokens[i+1].Kind == lexer.TokenPunct && objTokens[i+1].Value == ":" {
+			k+1 <= obj.close && tokens[k+1].Kind == lexer.TokenPunct && tokens[k+1].Value == ":" {
 			s.spendText(len(tok.Value))
 			if tok.Value != "" && !seen[tok.Value] {
 				seen[tok.Value] = true
@@ -372,31 +319,13 @@ func (s *fileScan) extractObjectTopLevelKeys(obj span) []string {
 }
 
 func (s *fileScan) extractObjectScalarProps(obj span) map[string]string {
-	if s.over() {
-		return nil
-	}
-	objTokens := s.tokens[obj.open : obj.close+1]
-	s.spend(len(objTokens))
+	tokens := s.tokens
 	props := make(map[string]string)
-	depth := 0
-	for i := 0; i < len(objTokens); i++ {
-		tok := objTokens[i]
-		if tok.Kind == lexer.TokenPunct {
-			switch tok.Value {
-			case "{", "[", "(":
-				depth++
-				continue
-			case "}", "]", ")":
-				depth--
-				continue
-			}
-		}
-		if depth != 1 {
-			continue
-		}
+	for k := range s.topLevel(obj) {
+		tok := tokens[k]
 		if (tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) &&
-			i+2 < len(objTokens) && objTokens[i+1].Kind == lexer.TokenPunct && objTokens[i+1].Value == ":" {
-			val := objTokens[i+2]
+			k+2 <= obj.close && tokens[k+1].Kind == lexer.TokenPunct && tokens[k+1].Value == ":" {
+			val := tokens[k+2]
 			if val.IsStringLiteral() || val.Kind == lexer.TokenNumber ||
 				(val.Kind == lexer.TokenKeyword && (val.Value == "true" || val.Value == "false")) {
 				s.spendText(len(tok.Value))
@@ -490,19 +419,27 @@ type tokenSlice struct {
 	tokens   []lexer.Token
 }
 
-// splitCallArgs splits tokens inside (...) starting at openParenIdx into top-level arguments.
+// splitCallArgs splits tokens inside (...) starting at openParenIdx into
+// top-level arguments, returning them and the index of the closing ")", or
+// -1 if the call does not close. It scans the call's tokens, so splitting
+// calls nested in calls takes steps quadratic in the depth.
 func (s *fileScan) splitCallArgs(openParenIdx int) ([]tokenSlice, int) {
 	tokens := s.tokens
 	if openParenIdx >= len(tokens) || tokens[openParenIdx].Value != "(" || s.over() {
 		return nil, -1
 	}
+	closeIdx := int(s.pairs[openParenIdx])
+	if closeIdx < 0 {
+		return nil, -1
+	}
+	s.spend(closeIdx - openParenIdx)
 	var args []tokenSlice
 	argStart := openParenIdx + 1
 	parenDepth := 1
 	braceDepth := 0
 	bracketDepth := 0
 
-	for i := openParenIdx + 1; i < len(tokens); i++ {
+	for i := openParenIdx + 1; i < closeIdx; i++ {
 		tok := tokens[i]
 		if tok.Kind == lexer.TokenPunct {
 			switch tok.Value {
@@ -510,13 +447,6 @@ func (s *fileScan) splitCallArgs(openParenIdx int) ([]tokenSlice, int) {
 				parenDepth++
 			case ")":
 				parenDepth--
-				if parenDepth == 0 {
-					s.spend(i - openParenIdx)
-					if argStart <= i {
-						args = append(args, tokenSlice{startIdx: argStart, tokens: tokens[argStart:i]})
-					}
-					return args, i
-				}
 			case "{":
 				braceDepth++
 			case "}":
@@ -537,8 +467,7 @@ func (s *fileScan) splitCallArgs(openParenIdx int) ([]tokenSlice, int) {
 			}
 		}
 	}
-	s.spend(len(tokens) - openParenIdx)
-	return nil, -1
+	return append(args, tokenSlice{startIdx: argStart, tokens: tokens[argStart:closeIdx]}), closeIdx
 }
 
 func extractSingleString(ts tokenSlice) (string, bool) {
@@ -565,65 +494,33 @@ func (s *fileScan) extractLeadingObject(ts tokenSlice) (span, bool) {
 }
 
 // findMatchingBrace returns the index of the "}" that closes the "{" at
-// openIdx, looking no further than end, or -1.
+// openIdx, looking no further than end, or -1. A "{" that is not
+// punctuation, such as a string holding one, is closed where the first "{"
+// after it at the same depth is.
 func (s *fileScan) findMatchingBrace(openIdx, end int) int {
-	tokens := s.tokens
-	if openIdx >= end || tokens[openIdx].Value != "{" || s.over() {
+	if openIdx >= end || s.tokens[openIdx].Value != "{" {
 		return -1
 	}
-	depth := 0
-	for i := openIdx; i < end; i++ {
-		if tokens[i].Kind == lexer.TokenPunct {
-			if tokens[i].Value == "{" {
-				depth++
-			} else if tokens[i].Value == "}" {
-				depth--
-				if depth == 0 {
-					s.spend(i - openIdx + 1)
-					return i
-				}
-			}
-		}
+	if m := int(s.pairs[openIdx]); m < end {
+		return m
 	}
-	s.spend(end - openIdx)
 	return -1
 }
 
 // extractObjectStringProps extracts top-level `key: "string"` (or `"key": "string"`)
 // entries from an object literal token slice `{ ... }`.
 func (s *fileScan) extractObjectStringProps(obj span) map[string]string {
+	tokens := s.tokens
 	props := make(map[string]string)
-	if s.over() {
-		return props
-	}
-	objTokens := s.tokens[obj.open : obj.close+1]
-	if len(objTokens) < 2 {
-		return props
-	}
-	s.spend(len(objTokens))
-	depth := 0
-	for i := 0; i < len(objTokens); i++ {
-		tok := objTokens[i]
-		if tok.Kind == lexer.TokenPunct {
-			if tok.Value == "{" || tok.Value == "[" || tok.Value == "(" {
-				depth++
-				continue
-			}
-			if tok.Value == "}" || tok.Value == "]" || tok.Value == ")" {
-				depth--
-				continue
-			}
-		}
-		if depth != 1 {
-			continue
-		}
+	for k := range s.topLevel(obj) {
+		tok := tokens[k]
 		if (tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) &&
-			i+2 < len(objTokens) &&
-			objTokens[i+1].Kind == lexer.TokenPunct && objTokens[i+1].Value == ":" &&
-			objTokens[i+2].IsStringLiteral() {
+			k+2 <= obj.close &&
+			tokens[k+1].Kind == lexer.TokenPunct && tokens[k+1].Value == ":" &&
+			tokens[k+2].IsStringLiteral() {
 			s.spendText(len(tok.Value))
 			if _, exists := props[tok.Value]; !exists {
-				props[tok.Value] = objTokens[i+2].Value
+				props[tok.Value] = tokens[k+2].Value
 			}
 		}
 	}
@@ -631,25 +528,11 @@ func (s *fileScan) extractObjectStringProps(obj span) map[string]string {
 }
 
 func (s *fileScan) hasToolSchemaContext(obj span) bool {
-	if s.over() {
-		return false
-	}
-	allTokens, objStart := s.tokens, obj.open
-	objTokens := allTokens[obj.open : obj.close+1]
-	s.spend(len(objTokens))
+	tokens := s.tokens
 	// Check top-level keys inside the object for MCP schema properties.
-	depth := 0
-	for _, tok := range objTokens {
-		if tok.Kind == lexer.TokenPunct {
-			switch tok.Value {
-			case "{", "[", "(":
-				depth++
-			case "}", "]", ")":
-				depth--
-			}
-			continue
-		}
-		if depth == 1 && (tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) {
+	for k := range s.topLevel(obj) {
+		tok := tokens[k]
+		if tok.Kind == lexer.TokenIdent || tok.IsStringLiteral() {
 			switch tok.Value {
 			case "inputSchema", "outputSchema", "parameters", "annotations":
 				return true
@@ -658,9 +541,9 @@ func (s *fileScan) hasToolSchemaContext(obj span) bool {
 	}
 
 	// Otherwise check nearby preceding tokens for `tools:` array or McpServer/ListTools context.
-	lookback := max(0, objStart-12)
-	for j := objStart - 1; j >= lookback; j-- {
-		v := allTokens[j].Value
+	lookback := max(0, obj.open-12)
+	for j := obj.open - 1; j >= lookback; j-- {
+		v := tokens[j].Value
 		if v == "tools" || v == "McpServer" || v == "ListToolsRequestSchema" {
 			return true
 		}
