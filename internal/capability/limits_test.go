@@ -214,3 +214,35 @@ func TestToolCallSchemaArgumentsStayWithinTheWorkLimit(t *testing.T) {
 		t.Fatalf("got %d artifacts, want 1 with %d input fields", len(got.MCPArtifacts), fields)
 	}
 }
+
+// TestDestructuringRequireStaysWithinTheWorkLimit covers a destructuring
+// require of "os" whose argument sits behind a long run of parentheses,
+// after many braces inside strings. Each of those braces closes where the
+// pattern does, and the require was looked at again from each, taking
+// steps in the braces times the parentheses. The file fits the work limit,
+// its bounded fingerprint matches the unbounded one, and both see the call
+// to the destructured os.homedir.
+func TestDestructuringRequireStaysWithinTheWorkLimit(t *testing.T) {
+	t.Parallel()
+	const braces, parens = 100, 20_000
+	src := strings.Repeat("'{' ", braces) + "\nconst {homedir} = require" + strings.Repeat("(", parens) +
+		"'os'" + strings.Repeat(")", parens) + ";\nhomedir();\n"
+	files := map[string][]byte{"package/index.js": []byte(src)}
+	got, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+		Package: "os",
+		Version: "1.0.0",
+		SHA512:  "sha",
+		Files:   files,
+	})
+	if err != nil {
+		t.Fatalf("%d-byte source: %v", len(src), err)
+	}
+	want := capability.BuildFingerprint("os", "1.0.0", "sha", nil, false, files, nil)
+	got.AnalyzedAt = want.AnalyzedAt
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("bounded fingerprint differs from the unbounded one")
+	}
+	if !got.Capabilities.Has(model.CapEnvAccess) {
+		t.Fatalf("capabilities %s, want %s", got.Capabilities, model.CapEnvAccess)
+	}
+}
