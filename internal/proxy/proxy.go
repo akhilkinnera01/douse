@@ -87,8 +87,13 @@ type Config struct {
 	// packument time map. The zero value is the safe one: without timestamps
 	// the 72h anchor cannot be verified, so unseen predecessors are not trusted.
 	// When set, a version with no publish time is checked against the next
-	// older release instead, which stops a payload published twice in a row
-	// but not one published three or more times.
+	// older release instead. That release vouches for it only if it is a
+	// trusted baseline itself (approved, seeded from a lockfile, or admitted,
+	// possibly through a chain of such releases that the predecessor walk
+	// follows) or its own publish time shows that it is 72h old, so copies of
+	// a payload cannot vouch for one another however many there are. On a
+	// cold cache with nothing trusted, a package from such a registry is then
+	// judged without a baseline.
 	AllowMissingPublishTimestamps bool
 	TrustProxyHeaders             bool
 	AllowPrivateUpstream          bool

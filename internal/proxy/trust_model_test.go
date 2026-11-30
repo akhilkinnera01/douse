@@ -99,7 +99,8 @@ func TestCG01_DoublePublishCannotLaunderPredecessor(t *testing.T) {
 
 // TestCG01_LegitimateEstablishedSDKStillFastLanes verifies that an established
 // HTTP SDK (axios-like: 1.0.0 -> 1.1.0 -> 1.1.1 all legitimately having ENV+NET)
-// still passes via continuity verification with 0 false positives on cold cache.
+// still passes via continuity verification with 0 false positives when nothing
+// but its first release is trusted.
 func TestCG01_LegitimateEstablishedSDKStillFastLanes(t *testing.T) {
 	mk := func(ver string) []byte {
 		return buildTestTarball(t, "sdk-http", ver, nil, map[string]string{
@@ -142,7 +143,19 @@ func TestCG01_LegitimateEstablishedSDKStillFastLanes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The mock registry omits the time map, so opt in to the missing-timestamp
-	// mode to exercise the continuity comparison itself.
+	// mode to exercise the continuity comparison itself. Without publish times
+	// a continuity anchor vouches only if it is a trusted baseline (issue #44),
+	// so 1.0.0 is seeded from a lockfile; nothing else is in the store.
+	if err := st.PutDecision(model.DecisionRecord{
+		Package:        "sdk-http",
+		Version:        "1.0.0",
+		SHA512:         store.SHA512Hex(v100),
+		State:          model.TrustAdmitted,
+		BaselineSource: "lockfile_seed",
+		Reason:         "seeded from package-lock.json (TOFU)",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	srv, err := NewServer(Config{
 		UpstreamURL:                   reg.URL,
 		Store:                         st,
@@ -423,7 +436,7 @@ func TestSharedPredecessorFingerprintStaysUnchanged(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			admitted, hard, reason, err := srv.verifyPredecessorTrust(ctx, pkg, fp, model.OSVDisabled, &anchorMeta, nil, "")
+			admitted, hard, reason, err := srv.verifyPredecessorTrust(ctx, nil, pkg, fp, model.OSVDisabled, &anchorMeta, nil, "")
 			if err != nil || admitted || !hard || !strings.Contains(reason, "escalation vs 1.0.0") {
 				errs <- fmt.Errorf("verify 1.0.1 = (admitted %v, hard %v, %q, %v), want a hard rejection for the escalation over 1.0.0", admitted, hard, reason, err)
 			}
