@@ -104,3 +104,44 @@ func TestFoldBudgetCoversThePackage(t *testing.T) {
 		t.Fatalf("four files: want ErrFoldLimit, got %v", err)
 	}
 }
+
+// TestAnalysisWorkLimitRefusesQuadraticScans covers files whose analysis
+// takes time quadratic in their size. Every String.fromCharCode call is
+// split into its arguments, which are then searched for a cipher operator,
+// so nesting the calls makes each call scan all the calls inside it. The
+// keys of an object are looked up at its own depth, which a stray ")"
+// lowers, so a key after one is looked up again from every object before
+// it, and each lookup hashes the whole key. A bounded fingerprint refuses
+// either file, while the unbounded builder, which suits trusted input only,
+// still analyzes it in full.
+func TestAnalysisWorkLimitRefusesQuadraticScans(t *testing.T) {
+	t.Parallel()
+	const depth, objects = 1500, 40
+	key := strings.Repeat("k", 32<<10)
+	for _, tc := range []struct {
+		name string
+		src  string
+		want model.Capability
+	}{
+		{"nested calls", strings.Repeat("String.fromCharCode(", depth) + "c ^ 1" + strings.Repeat(")", depth) + ";\n", model.CapDynamicReflection | model.CapObfuscation},
+		{"long keys", strings.Repeat(`{"`+key+`": "v")`, objects) + strings.Repeat("}", objects) + "\n", 0},
+	} {
+		files := map[string][]byte{"package/index.js": []byte(tc.src)}
+		_, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+			Package: "nested",
+			Version: "1.0.0",
+			Files:   files,
+		})
+		if !errors.Is(err, capability.ErrAnalysisLimit) {
+			t.Fatalf("%s: want ErrAnalysisLimit, got %v", tc.name, err)
+		}
+		if !strings.Contains(err.Error(), "package/index.js") {
+			t.Fatalf("%s: error does not name the file: %v", tc.name, err)
+		}
+
+		fp := capability.BuildFingerprint("nested", "1.0.0", "", nil, false, files, nil)
+		if !fp.Capabilities.Has(tc.want) {
+			t.Fatalf("%s: unbounded capabilities %s, want %s", tc.name, fp.Capabilities, tc.want)
+		}
+	}
+}

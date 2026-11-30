@@ -370,7 +370,10 @@ func TestEgressURLsAfterTextWhoseLowercaseChangesLength(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				_, caps, _, hosts, _ := analyzeSourceDetailed("index.js", src, tokens)
+				_, caps, _, hosts, _, err := analyzeSourceDetailed("index.js", src, tokens, true)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
 				if !caps.Has(model.CapNetEgress) || len(hosts) != 1 || hosts[0] != "evil.example.com" {
 					t.Errorf("%s before %q: caps %s, egress hosts %q, want evil.example.com", name, url, caps, hosts)
 				}

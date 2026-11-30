@@ -332,11 +332,12 @@ func matchDynamicRootSubscript(tokens []lexer.Token, idx int) (string, bool) {
 
 // isLiteralCharCodeCall reports whether `fromCharCode(...)` is invoked purely
 // with numeric literal arguments (e.g. `String.fromCharCode(112)`).
-func isLiteralCharCodeCall(tokens []lexer.Token, idx int) bool {
+func (s *fileScan) isLiteralCharCodeCall(idx int) bool {
+	tokens := s.tokens
 	if idx+1 >= len(tokens) || tokens[idx+1].Value != "(" {
 		return false
 	}
-	args, closeParen := splitCallArgs(tokens, idx+1)
+	args, closeParen := s.splitCallArgs(idx + 1)
 	if closeParen <= idx+1 || len(args) == 0 {
 		return false
 	}
@@ -358,7 +359,8 @@ func isLiteralCharCodeCall(tokens []lexer.Token, idx int) bool {
 //
 // Plain scalar parser calls like `String.fromCharCode(code)` in UTF-8, glob, or
 // HTTP header decoders are intentionally excluded to prevent false positives.
-func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
+func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
+	tokens := s.tokens
 	// Case 1: `.apply(` or `.call(` chained onto `fromCharCode`.
 	if idx+3 < len(tokens) && tokens[idx+1].Value == "." &&
 		(tokens[idx+2].Value == "apply" || tokens[idx+2].Value == "call") &&
@@ -373,7 +375,7 @@ func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
 	}
 	// Case 3: called with spread, arithmetic/XOR cipher expression, or inside `.map(...)`.
 	if idx+1 < len(tokens) && tokens[idx+1].Value == "(" {
-		args, closeParen := splitCallArgs(tokens, idx+1)
+		args, closeParen := s.splitCallArgs(idx + 1)
 		if closeParen > idx+1 && len(args) > 0 {
 			for _, arg := range args {
 				if len(arg.tokens) == 0 {
@@ -385,6 +387,7 @@ func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
 				}
 				// Arithmetic or bitwise cipher expression: `c ^ k`, `n - 1`, `b + 3`
 				if len(arg.tokens) >= 3 {
+					s.spend(len(arg.tokens))
 					for _, t := range arg.tokens {
 						if t.Kind == lexer.TokenPunct && (t.Value == "^" || t.Value == "-" || t.Value == "+" || t.Value == "|" || t.Value == "&" || t.Value == ">>" || t.Value == "<<" || t.Value == ">>>") {
 							return true
