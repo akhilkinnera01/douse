@@ -844,6 +844,9 @@ func (s *Server) verifyPredecessorTrust(
 			}
 			next := *fp
 			delta := ComputeFullDelta(anchorFP, &next)
+			if err := s.checkDependencyHistory(ctx, &delta, &next, authHeaders); err != nil {
+				return false, false, "", err
+			}
 			// With OSV enabled, the walk has already asked about fp: OSV
 			// listed no malware advisory or, with osv-fail-mode open, did not
 			// answer, and fp is then judged as it would be without OSV.
@@ -899,7 +902,10 @@ func (s *Server) verifyPredecessorTrust(
 	// given, so compare a copy.
 	next := *fp
 	anchorDelta := ComputeFullDelta(anchorFP, &next)
-	if len(anchorDelta.ChangedBinaries) != 0 || anchorDelta.Added != 0 || anchorDelta.BehavioralCoupling || anchorDelta.FileCouplingAdded ||
+	if err := s.checkDependencyHistory(ctx, &anchorDelta, &next, authHeaders); err != nil {
+		return false, false, "", err
+	}
+	if len(anchorDelta.YoungDependencies)+len(anchorDelta.UnimportedDependencies)+len(anchorDelta.UnverifiedDependencies) > 0 || len(anchorDelta.ChangedBinaries) != 0 || anchorDelta.Added != 0 || anchorDelta.BehavioralCoupling || anchorDelta.FileCouplingAdded ||
 		len(anchorDelta.NewSuspiciousEgress) > 0 || len(anchorDelta.AddedNonRegistryDeps) > 0 ||
 		len(anchorDelta.MCPDiffs) > 0 || len(anchorDelta.ScriptsChanged) > 0 {
 		return false, true, fmt.Sprintf("unreviewed capability escalation vs %s (%s)", anchorFP.Version, anchorDelta.Added.String()), nil
