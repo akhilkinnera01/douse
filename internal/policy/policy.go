@@ -346,6 +346,16 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if delta.Added.Has(model.CapNativeBinary) || (prev == nil && next.Capabilities.Has(model.CapNativeBinary)) {
 		reasons = append(reasons, "precompiled native binary (.node) introduced")
 	}
+	// Fetched content run as code lets a release become anything once it
+	// runs, so a newly added pattern quarantines whatever else the package
+	// already does. One the baseline already had is inherited.
+	if delta.Added.Has(model.CapDownloadExec) {
+		if prev == nil && !delta.Established {
+			reasons = append(reasons, "brand-new package contains a download-and-execute pattern (fetched code is executed)")
+		} else {
+			reasons = append(reasons, "download-and-execute pattern introduced (fetched code is executed)")
+		}
+	}
 	if delta.Added.Has(model.CapObfuscation) && next.Capabilities.Has(model.CapCodeExec) {
 		reasons = append(reasons, "obfuscation added alongside code execution capability")
 	}
