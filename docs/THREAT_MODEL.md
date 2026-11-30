@@ -92,3 +92,7 @@ For `capgate` to deliver its designed guarantees, operators MUST preserve these 
 2. **Integrity Verification:** `npm` lockfiles and `capgate` SRI verification must remain enabled so an upstream MITM cannot swap tarballs after inspection.
 3. **Human Discipline on `capgate approve`:** `ALLOW_APPROVED` trusts the human who ran `capgate approve <pkg>@<ver> --sha512 <hash>`. Approving without inspecting `ForensicLines` defeats the gate—though the SHA-512 binding guarantees that only the exact reviewed tarball is unlocked.
 4. **Layered Runtime Controls:** Pair `capgate` with `ignore-scripts=true` where feasible, container/sandbox isolation for MCP servers, and outbound network egress allowlists in CI.
+
+## Private registries without publish dates
+
+With missing dates allowed, the predecessor walk follows at most four candidates. A chain of undated releases needs an approved, seeded or verified baseline. On an empty store, packages without such a baseline have all capabilities evaluated as newly added.
