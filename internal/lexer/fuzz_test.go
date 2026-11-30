@@ -1,6 +1,10 @@
 package lexer
 
-import "testing"
+import (
+	"errors"
+	"reflect"
+	"testing"
+)
 
 func FuzzExtractTokens(f *testing.F) {
 	seeds := [][]byte{
@@ -22,6 +26,27 @@ func FuzzExtractTokens(f *testing.F) {
 			return
 		}
 		toks := ExtractTokens("fuzz.js", data)
+		count := CountTokens(data)
+		raw := ExtractRawTokens("fuzz.js", data)
+		if count != len(raw) {
+			t.Fatalf("CountTokens = %d, ExtractRawTokens produced %d tokens", count, len(raw))
+		}
+		if count > len(data) || len(toks) > count {
+			t.Fatalf("token counts out of bounds: %d raw, %d folded, %d bytes", count, len(toks), len(data))
+		}
+		// Folding within a budget either matches unbounded folding or refuses.
+		bounded, err := ExtractTokensWithBudget("fuzz.js", data, NewFoldBudget(len(data)))
+		if err != nil && !errors.Is(err, ErrFoldLimit) {
+			t.Fatalf("ExtractTokensWithBudget: unexpected error %v", err)
+		}
+		if err == nil && !reflect.DeepEqual(bounded, toks) {
+			t.Fatal("folding within budget differs from unbounded folding")
+		}
+		// Every fold is charged: an empty budget fails exactly when a fold
+		// merges tokens.
+		if _, err := ExtractTokensWithBudget("fuzz.js", data, &FoldBudget{}); (err == nil) != (len(toks) == len(raw)) {
+			t.Fatalf("empty budget: err=%v with %d folded and %d raw tokens", err, len(toks), len(raw))
+		}
 		for _, tok := range toks {
 			if tok.Line < 1 {
 				t.Fatalf("invalid line number %d for token %+v", tok.Line, tok)

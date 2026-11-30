@@ -4,7 +4,10 @@ package capability
 
 import (
 	"bytes"
+	"cmp"
+	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,6 +31,46 @@ const (
 	minifiedBlobBytes  = 10 * 1024
 	minifiedMaxLines   = 3
 )
+
+// maxEvidence caps the evidence a whole fingerprint keeps. Evidence only
+// explains a decision: the capabilities that drive it are recorded in full,
+// so evidence past this cap is dropped, as it is past maxEvidencePerFile.
+// Without it, evidence grows with the file count: a 208 KiB tarball of
+// 12,000 small files kept 2.4M items and grew the heap by 2.9 GiB. The most
+// among 31 large npm packages was 8,987 (aws-cdk-lib).
+const maxEvidence = 20_000
+
+// maxEgressDestinations caps the distinct egress hosts a fingerprint keeps,
+// and separately its distinct suspicious egress sinks. Unlike evidence,
+// both drive decisions, so a package with more is refused rather than
+// fingerprinted in part. The most among 31 large npm packages was 328 hosts
+// (googleapis) and no suspicious sinks.
+const maxEgressDestinations = 10_000
+
+// ErrFingerprintLimit is returned when a package yields more egress hosts,
+// suspicious egress sinks, MCP artifacts or MCP artifact text than a
+// fingerprint keeps.
+var ErrFingerprintLimit = errors.New("fingerprint exceeds limit")
+
+// analysisWorkBase and analysisWorkPerToken bound the steps that analyzing a
+// file may take: a bounded analysis refuses a file whose scans take more
+// than analysisWorkBase steps plus analysisWorkPerToken steps per token.
+// A scan that can run past the token it starts from, such as splitting a
+// call's arguments, counts each token it visits as a step, and each 64
+// bytes of text it hashes or sorts; other work is linear in the tokens.
+// Most of these scans are linear too, but splitting calls nested in calls,
+// or walking objects whose depth a stray closing bracket lowers, takes
+// steps quadratic in the tokens, and without the limit the time to match.
+// The most among 31 large npm packages is 2.03 steps per token, and a file
+// made only of MCP tool definitions takes 2.60.
+const (
+	analysisWorkBase     = 1 << 12
+	analysisWorkPerToken = 32
+)
+
+// ErrAnalysisLimit is returned when analyzing a file takes more steps than
+// analysisWorkBase and analysisWorkPerToken allow.
+var ErrAnalysisLimit = errors.New("analysis exceeds work limit")
 
 var secretPathSubstrings = []string{
 	".ssh",
@@ -127,21 +170,45 @@ var globalObjects = map[string]bool{
 
 // AnalyzeSource lexes and inspects a single JS/TS/MJS/CJS source file, returning
 // pinned capability evidence, the combined capability bitmask, and any extracted
-// MCP tool-registration artifacts.
+// MCP tool-registration artifacts. Its constant folding and analysis work
+// are unbounded, as in BuildFingerprint, and it stops collecting artifacts
+// just past their caps.
 func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact) {
-	ev, caps, arts, _, _ := analyzeSourceDetailed(filename, src)
+	tokens, _ := sourceTokens(filename, src, nil)
+	ev, caps, arts, _, _, _ := analyzeSourceDetailed(filename, src, tokens, false)
 	return ev, caps, arts
 }
 
-func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
-	tokens := propagateConstStrings(lexer.ExtractTokens(filename, src))
-	lines := buildLineOffsets(src)
+// sourceTokens lexes src and folds its constants within budget, producing the
+// token stream that analyzeSourceDetailed inspects. A nil budget is unlimited.
+func sourceTokens(filename string, src []byte, budget *lexer.FoldBudget) ([]lexer.Token, error) {
+	tokens, err := lexer.ExtractTokensWithBudget(filename, src, budget)
+	if err != nil {
+		return nil, err
+	}
+	return propagateConstStrings(tokens, budget)
+}
 
+// analyzeSourceDetailed inspects the tokens of one file, returning its
+// evidence, capabilities, MCP artifacts, egress hosts and suspicious egress
+// sinks. If bounded, a file whose scans take more steps than its tokens
+// allow fails with ErrAnalysisLimit.
+func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token, bounded bool) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string, error) {
+	s := newFileScan(tokens, bounded)
+	ev, caps, arts, hosts, susp := s.analyze(filename, src)
+	if s.over() {
+		return nil, 0, nil, nil, nil, fmt.Errorf("%w: more than %d steps for %d tokens", ErrAnalysisLimit, s.limit, len(tokens))
+	}
+	return ev, caps, arts, hosts, susp, nil
+}
+
+func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
+	tokens := s.tokens
 	var (
 		evidence         []model.Evidence
 		caps             model.Capability
-		egressHosts      []string
-		suspiciousEgress []string
+		egressHosts      = destinations{}
+		suspiciousEgress = destinations{}
 	)
 
 	addEvidence := func(capBit model.Capability, line int, reason string) {
@@ -149,13 +216,15 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 		if len(evidence) >= maxEvidencePerFile {
 			return
 		}
+		// Reasons quote identifiers and hosts from the source, which can be as
+		// long as the file, so they are truncated like snippets. Snippets are
+		// filled in once the file's evidence is known.
 		evidence = append(evidence, model.Evidence{
 			Capability: capBit,
 			CapName:    capBit.String(),
 			File:       filename,
 			Line:       line,
-			Snippet:    snippetAtLine(src, lines, line),
-			Reason:     reason,
+			Reason:     truncateSnippet(reason),
 		})
 	}
 
@@ -164,7 +233,7 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 	osAliases := map[string]bool{"os": true}
 	osFnAliases := map[string]bool{}
 	vmAliases := map[string]bool{"vm": true}
-	collectModuleBindings(tokens, osAliases, osFnAliases, vmAliases)
+	s.collectModuleBindings(osAliases, osFnAliases, vmAliases)
 	requireAliases := collectRequireAliases(tokens)
 
 	// 1. Imports & require(...) checks (NetEgress and CodeExec).
@@ -216,9 +285,9 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 				addEvidence(model.CapSecretPaths, tok.Line, fmt.Sprintf("references sensitive path/token %q", pat))
 			}
 			if hosts, susp := extractEgressDestinations(tok.Value); len(hosts) > 0 || len(susp) > 0 {
-				egressHosts = appendUniqueSorted(egressHosts, hosts...)
+				egressHosts.add(hosts...)
 				if len(susp) > 0 {
-					suspiciousEgress = appendUniqueSorted(suspiciousEgress, susp...)
+					suspiciousEgress.add(susp...)
 					for _, s := range susp {
 						addEvidence(model.CapNetEgress, tok.Line, fmt.Sprintf("references suspicious egress sink %q", s))
 					}
@@ -313,18 +382,18 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 			if charCodeFirstLine == 0 {
 				charCodeFirstLine = tok.Line
 			}
-			if isLiteralCharCodeCall(tokens, i) {
+			if s.isLiteralCharCodeCall(i) {
 				literalCharCodeCalls++
 			}
-			if isCharCodeFlood(tokens, i) {
+			if s.isCharCodeFlood(i) {
 				addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("constructs string via String.%s() numeric sequence", tok.Value))
-			} else if isDynamicCharCodeUse(tokens, i) {
+			} else if s.isDynamicCharCodeUse(i) {
 				addEvidence(model.CapDynamicReflection|model.CapObfuscation, tok.Line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", tok.Value))
 			}
 		}
 
 		// Encoded decode call detection: Buffer.from(..., "base64"|"hex") or atob(...).
-		if bc, ok := matchBase64Call(tokens, i); ok {
+		if bc, ok := s.matchBase64Call(i); ok {
 			base64Calls = append(base64Calls, bc)
 			if bc.decoded != "" {
 				decCaps, decReasons, decHosts, decSusp := inspectDecodedPayload(bc.decoded)
@@ -336,11 +405,9 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 						hasEvalOrExecInFile = true
 					}
 				}
-				if len(decHosts) > 0 {
-					egressHosts = appendUniqueSorted(egressHosts, decHosts...)
-				}
+				egressHosts.add(decHosts...)
 				if len(decSusp) > 0 {
-					suspiciousEgress = appendUniqueSorted(suspiciousEgress, decSusp...)
+					suspiciousEgress.add(decSusp...)
 					for _, s := range decSusp {
 						addEvidence(model.CapNetEgress|model.CapObfuscation, bc.line, fmt.Sprintf("decoded %s payload references suspicious egress sink %q", bc.kind, s))
 					}
@@ -371,8 +438,9 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 		addEvidence(model.CapObfuscation, 1, fmt.Sprintf("minified single-line blob (%d bytes on %d lines with short identifiers)", len(src), countSourceLines(src)))
 	}
 
-	artifacts := extractMCPArtifacts(filename, tokens)
-	return evidence, caps, artifacts, egressHosts, suspiciousEgress
+	fillSnippets(src, evidence)
+	artifacts := s.extractMCPArtifacts(filename)
+	return evidence, caps, artifacts, egressHosts.sorted(), suspiciousEgress.sorted()
 }
 
 // PackageExtras carries additional archive-level security signals extracted
@@ -400,9 +468,20 @@ type FingerprintInput struct {
 	OptionalDependencies map[string]string
 }
 
-// BuildFingerprintFromInput constructs a static Fingerprint from a structured FingerprintInput.
-func BuildFingerprintFromInput(in FingerprintInput) model.Fingerprint {
-	return BuildFingerprintWithExtras(
+// BuildFingerprintFromInput constructs a static Fingerprint from a structured
+// FingerprintInput. Constant folding runs within a lexer.FoldBudget of four
+// times each file's size plus 1 MiB, and of four times the size of all
+// analyzed files plus 1 MiB across the package. Exceeding either fails the
+// whole fingerprint with an error wrapping lexer.ErrFoldLimit: such a package
+// must be refused like a tarball over its limits, because analyzing it
+// without those folds could miss capabilities. Likewise, a package with
+// more egress hosts, suspicious egress sinks or MCP artifacts than a
+// fingerprint keeps fails with an error wrapping ErrFingerprintLimit, since
+// dropping some could hide a change that decisions depend on, and one with a
+// file whose analysis takes more steps than its tokens allow fails with an
+// error wrapping ErrAnalysisLimit.
+func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
+	return buildFingerprint(
 		in.Package,
 		in.Version,
 		in.SHA512,
@@ -416,12 +495,16 @@ func BuildFingerprintFromInput(in FingerprintInput) model.Fingerprint {
 			Dependencies:         in.Dependencies,
 			OptionalDependencies: in.OptionalDependencies,
 		},
+		true,
 	)
 }
 
 // BuildFingerprint constructs a complete static Fingerprint for an npm package
 // version from its metadata, lifecycle scripts, binding.gyp presence, source
 // files, and any pre-extracted non-code MCP artifacts (such as SKILL.md).
+// Unlike BuildFingerprintFromInput it does not bound constant folding or
+// analysis work or refuse a package past the fingerprint's caps, so it
+// suits trusted fixtures, not untrusted packages.
 func BuildFingerprint(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -434,7 +517,8 @@ func BuildFingerprint(
 
 // BuildFingerprintWithExtras constructs a Fingerprint including archive-level
 // extras such as prebuilt .node native binaries, .wasm modules, and remote
-// URL/git dependencies.
+// URL/git dependencies. Like BuildFingerprint, it does not bound constant
+// folding or analysis work or refuse a package past the fingerprint's caps.
 func BuildFingerprintWithExtras(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -443,6 +527,24 @@ func BuildFingerprintWithExtras(
 	extraArtifacts []model.MCPArtifact,
 	extras PackageExtras,
 ) model.Fingerprint {
+	fp, _ := buildFingerprint(pkg, ver, sha512, scripts, hasBindingGyp, files, extraArtifacts, extras, false)
+	return fp
+}
+
+// buildFingerprint implements the fingerprint builders. With bounded,
+// folding runs within lexer.FoldBudgets, analysis within the steps each
+// file's tokens allow, and a package whose egress destinations or MCP
+// artifacts exceed their caps fails with ErrFingerprintLimit. Otherwise it
+// cannot fail, and stops collecting each of those just past its cap.
+func buildFingerprint(
+	pkg, ver, sha512 string,
+	scripts map[string]string,
+	hasBindingGyp bool,
+	files map[string][]byte,
+	extraArtifacts []model.MCPArtifact,
+	extras PackageExtras,
+	bounded bool,
+) (model.Fingerprint, error) {
 	fp := model.Fingerprint{
 		AnalyzerVersion: AnalyzerVersion,
 		Package:         pkg,
@@ -460,30 +562,33 @@ func BuildFingerprintWithExtras(
 		}
 	}
 
+	egressHosts, suspiciousEgress := destinations{}, destinations{}
+	codeArtifactText := 0
+
 	// Inspect npm install lifecycle hooks and their shell command payloads.
 	for _, hook := range lifecycleScripts {
 		if cmd := strings.TrimSpace(scripts[hook]); cmd != "" {
 			fp.Capabilities |= model.CapInstallHook
-			fp.Evidence = append(fp.Evidence, model.Evidence{
+			fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 				Capability: model.CapInstallHook,
 				CapName:    model.CapInstallHook.String(),
 				File:       "package.json",
 				Line:       1,
-				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+				Snippet:    scriptSnippet(hook, cmd),
 				Reason:     fmt.Sprintf("defines npm lifecycle script %q", hook),
 			})
 			scCaps, scEv, scHosts, scSusp := analyzeLifecycleScript(hook, cmd)
 			fp.Capabilities |= scCaps
-			fp.Evidence = append(fp.Evidence, scEv...)
-			fp.EgressHosts = appendUniqueSorted(fp.EgressHosts, scHosts...)
-			fp.SuspiciousEgress = appendUniqueSorted(fp.SuspiciousEgress, scSusp...)
+			fp.Evidence = appendEvidence(fp.Evidence, scEv...)
+			egressHosts.add(scHosts...)
+			suspiciousEgress.add(scSusp...)
 		}
 	}
 
 	// Phantom Gyp native build detection.
 	if hasBindingGyp {
 		fp.Capabilities |= model.CapPhantomGyp
-		fp.Evidence = append(fp.Evidence, model.Evidence{
+		fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 			Capability: model.CapPhantomGyp,
 			CapName:    model.CapPhantomGyp.String(),
 			File:       "binding.gyp",
@@ -499,7 +604,7 @@ func BuildFingerprintWithExtras(
 		slices.Sort(sortedBins)
 		fp.Capabilities |= model.CapNativeBinary
 		for _, binPath := range sortedBins {
-			fp.Evidence = append(fp.Evidence, model.Evidence{
+			fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 				Capability: model.CapNativeBinary,
 				CapName:    model.CapNativeBinary.String(),
 				File:       binPath,
@@ -516,7 +621,7 @@ func BuildFingerprintWithExtras(
 		slices.Sort(sortedWasm)
 		fp.Capabilities |= model.CapCodeExec
 		for _, wasmPath := range sortedWasm {
-			fp.Evidence = append(fp.Evidence, model.Evidence{
+			fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 				Capability: model.CapCodeExec,
 				CapName:    model.CapCodeExec.String(),
 				File:       wasmPath,
@@ -538,13 +643,38 @@ func BuildFingerprintWithExtras(
 	}
 	slices.Sort(filenames)
 
+	// Folding is bounded per file by the file's size and across the package
+	// by the size of everything analyzed, which also bounds what evidence and
+	// artifacts can keep of folded strings.
+	var packageBudget *lexer.FoldBudget
+	if bounded {
+		analyzed := 0
+		for _, name := range filenames {
+			if isAnalyzableScript(name, files[name]) {
+				analyzed += len(files[name])
+			}
+		}
+		packageBudget = lexer.NewFoldBudget(analyzed)
+	}
+
 	for _, name := range filenames {
 		content := files[name]
 		fp.TotalBytes += int64(len(content))
 		if !isAnalyzableScript(name, content) {
 			continue
 		}
-		ev, caps, arts, hosts, susp := analyzeSourceDetailed(name, content)
+		var budget *lexer.FoldBudget
+		if packageBudget != nil {
+			budget = packageBudget.Sub(len(content))
+		}
+		tokens, err := sourceTokens(name, content, budget)
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
+		}
+		ev, caps, arts, hosts, susp, err := analyzeSourceDetailed(name, content, tokens, bounded)
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
+		}
 		fp.Capabilities |= caps
 		if caps != 0 {
 			if fp.FileCaps == nil {
@@ -552,17 +682,49 @@ func BuildFingerprintWithExtras(
 			}
 			fp.FileCaps[name] = caps
 		}
-		fp.EgressHosts = appendUniqueSorted(fp.EgressHosts, hosts...)
-		fp.SuspiciousEgress = appendUniqueSorted(fp.SuspiciousEgress, susp...)
-		fp.Evidence = append(fp.Evidence, ev...)
+		egressHosts.add(hosts...)
+		suspiciousEgress.add(susp...)
+		fp.Evidence = appendEvidence(fp.Evidence, ev...)
 		fp.MCPArtifacts = append(fp.MCPArtifacts, arts...)
+		for _, a := range arts {
+			codeArtifactText += mcpArtifactText(a)
+		}
+		if bounded {
+			if err := checkFingerprintCaps(len(egressHosts), len(suspiciousEgress), len(fp.MCPArtifacts), codeArtifactText); err != nil {
+				return model.Fingerprint{}, err
+			}
+		}
 	}
 
 	if len(extraArtifacts) > 0 {
 		fp.MCPArtifacts = append(fp.MCPArtifacts, extraArtifacts...)
 	}
+	if bounded {
+		if err := checkFingerprintCaps(len(egressHosts), len(suspiciousEgress), len(fp.MCPArtifacts), codeArtifactText); err != nil {
+			return model.Fingerprint{}, err
+		}
+	}
+	fp.EgressHosts = egressHosts.sorted()
+	fp.SuspiciousEgress = suspiciousEgress.sorted()
 
-	return fp
+	return fp, nil
+}
+
+// checkFingerprintCaps fails with ErrFingerprintLimit when a fingerprint's
+// egress hosts, suspicious egress sinks, MCP artifacts or the text of the
+// artifacts found in code exceed their caps.
+func checkFingerprintCaps(hosts, suspicious, artifacts, codeArtifactText int) error {
+	switch {
+	case hosts > maxEgressDestinations:
+		return fmt.Errorf("%w: more than %d egress hosts", ErrFingerprintLimit, maxEgressDestinations)
+	case suspicious > maxEgressDestinations:
+		return fmt.Errorf("%w: more than %d suspicious egress sinks", ErrFingerprintLimit, maxEgressDestinations)
+	case artifacts > maxMCPArtifacts:
+		return fmt.Errorf("%w: more than %d MCP artifacts", ErrFingerprintLimit, maxMCPArtifacts)
+	case codeArtifactText > maxMCPArtifactText:
+		return fmt.Errorf("%w: more than %d bytes of MCP artifact text in code", ErrFingerprintLimit, maxMCPArtifactText)
+	}
+	return nil
 }
 
 // ComputeDelta compares an optional previous version Fingerprint against next
@@ -613,7 +775,7 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 						CapName:    model.CapInstallHook.String(),
 						File:       "package.json",
 						Line:       1,
-						Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, nextCmd)),
+						Snippet:    scriptSnippet(hook, nextCmd),
 						Reason:     fmt.Sprintf("modified existing npm lifecycle script %q", hook),
 					})
 				}
@@ -809,6 +971,13 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 }
 
 func extractFirstStringArg(tokens []lexer.Token, openParenIdx int) (string, bool) {
+	val, _, ok := firstStringArg(tokens, openParenIdx)
+	return val, ok
+}
+
+// firstStringArg is extractFirstStringArg, also returning the index of the
+// last token it looks at.
+func firstStringArg(tokens []lexer.Token, openParenIdx int) (string, int, bool) {
 	j := openParenIdx + 1
 	parenDepth := 0
 	for j < len(tokens) && tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "(" {
@@ -816,28 +985,46 @@ func extractFirstStringArg(tokens []lexer.Token, openParenIdx int) (string, bool
 		j++
 	}
 	if j >= len(tokens) || !tokens[j].IsStringLiteral() {
-		return "", false
+		return "", j, false
 	}
 	val := tokens[j].Value
 	j++
 	for parenDepth > 0 {
 		if j >= len(tokens) || tokens[j].Value != ")" {
-			return "", false
+			return "", j, false
 		}
 		parenDepth--
 		j++
 	}
 	if j < len(tokens) && (tokens[j].Value == ")" || tokens[j].Value == ",") {
-		return val, true
+		return val, j, true
 	}
-	return "", false
+	return "", j, false
+}
+
+// requireArg returns the first string argument of the require call whose
+// "(" is at openParenIdx, counting the tokens it looks at as steps.
+func (s *fileScan) requireArg(openParenIdx int) (string, bool) {
+	if s.over() {
+		return "", false
+	}
+	val, last, ok := firstStringArg(s.tokens, openParenIdx)
+	s.spend(last - openParenIdx)
+	return val, ok
 }
 
 func isNonEmptyCall(tokens []lexer.Token, openParenIdx int) bool {
 	return openParenIdx+1 < len(tokens) && tokens[openParenIdx+1].Value != ")"
 }
 
-func collectModuleBindings(tokens []lexer.Token, osAliases, osFnAliases, vmAliases map[string]bool) {
+func (s *fileScan) collectModuleBindings(osAliases, osFnAliases, vmAliases map[string]bool) {
+	tokens := s.tokens
+	// osRequires records, by the closing brace of a destructuring pattern,
+	// whether the pattern is assigned from require("os"). Every brace inside
+	// a string before the pattern closes where the pattern does, so looking
+	// for the require again from each took steps in the braces times the
+	// require's tokens.
+	osRequires := map[int]bool{}
 	for i := 0; i < len(tokens); i++ {
 		// `const alias = require("os"|"vm")`
 		if tokens[i].Kind == lexer.TokenIdent && i+4 < len(tokens) &&
@@ -855,13 +1042,19 @@ func collectModuleBindings(tokens []lexer.Token, osAliases, osFnAliases, vmAlias
 
 		// `const { homedir, userInfo } = require("os")`
 		if tokens[i].Value == "{" {
-			closeBrace := findMatchingBrace(tokens, i)
+			closeBrace := s.findMatchingBrace(i, len(tokens))
 			if closeBrace > i && closeBrace+3 < len(tokens) &&
 				tokens[closeBrace+1].Value == "=" &&
 				tokens[closeBrace+2].Value == "require" &&
 				tokens[closeBrace+3].Value == "(" {
-				if mod, ok := extractFirstStringArg(tokens, closeBrace+3); ok && (mod == "os" || mod == "node:os") {
-					recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
+				isOS, seen := osRequires[closeBrace]
+				if !seen {
+					mod, ok := s.requireArg(closeBrace + 3)
+					isOS = ok && (mod == "os" || mod == "node:os")
+					osRequires[closeBrace] = isOS
+				}
+				if isOS {
+					s.recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
 				}
 			}
 		}
@@ -882,7 +1075,7 @@ func collectModuleBindings(tokens []lexer.Token, osAliases, osFnAliases, vmAlias
 						} else if len(spec) == 3 && spec[0].Value == "*" && spec[1].Value == "as" && spec[2].Kind == lexer.TokenIdent {
 							osAliases[spec[2].Value] = true
 						} else if len(spec) >= 2 && spec[0].Value == "{" {
-							recordOSDestructuredNames(spec[1:len(spec)-1], osFnAliases)
+							s.recordOSDestructuredNames(spec[1:len(spec)-1], osFnAliases)
 						}
 					case "vm", "node:vm":
 						if len(spec) == 1 && spec[0].Kind == lexer.TokenIdent {
@@ -898,10 +1091,15 @@ func collectModuleBindings(tokens []lexer.Token, osAliases, osFnAliases, vmAlias
 	}
 }
 
-func recordOSDestructuredNames(spec []lexer.Token, osFnAliases map[string]bool) {
+func (s *fileScan) recordOSDestructuredNames(spec []lexer.Token, osFnAliases map[string]bool) {
+	if s.over() {
+		return
+	}
+	s.spend(len(spec))
 	for k := 0; k < len(spec); k++ {
 		if spec[k].Kind == lexer.TokenIdent && (spec[k].Value == "homedir" || spec[k].Value == "userInfo") {
 			if k+2 < len(spec) && spec[k+1].Value == ":" && spec[k+2].Kind == lexer.TokenIdent {
+				s.spendText(len(spec[k+2].Value))
 				osFnAliases[spec[k+2].Value] = true
 				k += 2
 			} else {
@@ -1086,11 +1284,12 @@ func isChainedConstructorCall(tokens []lexer.Token, idx int) bool {
 	return false
 }
 
-func isCharCodeFlood(tokens []lexer.Token, idx int) bool {
+func (s *fileScan) isCharCodeFlood(idx int) bool {
+	tokens := s.tokens
 	if idx+1 >= len(tokens) || tokens[idx+1].Value != "(" {
 		return false
 	}
-	args, closeParen := splitCallArgs(tokens, idx+1)
+	args, closeParen := s.splitCallArgs(idx + 1)
 	if closeParen < 0 || len(args) < 6 {
 		return false
 	}
@@ -1120,13 +1319,13 @@ func inspectRemoteDeps(fp *model.Fingerprint, section string, deps map[string]st
 			}
 			fp.NonRegistryDeps[section+":"+name] = spec
 			fp.Capabilities |= model.CapInstallHook | model.CapNetEgress
-			fp.Evidence = append(fp.Evidence, model.Evidence{
+			fp.Evidence = appendEvidence(fp.Evidence, model.Evidence{
 				Capability: model.CapInstallHook,
 				CapName:    model.CapInstallHook.String(),
 				File:       "package.json",
 				Line:       1,
 				Snippet:    truncateSnippet(fmt.Sprintf("%s.%s: %s", section, name, spec)),
-				Reason:     fmt.Sprintf("non-registry URL/git dependency %q bypasses registry integrity", name),
+				Reason:     truncateSnippet(fmt.Sprintf("non-registry URL/git dependency %q bypasses registry integrity", name)),
 			})
 		}
 	}
@@ -1319,7 +1518,8 @@ type base64Call struct {
 	decoded           string
 }
 
-func matchBase64Call(tokens []lexer.Token, idx int) (base64Call, bool) {
+func (s *fileScan) matchBase64Call(idx int) (base64Call, bool) {
+	tokens := s.tokens
 	tok := tokens[idx]
 
 	// atob(...)
@@ -1348,7 +1548,7 @@ func matchBase64Call(tokens []lexer.Token, idx int) (base64Call, bool) {
 			openParen = idx + 4
 		}
 		if openParen > 0 {
-			args, closeParen := splitCallArgs(tokens, openParen)
+			args, closeParen := s.splitCallArgs(openParen)
 			if closeParen > openParen && len(args) >= 2 {
 				if enc, ok := extractSingleString(args[1]); ok {
 					lower := strings.ToLower(enc)
@@ -1438,24 +1638,46 @@ func hasShortIdentifiers(tokens []lexer.Token) bool {
 	return avg <= 3.5 || shortRatio >= 0.5
 }
 
-func buildLineOffsets(src []byte) []int {
-	offsets := []int{0}
-	for i, b := range src {
-		if b == '\n' {
-			offsets = append(offsets, i+1)
-		}
+// fillSnippets sets the snippet of each evidence item to the source line it
+// points at, finding the lines in one pass over src. Indexing every line
+// start instead costs 8 bytes a line: a 16 MiB file of newlines, which gzips
+// to 16 KiB, grew the heap by 280 MiB. Items on one line share a snippet.
+func fillSnippets(src []byte, evidence []model.Evidence) {
+	order := make([]int, len(evidence))
+	for i := range order {
+		order[i] = i
 	}
-	return offsets
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(evidence[a].Line, evidence[b].Line) })
+	line, start := 1, 0 // start is the offset at which line begins
+	lastLine, lastSnippet := 0, ""
+	for _, i := range order {
+		want := evidence[i].Line
+		if want < 1 {
+			continue
+		}
+		if want == lastLine {
+			evidence[i].Snippet = lastSnippet
+			continue
+		}
+		for line < want {
+			nl := bytes.IndexByte(src[start:], '\n')
+			if nl < 0 {
+				return // past the last line, so no snippet
+			}
+			start += nl + 1
+			line++
+		}
+		lastLine, lastSnippet = want, snippetAt(src, start)
+		evidence[i].Snippet = lastSnippet
+	}
 }
 
-func snippetAtLine(src []byte, lineOffsets []int, line int) string {
-	if line < 1 || line > len(lineOffsets) {
-		return ""
-	}
-	start := lineOffsets[line-1]
+// snippetAt returns the trimmed and truncated text of the line that begins at
+// offset start of src.
+func snippetAt(src []byte, start int) string {
 	end := len(src)
-	if line < len(lineOffsets) {
-		end = lineOffsets[line] - 1
+	if nl := bytes.IndexByte(src[start:], '\n'); nl >= 0 {
+		end = start + nl
 	}
 	if end > start && src[end-1] == '\r' {
 		end--
@@ -1479,6 +1701,42 @@ func snippetAtLine(src []byte, lineOffsets []int, line int) string {
 		return truncateSnippet(raw + "...")
 	}
 	return truncateSnippet(raw)
+}
+
+// destinations collects distinct egress hosts or suspicious egress sinks.
+// It stops growing just past maxEgressDestinations, which is enough for
+// buildFingerprint to refuse the package, so a file of a million URLs costs
+// neither the memory to hold them nor time to sort them on every add. It
+// copies what it keeps, so a short host does not pin the string it was
+// found in.
+type destinations map[string]struct{}
+
+func (d destinations) add(items ...string) {
+	for _, s := range items {
+		if len(d) > maxEgressDestinations {
+			return
+		}
+		if _, ok := d[s]; !ok {
+			d[strings.Clone(s)] = struct{}{}
+		}
+	}
+}
+
+// sorted returns what d holds in order, or nil if it is empty.
+func (d destinations) sorted() []string {
+	if len(d) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(d))
+}
+
+// appendEvidence appends ev to a fingerprint's evidence, keeping at most
+// maxEvidence items in all.
+func appendEvidence(dst []model.Evidence, ev ...model.Evidence) []model.Evidence {
+	if room := maxEvidence - len(dst); len(ev) > room {
+		ev = ev[:max(room, 0)]
+	}
+	return append(dst, ev...)
 }
 
 func truncateSnippet(s string) string {

@@ -372,7 +372,7 @@ func fingerprintFromTarball(pkg, ver string, tgzBytes []byte, limits tarball.Lim
 	if ver == "" {
 		ver = res.PackageJSON.Version
 	}
-	fp := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
 		Package:              pkg,
 		Version:              ver,
 		SHA512:               sha,
@@ -385,7 +385,6 @@ func fingerprintFromTarball(pkg, ver string, tgzBytes []byte, limits tarball.Lim
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
 	})
-	return fp, nil
 }
 
 // evalSingleVersionStatic models a naive single-version static scanner that

@@ -3,8 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,36 +15,34 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
-func TestInspectionReservationScalesWithCompressedSize(t *testing.T) {
-	if got := inspectionReservation(0); got != 0 {
-		t.Fatalf("inspectionReservation(0) = %d, want 0", got)
-	}
-	if got, want := inspectionReservation(1<<20), int64(inspectionMemoryFactor)<<20; got != want {
-		t.Fatalf("inspectionReservation(1 MiB) = %d, want %d", got, want)
-	}
-}
-
-// TestTarballInspectionIsChargedForItsWorkingSet checks that decompressing and
-// lexing a tarball waits for budget sized to that working set, not just to the
-// compressed download. Before, a request only ever reserved the download, so
-// many large packages could be inspected at once far beyond MaxInFlightBytes.
+// TestTarballInspectionIsChargedForItsWorkingSet checks that inspecting a
+// tarball waits for budget sized to what the archive holds, as a scan of it
+// reports, not to the compressed download. Before, a request reserved the
+// download and then a multiple of its compressed size, so token-dense
+// sources that compress to almost nothing could be inspected many at once
+// far beyond MaxInFlightBytes.
 func TestTarballInspectionIsChargedForItsWorkingSet(t *testing.T) {
-	noise := make([]byte, 200<<10)
-	if _, err := rand.Read(noise); err != nil {
-		t.Fatal(err)
-	}
 	tgz := buildTestTarball(t, "heavy-pkg", "1.0.0", nil, map[string]string{
-		"index.js": `module.exports = "` + hex.EncodeToString(noise) + `";`,
+		"index.js": strings.Repeat("a;", 100_000),
 	})
 	reg := newTimedRegistry(t, "heavy-pkg", "1.0.0", map[string]timedVersion{
 		"1.0.0": {tgz: tgz, publishedAt: time.Now().Add(-30 * 24 * time.Hour)},
 	})
+	limits := tarball.Limits{MaxCompressedBytes: 1 << 20, MaxSingleFileBytes: 1 << 20, MaxFiles: 100}
+	stats, err := tarball.ScanBytes(tgz, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	need := inspectionReservation(len(tgz), stats)
+	if scan := scanReservation(len(tgz), limits); need <= scan || need <= 100*int64(len(tgz)) {
+		t.Fatalf("test tarball too light: inspection reservation %d, scan %d, %d bytes compressed", need, scan, len(tgz))
+	}
 
 	st, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	const budget = 64 << 20
+	budget := need + 8<<20
 	srv, err := NewServer(Config{
 		UpstreamURL:          reg.URL,
 		Store:                st,
@@ -54,7 +51,7 @@ func TestTarballInspectionIsChargedForItsWorkingSet(t *testing.T) {
 		MaxInFlightBytes:     budget,
 		UpstreamTimeout:      300 * time.Millisecond,
 		MaxPackumentBytes:    1 << 20,
-		TarballLimits:        tarball.Limits{MaxCompressedBytes: 1 << 20},
+		TarballLimits:        limits,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -62,36 +59,99 @@ func TestTarballInspectionIsChargedForItsWorkingSet(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	need := inspectionReservation(len(tgz))
-	if need <= 2<<20 {
-		t.Fatalf("test tarball too small: inspection reservation %d", need)
+	// Every earlier step of the request, the packument, the download and the
+	// scan, needs less than the inspection, so the inspection alone decides
+	// whether the free budget suffices.
+	for _, tc := range []struct {
+		free int64
+		want int
+	}{
+		{need - 1, http.StatusServiceUnavailable},
+		{need, http.StatusOK},
+	} {
+		hold, err := srv.memBudget.Acquire(context.Background(), budget-tc.free)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Get(ts.URL + "/heavy-pkg/-/heavy-pkg-1.0.0.tgz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		hold()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("with %d bytes of budget free: HTTP %d, want %d: %.200q", tc.free, resp.StatusCode, tc.want, body)
+		}
+		if inUse := srv.memBudget.InUse(); inUse != 0 {
+			t.Fatalf("budget leaked %d bytes after request", inUse)
+		}
 	}
-	// Leave room for the 1 MiB packument and download reservations but not
-	// for inspection.
-	hold, err := srv.memBudget.Acquire(context.Background(), budget-(2<<20))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.Get(ts.URL + "/heavy-pkg/-/heavy-pkg-1.0.0.tgz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("inspection ran without budget for its working set: HTTP %d, want 503", resp.StatusCode)
-	}
+}
 
-	hold()
-	resp, err = http.Get(ts.URL + "/heavy-pkg/-/heavy-pkg-1.0.0.tgz")
+// TestTarballScanIsCharged checks that scanning a tarball to size its
+// inspection waits for budget for the scan itself, which can need more than
+// the inspection of a small archive.
+func TestTarballScanIsCharged(t *testing.T) {
+	tgz := buildTestTarball(t, "scanned-pkg", "1.0.0", nil, map[string]string{"index.js": "a;"})
+	reg := newTimedRegistry(t, "scanned-pkg", "1.0.0", map[string]timedVersion{
+		"1.0.0": {tgz: tgz, publishedAt: time.Now().Add(-30 * 24 * time.Hour)},
+	})
+	limits := tarball.Limits{MaxCompressedBytes: 1 << 20}
+	stats, err := tarball.ScanBytes(tgz, limits)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("with budget free: HTTP %d, want 200", resp.StatusCode)
+	inspect, scan := inspectionReservation(len(tgz), stats), scanReservation(len(tgz), limits)
+	// The packument and download reservations are 1 MiB each.
+	if inspect < 1<<20 || scan <= inspect {
+		t.Fatalf("scan reservation %d does not exceed inspection reservation %d", scan, inspect)
 	}
-	if inUse := srv.memBudget.InUse(); inUse != 0 {
-		t.Fatalf("budget leaked %d bytes after request", inUse)
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := scan + 8<<20
+	srv, err := NewServer(Config{
+		UpstreamURL:          reg.URL,
+		Store:                st,
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
+		MaxInFlightBytes:     budget,
+		UpstreamTimeout:      300 * time.Millisecond,
+		MaxPackumentBytes:    1 << 20,
+		TarballLimits:        limits,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		free int64
+		want int
+	}{
+		{inspect, http.StatusServiceUnavailable},
+		{scan, http.StatusOK},
+	} {
+		hold, err := srv.memBudget.Acquire(context.Background(), budget-tc.free)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Get(ts.URL + "/scanned-pkg/-/scanned-pkg-1.0.0.tgz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		hold()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("with %d bytes of budget free: HTTP %d, want %d: %.200q", tc.free, resp.StatusCode, tc.want, body)
+		}
+		if inUse := srv.memBudget.InUse(); inUse != 0 {
+			t.Fatalf("budget leaked %d bytes after request", inUse)
+		}
 	}
 }
 
