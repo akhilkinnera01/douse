@@ -110,12 +110,28 @@ func (l Limits) withDefaults() Limits {
 	return l
 }
 
+// Only string-valued entry points select files. Some npm packages use false
+// to indicate that the default entry point is unavailable.
+type moduleEntry string
+
+func (entry *moduleEntry) UnmarshalJSON(raw []byte) error {
+	*entry = ""
+	if len(raw) > 0 && raw[0] == '"' {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return err
+		}
+		*entry = moduleEntry(value)
+	}
+	return nil
+}
+
 // PackageJSON holds the security-relevant fields extracted from package/package.json.
 type PackageJSON struct {
 	Name                 string            `json:"name"`
 	Version              string            `json:"version"`
-	Main                 string            `json:"main,omitempty"`
-	Module               string            `json:"module,omitempty"`
+	Main                 moduleEntry       `json:"main,omitempty"`
+	Module               moduleEntry       `json:"module,omitempty"`
 	Exports              json.RawMessage   `json:"exports,omitempty"`
 	Browser              json.RawMessage   `json:"browser,omitempty"`
 	Bin                  json.RawMessage   `json:"bin,omitempty"`
@@ -179,6 +195,9 @@ type Result struct {
 // Result.Stats; Scan computes the same numbers without keeping file
 // contents, so a caller can size memory before Inspect holds the sources.
 type Stats struct {
+	// ScratchBytes and ModuleReferenceBytes cover archive staging and module resolution.
+	ScratchBytes         int64
+	ModuleReferenceBytes int64
 	// RetainedBytes counts what Inspect keeps in memory: the path of every
 	// entry but a directory, and the contents of source files and agent
 	// artifacts.
@@ -251,9 +270,8 @@ func ScanBytes(data []byte, limits Limits) (Stats, error) {
 }
 
 // Scan walks a .tgz archive under the same limits as Inspect and returns the
-// Stats Inspect would report, holding at most one file in memory at a time;
-// ScanMemory bounds what it holds. It does not parse package.json or extract
-// artifacts, so Inspect can still reject an archive that Scan accepts.
+// Stats Inspect would report. Scan reads manifest roots to discover reachable
+// modules and leaves fingerprint and artifact extraction to Inspect.
 func Scan(r io.Reader, limits Limits) (Stats, error) {
 	res, err := inspect(r, limits, false)
 	if err != nil {
@@ -267,10 +285,10 @@ func Scan(r io.Reader, limits Limits) (Stats, error) {
 // path of every entry, and the state of the gzip and tar readers, which
 // read a special tar entry such as a PAX header of up to 1 MiB whole.
 func ScanMemory(limits Limits) int64 {
-	const perEntry = 256 // map entry and allocation slack of each path
+	const perEntry = 448 // map entry and allocation slack of each path
 	const readers = 4 << 20
 	limits = limits.withDefaults()
-	return limits.MaxSingleFileBytes + limits.MaxSingleFileBytes/4 +
+	return 3*limits.MaxSingleFileBytes + limits.MaxSingleFileBytes/4 + maxModuleReferenceBytes +
 		int64(limits.MaxFiles)*(maxArchivePathLen+perEntry) + readers
 }
 
@@ -431,6 +449,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
 		}
 
+		res.Stats.ScratchBytes = max(res.Stats.ScratchBytes, n)
 		res.TotalBytes += n
 		if res.TotalBytes > limits.MaxUncompressedBytes {
 			return nil, fmt.Errorf("%w: total file bytes %d exceeds limit %d", ErrLimitExceeded, res.TotalBytes, limits.MaxUncompressedBytes)
@@ -438,8 +457,8 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 
 		if isExactPkg {
 			manifestDir = path.Dir(cleanName)
-			var pj PackageJSON
-			if err := json.Unmarshal(content, &pj); err != nil {
+			pj, err := decodeManifest(content, keep)
+			if err != nil {
 				return nil, fmt.Errorf("tarball: parse %s: %w", cleanName, err)
 			}
 			res.PackageJSON = pj
@@ -503,17 +522,19 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 	}
 
 	if !exactPkgFound && fallbackPkgBytes != nil {
-		var pj PackageJSON
-		if err := json.Unmarshal(fallbackPkgBytes, &pj); err != nil {
+		pj, err := decodeManifest(fallbackPkgBytes, keep)
+		if err != nil {
 			return nil, fmt.Errorf("tarball: parse package.json: %w", err)
 		}
 		res.PackageJSON = pj
 		res.HasPackage = true
 	}
 
+	scratch = nil
 	if err := graph.resolve(res, manifestDir, keep); err != nil {
 		return nil, err
 	}
+	res.Stats.ModuleReferenceBytes = graph.referenceBytes
 	return res, nil
 }
 
@@ -689,4 +710,22 @@ func extractURLs(content string) []string {
 		out = append(out, u)
 	}
 	return out
+}
+
+// Scan retains only the fields that select module roots. Large dependency maps
+// belong to the separately budgeted inspection step.
+func decodeManifest(data []byte, keep bool) (PackageJSON, error) {
+	var pj PackageJSON
+	if keep {
+		err := json.Unmarshal(data, &pj)
+		return pj, err
+	}
+	var roots struct {
+		Main, Module          moduleEntry
+		Exports, Browser, Bin json.RawMessage
+	}
+	err := json.Unmarshal(data, &roots)
+	pj.Main, pj.Module = roots.Main, roots.Module
+	pj.Exports, pj.Browser, pj.Bin = roots.Exports, roots.Browser, roots.Bin
+	return pj, err
 }
