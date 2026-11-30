@@ -598,6 +598,30 @@ func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model
 		}
 	}
 
+	dlxBits := model.CapDownloadExec | model.CapNetEgress | model.CapCodeExec
+	dlxReason, dlx := matchShellDownloadExec(cmd)
+	if dlx {
+		dlxReason = fmt.Sprintf("install hook %s (%q)", dlxReason, hook)
+	} else {
+		for _, code := range inlineNodeCode(cmd) {
+			if f := findDownloadExec(lexer.ExtractTokens("inline.js", []byte(code))); len(f) > 0 {
+				dlxReason, dlx = fmt.Sprintf("install hook runs inline node code: %s (%q)", f[0].reason, hook), true
+				break
+			}
+		}
+	}
+	if dlx {
+		caps |= dlxBits
+		ev = append(ev, model.Evidence{
+			Capability: dlxBits,
+			CapName:    dlxBits.String(),
+			File:       "package.json",
+			Line:       1,
+			Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+			Reason:     dlxReason,
+		})
+	}
+
 	hosts, suspicious = extractEgressDestinations(cmd)
 	if len(suspicious) > 0 {
 		caps |= model.CapNetEgress

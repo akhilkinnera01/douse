@@ -18,7 +18,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 7
+const AnalyzerVersion = 8
 
 const (
 	maxSnippetLen      = 160
@@ -364,6 +364,11 @@ func analyzeSourceDetailed(filename string, src []byte) ([]model.Evidence, model
 				addEvidence(model.CapObfuscation, bc.line, fmt.Sprintf("encoded decoding (%s) paired with execution or dynamic require", bc.kind))
 			}
 		}
+	}
+
+	// 4b. Fetched content run as code (download-and-execute droppers).
+	for _, f := range findDownloadExec(tokens) {
+		addEvidence(model.CapDownloadExec|model.CapNetEgress|model.CapCodeExec, f.line, f.reason)
 	}
 
 	// 5. Heavily minified single-line blob (> 10KB on <= 3 lines with short identifiers).
