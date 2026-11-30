@@ -18,7 +18,8 @@ import (
 
 // ErrMalwareOnRecord is returned for a decision that would make a version
 // with an OSV malware advisory on record a trusted baseline (ADMITTED or
-// APPROVED). No approval, lockfile seed or admission lifts the advisory; only
+// APPROVED), and by PutDecisionUnlessMalware for any decision about such a
+// version. No approval, lockfile seed or admission lifts the advisory; only
 // an answer from OSV that lists none clears it (PutDecisionAfterOSVAnswer).
 var ErrMalwareOnRecord = errors.New("store: an OSV malware advisory is on record for this version")
 
@@ -32,9 +33,23 @@ var ErrMalwareOnRecord = errors.New("store: an OSV malware advisory is on record
 // set only from OSV's answer, through PutDecisionAfterOSVAnswer.
 func (s *Store) PutDecision(rec model.DecisionRecord) error {
 	if rec.HasMalwareAdvisory() {
-		return errors.New("store: malware advisories are recorded only from an OSV answer; use PutDecisionAfterOSVAnswer")
+		return errOwnAdvisories
 	}
-	return s.putDecision(rec, false)
+	return s.putDecision(rec, keepAdvisories)
+}
+
+// PutDecisionUnlessMalware persists a verdict reached without an answer from
+// OSV for the version, like PutDecision, unless a malware advisory is on
+// record for it: then it writes nothing and returns ErrMalwareOnRecord,
+// whatever state the record names. Such a verdict knew nothing of the
+// advisory, so it must not stand. The check and the write hold the lock on
+// decisions.json, so another process sharing the data directory cannot
+// record an advisory in between.
+func (s *Store) PutDecisionUnlessMalware(rec model.DecisionRecord) error {
+	if rec.HasMalwareAdvisory() {
+		return errOwnAdvisories
+	}
+	return s.putDecision(rec, refuseAdvisories)
 }
 
 // PutDecisionAfterOSVAnswer persists a decision reached with OSV's answer for
@@ -43,8 +58,20 @@ func (s *Store) PutDecision(rec model.DecisionRecord) error {
 // leaves withdrawn advisories out. Apart from ClearMalwareAdvisories, which
 // an operator runs, this is the only write that sets or clears them.
 func (s *Store) PutDecisionAfterOSVAnswer(rec model.DecisionRecord) error {
-	return s.putDecision(rec, true)
+	return s.putDecision(rec, setAdvisories)
 }
+
+var errOwnAdvisories = errors.New("store: malware advisories are recorded only from an OSV answer; use PutDecisionAfterOSVAnswer")
+
+// advisoryWrite is what a decision write does with the malware advisories on
+// record for the version.
+type advisoryWrite int
+
+const (
+	keepAdvisories   advisoryWrite = iota // PutDecision
+	setAdvisories                         // PutDecisionAfterOSVAnswer
+	refuseAdvisories                      // PutDecisionUnlessMalware
+)
 
 // ClearMalwareAdvisories clears the OSV malware advisories on record for
 // pkg@version, for an operator who has checked them, and keeps the rest of
@@ -99,7 +126,7 @@ func (s *Store) ClearMalwareAdvisories(pkg, version string, event func(rec model
 	return rec, nil
 }
 
-func (s *Store) putDecision(rec model.DecisionRecord, osvAnswered bool) error {
+func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error {
 	if strings.TrimSpace(rec.Package) == "" || strings.TrimSpace(rec.Version) == "" {
 		return errors.New("store: decision package and version are required")
 	}
@@ -127,9 +154,14 @@ func (s *Store) putDecision(rec model.DecisionRecord, osvAnswered bool) error {
 	}
 	key := pkgVersionKey(rec.Package, rec.Version)
 	existing, found := decisions[key]
-	if !osvAnswered {
+	switch mode {
+	case keepAdvisories:
 		rec.MalwareAdvisories = existing.MalwareAdvisories
 		rec.MalwareOmitted = existing.MalwareOmitted
+	case refuseAdvisories:
+		if existing.HasMalwareAdvisory() {
+			return ErrMalwareOnRecord
+		}
 	}
 	if rec.HasMalwareAdvisory() && rec.State.IsTrustedBaseline() {
 		return ErrMalwareOnRecord
