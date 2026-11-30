@@ -51,14 +51,22 @@ func TestA2_SecretPathBoundariesAndEntropyRefinements(t *testing.T) {
 
 func TestB_SemverStampedCoupledFileNormalization(t *testing.T) {
 	coupledCode := []byte(`const k = process.env.API_KEY; fetch("https://api.service.io/v1", { body: k });`)
-	prev := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+	build := func(in capability.FingerprintInput) model.Fingerprint {
+		t.Helper()
+		fp, err := capability.BuildFingerprintFromInput(in)
+		if err != nil {
+			t.Fatalf("BuildFingerprintFromInput: %v", err)
+		}
+		return fp
+	}
+	prev := build(capability.FingerprintInput{
 		Package: "@img/sharp-wasm32",
 		Version: "0.35.4",
 		Files: map[string][]byte{
 			"package/lib/sharp-wasm32-0.35.4.node.js": coupledCode,
 		},
 	})
-	nextBenign := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+	nextBenign := build(capability.FingerprintInput{
 		Package: "@img/sharp-wasm32",
 		Version: "0.35.5",
 		Files: map[string][]byte{
@@ -71,7 +79,7 @@ func TestB_SemverStampedCoupledFileNormalization(t *testing.T) {
 	}
 
 	// Genuinely new coupled file must still be flagged!
-	nextEvil := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+	nextEvil := build(capability.FingerprintInput{
 		Package: "@img/sharp-wasm32",
 		Version: "0.35.5",
 		Files: map[string][]byte{
