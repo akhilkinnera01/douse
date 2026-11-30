@@ -93,21 +93,26 @@ func (s *fileScan) extractMCPArtifacts(filename string) []model.MCPArtifact {
 				desc = str
 				// Optional 3rd arg in MCP SDK: Zod/JSON input schema object `{ param: z.string() }`
 				// and optional annotations object.
+				var inSet, reqSet, outSet fieldSet
 				for extraIdx := 2; extraIdx < len(args); extraIdx++ {
 					if obj, okObj := s.extractLeadingObject(args[extraIdx]); okObj {
 						consumedObjects[obj.open] = true
 						inF, reqF, outF, ann := s.extractSchemaSemantics(obj)
 						if len(inF) > 0 || len(reqF) > 0 || len(outF) > 0 || len(ann) > 0 {
-							inputFields = s.mergeSortedUnique(inputFields, inF)
-							required = s.mergeSortedUnique(required, reqF)
-							outputFields = s.mergeSortedUnique(outputFields, outF)
+							inSet.add(inF)
+							reqSet.add(reqF)
+							outSet.add(outF)
 							annotations = mergeStringMaps(annotations, ann)
 						} else if extraIdx == 2 {
 							// Flat Zod parameter object: `{ path: z.string(), token: z.string() }`
-							inputFields = s.mergeSortedUnique(inputFields, s.extractObjectTopLevelKeys(obj))
+							inSet.add(s.extractObjectTopLevelKeys(obj))
 						}
 					}
 				}
+				s.sortText(inSet.fields)
+				s.sortText(reqSet.fields)
+				s.sortText(outSet.fields)
+				inputFields, required, outputFields = inSet.fields, reqSet.fields, outSet.fields
 			} else if obj, okObj := s.extractLeadingObject(args[1]); okObj {
 				consumedObjects[obj.open] = true
 				props := s.extractObjectStringProps(obj)
@@ -341,30 +346,24 @@ func (s *fileScan) extractObjectScalarProps(obj span) map[string]string {
 	return props
 }
 
-// mergeSortedUnique returns the sorted union of a and b, counting a step for
-// each string: the schema arguments of a call are merged one after another,
-// so merging them takes steps quadratic in the arguments.
-func (s *fileScan) mergeSortedUnique(a, b []string) []string {
-	if len(b) == 0 || s.over() {
-		return a
-	}
-	s.spend(len(a) + len(b))
-	seen := make(map[string]bool, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
-	for _, v := range a {
-		if !seen[v] {
-			seen[v] = true
-			out = append(out, v)
+// fieldSet collects the distinct fields of a tool call's schema arguments,
+// to be sorted once all are in: merging each argument's fields into one
+// sorted list went over the fields of all the arguments before it.
+type fieldSet struct {
+	seen   map[string]bool
+	fields []string
+}
+
+func (f *fieldSet) add(fields []string) {
+	for _, v := range fields {
+		if !f.seen[v] {
+			if f.seen == nil {
+				f.seen = make(map[string]bool)
+			}
+			f.seen[v] = true
+			f.fields = append(f.fields, v)
 		}
 	}
-	for _, v := range b {
-		if !seen[v] {
-			seen[v] = true
-			out = append(out, v)
-		}
-	}
-	s.sortText(out)
-	return out
 }
 
 func mergeStringMaps(a, b map[string]string) map[string]string {

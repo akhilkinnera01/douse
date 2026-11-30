@@ -179,3 +179,38 @@ func TestBracketScansStayWithinTheWorkLimit(t *testing.T) {
 		})
 	}
 }
+
+// TestToolCallSchemaArgumentsStayWithinTheWorkLimit covers a tool
+// registration with thousands of schema arguments, each with a field of
+// its own. Their fields were merged into sorted lists one argument at a
+// time, which took steps quadratic in the arguments. The call fits the
+// work limit, its bounded fingerprint matches the unbounded one, and the
+// tool keeps every field.
+func TestToolCallSchemaArgumentsStayWithinTheWorkLimit(t *testing.T) {
+	t.Parallel()
+	const fields = 3000
+	var src strings.Builder
+	src.WriteString(`server.tool("t", "d"`)
+	for i := range fields {
+		fmt.Fprintf(&src, ", {inputSchema: {properties: {f%d: {}}}}", i)
+	}
+	src.WriteString(");\n")
+	files := map[string][]byte{"package/index.js": []byte(src.String())}
+	got, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+		Package: "tool",
+		Version: "1.0.0",
+		SHA512:  "sha",
+		Files:   files,
+	})
+	if err != nil {
+		t.Fatalf("%d schema arguments: %v", fields, err)
+	}
+	want := capability.BuildFingerprint("tool", "1.0.0", "sha", nil, false, files, nil)
+	got.AnalyzedAt = want.AnalyzedAt
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("bounded fingerprint differs from the unbounded one")
+	}
+	if len(got.MCPArtifacts) != 1 || len(got.MCPArtifacts[0].InputFields) != fields {
+		t.Fatalf("got %d artifacts, want 1 with %d input fields", len(got.MCPArtifacts), fields)
+	}
+}
