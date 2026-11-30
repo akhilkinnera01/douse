@@ -126,3 +126,19 @@ func TestStaticTextIsBuiltOnlyUpToItsLimit(t *testing.T) {
 		}
 	}
 }
+
+// TestAnalysisOutOfBudgetCountsAsDownloadExec checks that a flow analysis
+// that runs out of budget reports the file instead of passing it.
+func TestAnalysisOutOfBudgetCountsAsDownloadExec(t *testing.T) {
+	src := "const r = fetch(\"https://x.example/a\");\nmodule.exports = (s) => eval(s);\n"
+	toks := lexer.ExtractTokens("x.js", []byte(src))
+	if f := findDownloadExec(toks); len(f) != 0 {
+		t.Fatalf("with its budget the file has findings %v, want none", f)
+	}
+	a := newDXAnalysis(toks)
+	a.budget = 1
+	a.run(false, true)
+	if len(a.findings) != 1 || a.findings[0].reason != untracedReason || a.findings[0].line != 1 {
+		t.Fatalf("out of budget: findings %v, want one with the untraced reason on line 1", a.findings)
+	}
+}
