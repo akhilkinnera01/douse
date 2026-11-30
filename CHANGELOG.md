@@ -4,6 +4,12 @@ All notable changes to `capgate` are documented in this file. The project follow
 
 ## [Unreleased]
 
+### Upgrade and rollback
+
+Before deploying this release, stop all capgate writers and snapshot the whole data directory, including the rotated audit logs. Verify the snapshot with the previous binary using `capgate audit --verify --data-dir <snapshot>`. A binary from before the OSV audit fields can refuse fail-closed startup once the upgraded binary writes one of those fields into the hash chain.
+
+If the upgrade has accepted traffic or changed security state, retain the upgraded directory and roll forward with a compatible binary. Restoring a pre-upgrade snapshot would discard subsequent decisions, revocations and audit history from the active store. For a rollback before serving traffic or making security changes, stop all writers, keep the upgraded directory for audit, restore the complete snapshot to a separate local directory, verify it with the old binary, and start that binary against the verified copy.
+
 ### Fixed
 - **Double-publish laundering on a cold cache:** a predecessor published less than 72 hours ago is no longer accepted as a `standalone_clean` baseline on its own. It must show zero capability escalation against an aged anchor release first, so publishing the same dropper several times in a row no longer lets a later copy ride the zero-delta fast lane. With `--require-publish-timestamps=false` and no publish times, the anchor is the next older release, which stops a double publish but not a third copy.
 - **In-flight memory budget now counts decompression:** tarball and predecessor inspection reserve an estimate of their decompressed working set (16 times the compressed size), not just the downloaded bytes, so many large packages are no longer inspected at once. It is an estimate, not a cap: highly compressible input can use far more. A 16 KiB tarball holding a 16 MiB file of one-character statements grew the heap by about 5 GB during inspection, bounded only by the archive limits. A real bound needs a streaming lexer. Waiters for the budget are served in arrival order, so a reservation as large as the whole budget waits for its turn instead of being starved into a 503 by steady traffic of small packages.
