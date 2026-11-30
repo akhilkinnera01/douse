@@ -50,25 +50,32 @@ const (
 
 // Config configures a capgate npm registry proxy Server.
 type Config struct {
-	UpstreamURL              string
-	ListenAddr               string
-	PublicBaseURL            string
-	Store                    *store.Store
-	Engine                   *policy.Engine
-	OSVClient                *osv.Client
-	UpstreamTimeout          time.Duration
-	PackumentTTL             time.Duration
-	MaxPackumentBytes        int64
-	MaxPackCacheBytes        int64
-	MaxInFlightBytes         int64
-	MaxConcurrentFetches     int
-	TarballLimits            tarball.Limits
-	FailMode                 FailMode
-	RequirePublishTimestamps bool
-	TrustProxyHeaders        bool
-	AllowPrivateUpstream     bool
-	AllowedTarballHosts      []string
-	Logger                   *slog.Logger
+	UpstreamURL          string
+	ListenAddr           string
+	PublicBaseURL        string
+	Store                *store.Store
+	Engine               *policy.Engine
+	OSVClient            *osv.Client
+	UpstreamTimeout      time.Duration
+	PackumentTTL         time.Duration
+	MaxPackumentBytes    int64
+	MaxPackCacheBytes    int64
+	MaxInFlightBytes     int64
+	MaxConcurrentFetches int
+	TarballLimits        tarball.Limits
+	FailMode             FailMode
+	// AllowMissingPublishTimestamps lets cold-cache continuity checks run
+	// without registry publish times, for private registries that omit the
+	// packument time map. The zero value is the safe one: without timestamps
+	// the 72h anchor cannot be verified, so unseen predecessors are not trusted.
+	// When set, a version with no publish time is checked against the next
+	// older release instead, which stops a payload published twice in a row
+	// but not one published three or more times.
+	AllowMissingPublishTimestamps bool
+	TrustProxyHeaders             bool
+	AllowPrivateUpstream          bool
+	AllowedTarballHosts           []string
+	Logger                        *slog.Logger
 }
 
 // MetricsSnapshot holds atomic counters exposed via GET /metrics.
@@ -158,6 +165,10 @@ type Server struct {
 	sf             singleflight.Group
 	metrics        metricsCounters
 	logger         *slog.Logger
+
+	// inspectTarball is tarball.InspectBytes. Tests replace it to make
+	// inspection fail in ways no real archive can.
+	inspectTarball func([]byte, tarball.Limits) (*tarball.Result, error)
 
 	srvMu   sync.Mutex
 	httpSrv *http.Server
@@ -252,6 +263,7 @@ func NewServer(cfg Config) (*Server, error) {
 		fetchSem:       make(chan struct{}, cfg.MaxConcurrentFetches),
 		memBudget:      newByteBudget(cfg.MaxInFlightBytes),
 		logger:         logger,
+		inspectTarball: tarball.InspectBytes,
 		stopCh:         make(chan struct{}),
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),

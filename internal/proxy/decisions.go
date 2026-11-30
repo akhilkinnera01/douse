@@ -65,6 +65,10 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 	default:
 		state = model.TrustAdmitted
 	}
+	rules := 0
+	if state == model.TrustAdmitted {
+		rules = trustRules
+	}
 	if err := s.cfg.Store.PutDecision(model.DecisionRecord{
 		Package:        pkg,
 		Version:        version,
@@ -73,6 +77,7 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 		BaselineSource: baselineSource,
 		Quarantined:    quarantined,
 		Reason:         decision.Reason,
+		TrustRules:     rules,
 	}); err != nil {
 		s.logger.Warn("failed to persist durable decision", "pkg", pkg, "version", version, "error", err)
 	}

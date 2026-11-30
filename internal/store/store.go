@@ -569,17 +569,19 @@ func (s *Store) GetVersionSHA512(pkg, version string) (string, error) {
 // version of pkg (compareSemver(ver, currentVersion) < 0) excluding any version
 // marked QUARANTINED or REVOKED in the durable decision ledger.
 func (s *Store) GetPrevFingerprint(pkg, currentVersion string) (*model.Fingerprint, error) {
-	return s.getPrevFingerprint(pkg, currentVersion, false)
+	return s.getPrevFingerprint(pkg, currentVersion, false, nil)
 }
 
 // GetTrustedPrevFingerprint finds the most recent strictly older version of pkg
 // whose durable trust state is explicitly ADMITTED or APPROVED. Versions that
 // were only OBSERVED, QUARANTINED, or REVOKED are never returned as baselines.
-func (s *Store) GetTrustedPrevFingerprint(pkg, currentVersion string) (*model.Fingerprint, error) {
-	return s.getPrevFingerprint(pkg, currentVersion, true)
+// When accept is not nil, versions whose decision record and fingerprint it
+// rejects are skipped too, and the search moves on to older versions.
+func (s *Store) GetTrustedPrevFingerprint(pkg, currentVersion string, accept func(model.DecisionRecord, *model.Fingerprint) bool) (*model.Fingerprint, error) {
+	return s.getPrevFingerprint(pkg, currentVersion, true, accept)
 }
 
-func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bool) (*model.Fingerprint, error) {
+func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bool, accept func(model.DecisionRecord, *model.Fingerprint) bool) (*model.Fingerprint, error) {
 	s.indexMu.RLock()
 	idx, err := s.loadLatestIndexLocked()
 	s.indexMu.RUnlock()
@@ -597,6 +599,7 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 	type candidate struct {
 		version string
 		sha512  string
+		rec     model.DecisionRecord
 	}
 	var matches []candidate
 	prefix := pkg + "@"
@@ -612,7 +615,8 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 		if currentVersion != "" && compareSemver(ver, currentVersion) >= 0 {
 			continue
 		}
-		if rec, ok := decisions[k]; ok {
+		rec, ok := decisions[k]
+		if ok {
 			if rec.State.IsDisallowedBaseline() {
 				continue
 			}
@@ -622,7 +626,7 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 		} else if requireTrusted {
 			continue
 		}
-		matches = append(matches, candidate{version: ver, sha512: hash})
+		matches = append(matches, candidate{version: ver, sha512: hash, rec: rec})
 	}
 	if len(matches) == 0 {
 		return nil, ErrNotFound
@@ -639,6 +643,9 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 		}
 		fp, err := s.readFingerprintLocked(path)
 		if err == nil {
+			if accept != nil && !accept(m.rec, fp) {
+				continue
+			}
 			return fp, nil
 		}
 		if !errors.Is(err, ErrNotFound) {

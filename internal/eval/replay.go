@@ -516,13 +516,12 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 		return ReplayReport{}, fmt.Errorf("replay: open store: %w", err)
 	}
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:              upstream.URL,
-		Store:                    st,
-		Engine:                   policy.NewEngine(polOpts),
-		FailMode:                 proxy.FailClosed,
-		RequirePublishTimestamps: true,
-		AllowPrivateUpstream:     true,
-		PackumentTTL:             30 * time.Second,
+		UpstreamURL:          upstream.URL,
+		Store:                st,
+		Engine:               policy.NewEngine(polOpts),
+		FailMode:             proxy.FailClosed,
+		AllowPrivateUpstream: true,
+		PackumentTTL:         30 * time.Second,
 	})
 	if err != nil {
 		return ReplayReport{}, fmt.Errorf("replay: start proxy server: %w", err)
