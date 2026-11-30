@@ -355,8 +355,8 @@ func TestFingerprintBoundsOverlongHosts(t *testing.T) {
 // URL parser reduces its host to a suspicious name: soft hyphens padding it
 // past the length DNS allows or splitting its domain, other code points
 // IDNA ignores, uppercase, fullwidth letters, long s, ideographic full
-// stops, and non-ASCII labels whose UTF-8 is longer than DNS allows though
-// their encoded form is not.
+// stops, a trailing dot, and non-ASCII labels whose UTF-8 is longer than
+// DNS allows though their encoded form is not.
 func TestSuspiciousSinkHostsAreNormalized(t *testing.T) {
 	t.Parallel()
 	cjk := strings.Repeat("\u4e2d", 20)
@@ -365,10 +365,13 @@ func TestSuspiciousSinkHostsAreNormalized(t *testing.T) {
 		{"soft hyphen padding", "x" + strings.Repeat("\u00ad", 120) + ".abc.oast.fun", "x.abc.oast.fun"},
 		{"soft hyphen in the domain", "x.abc.oa\u00adst.fun", "x.abc.oast.fun"},
 		{"ignored code points", "x.oast\u200b\u2060\ufe0f\ufeff.fun", "x.oast.fun"},
+		{"Mongolian free variation selector four", "x.oa\u180fst.fun", "x.oast.fun"},
 		{"uppercase", "X.ABC.OAST.FUN", "x.abc.oast.fun"},
 		{"fullwidth", "x.\uff4f\uff21\uff53\uff54\uff0efun", "x.oast.fun"},
 		{"long s", "x.oa\u017ft.fun", "x.oast.fun"},
 		{"ideographic full stops", "x\u3002oast\uff61fun", "x.oast.fun"},
+		{"trailing dot", "x.abc.oast.fun.", "x.abc.oast.fun"},
+		{"trailing dot after a non-ASCII label", "x.oa\u017ft.fun.", "x.oast.fun"},
 		{"long non-ASCII labels", cjkHost, boundEgressName(cjkHost)},
 	}
 	for _, tc := range cases {
