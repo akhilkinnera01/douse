@@ -349,7 +349,9 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if delta.Added.Has(model.CapPhantomGyp) || (prev == nil && next.Capabilities.Has(model.CapPhantomGyp)) {
 		reasons = append(reasons, "Phantom Gyp detected (binding.gyp triggers implicit native build execution)")
 	}
-	if delta.Added.Has(model.CapNativeBinary) || (prev == nil && next.Capabilities.Has(model.CapNativeBinary)) {
+	if len(delta.ChangedBinaries) > 0 {
+		reasons = append(reasons, fmt.Sprintf("native or WebAssembly binary introduced or modified (%s)", strings.Join(delta.ChangedBinaries, ", ")))
+	} else if delta.Added.Has(model.CapNativeBinary) || (prev == nil && next.Capabilities.Has(model.CapNativeBinary)) {
 		reasons = append(reasons, "precompiled native binary (.node) introduced")
 	}
 	// Fetched content run as code lets a release become anything once it

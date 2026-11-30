@@ -21,7 +21,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 10
+const AnalyzerVersion = 11
 
 const (
 	maxSnippetLen      = 160
@@ -452,6 +452,7 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 // from tarball inspection (precompiled native addons, WASM binaries, and
 // dependency maps for URL/git dependency smuggling detection).
 type PackageExtras struct {
+	BinaryDigests        map[string]string
 	ReachableFiles       map[string]bool
 	NativeBinaries       []string
 	WasmModules          []string
@@ -468,6 +469,7 @@ type FingerprintInput struct {
 	HasBindingGyp        bool
 	Files                map[string][]byte
 	ExtraArtifacts       []model.MCPArtifact
+	BinaryDigests        map[string]string
 	ReachableFiles       map[string]bool
 	NativeBinaries       []string
 	WasmModules          []string
@@ -497,6 +499,7 @@ func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 		in.Files,
 		in.ExtraArtifacts,
 		PackageExtras{
+			BinaryDigests:        in.BinaryDigests,
 			ReachableFiles:       in.ReachableFiles,
 			NativeBinaries:       in.NativeBinaries,
 			WasmModules:          in.WasmModules,
@@ -606,6 +609,7 @@ func buildFingerprint(
 		})
 	}
 
+	fp.BinaryDigests = maps.Clone(extras.BinaryDigests)
 	// Prebuilt native binary (.node) detection.
 	if len(extras.NativeBinaries) > 0 {
 		sortedBins := slices.Clone(extras.NativeBinaries)
@@ -618,7 +622,7 @@ func buildFingerprint(
 				File:       binPath,
 				Line:       1,
 				Snippet:    binPath,
-				Reason:     "package bundles precompiled native .node addon binary",
+				Reason:     "package bundles a native executable or addon",
 			})
 		}
 	}
@@ -748,6 +752,12 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 		NewSHA512:  next.SHA512,
 	}
 
+	for name, digest := range next.BinaryDigests {
+		if prev == nil || prev.BinaryDigests[name] != digest {
+			report.ChangedBinaries = append(report.ChangedBinaries, name)
+		}
+	}
+	slices.Sort(report.ChangedBinaries)
 	if prev == nil {
 		report.Added = next.Capabilities
 		if len(next.Evidence) > 0 {
