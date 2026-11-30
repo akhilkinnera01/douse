@@ -203,7 +203,7 @@ func validateTarballManifestIdentity(pkg, ver string, res *tarball.Result) error
 	return nil
 }
 
-func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) model.Fingerprint {
+func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) (model.Fingerprint, error) {
 	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
 		Package:              pkg,
 		Version:              ver,
@@ -297,16 +297,14 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	// The download reservation only covered compressed bytes. Decompressing and
-	// lexing costs far more, so charge the budget for that working set before
-	// inspecting. The fetch slot is already free, which keeps this wait from
-	// deadlocking against requests that hold memory and wait for a slot.
-	releaseInspect, err := s.memBudget.Acquire(ctx, inspectionReservation(len(tgzBytes)))
+	// The download reservation only covered compressed bytes. Inspecting costs
+	// far more, so charge the budget for that working set, sized by a scan of
+	// the archive, before inspecting. The fetch slot is already free, which
+	// keeps this wait from deadlocking against requests that hold memory and
+	// wait for a slot.
+	releaseInspect, err := s.reserveInspection(ctx, pkg, vm.version, tgzBytes)
 	if err != nil {
-		return tarballEvalResult{}, &httpStatusError{
-			code: http.StatusServiceUnavailable,
-			msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, vm.version, err),
-		}
+		return tarballEvalResult{}, err
 	}
 	defer releaseInspect()
 
@@ -326,7 +324,13 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	fp := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
+	fp, err := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
+	if err != nil {
+		return tarballEvalResult{}, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, vm.version, err),
+		}
+	}
 	fp.PublishedAt = vm.publishedAt
 	// Release the inspection budget before fetching the predecessor so primary
 	// and predecessor work share the budget without deadlock.

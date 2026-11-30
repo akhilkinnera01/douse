@@ -680,7 +680,10 @@ func seedAdmitted(t *testing.T, st *store.Store, pkg, version string, tv timedVe
 		t.Fatal(err)
 	}
 	sha := store.SHA512Hex(tv.tgz)
-	fp := fingerprintFromTarballResult(pkg, version, sha, res)
+	fp, err := fingerprintFromTarballResult(pkg, version, sha, res)
+	if err != nil {
+		t.Fatal(err)
+	}
 	fp.PublishedAt = tv.publishedAt
 	if err := st.PutFingerprint(fp); err != nil {
 		t.Fatal(err)

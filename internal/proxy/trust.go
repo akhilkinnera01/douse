@@ -520,8 +520,8 @@ func (s *Server) fetchPredecessorFingerprint(
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
-		// Charge the decompress-and-lex working set, as the primary path does.
-		releaseInspect, err := s.memBudget.Acquire(sfCtx, inspectionReservation(len(tgzBytes)))
+		// Charge the inspection working set, as the primary path does.
+		releaseInspect, err := s.reserveInspection(sfCtx, pkg, prevMeta.version, tgzBytes)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
@@ -535,7 +535,10 @@ func (s *Server) fetchPredecessorFingerprint(
 				return (*model.Fingerprint)(nil), fmt.Errorf("predecessor manifest identity mismatch for %s@%s: %w", pkg, prevMeta.version, err)
 			}
 		}
-		fp := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
+		fp, err := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
 		fp.PublishedAt = prevMeta.publishedAt
 		_ = s.cfg.Store.PutFingerprint(fp)
 		// Mark OBSERVED only — inspecting a tarball never grants baseline trust.
