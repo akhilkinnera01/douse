@@ -1,10 +1,25 @@
-# Roadmap & Verification Status (`v0.8.0`)
+# Roadmap and verification history
 
-> **Repo:** `github.com/akhilkinnera01/capgate`  
-> **Current Version:** `v0.8.0` (`AnalyzerVersion = 6`)  
-> **Toolchain:** Go `1.26+` (zero third-party Go dependencies), Docker
+## Phase 1 verification
 
----
+The balanced calibration used six consecutive stable versions of each package in [the package list](bench/calibration/packages.txt). For this run, a local registry snapshot served the same 1,110 archives and metadata to each revision. All 925 adjacent pairs completed. Snapshot tarballs were checked against their registry digests. The live registry changes over time, so a later run may select different releases.
+
+| Revision | Fast lane | Warning | Quarantine |
+| --- | ---: | ---: | ---: |
+| Advisory recovery baseline (`6ccb023`) | 894 | 13 | 18 |
+| Predecessor verification (`2ecc4ca`) | 894 | 13 | 18 |
+| Reachable modules (`4f1340e`) | 894 | 13 | 18 |
+| Binaries and registry dependencies (`e8ea6e3`, analyzer 12) | 888 | 18 | 19 |
+
+The first three revisions agreed on every pair. In the last revision, `source-map@0.7.5` changed the bytes of `lib/mappings.wasm` and moved from fast lane to quarantine. Five upgrades moved from fast lane to warning because a newly declared dependency had no literal import in the scanned sources. They were `@apollo/server@5.5.2`, `nuxt@4.7.0`, `styled-components@6.6.0`, `swc@1.0.11` and `@babel/core@8.1.3`. These counts measure policy decisions. The packages lack malicious/benign ground-truth labels for each individual change.
+
+To run the same protocol with a registry snapshot, build with `make build` and run `./bin/capgate calibrate --registry <snapshot-url> --packages-file bench/calibration/packages.txt --pairs 5 --profile balanced --json`. Calibration compares fingerprints. The live proxy also checks the age of newly added dependencies and the trustworthiness of predecessors. [Dependency history tests](internal/proxy/dependency_history_test.go) � [Predecessor tests](internal/proxy/dropper_quarantine_test.go)
+
+The [CI workflow](.github/workflows/ci.yml) lists the Linux and Windows vet checks, race tests, staticcheck, govulncheck, five native fuzz targets, offline bench, replay and live installation checks. Run replay after building with `./bin/capgate replay` and `./bin/capgate replay --profile strict`.
+
+## Historical roadmap through v0.8.0
+
+The following milestones describe analyzer 6 and earlier releases.
 
 ## 1. Completed & Verified Milestones (`v0.4.0` → `v0.8.0`)
 
@@ -21,7 +36,7 @@ All four phases of the independent principal-engineering security & systems audi
 - **`v0.8.0` — Phase 4 (closed `#23`–`#25`) — Reproducible Benchmarks, `N = 905` Calibration & Honest Docs:**
   - Asserted cached decision parity in `internal/eval/eval.go`, relabeled `capgate bench` as Offline Fixture Smoke & Latency Suite with real loopback full-stack HTTP proxy latency tiers (`0.745 ms` cold p50 / `0.292 ms` warm p50, `CG-16`), and added concurrent `--packages-file` + exact Clopper–Pearson 95% CIs to `capgate calibrate`.
   - Checked in the reproducible, zero-escape air-gapped Docker benchmark harness under [`bench/datadog/`](bench/datadog/README.md) (`make bench-datadog`, pinned Datadog commit `72c723be5470`, `guarddog==3.2.0`, `CG-17`) with both delta-vs-stateless and symmetric single-version baselines.
-  - Ran `N = 905` live production calibration across 160 npm packages (`make calibrate-large`), caught and fixed Rollup/Vite 8-char Base64URL chunk hash normalization, `.d.ts` skipping, and scalar `String.fromCharCode` precision (`AnalyzerVersion = 6`): **97.0% `ALLOW_FAST_LANE`**, **1.77% `balanced` quarantine rate** (`10` genuine escalations + `6` code-shape reviews), **87% balanced / 92% strict** raw recall on 100 real Datadog malware samples (`p50 = 4.7 ms` vs. GuardDog `513.3 ms`).
+  - Ran `N = 905` live production calibration across 160 npm packages (`make calibrate-large`), caught and fixed Rollup/Vite 8-char Base64URL chunk hash normalization, `.d.ts` skipping, and scalar `String.fromCharCode` precision (`AnalyzerVersion = 6`): **97.0% `ALLOW_FAST_LANE`**, **1.77% `balanced` quarantine rate** (`10` genuine escalations + `6` code-shape reviews), **87% balanced / 92% strict** single-version quarantine rate on 100 Datadog malware archives. GuardDog timing in this harness includes interpreter and scanner startup.
 
 ---
 
