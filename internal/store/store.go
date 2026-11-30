@@ -617,7 +617,9 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 		}
 		rec, ok := decisions[k]
 		if ok {
-			if rec.State.IsDisallowedBaseline() {
+			// A version with an OSV malware advisory on record never serves
+			// as a baseline, whatever its state says.
+			if rec.State.IsDisallowedBaseline() || rec.HasMalwareAdvisory() {
 				continue
 			}
 			if requireTrusted && !rec.State.IsTrustedBaseline() {

@@ -11,6 +11,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/capability"
 	"github.com/akhilkinnera01/capgate/internal/mcpdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/osv"
 	"github.com/akhilkinnera01/capgate/internal/store"
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
@@ -207,8 +208,9 @@ func (s *Server) ensurePrevFingerprint(
 	return nil, "none", "", nil
 }
 
-// Reasons recorded for rejected predecessors. isMalwareQuarantineReason and
-// store.PurgeBootstrapQuarantines read them back from decisions.json.
+// Reasons recorded for rejected predecessors. store.PurgeBootstrapQuarantines
+// reads them back from decisions.json, and so does the store's migration of
+// malware quarantines recorded before the advisories had a field of their own.
 const (
 	predecessorRejectedPrefix = "predecessor baseline rejected: "
 	malwareAdvisoryReason     = "OSV malware advisory"
@@ -216,20 +218,26 @@ const (
 
 // rejectMalwareBaseline quarantines a baseline candidate that OSV flags as
 // malware, in memory and durably, the same way the walk records any other
-// hard-rejected predecessor. No approval lifts that quarantine, so the
-// candidate is skipped from then on instead of being rejected again on every
-// request.
+// hard-rejected predecessor, and records the advisory OSV named. No approval
+// lifts that quarantine, so the candidate is skipped from then on instead of
+// being rejected again on every request.
 func (s *Server) rejectMalwareBaseline(pkg, version, sha512Hex, malID string) {
 	reason := malwareAdvisoryReason + " " + malID
 	s.logger.Warn("rejected untrusted predecessor baseline", "pkg", pkg, "predecessor", version, "hard_quarantine", true, "reason", reason)
 	s.markMalwareQuarantined(pkg, version, sha512Hex)
-	_ = s.cfg.Store.PutDecision(model.DecisionRecord{
-		Package:     pkg,
-		Version:     version,
-		SHA512:      sha512Hex,
-		State:       model.TrustQuarantined,
-		Quarantined: true,
-		Reason:      predecessorRejectedPrefix + reason,
+	ids, omitted := []string{malID}, 0
+	if malID == osv.InvalidIDLabel {
+		ids, omitted = nil, 1
+	}
+	_ = s.cfg.Store.PutDecisionAfterOSVAnswer(model.DecisionRecord{
+		Package:           pkg,
+		Version:           version,
+		SHA512:            sha512Hex,
+		State:             model.TrustQuarantined,
+		Quarantined:       true,
+		Reason:            predecessorRejectedPrefix + reason,
+		MalwareAdvisories: ids,
+		MalwareOmitted:    omitted,
 	})
 }
 

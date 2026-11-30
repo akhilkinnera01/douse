@@ -395,6 +395,54 @@ func TestCLISeedLockfile(t *testing.T) {
 	}
 }
 
+// A lockfile does not clear an OSV malware advisory: seeding skips a version
+// with one on record, whatever its state, instead of trusting it as a
+// baseline (the store refuses that write).
+func TestCLISeedSkipsMalwareAdvisoryOnRecord(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := t.TempDir()
+	shaB64 := "m3HSJL1i83hdltRq0+o9czGb+8KJDKra4t/3JRlnPKcjI8PZm6XBHXx6zG4UuMXaDEZjR1wuXDre9G9zvN7AQw=="
+	lockJSON := `{
+  "name": "app",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "app", "version": "1.0.0" },
+    "node_modules/react": { "version": "19.3.1", "integrity": "sha512-` + shaB64 + `" },
+    "node_modules/left-pad": { "version": "1.3.0", "integrity": "sha512-` + shaB64 + `" }
+  }
+}`
+	lockPath := filepath.Join(dir, "package-lock.json")
+	if err := os.WriteFile(lockPath, []byte(lockJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDecisionAfterOSVAnswer(model.DecisionRecord{Package: "react", Version: "19.3.1", State: model.TrustQuarantined, MalwareAdvisories: []string{"MAL-2025-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	// A later write without an answer from OSV changes the state, not the advisory.
+	if err := st.PutDecision(model.DecisionRecord{Package: "react", Version: "19.3.1", State: model.TrustObserved, Reason: "observed as candidate predecessor"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"seed", "--lockfile", lockPath, "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("seed failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Seeded 1 trusted lockfile baseline(s)") || !strings.Contains(out.String(), "(1 skipped)") {
+		t.Fatalf("unexpected seed output: %s", out.String())
+	}
+	rec, err := st.GetDecision("react", "19.3.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != model.TrustObserved || !rec.HasMalwareAdvisory() {
+		t.Fatalf("seeding replaced the flagged version's record: %+v", rec)
+	}
+}
+
 func TestCLIArchiveLimitFlags(t *testing.T) {
 	maxPack, lim, err := parseArchiveLimits(64, 48, 256, 16, 12000)
 	if err != nil {

@@ -138,7 +138,7 @@ func NewClient(opts Options) *Client {
 }
 
 // Lookup queries OSV for pkg@version on npm and returns its advisories with
-// malware and vulnerability IDs kept apart. Only IDs that pass validID are
+// malware and vulnerability IDs kept apart. Only IDs that pass ValidID are
 // listed, at most MaxListedIDs of each kind, and the rest are counted, so a
 // response cannot put control characters or unbounded text into a reason, a
 // 403 body or the audit log. Answers, including empty ones, are cached for
@@ -280,7 +280,7 @@ func splitAdvisories(resp queryResponse) Advisories {
 // record is represented by its own ID, then by its first MAL- alias in list
 // order, even when a CVE alias is listed before it. Any other record is
 // represented by its own ID if that is a CVE ID, then by its first CVE-
-// alias, and failing both by its own ID. Only IDs that pass validID are
+// alias, and failing both by its own ID. Only IDs that pass ValidID are
 // picked, so id is "" when a record has none to list; it is then counted
 // rather than listed, and it is still a malware advisory when it has a MAL-
 // ID, because a malformed ID must not turn a malware finding into a clean
@@ -295,19 +295,19 @@ func recordID(id string, aliases []string) (chosen string, malware, ok bool) {
 	switch {
 	case cve != "":
 		return cve, false, true
-	case validID(id):
+	case ValidID(id):
 		return id, false, true
 	}
 	return "", false, id != "" || hasCVE
 }
 
 // pickID looks through a record's own ID and then its aliases, in list order,
-// for IDs with prefix. It returns the first one that passes validID ("" when
+// for IDs with prefix. It returns the first one that passes ValidID ("" when
 // none does) and whether any has the prefix at all.
 func pickID(id string, aliases []string, prefix string) (string, bool) {
 	found := false
 	if hasIDPrefix(id, prefix) {
-		if validID(id) {
+		if ValidID(id) {
 			return id, true
 		}
 		found = true
@@ -317,7 +317,7 @@ func pickID(id string, aliases []string, prefix string) (string, bool) {
 		if !hasIDPrefix(alias, prefix) {
 			continue
 		}
-		if validID(alias) {
+		if ValidID(alias) {
 			return alias, true
 		}
 		found = true
@@ -325,11 +325,11 @@ func pickID(id string, aliases []string, prefix string) (string, bool) {
 	return "", found
 }
 
-// validID reports whether id looks like an OSV ID: 1 to 64 ASCII letters,
+// ValidID reports whether id looks like an OSV ID: 1 to 64 ASCII letters,
 // digits, '-', '.', '_' or ':', as in MAL-2025-1234, GHSA-xxxx-xxxx-xxxx and
 // RHSA-2024:1234. Anything else, such as control characters, spaces or
 // non-ASCII text, is never listed.
-func validID(id string) bool {
+func ValidID(id string) bool {
 	if id == "" || len(id) > maxIDLength {
 		return false
 	}

@@ -129,9 +129,11 @@ func runSeed(args []string, stdout, stderr io.Writer) error {
 	skipped := 0
 	now := time.Now().UTC()
 	for _, it := range items {
-		// Never overwrite an already QUARANTINED or REVOKED record via TOFU seeding.
+		// Never overwrite an already QUARANTINED or REVOKED record via TOFU
+		// seeding, nor seed a version with an OSV malware advisory on record:
+		// a lockfile does not clear the advisory.
 		if existing, err := st.GetDecision(it.pkg, it.ver); err == nil && existing != nil {
-			if existing.State.IsDisallowedBaseline() {
+			if existing.State.IsDisallowedBaseline() || existing.HasMalwareAdvisory() {
 				skipped++
 				continue
 			}

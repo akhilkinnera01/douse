@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/osv"
+	"github.com/akhilkinnera01/capgate/internal/policy"
 )
 
 // targetAdvisories is OSV's answer, or the lack of one, for the exact
@@ -195,15 +195,13 @@ func (s *Server) keptMalwareQuarantine(delta model.DeltaReport, next model.Finge
 	}
 }
 
-// recordedMalwareAdvisory returns the advisory IDs that the malware
-// quarantine of pkg@version in decisions.json names, or "" if there is no
-// such record.
+// recordedMalwareAdvisory returns the malware advisories on record for
+// pkg@version in decisions.json, listed as in a quarantine reason, or "" if
+// none is on record.
 func (s *Server) recordedMalwareAdvisory(pkg, version string) string {
 	rec, err := s.cfg.Store.GetDecision(pkg, version)
-	if err != nil || rec == nil || rec.State != model.TrustQuarantined || !isMalwareQuarantineReason(rec.Reason) {
+	if err != nil || rec == nil || !rec.HasMalwareAdvisory() {
 		return ""
 	}
-	ids := strings.TrimPrefix(strings.TrimPrefix(rec.Reason, predecessorRejectedPrefix), malwareAdvisoryReason+" ")
-	ids, _, _ = strings.Cut(ids, " flags this exact version")
-	return ids
+	return policy.FormatAdvisoryIDs(rec.MalwareAdvisories, rec.MalwareOmitted)
 }

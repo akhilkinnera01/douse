@@ -271,6 +271,23 @@ type DecisionRecord struct {
 	// version writing an ADMITTED record applied. Zero means the record was
 	// written before revisions existed or by a version that does not set it.
 	TrustRules int `json:"trust_rules,omitempty"`
+	// MalwareAdvisories and MalwareOmitted are the OSV malware advisories on
+	// record for this exact version: the IDs OSV listed, then how many more
+	// it gave that the list leaves out (see osv.Advisories). They are kept
+	// apart from State and Reason because they outlive both: only a decision
+	// reached with OSV's answer for the version sets or clears them, and
+	// every other write keeps them (see store.PutDecision), so a revocation,
+	// a blocklist verdict or the predecessor walk cannot drop them. While
+	// they are set, the version is refused whenever OSV gives no answer for
+	// it, also after a restart, and it never serves as a baseline.
+	MalwareAdvisories []string `json:"malware_advisories,omitempty"`
+	MalwareOmitted    int      `json:"malware_advisories_omitted,omitempty"`
+}
+
+// HasMalwareAdvisory reports whether an OSV malware advisory is on record for
+// the version.
+func (r DecisionRecord) HasMalwareAdvisory() bool {
+	return len(r.MalwareAdvisories) > 0 || r.MalwareOmitted > 0
 }
 
 // IsExpired reports whether the approval record has passed its ExpiresAt deadline.
