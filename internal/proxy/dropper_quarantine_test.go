@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/capability"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/policy"
+	"github.com/akhilkinnera01/capgate/internal/store"
 )
 
 // dropperPayloads are the two second-stage loaders the download-and-execute
@@ -281,6 +283,58 @@ func TestLongStandingDropperStaysInherited(t *testing.T) {
 					t.Fatalf("judged against %q, want 1.0.0", ev.PrevVersion)
 				}
 			})
+		}
+	}
+}
+
+// Exercise the trust walk independently of detection. All archives are inert;
+// synthetic fingerprints represent the capability history supplied to policy.
+func TestDatedAnchorRequiresVerifiedHistory(t *testing.T) {
+	for _, profile := range dropperProfiles {
+		for _, sensitive := range []bool{false, true} {
+			for _, stale := range []bool{false, true} {
+				for _, age := range []time.Duration{10 * 24 * time.Hour, 30 * 24 * time.Hour} {
+					t.Run(fmt.Sprintf("%s/sensitive_%t/old_admission_%t/age_%s", profile, sensitive, stale, age), func(t *testing.T) {
+						const pkg = "anchor-history"
+						st, err := store.New(t.TempDir())
+						if err != nil {
+							t.Fatal(err)
+						}
+						versions := map[string]timedVersion{}
+						now := time.Now()
+						for i, v := range []string{"0.9.0", "1.0.0", "1.0.1", "1.0.2"} {
+							tgz := buildTestTarball(t, pkg, v, nil, map[string]string{"index.js": "module.exports = 1"})
+							sha := store.SHA512Hex(tgz)
+							when := now.Add(-[]time.Duration{90 * 24 * time.Hour, age, time.Hour, 0}[i])
+							versions[v] = timedVersion{tgz: tgz, publishedAt: when}
+							fp := model.Fingerprint{Package: pkg, Version: v, SHA512: sha, AnalyzerVersion: capability.AnalyzerVersion, PublishedAt: when}
+							if i > 0 {
+								fp.Capabilities = model.CapDownloadExec
+								if sensitive {
+									fp.Capabilities |= model.CapInstallHook
+								}
+							}
+							if _, err := st.PutTarball(sha, tgz); err != nil {
+								t.Fatal(err)
+							}
+							if err := st.PutFingerprint(fp); err != nil {
+								t.Fatal(err)
+							}
+							if stale && i == 2 {
+								if err := st.PutDecision(model.DecisionRecord{Package: pkg, Version: v, SHA512: sha, State: model.TrustAdmitted, TrustRules: 2, BaselineSource: "aged_anchor_verified"}); err != nil {
+									t.Fatal(err)
+								}
+							}
+						}
+						reg := newTimedRegistry(t, pkg, "1.0.2", versions)
+						_, _, ts := newOSVTestProxy(t, reg.URL, profile, nil, func(cfg *Config) { cfg.Store = st })
+						out := getTarball(t, ts, pkg, "1.0.2")
+						if out.status != http.StatusForbidden {
+							t.Fatalf("status %d decision %q", out.status, out.decision)
+						}
+					})
+				}
+			}
 		}
 	}
 }
