@@ -145,10 +145,11 @@ const (
 	// at most 11 and 7 times their size).
 	bytesPerDecodedByte = 14
 	// bytesPerToken and bytesPerFileByte cover analyzing the largest source
-	// file: its token slice and per-token state (measured at most 74 bytes a
-	// token), and the strings its tokens and constant folds copy, which the
-	// fold budget keeps under four times the file's size.
-	bytesPerToken    = 96
+	// file: its token slice and per-token state (measured at most 88 bytes a
+	// token, and 94 under the race detector), and the strings its tokens and
+	// constant folds copy, which the fold budget keeps under four times the
+	// file's size.
+	bytesPerToken    = 104
 	bytesPerFileByte = 4
 	// The evidence, egress hosts and MCP tools a fingerprint keeps grow with
 	// the tokens and string data analyzed (measured at most 553 bytes a
