@@ -3,7 +3,10 @@
 package lexer
 
 import (
+	"errors"
+	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -58,13 +61,15 @@ func (k TokenKind) String() string {
 }
 
 // Token represents a single lexed (and possibly constant-folded) JS/TS token.
+// The analyzer holds every token of a file at once, so the small fields sit
+// together at the end to keep the struct at 56 bytes instead of 64.
 type Token struct {
-	Kind         TokenKind
 	Value        string // Unquoted/unescaped value for strings/templates/idents; lexeme otherwise.
-	Raw          string // Original source text slice (or joined span when folded).
+	Raw          string // Original source text; a folded token keeps its first and last parts around "...".
 	Line         int    // 1-based starting line number.
 	Col          int    // 1-based starting column number (in bytes on the line).
-	EscapedIdent bool   // True when a JS identifier contained \uXXXX or \u{...} escapes.
+	Kind         TokenKind
+	EscapedIdent bool // True when a JS identifier contained \uXXXX or \u{...} escapes.
 }
 
 // IsStringLiteral reports whether the token represents a static string value
@@ -124,6 +129,17 @@ var jsKeywords = map[string]bool{
 	"yield":      true,
 }
 
+// jsKeywordText maps each keyword to its canonical string, so identifiers are
+// classified with an allocation-free map lookup and keyword tokens share one
+// copy of their text.
+var jsKeywordText = func() map[string]string {
+	m := make(map[string]string, len(jsKeywords))
+	for k := range jsKeywords {
+		m[k] = k
+	}
+	return m
+}()
+
 var regexPrecedingKeywords = map[string]bool{
 	"await":      true,
 	"case":       true,
@@ -143,16 +159,85 @@ var regexPrecedingKeywords = map[string]bool{
 	"yield":      true,
 }
 
+// ErrFoldLimit is returned when folding would add more string data to a
+// token stream than its FoldBudget allows.
+var ErrFoldLimit = errors.New("folded strings exceed limit")
+
+const (
+	// foldBudgetFactor and foldBudgetSlack size a FoldBudget. On 31 large npm
+	// packages, folding and constant substitution together never added more
+	// than about the size of the file they worked on, nor a tenth of a
+	// package's analyzed source.
+	foldBudgetFactor = 4
+	foldBudgetSlack  = 1 << 20
+)
+
+// FoldBudget bounds the string data that folding adds to token streams. Most
+// folds copy literal text that is already in the source, but some repeat it:
+// a static join copies its separator once per element, and the capability
+// analyzer substitutes a bound constant at every use, then folds again.
+// Without a bound, a file of a few hundred kilobytes can fold into gigabytes
+// that analysis then scans and may keep. A nil budget is unlimited.
+type FoldBudget struct {
+	size, left int
+	parent     *FoldBudget
+}
+
+// NewFoldBudget returns a budget for sources of size bytes: four times that
+// plus 1 MiB.
+func NewFoldBudget(size int) *FoldBudget {
+	n := foldBudgetFactor*size + foldBudgetSlack
+	return &FoldBudget{size: n, left: n}
+}
+
+// Sub returns a budget for one source of size bytes whose charges also count
+// against b. With b covering every file of a package, each file is bounded by
+// its own size and all of them together by the package's.
+func (b *FoldBudget) Sub(size int) *FoldBudget {
+	sub := NewFoldBudget(size)
+	sub.parent = b
+	return sub
+}
+
+// Take charges n bytes of string data added to a token stream, failing with
+// ErrFoldLimit once they no longer fit here or in a parent budget. The folds
+// in this package charge themselves; callers charge what they add, such as
+// substituted constants.
+func (b *FoldBudget) Take(n int) error {
+	for p := b; p != nil; p = p.parent {
+		if n > p.left {
+			return fmt.Errorf("%w of %d bytes", ErrFoldLimit, p.size)
+		}
+	}
+	for p := b; p != nil; p = p.parent {
+		p.left -= n
+	}
+	return nil
+}
+
 // ExtractTokens lexes JS/TS/MJS/CJS source bytes into tokens, stripping // and
 // /* ... */ comments without corrupting strings, templates, or regex literals,
 // tracking exact 1-based line numbers, folding static array joins
 // (e.g. ["child", "process"].join("_") and .reverse().join("")), and folding
 // adjacent string concatenations (e.g. "child_" + "process" -> "child_process").
+// Its folding is unbounded; analysis of untrusted code uses
+// ExtractTokensWithBudget.
 func ExtractTokens(filename string, src []byte) []Token {
+	tokens, _ := ExtractTokensWithBudget(filename, src, nil)
+	return tokens
+}
+
+// ExtractTokensWithBudget is ExtractTokens folding within budget. It fails
+// with ErrFoldLimit, returning no tokens, rather than analyze a file whose
+// folds it could not finish.
+func ExtractTokensWithBudget(filename string, src []byte, budget *FoldBudget) ([]Token, error) {
 	_ = filename
-	raw := lexRaw(src)
-	folded := FoldArrayJoins(raw)
-	return FoldStringConcats(folded)
+	// The raw tokens are private here, so both folds reuse their array.
+	tokens, err := foldArrayJoins(lexRaw(src), budget)
+	if err != nil {
+		return nil, err
+	}
+	return foldStringConcats(tokens, budget)
 }
 
 // FoldArrayJoins folds static string-array joins such as
@@ -162,21 +247,47 @@ func FoldArrayJoins(tokens []Token) []Token {
 	if len(tokens) < 6 {
 		return tokens
 	}
+	out, _ := foldArrayJoins(slices.Clone(tokens), nil)
+	return out
+}
+
+// foldArrayJoins is FoldArrayJoins writing its output over tokens. A fold
+// only ever merges tokens, so the output index never passes the input index.
+// After an error the tokens are unusable.
+func foldArrayJoins(tokens []Token, budget *FoldBudget) ([]Token, error) {
+	if len(tokens) < 6 {
+		return tokens, nil
+	}
 	const maxArrayElems = 256
-	out := make([]Token, 0, len(tokens))
+	out := tokens[:0]
 	i := 0
 	for i < len(tokens) {
 		if tokens[i].Kind == TokenPunct && tokens[i].Value == "[" && !isBracketSubscriptContext(out) {
-			if tok, nextIdx, ok := matchStaticArrayJoin(tokens, i, maxArrayElems); ok {
-				out = append(out, tok)
-				i = nextIdx
+			if parts, sep, end, ok := matchStaticArrayJoin(tokens, i, maxArrayElems); ok {
+				raw := tokens[i].Raw + "..." + tokens[end-1].Raw
+				n := len(raw) + len(sep)*(len(parts)-1)
+				for _, p := range parts {
+					n += len(p)
+				}
+				if err := budget.Take(n); err != nil {
+					return nil, err
+				}
+				out = append(out, Token{
+					Kind:  TokenString,
+					Value: strings.Join(parts, sep),
+					Raw:   raw,
+					Line:  tokens[i].Line,
+					Col:   tokens[i].Col,
+				})
+				i = end
 				continue
 			}
 		}
 		out = append(out, tokens[i])
 		i++
 	}
-	return out
+	clear(tokens[len(out):])
+	return out, nil
 }
 
 func isBracketSubscriptContext(prev []Token) bool {
@@ -195,8 +306,11 @@ func isBracketSubscriptContext(prev []Token) bool {
 	return false
 }
 
-func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (Token, int, bool) {
-	parts := make([]string, 0, 8)
+// matchStaticArrayJoin matches a static string-array join starting at the
+// "[" at tokens[start], returning its elements (in join order) and
+// separator, and the index just past the closing ")" of the join call.
+func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (parts []string, sep string, end int, ok bool) {
+	parts = make([]string, 0, 8)
 	j := start + 1
 	for j < len(tokens) {
 		if tokens[j].Kind == TokenPunct && tokens[j].Value == "]" {
@@ -204,11 +318,11 @@ func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (Token, int, 
 			break
 		}
 		if !tokens[j].IsStringLiteral() {
-			return Token{}, 0, false
+			return nil, "", 0, false
 		}
 		parts = append(parts, tokens[j].Value)
 		if len(parts) > maxElems {
-			return Token{}, 0, false
+			return nil, "", 0, false
 		}
 		j++
 		if j < len(tokens) && tokens[j].Kind == TokenPunct && tokens[j].Value == "," {
@@ -219,10 +333,10 @@ func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (Token, int, 
 			j++
 			break
 		}
-		return Token{}, 0, false
+		return nil, "", 0, false
 	}
 	if len(parts) == 0 || j >= len(tokens) {
-		return Token{}, 0, false
+		return nil, "", 0, false
 	}
 
 	// Optional `.reverse()` before `.join(...)`.
@@ -251,35 +365,25 @@ func matchStaticArrayJoin(tokens []Token, start int, maxElems int) (Token, int, 
 		openParen = j + 3
 	}
 	if openParen < 0 {
-		return Token{}, 0, false
+		return nil, "", 0, false
 	}
 
-	sep := ","
-	endIdx := -1
+	sep = ","
 	if openParen+1 < len(tokens) && tokens[openParen+1].Kind == TokenPunct && tokens[openParen+1].Value == ")" {
-		endIdx = openParen + 2
+		end = openParen + 2
 	} else if openParen+2 < len(tokens) &&
 		tokens[openParen+1].IsStringLiteral() &&
 		tokens[openParen+2].Kind == TokenPunct && tokens[openParen+2].Value == ")" {
 		sep = tokens[openParen+1].Value
-		endIdx = openParen + 3
+		end = openParen + 3
 	} else {
-		return Token{}, 0, false
+		return nil, "", 0, false
 	}
 
 	if reversed {
-		for l, r := 0, len(parts)-1; l < r; l, r = l+1, r-1 {
-			parts[l], parts[r] = parts[r], parts[l]
-		}
+		slices.Reverse(parts)
 	}
-	joined := strings.Join(parts, sep)
-	return Token{
-		Kind:  TokenString,
-		Value: joined,
-		Raw:   tokens[start].Raw + "..." + tokens[endIdx-1].Raw,
-		Line:  tokens[start].Line,
-		Col:   tokens[start].Col,
-	}, endIdx, true
+	return parts, sep, end, true
 }
 
 // ExtractRawTokens lexes JS/TS/MJS/CJS source bytes into tokens without
@@ -295,7 +399,23 @@ func FoldStringConcats(tokens []Token) []Token {
 	if len(tokens) < 3 {
 		return tokens
 	}
-	out := make([]Token, 0, len(tokens))
+	out, _ := foldStringConcats(slices.Clone(tokens), nil)
+	return out
+}
+
+// FoldStringConcatsInPlace is FoldStringConcats folding within budget and
+// writing its output over the array of tokens, for callers that own the
+// slice and no longer need it. It saves a copy of the whole token stream.
+// On error, which wraps ErrFoldLimit, the tokens are unusable.
+func FoldStringConcatsInPlace(tokens []Token, budget *FoldBudget) ([]Token, error) {
+	return foldStringConcats(tokens, budget)
+}
+
+func foldStringConcats(tokens []Token, budget *FoldBudget) ([]Token, error) {
+	if len(tokens) < 3 {
+		return tokens, nil
+	}
+	out := tokens[:0]
 	i := 0
 	for i < len(tokens) {
 		if tokens[i].IsStringLiteral() && i+2 < len(tokens) &&
@@ -322,19 +442,25 @@ func FoldStringConcats(tokens []Token) []Token {
 				end -= 2
 			}
 
+			// Raw abbreviates the chain like a folded join: nothing reads the
+			// text in between, and copying it would double the fold's cost.
+			raw := tokens[i].Raw + "..." + tokens[end].Raw
+			n := 0
+			for j := i; j <= end; j += 2 {
+				n += len(tokens[j].Value)
+			}
+			if err := budget.Take(n + len(raw)); err != nil {
+				return nil, err
+			}
 			var b strings.Builder
-			var rawB strings.Builder
+			b.Grow(n)
 			for j := i; j <= end; j += 2 {
 				b.WriteString(tokens[j].Value)
-				if j > i {
-					rawB.WriteString(" + ")
-				}
-				rawB.WriteString(tokens[j].Raw)
 			}
 			out = append(out, Token{
 				Kind:  TokenString,
 				Value: b.String(),
-				Raw:   rawB.String(),
+				Raw:   raw,
 				Line:  tokens[i].Line,
 				Col:   tokens[i].Col,
 			})
@@ -344,7 +470,8 @@ func FoldStringConcats(tokens []Token) []Token {
 		out = append(out, tokens[i])
 		i++
 	}
-	return out
+	clear(tokens[len(out):])
+	return out, nil
 }
 
 func hasTightLeftBinding(prev []Token) bool {
@@ -486,32 +613,90 @@ func ShannonEntropy(s string) float64 {
 	return entropy
 }
 
-type parenKind uint8
+// bitStack is a stack of bits. The scanner keeps one per open brace and one
+// per open paren rather than a word each, so even a file that is nothing but
+// nested templates or parens needs state of under a quarter of its size.
+type bitStack struct {
+	words []uint64
+	n     int
+}
 
-const (
-	parenExpr parenKind = iota
-	parenControl
-)
+func (b *bitStack) push(bit bool) {
+	if b.n == len(b.words)*64 {
+		b.words = append(b.words, 0)
+	}
+	mask := uint64(1) << (b.n % 64)
+	if bit {
+		b.words[b.n/64] |= mask
+	} else {
+		b.words[b.n/64] &^= mask
+	}
+	b.n++
+}
+
+// top reports the innermost bit, and whether the stack holds any.
+func (b *bitStack) top() (bit, ok bool) {
+	if b.n == 0 {
+		return false, false
+	}
+	i := b.n - 1
+	return b.words[i/64]&(uint64(1)<<(i%64)) != 0, true
+}
+
+// pop removes the innermost bit, if any, and returns it.
+func (b *bitStack) pop() bool {
+	bit, ok := b.top()
+	if ok {
+		b.n--
+	}
+	return bit
+}
 
 type scanner struct {
-	src           []byte
-	pos           int
-	line          int
-	lineStart     int
-	tokens        []Token
-	braceDepth    int
-	templateStack []int
-	parenStack    []parenKind
-	lastAllowReg  bool
+	src       []byte
+	pos       int
+	line      int
+	lineStart int
+	tokens    []Token
+	// count is the number of tokens emitted so far. In countOnly mode the
+	// scanner runs the same state machine but keeps no tokens and skips
+	// building their text, so counting allocates almost nothing.
+	count         int
+	countOnly     bool
+	prevControlKw bool // last emitted token was if, while, for or with
+	// braces holds a bit per open brace, set when it opened a template
+	// substitution, so the brace that closes it resumes the template.
+	braces bitStack
+	// parens holds a bit per open paren, set when it follows if, while,
+	// for or with, after which a slash starts a regex.
+	parens       bitStack
+	lastAllowReg bool
 }
 
 func lexRaw(src []byte) []Token {
+	s := newScanner(src, false)
+	// Counting first sizes the slice exactly. Growing it by appends would
+	// leave a trail of discarded copies about as large again as the result.
+	s.tokens = make([]Token, 0, CountTokens(src))
+	s.run()
+	return s.tokens
+}
+
+// CountTokens returns the number of tokens ExtractRawTokens would produce for
+// src, without materializing them. Every token consumes at least one byte of
+// input, so the count never exceeds len(src). Folding in ExtractTokens only
+// merges tokens, so the count also bounds the folded token stream.
+func CountTokens(src []byte) int {
+	s := newScanner(src, true)
+	s.run()
+	return s.count
+}
+
+func newScanner(src []byte, countOnly bool) *scanner {
 	s := &scanner{
 		src:          src,
-		pos:          0,
 		line:         1,
-		lineStart:    0,
-		tokens:       make([]Token, 0, max(16, len(src)/8)),
+		countOnly:    countOnly,
 		lastAllowReg: true,
 	}
 
@@ -525,7 +710,10 @@ func lexRaw(src []byte) []Token {
 	if s.pos+1 < len(src) && src[s.pos] == '#' && src[s.pos+1] == '!' {
 		s.skipLineComment()
 	}
+	return s
+}
 
+func (s *scanner) run() {
 	for s.pos < len(s.src) {
 		s.skipWhitespace()
 		if s.pos >= len(s.src) {
@@ -568,9 +756,8 @@ func lexRaw(src []byte) []Token {
 		}
 
 		// Template expression closing brace resumes template scanning.
-		if ch == '}' && len(s.templateStack) > 0 && s.braceDepth == s.templateStack[len(s.templateStack)-1]+1 {
-			s.templateStack = s.templateStack[:len(s.templateStack)-1]
-			s.braceDepth--
+		if inTemplate, _ := s.braces.top(); ch == '}' && inTemplate {
+			s.braces.pop()
 			s.scanTemplate(false)
 			continue
 		}
@@ -590,8 +777,6 @@ func lexRaw(src []byte) []Token {
 		// Punctuation & operators.
 		s.emit(s.scanPunct())
 	}
-
-	return s.tokens
 }
 
 func (s *scanner) colAt(offset int) int {
@@ -698,37 +883,57 @@ func (s *scanner) emit(tok Token) {
 	case TokenPunct:
 		switch tok.Value {
 		case "{":
-			s.braceDepth++
+			s.braces.push(false)
 			s.lastAllowReg = true
 		case "}":
-			if s.braceDepth > 0 {
-				s.braceDepth--
-			}
+			s.braces.pop()
 			s.lastAllowReg = true
 		case "(":
-			pk := parenExpr
-			if len(s.tokens) > 0 {
-				prev := s.tokens[len(s.tokens)-1]
-				if prev.Kind == TokenKeyword && (prev.Value == "if" || prev.Value == "while" || prev.Value == "for" || prev.Value == "with") {
-					pk = parenControl
-				}
-			}
-			s.parenStack = append(s.parenStack, pk)
+			s.parens.push(s.prevControlKw)
 			s.lastAllowReg = true
 		case ")":
-			pk := parenExpr
-			if len(s.parenStack) > 0 {
-				pk = s.parenStack[len(s.parenStack)-1]
-				s.parenStack = s.parenStack[:len(s.parenStack)-1]
-			}
-			s.lastAllowReg = pk == parenControl
+			s.lastAllowReg = s.parens.pop()
 		case "]", "++", "--":
 			s.lastAllowReg = false
 		default:
 			s.lastAllowReg = true
 		}
 	}
-	s.tokens = append(s.tokens, tok)
+	s.prevControlKw = tok.Kind == TokenKeyword && (tok.Value == "if" || tok.Value == "while" || tok.Value == "for" || tok.Value == "with")
+	s.count++
+	if !s.countOnly {
+		s.tokens = append(s.tokens, tok)
+	}
+}
+
+// textBuilder returns the builder for a token's decoded text, or nil when the
+// scanner only counts tokens.
+func (s *scanner) textBuilder(sb *strings.Builder) *strings.Builder {
+	if s.countOnly {
+		return nil
+	}
+	return sb
+}
+
+func putByte(b *strings.Builder, c byte) {
+	if b != nil {
+		b.WriteByte(c)
+	}
+}
+
+func putRune(b *strings.Builder, r rune) {
+	if b != nil {
+		b.WriteRune(r)
+	}
+}
+
+// rawText returns the source text of a token, or "" when the scanner only
+// counts tokens and nothing reads the text.
+func (s *scanner) rawText(start int) string {
+	if s.countOnly {
+		return ""
+	}
+	return string(s.src[start:s.pos])
 }
 
 func (s *scanner) scanString(quote byte) Token {
@@ -737,7 +942,8 @@ func (s *scanner) scanString(quote byte) Token {
 	startCol := s.colAt(start)
 	s.pos++ // skip opening quote
 
-	var b strings.Builder
+	var sb strings.Builder
+	b := s.textBuilder(&sb)
 	for s.pos < len(s.src) {
 		ch := s.src[s.pos]
 		if ch == quote {
@@ -749,20 +955,20 @@ func (s *scanner) scanString(quote byte) Token {
 			if s.pos >= len(s.src) {
 				break
 			}
-			s.writeEscape(&b)
+			s.writeEscape(b)
 			continue
 		}
 		if ch == '\n' || ch == '\r' {
 			// Unterminated string literal at newline.
 			break
 		}
-		b.WriteByte(ch)
+		putByte(b, ch)
 		s.pos++
 	}
 	return Token{
 		Kind:  TokenString,
-		Value: b.String(),
-		Raw:   string(s.src[start:s.pos]),
+		Value: sb.String(),
+		Raw:   s.rawText(start),
 		Line:  startLine,
 		Col:   startCol,
 	}
@@ -774,7 +980,8 @@ func (s *scanner) scanTemplate(opening bool) {
 	startCol := s.colAt(start)
 	s.pos++ // skip '`' or '}'
 
-	var b strings.Builder
+	var sb strings.Builder
+	b := s.textBuilder(&sb)
 	hasInterp := false
 
 	for s.pos < len(s.src) {
@@ -793,17 +1000,17 @@ func (s *scanner) scanTemplate(opening bool) {
 			if s.pos >= len(s.src) {
 				break
 			}
-			s.writeEscape(&b)
+			s.writeEscape(b)
 			continue
 		}
 		if ch == '\n' || ch == '\r' {
-			b.WriteByte('\n')
+			putByte(b, '\n')
 			s.advanceNewline()
 			continue
 		}
 		if ch >= utf8.RuneSelf {
 			r, size := utf8.DecodeRune(s.src[s.pos:])
-			b.WriteRune(r)
+			putRune(b, r)
 			s.pos += size
 			if r == '\u2028' || r == '\u2029' {
 				s.line++
@@ -811,7 +1018,7 @@ func (s *scanner) scanTemplate(opening bool) {
 			}
 			continue
 		}
-		b.WriteByte(ch)
+		putByte(b, ch)
 		s.pos++
 	}
 
@@ -821,20 +1028,18 @@ func (s *scanner) scanTemplate(opening bool) {
 		kind = TokenTemplate
 	case opening && hasInterp:
 		kind = TokenTemplateHead
-		s.templateStack = append(s.templateStack, s.braceDepth)
-		s.braceDepth++
+		s.braces.push(true)
 	case !opening && hasInterp:
 		kind = TokenTemplateMiddle
-		s.templateStack = append(s.templateStack, s.braceDepth)
-		s.braceDepth++
+		s.braces.push(true)
 	default:
 		kind = TokenTemplateTail
 	}
 
 	s.emit(Token{
 		Kind:  kind,
-		Value: b.String(),
-		Raw:   string(s.src[start:s.pos]),
+		Value: sb.String(),
+		Raw:   s.rawText(start),
 		Line:  startLine,
 		Col:   startCol,
 	})
@@ -844,22 +1049,22 @@ func (s *scanner) writeEscape(b *strings.Builder) {
 	esc := s.src[s.pos]
 	switch esc {
 	case 'n':
-		b.WriteByte('\n')
+		putByte(b, '\n')
 		s.pos++
 	case 'r':
-		b.WriteByte('\r')
+		putByte(b, '\r')
 		s.pos++
 	case 't':
-		b.WriteByte('\t')
+		putByte(b, '\t')
 		s.pos++
 	case 'b':
-		b.WriteByte('\b')
+		putByte(b, '\b')
 		s.pos++
 	case 'f':
-		b.WriteByte('\f')
+		putByte(b, '\f')
 		s.pos++
 	case 'v':
-		b.WriteByte('\v')
+		putByte(b, '\v')
 		s.pos++
 	case '0':
 		if s.pos+1 < len(s.src) && s.src[s.pos+1] >= '0' && s.src[s.pos+1] <= '7' {
@@ -868,20 +1073,20 @@ func (s *scanner) writeEscape(b *strings.Builder) {
 				val = val*8 + int(s.src[s.pos]-'0')
 				s.pos++
 			}
-			b.WriteByte(byte(val))
+			putByte(b, byte(val))
 		} else {
-			b.WriteByte(0)
+			putByte(b, 0)
 			s.pos++
 		}
 	case 'x':
 		if s.pos+2 < len(s.src) {
 			if v, err := strconv.ParseUint(string(s.src[s.pos+1:s.pos+3]), 16, 8); err == nil {
-				b.WriteByte(byte(v))
+				putByte(b, byte(v))
 				s.pos += 3
 				return
 			}
 		}
-		b.WriteByte(esc)
+		putByte(b, esc)
 		s.pos++
 	case 'u':
 		if s.pos+1 < len(s.src) && s.src[s.pos+1] == '{' {
@@ -891,19 +1096,19 @@ func (s *scanner) writeEscape(b *strings.Builder) {
 			}
 			if end < len(s.src) && s.src[end] == '}' {
 				if v, err := strconv.ParseUint(string(s.src[s.pos+2:end]), 16, 32); err == nil && v <= 0x10FFFF {
-					b.WriteRune(rune(v))
+					putRune(b, rune(v))
 					s.pos = end + 1
 					return
 				}
 			}
 		} else if s.pos+4 < len(s.src) {
 			if v, err := strconv.ParseUint(string(s.src[s.pos+1:s.pos+5]), 16, 16); err == nil {
-				b.WriteRune(rune(v))
+				putRune(b, rune(v))
 				s.pos += 5
 				return
 			}
 		}
-		b.WriteByte(esc)
+		putByte(b, esc)
 		s.pos++
 	case '\n', '\r':
 		s.advanceNewline()
@@ -916,11 +1121,11 @@ func (s *scanner) writeEscape(b *strings.Builder) {
 				s.lineStart = s.pos
 				return
 			}
-			b.WriteRune(r)
+			putRune(b, r)
 			s.pos += size
 			return
 		}
-		b.WriteByte(esc)
+		putByte(b, esc)
 		s.pos++
 	}
 }
@@ -984,7 +1189,7 @@ func (s *scanner) scanRegex() (Token, bool) {
 	}
 
 	s.pos = p
-	raw := string(s.src[start:p])
+	raw := s.rawText(start)
 	return Token{
 		Kind:  TokenRegex,
 		Value: raw,
@@ -1048,7 +1253,7 @@ done:
 	if s.pos < len(s.src) && s.src[s.pos] == 'n' {
 		s.pos++ // BigInt suffix
 	}
-	raw := string(s.src[start:s.pos])
+	raw := s.rawText(start)
 	return Token{
 		Kind:  TokenNumber,
 		Value: raw,
@@ -1067,7 +1272,8 @@ func (s *scanner) scanIdent() Token {
 		s.pos++
 	}
 
-	var decoded strings.Builder
+	var sb strings.Builder
+	decoded := s.textBuilder(&sb)
 	escaped := false
 
 	for s.pos < len(s.src) {
@@ -1075,10 +1281,12 @@ func (s *scanner) scanIdent() Token {
 		if ch == '\\' {
 			if r, adv, ok := decodeIdentUnicodeEscape(s.src, s.pos); ok {
 				if !escaped {
-					decoded.Write(s.src[start:s.pos])
+					if decoded != nil {
+						decoded.Write(s.src[start:s.pos])
+					}
 					escaped = true
 				}
-				decoded.WriteRune(r)
+				putRune(decoded, r)
 				s.pos += adv
 				continue
 			}
@@ -1087,7 +1295,7 @@ func (s *scanner) scanIdent() Token {
 		if ch < utf8.RuneSelf {
 			if isIdentPartByte(ch) {
 				if escaped {
-					decoded.WriteByte(ch)
+					putByte(decoded, ch)
 				}
 				s.pos++
 				continue
@@ -1097,7 +1305,7 @@ func (s *scanner) scanIdent() Token {
 		r, size := utf8.DecodeRune(s.src[s.pos:])
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' {
 			if escaped {
-				decoded.WriteRune(r)
+				putRune(decoded, r)
 			}
 			s.pos += size
 			continue
@@ -1105,17 +1313,25 @@ func (s *scanner) scanIdent() Token {
 		break
 	}
 
-	raw := string(s.src[start:s.pos])
+	if n := s.pos - start; !escaped && n >= 2 && n <= 10 && s.src[start] >= 'a' && s.src[start] <= 'y' {
+		// Keywords are 2 to 10 lowercase letters starting with a to y.
+		if kw, ok := jsKeywordText[string(s.src[start:s.pos])]; ok {
+			return Token{
+				Kind:  TokenKeyword,
+				Value: kw,
+				Raw:   kw,
+				Line:  startLine,
+				Col:   startCol,
+			}
+		}
+	}
+	raw := s.rawText(start)
 	val := raw
 	if escaped {
-		val = decoded.String()
-	}
-	kind := TokenIdent
-	if !escaped && jsKeywords[val] {
-		kind = TokenKeyword
+		val = sb.String()
 	}
 	return Token{
-		Kind:         kind,
+		Kind:         TokenIdent,
 		Value:        val,
 		Raw:          raw,
 		Line:         startLine,
@@ -1165,13 +1381,22 @@ var multiCharPuncts = []string{
 	"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
 }
 
+// multiCharPunctsByFirst indexes multiCharPuncts by their first byte, keeping
+// the list order so the first match is the one a scan of the whole list finds.
+var multiCharPunctsByFirst = func() (byFirst [256][]string) {
+	for _, op := range multiCharPuncts {
+		byFirst[op[0]] = append(byFirst[op[0]], op)
+	}
+	return byFirst
+}()
+
 func (s *scanner) scanPunct() Token {
 	start := s.pos
 	startLine := s.line
 	startCol := s.colAt(start)
 
 	rem := s.src[s.pos:]
-	for _, op := range multiCharPuncts {
+	for _, op := range multiCharPunctsByFirst[rem[0]] {
 		if len(rem) >= len(op) && string(rem[:len(op)]) == op {
 			// Ensure '?.' followed by digit (ternary `x ?.5 : 1` vs `x?.y`) is treated as '?'.
 			if op == "?." && len(rem) > 2 && rem[2] >= '0' && rem[2] <= '9' {
@@ -1193,7 +1418,12 @@ func (s *scanner) scanPunct() Token {
 		size = 1
 	}
 	s.pos += size
+	// A one-byte conversion is allocation-free and emit reads ASCII
+	// punctuation, so counting keeps only that.
 	raw := string(s.src[start:s.pos])
+	if size > 1 {
+		raw = s.rawText(start)
+	}
 	return Token{
 		Kind:  TokenPunct,
 		Value: raw,

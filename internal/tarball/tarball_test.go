@@ -314,6 +314,34 @@ func TestInspectZipBombLimits(t *testing.T) {
 	})
 }
 
+// TestInspectRejectsOverlongPaths checks that an entry whose path is longer
+// than maxArchivePathLen fails both Inspect and Scan as a limit failure that
+// does not repeat the path, and that a path at the limit passes.
+func TestInspectRejectsOverlongPaths(t *testing.T) {
+	t.Parallel()
+	pathOf := func(n int, ext string) string {
+		return "package/" + strings.Repeat("a", n-len("package/")-len(ext)) + ext
+	}
+	for _, ext := range []string{".js", ".txt"} {
+		atLimit := tarEntry{name: pathOf(maxArchivePathLen, ext), body: []byte("ok;")}
+		inspectErr, scanErr := inspectAndScan(t, buildTarball(t, []tarEntry{atLimit}), DefaultLimits())
+		if inspectErr != nil || scanErr != nil {
+			t.Fatalf("%s path at the limit: want success, got inspect=%v scan=%v", ext, inspectErr, scanErr)
+		}
+
+		over := tarEntry{name: pathOf(maxArchivePathLen+1, ext), body: []byte("ok;")}
+		inspectErr, scanErr = inspectAndScan(t, buildTarball(t, []tarEntry{over}), DefaultLimits())
+		for _, err := range []error{inspectErr, scanErr} {
+			if !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("%s path over the limit: want ErrLimitExceeded, got %v", ext, err)
+			}
+			if strings.Contains(err.Error(), over.name) {
+				t.Fatalf("error repeats the %d-byte path", len(over.name))
+			}
+		}
+	}
+}
+
 func TestInspectExtractsExtensionlessShebangModernExtsNativeAndAgentFiles(t *testing.T) {
 	t.Parallel()
 

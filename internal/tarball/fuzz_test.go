@@ -33,12 +33,26 @@ func FuzzInspectBytes(f *testing.F) {
 		MaxUncompressedBytes: 256 * 1024,
 		MaxFiles:             128,
 		MaxSingleFileBytes:   64 * 1024,
+		MaxFileTokens:        16 * 1024,
+		MaxArchiveTokens:     64 * 1024,
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		res, err := InspectBytes(data, limits)
+		stats, scanErr := ScanBytes(data, limits)
 		if err != nil {
 			return
+		}
+		// Scan sizes memory for Inspect, so it must accept whatever Inspect
+		// accepts and report the same numbers.
+		if scanErr != nil {
+			t.Fatalf("Inspect succeeded but Scan failed: %v", scanErr)
+		}
+		if stats != res.Stats {
+			t.Fatalf("Scan stats %+v differ from Inspect stats %+v", stats, res.Stats)
+		}
+		if res.Stats.MaxFileTokens > limits.MaxFileTokens || res.Stats.SourceTokens > limits.MaxArchiveTokens {
+			t.Fatalf("token stats %+v exceed limits", res.Stats)
 		}
 		if res.TotalBytes > limits.MaxUncompressedBytes {
 			t.Fatalf("TotalBytes %d exceeded limit %d", res.TotalBytes, limits.MaxUncompressedBytes)
@@ -51,7 +65,7 @@ func FuzzInspectBytes(f *testing.F) {
 		if err2 != nil {
 			t.Fatalf("non-deterministic InspectBytes error on second pass: %v", err2)
 		}
-		if res.FileCount != res2.FileCount || res.TotalBytes != res2.TotalBytes || res.HasBindingGyp != res2.HasBindingGyp {
+		if res.FileCount != res2.FileCount || res.TotalBytes != res2.TotalBytes || res.HasBindingGyp != res2.HasBindingGyp || res.Stats != res2.Stats {
 			t.Fatalf("non-deterministic InspectBytes output: (%d,%d,%v) vs (%d,%d,%v)",
 				res.FileCount, res.TotalBytes, res.HasBindingGyp, res2.FileCount, res2.TotalBytes, res2.HasBindingGyp)
 		}
