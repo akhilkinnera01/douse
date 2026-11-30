@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -154,17 +155,36 @@ const versionLockStripes = 64
 // checks for a malware mark under the lock, so no other commit can record or
 // clear the mark between the check and the writes. The versions share a fixed
 // set of locks, picked by a hash of pkg@version, so two versions may wait for
-// each other; no caller holds two of them at once, so they cannot deadlock.
-// The store serializes its writes under locks of its own anyway, so the
-// stripes add little waiting.
+// each other. A caller that needs several takes them with lockVersions, in a
+// fixed order, so they cannot deadlock. The store serializes its writes under
+// locks of its own anyway, so the stripes add little waiting.
 func (s *Server) lockVersion(pkg, version string) (unlock func()) {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(pkg))
-	_, _ = h.Write([]byte{'@'})
-	_, _ = h.Write([]byte(version))
-	mu := &s.versionLocks[h.Sum32()%versionLockStripes]
-	mu.Lock()
-	return mu.Unlock
+	return s.lockVersions(pkg, version)
+}
+
+// lockVersions locks the given versions of pkg (see lockVersion) and returns
+// the function that unlocks them. It takes their locks in the order of the
+// stripes, a stripe that two of them share once, so two callers that need
+// some of the same locks cannot deadlock.
+func (s *Server) lockVersions(pkg string, versions ...string) (unlock func()) {
+	stripes := make([]uint32, 0, len(versions))
+	for _, version := range versions {
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(pkg))
+		_, _ = h.Write([]byte{'@'})
+		_, _ = h.Write([]byte(version))
+		stripes = append(stripes, h.Sum32()%versionLockStripes)
+	}
+	slices.Sort(stripes)
+	stripes = slices.Compact(stripes)
+	for _, i := range stripes {
+		s.versionLocks[i].Lock()
+	}
+	return func() {
+		for _, i := range slices.Backward(stripes) {
+			s.versionLocks[i].Unlock()
+		}
+	}
 }
 
 // commitHooks are the test hooks of a commit, called with the package and
@@ -181,18 +201,21 @@ type commitHooks struct {
 // decideTarget evaluates the requested version (see evaluateTarget) and
 // commits the verdict: the audit event and, unless a recorded malware
 // quarantine was kept, the durable decision and the quarantine entry. The
-// evaluation runs without a lock; the commit holds the version lock, so no
-// other verdict or walk write for the version falls between the check for a
-// malware mark and these writes, and the audit log records the verdicts in
-// the order they took effect. A verdict reached without an answer from OSV
-// is kept as the malware quarantine when the version holds a malware mark by
-// then: one that a concurrent evaluation recorded after this one checked for
-// it, or one rebuilt here from a malware advisory that decisions.json lists,
-// which another capgate on the same data directory may have recorded. The
-// verdict is recorded under next.SHA512, the digest of the requested
-// version's tarball. With FailMode closed, a failed audit write, or a
-// decisions.json that cannot be read for that check, is returned as a 500 and
-// nothing else is written.
+// evaluation runs without a lock; the commit holds the locks of the version
+// and of its baseline, so no other verdict or walk write for either falls
+// between the checks for a malware mark and these writes, and the audit log
+// records the verdicts in the order they took effect. A verdict reached
+// without an answer from OSV is kept as the malware quarantine when the
+// version holds a malware mark by then: one that a concurrent evaluation
+// recorded after this one checked for it, or one rebuilt here from a malware
+// advisory that decisions.json lists, which another capgate on the same data
+// directory may have recorded. A verdict whose baseline holds a mark by then,
+// recorded meanwhile or rebuilt from decisions.json where OSV gave no answer
+// for the baseline, is a 503 with no audit event or durable decision, and the
+// walk of the retry passes over that baseline. The verdict is recorded under
+// next.SHA512, the digest of the requested version's tarball. With FailMode
+// closed, a failed audit write, or a decisions.json that cannot be read for
+// those checks, is returned as a 500 and nothing else is written.
 //
 // Another capgate can still record an advisory after that check and before
 // the durable write. The write of a verdict reached without an answer from
@@ -205,21 +228,42 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	if s.hooks.beforeCommit != nil {
 		s.hooks.beforeCommit(pkg, version)
 	}
-	unlock := s.lockVersion(pkg, version)
+	locked := []string{version}
+	if prev != nil {
+		locked = append(locked, prev.Version)
+	}
+	unlock := s.lockVersions(pkg, locked...)
 	defer unlock()
+	// Rebuild the marks that decisions.json lists for the requested version
+	// and its baseline, where OSV gave no answer for them and this process
+	// holds none.
+	var unanswered []string
 	if !kept && delta.OSVStatus != model.OSVAnswered {
-		marked, err := s.markFromRecord(pkg, version)
-		if err != nil {
-			s.logger.Error("failed to read the durable decision for a verdict reached without an answer from OSV", "pkg", pkg, "version", version, "fail_mode", s.cfg.FailMode, "error", err)
-			if s.cfg.FailMode == FailClosed {
-				return model.PolicyDecision{}, &httpStatusError{
-					code: http.StatusInternalServerError,
-					msg:  fmt.Sprintf("durable decision for %s@%s could not be read (fail-closed)", pkg, version),
-				}
+		unanswered = append(unanswered, version)
+	}
+	if !kept && prev != nil && baselineOSV != model.OSVAnswered {
+		unanswered = append(unanswered, prev.Version)
+	}
+	if err := s.markFromRecord(pkg, unanswered...); err != nil {
+		s.logger.Error("failed to read the durable decisions for a verdict reached without an answer from OSV", "pkg", pkg, "version", version, "fail_mode", s.cfg.FailMode, "error", err)
+		if s.cfg.FailMode == FailClosed {
+			return model.PolicyDecision{}, &httpStatusError{
+				code: http.StatusInternalServerError,
+				msg:  fmt.Sprintf("durable decisions for %s@%s could not be read (fail-closed)", pkg, version),
 			}
 		}
-		if marked {
-			decision, kept = s.keptMalwareQuarantine(delta, next), true
+	}
+	if !kept && delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(pkg, version) {
+		decision, kept = s.keptMalwareQuarantine(delta, next), true
+	}
+	if !kept && prev != nil && s.hasMalwareMark(pkg, prev.Version) {
+		// The walk passes over a marked release, so the baseline got its
+		// mark after the walk picked it. The verdict was reached against
+		// malware: decide nothing and let the retry walk past it.
+		s.logger.Warn("the baseline got a malware mark after the walk picked it; refusing the verdict reached against it", "pkg", pkg, "version", version, "baseline", prev.Version)
+		return model.PolicyDecision{}, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("baseline %s@%s got a malware mark while %s@%s was evaluated against it; retry the request", pkg, prev.Version, pkg, version),
 		}
 	}
 	if err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit); err != nil {
@@ -386,55 +430,47 @@ func (s *Server) hasMalwareMark(pkg, version string) bool {
 	return s.quarantined[pkg+"@"+version].malware
 }
 
-// markFromRecord reports whether pkg@version holds a malware mark, after
-// rebuilding it when decisions.json lists a malware advisory for the version
-// that this process holds no mark for. The marks are loaded from
-// decisions.json at startup, so that is an advisory recorded later by another
-// capgate sharing the data directory, or one that a failed load left out.
-// The caller holds the version lock, so no commit for the version falls
-// between the read and the mark. An error reading decisions.json is returned
-// with false.
-func (s *Server) markFromRecord(pkg, version string) (bool, error) {
-	if s.hasMalwareMark(pkg, version) {
-		return true, nil
+// markFromRecord rebuilds the malware marks of those of the given versions of
+// pkg that decisions.json lists with an advisory and this process holds no
+// mark for, such as one that another capgate on the same data directory
+// recorded. It reads decisions.json once, and not at all when every version
+// holds a mark. The caller holds the version locks.
+func (s *Server) markFromRecord(pkg string, versions ...string) error {
+	missing := slices.DeleteFunc(slices.Clone(versions), func(v string) bool { return s.hasMalwareMark(pkg, v) })
+	if len(missing) == 0 {
+		return nil
 	}
-	rec, err := s.cfg.Store.GetDecision(pkg, version)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return false, nil
-	case err != nil:
-		return false, err
-	case !rec.HasMalwareAdvisory():
-		return false, nil
+	recs, err := s.cfg.Store.GetDecisions(pkg, missing...)
+	if err != nil {
+		return err
 	}
-	s.logger.Warn("rebuilt a malware mark from the advisory on record in decisions.json", "pkg", pkg, "version", version)
-	s.markMalwareQuarantined(pkg, version, rec.SHA512)
-	return true, nil
+	for _, version := range missing {
+		if rec, ok := recs[version]; ok && rec.HasMalwareAdvisory() {
+			s.logger.Warn("rebuilt a malware mark from the advisory on record in decisions.json", "pkg", pkg, "version", version)
+			s.markMalwareQuarantined(pkg, version, rec.SHA512)
+		}
+	}
+	return nil
 }
 
 // rebuildRecordedMarks rebuilds the malware marks of the versions of pkg that
 // decisions.json lists with an advisory and this process holds no mark for,
 // such as marks that another capgate on the same data directory recorded.
-// Each version is read again under its version lock (markFromRecord), so a
-// verdict committed meanwhile is not undone. A rebuilt mark moves
+// The versions are read again under their version locks (markFromRecord), so
+// a verdict committed meanwhile is not undone. A rebuilt mark moves
 // decisionEpoch.
 func (s *Server) rebuildRecordedMarks(pkg string) error {
 	versions, err := s.cfg.Store.MalwareAdvisoryVersions(pkg)
 	if err != nil {
 		return err
 	}
-	for _, version := range versions {
-		if s.hasMalwareMark(pkg, version) {
-			continue
-		}
-		unlock := s.lockVersion(pkg, version)
-		_, err := s.markFromRecord(pkg, version)
-		unlock()
-		if err != nil {
-			return err
-		}
+	versions = slices.DeleteFunc(versions, func(v string) bool { return s.hasMalwareMark(pkg, v) })
+	if len(versions) == 0 {
+		return nil
 	}
-	return nil
+	unlock := s.lockVersions(pkg, versions...)
+	defer unlock()
+	return s.markFromRecord(pkg, versions...)
 }
 
 // markQuarantined adds pkg@version to the quarantine set, where a matching

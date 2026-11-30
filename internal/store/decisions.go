@@ -200,6 +200,26 @@ func (s *Store) GetDecision(pkg, version string) (*model.DecisionRecord, error) 
 	return &cp, nil
 }
 
+// GetDecisions returns the durable decision records that decisions.json holds
+// for the given versions of pkg, keyed by version, from one read of the file.
+// A version without a record is left out.
+func (s *Store) GetDecisions(pkg string, versions ...string) (map[string]model.DecisionRecord, error) {
+	s.decisionMu.RLock()
+	defer s.decisionMu.RUnlock()
+
+	decisions, err := s.loadDecisionsLocked()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]model.DecisionRecord, len(versions))
+	for _, version := range versions {
+		if rec, ok := decisions[pkgVersionKey(pkg, version)]; ok {
+			out[version] = rec
+		}
+	}
+	return out, nil
+}
+
 // MalwareAdvisoryVersions returns, in semver order, the versions of pkg that
 // decisions.json lists with an OSV malware advisory, legacy reasons included.
 // It reads the file as it is now, so it sees advisories that another capgate
