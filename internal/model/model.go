@@ -139,6 +139,11 @@ type MCPDiffEntry struct {
 }
 
 // DeltaReport describes the capability and metadata delta between PrevVersion and NewVersion.
+// MalwareOmitted and NewCVEsOmitted count the OSV advisories for NewVersion that
+// MalwareAdvisories and NewVersionCVEs leave out (see osv.Advisories).
+// MalwareOnRecord and OnRecordOmitted are the malware advisories on record for
+// NewVersion, from an earlier answer from OSV, when they keep it quarantined
+// because OSV gave no answer this time; they are empty otherwise.
 type DeltaReport struct {
 	Package             string         `json:"package"`
 	PrevVersion         string         `json:"prev_version,omitempty"`
@@ -158,7 +163,13 @@ type DeltaReport struct {
 	MCPDiffs             []MCPDiffEntry    `json:"mcp_diffs,omitempty"`
 	CVEList              []string          `json:"cve_list,omitempty"`
 	NewVersionCVEs       []string          `json:"new_version_cves,omitempty"`
+	NewCVEsOmitted       int               `json:"new_version_cves_omitted,omitempty"`
 	CVEStatus            CVEStatus         `json:"cve_status,omitempty"`
+	MalwareAdvisories    []string          `json:"malware_advisories,omitempty"`
+	MalwareOmitted       int               `json:"malware_advisories_omitted,omitempty"`
+	MalwareOnRecord      []string          `json:"malware_advisories_on_record,omitempty"`
+	OnRecordOmitted      int               `json:"malware_advisories_on_record_omitted,omitempty"`
+	OSVStatus            OSVStatus         `json:"osv_status,omitempty"`
 	SlopsquatMatch       string            `json:"slopsquat_match,omitempty"`
 	SlopsquatDist        int               `json:"slopsquat_dist,omitempty"`
 	// Established marks a delta with no baseline (PrevVersion empty) for a
@@ -178,6 +189,22 @@ const (
 	CVEIntroduced CVEStatus = "CVE_INTRODUCED"
 )
 
+// OSVStatus records whether OSV answered the advisory lookup for NewVersion,
+// so a clean answer can be told apart from a lookup that never happened.
+type OSVStatus string
+
+const (
+	// OSVAnswered means OSV replied; MalwareAdvisories and NewVersionCVEs,
+	// with the counts of advisories they leave out, hold its answer (all may
+	// be empty).
+	OSVAnswered OSVStatus = "answered"
+	// OSVUnavailable means the lookup failed (timeout, network error, non-200
+	// status or unreadable body), so nothing is known about NewVersion.
+	OSVUnavailable OSVStatus = "unavailable"
+	// OSVDisabled means no OSV client is configured (--osv=false).
+	OSVDisabled OSVStatus = "disabled"
+)
+
 // DecisionKind represents the policy verdict for a package version request.
 type DecisionKind string
 
@@ -186,6 +213,10 @@ const (
 	DecisionAllowApproved DecisionKind = "ALLOW_APPROVED"
 	DecisionAllowWarn     DecisionKind = "ALLOW_WARN"
 	DecisionQuarantine    DecisionKind = "QUARANTINE"
+	// DecisionMalwareMarkCleared is not a verdict: an audit event with it
+	// records that an operator cleared the OSV malware advisories on record
+	// for the version (capgate clear-malware-mark).
+	DecisionMalwareMarkCleared DecisionKind = "MALWARE_MARK_CLEARED"
 )
 
 // PolicyDecision is the final verdict and forensic explanation produced by the policy engine.
@@ -249,6 +280,23 @@ type DecisionRecord struct {
 	// version writing an ADMITTED record applied. Zero means the record was
 	// written before revisions existed or by a version that does not set it.
 	TrustRules int `json:"trust_rules,omitempty"`
+	// MalwareAdvisories and MalwareOmitted are the OSV malware advisories on
+	// record for this exact version: the IDs OSV listed, then how many more
+	// it gave that the list leaves out (see osv.Advisories). They are kept
+	// apart from State and Reason because they outlive both: only a decision
+	// reached with OSV's answer for the version sets or clears them, and
+	// every other write keeps them (see store.PutDecision), so a revocation,
+	// a blocklist verdict or the predecessor walk cannot drop them. While
+	// they are set, the version is refused whenever OSV gives no answer for
+	// it, also after a restart, and it never serves as a baseline.
+	MalwareAdvisories []string `json:"malware_advisories,omitempty"`
+	MalwareOmitted    int      `json:"malware_advisories_omitted,omitempty"`
+}
+
+// HasMalwareAdvisory reports whether an OSV malware advisory is on record for
+// the version.
+func (r DecisionRecord) HasMalwareAdvisory() bool {
+	return len(r.MalwareAdvisories) > 0 || r.MalwareOmitted > 0
 }
 
 // IsExpired reports whether the approval record has passed its ExpiresAt deadline.
@@ -261,19 +309,38 @@ func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 
 // AuditEvent is an append-only structured log record written for every policy decision.
 // PrevHash and EntryHash form a tamper-evident SHA-256 hash chain across entries.
+// OSVStatus is the status of the requested version's own OSV lookup, and
+// BaselineOSVStatus that of the baseline's malware lookup, which is empty when
+// there is no baseline. MalwareOmitted and NewCVEsOmitted count the advisories
+// OSV gave that the lists before them leave out (see osv.Advisories).
+// MalwareOnRecord and OnRecordOmitted name the malware advisories on record
+// that kept the version quarantined while OSV gave no answer for it (see
+// DeltaReport); OnRecordOmitted is 1 with no ID listed for a mark that has no
+// advisory on record, such as one rebuilt from this log. On a
+// MALWARE_MARK_CLEARED event they name the advisories cleared. The OSV
+// fields are omitempty so entries written before they existed still hash to
+// the same value and the chain keeps verifying.
 type AuditEvent struct {
-	Timestamp      time.Time    `json:"timestamp"`
-	Package        string       `json:"package"`
-	PrevVersion    string       `json:"prev_version,omitempty"`
-	BaselineSHA512 string       `json:"baseline_sha512,omitempty"`
-	BaselineSource string       `json:"baseline_source,omitempty"`
-	NewVersion     string       `json:"new_version"`
-	SHA512         string       `json:"sha512"`
-	Decision       DecisionKind `json:"decision"`
-	AddedCaps      []string     `json:"added_caps,omitempty"`
-	Reason         string       `json:"reason"`
-	LatencyMs      float64      `json:"latency_ms"`
-	CacheHit       bool         `json:"cache_hit"`
-	PrevHash       string       `json:"prev_hash,omitempty"`
-	EntryHash      string       `json:"entry_hash,omitempty"`
+	Timestamp         time.Time    `json:"timestamp"`
+	Package           string       `json:"package"`
+	PrevVersion       string       `json:"prev_version,omitempty"`
+	BaselineSHA512    string       `json:"baseline_sha512,omitempty"`
+	BaselineSource    string       `json:"baseline_source,omitempty"`
+	NewVersion        string       `json:"new_version"`
+	SHA512            string       `json:"sha512"`
+	Decision          DecisionKind `json:"decision"`
+	AddedCaps         []string     `json:"added_caps,omitempty"`
+	Reason            string       `json:"reason"`
+	MalwareAdvisories []string     `json:"malware_advisories,omitempty"`
+	MalwareOmitted    int          `json:"malware_advisories_omitted,omitempty"`
+	MalwareOnRecord   []string     `json:"malware_advisories_on_record,omitempty"`
+	OnRecordOmitted   int          `json:"malware_advisories_on_record_omitted,omitempty"`
+	NewVersionCVEs    []string     `json:"new_version_cves,omitempty"`
+	NewCVEsOmitted    int          `json:"new_version_cves_omitted,omitempty"`
+	OSVStatus         OSVStatus    `json:"osv_status,omitempty"`
+	BaselineOSVStatus OSVStatus    `json:"baseline_osv_status,omitempty"`
+	LatencyMs         float64      `json:"latency_ms"`
+	CacheHit          bool         `json:"cache_hit"`
+	PrevHash          string       `json:"prev_hash,omitempty"`
+	EntryHash         string       `json:"entry_hash,omitempty"`
 }

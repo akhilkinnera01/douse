@@ -617,7 +617,9 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 		}
 		rec, ok := decisions[k]
 		if ok {
-			if rec.State.IsDisallowedBaseline() {
+			// A version with an OSV malware advisory on record never serves
+			// as a baseline, whatever its state says.
+			if rec.State.IsDisallowedBaseline() || rec.HasMalwareAdvisory() {
 				continue
 			}
 			if requireTrusted && !rec.State.IsTrustedBaseline() {
@@ -931,6 +933,26 @@ func (s *Store) QueryAudit(limit int) ([]model.AuditEvent, error) {
 }
 
 func (s *Store) queryAuditLocked(limit int) ([]model.AuditEvent, error) {
+	var events []model.AuditEvent
+	err := s.walkAuditLocked(func(ev model.AuditEvent) { events = append(events, ev) })
+	if err != nil {
+		return nil, err
+	}
+	if limit > 0 && len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	return events, nil
+}
+
+// WalkAudit visits retained events in chronological order without retaining
+// their payloads in memory. The visitor must not write to the audit log.
+func (s *Store) WalkAudit(visit func(model.AuditEvent)) error {
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
+	return s.walkAuditLocked(visit)
+}
+
+func (s *Store) walkAuditLocked(visit func(model.AuditEvent)) error {
 	activePath := filepath.Join(s.baseDir, auditFile)
 	var files []string
 	if s.opts.MaxAuditBackups > 0 {
@@ -940,35 +962,27 @@ func (s *Store) queryAuditLocked(limit int) ([]model.AuditEvent, error) {
 	}
 	files = append(files, activePath)
 
-	var events []model.AuditEvent
-	for _, p := range files {
-		fileEvents, err := readAuditFile(p)
-		if err != nil {
-			return nil, err
+	for _, path := range files {
+		if err := walkAuditFile(path, visit); err != nil {
+			return err
 		}
-		events = append(events, fileEvents...)
 	}
-
-	if limit > 0 && len(events) > limit {
-		events = events[len(events)-limit:]
-	}
-	return events, nil
+	return nil
 }
 
-func readAuditFile(path string) ([]model.AuditEvent, error) {
+func walkAuditFile(path string, visit func(model.AuditEvent)) error {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("store: open audit log %s: %w", path, err)
+		return fmt.Errorf("store: open audit log %s: %w", path, err)
 	}
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
-	var events []model.AuditEvent
 	for scanner.Scan() {
 		raw := bytes.TrimSpace(scanner.Bytes())
 		if len(raw) == 0 {
@@ -976,14 +990,14 @@ func readAuditFile(path string) ([]model.AuditEvent, error) {
 		}
 		var ev model.AuditEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
-			return nil, fmt.Errorf("store: decode audit line: %w", err)
+			return fmt.Errorf("store: decode audit line: %w", err)
 		}
-		events = append(events, ev)
+		visit(ev)
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("store: scan audit log %s: %w", path, err)
+		return fmt.Errorf("store: scan audit log %s: %w", path, err)
 	}
-	return events, nil
+	return nil
 }
 
 func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {

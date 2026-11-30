@@ -1,6 +1,7 @@
 // Package policy implements the capgate zero-wait capability-delta decision
 // engine, evaluating static fingerprints, behavioral coupling, MCP rug-pull
-// diffs, slopsquatting proximity, OSV emergency CVEs, and SHA-512 approvals.
+// diffs, slopsquatting proximity, OSV malware and emergency CVE advisories,
+// and SHA-512 approvals.
 package policy
 
 import (
@@ -69,8 +70,13 @@ func (e *Engine) Evaluate(
 	return e.EvaluateWithContext(context.Background(), delta, next, prev, approval, cves)
 }
 
-// EvaluateWithContext computes the policy verdict, using ctx for any optional
-// fail-open OSV lookup when cves is nil and OSVClient is configured.
+// EvaluateWithContext computes the policy verdict, using ctx for its OSV
+// lookups, which fail open. With OSVClient configured, the engine looks
+// next.Version up itself unless the caller already has (delta.OSVStatus is
+// set, and that answer is used), so a malware advisory on next.Version is
+// enforced whatever the delta. When cves is nil and next is a zero-delta
+// update of prev, it also asks OSV about prev.Version to tell a remediated
+// CVE from one that persists or is introduced.
 func (e *Engine) EvaluateWithContext(
 	ctx context.Context,
 	delta model.DeltaReport,
@@ -96,25 +102,28 @@ func (e *Engine) EvaluateWithContext(
 		}
 	}
 
+	// Step 0b needs OSV's answer for next.Version whatever the delta.
+	nextKnown := false
+	if e.opts.OSVClient != nil {
+		nextKnown = e.lookupTarget(ctx, &delta, next)
+	}
 	if len(cves) == 0 && len(delta.CVEList) > 0 {
 		cves = delta.CVEList
 	} else if cves == nil && e.opts.OSVClient != nil && prev != nil && delta.Added == 0 {
-		// Two-sided OSV verification: query both prev.Version and next.Version
-		// (fail-open) so we distinguish CVE_REMEDIATED vs CVE_PERSISTS vs CVE_INTRODUCED.
+		// Two-sided OSV verification: compare prev.Version's and next.Version's
+		// vulnerabilities (fail-open) so we distinguish CVE_REMEDIATED vs
+		// CVE_PERSISTS vs CVE_INTRODUCED.
 		prevCVEs, prevErr := e.opts.OSVClient.QueryNPM(ctx, next.Package, prev.Version)
-		nextCVEs, nextErr := e.opts.OSVClient.QueryNPM(ctx, next.Package, next.Version)
+		nextCVEs := delta.NewVersionCVEs
 		if prevErr == nil && len(prevCVEs) > 0 {
 			cves = prevCVEs
 		}
-		if nextErr == nil && len(nextCVEs) > 0 {
-			delta.NewVersionCVEs = append([]string(nil), nextCVEs...)
-		}
 		switch {
-		case prevErr == nil && nextErr == nil && len(prevCVEs) > 0 && len(nextCVEs) == 0:
+		case prevErr == nil && nextKnown && len(prevCVEs) > 0 && len(nextCVEs) == 0:
 			delta.CVEStatus = model.CVERemediated
-		case prevErr == nil && nextErr == nil && len(prevCVEs) > 0 && len(nextCVEs) > 0:
+		case prevErr == nil && nextKnown && len(prevCVEs) > 0 && len(nextCVEs) > 0:
 			delta.CVEStatus = model.CVEPersists
-		case prevErr == nil && nextErr == nil && len(prevCVEs) == 0 && len(nextCVEs) > 0:
+		case prevErr == nil && nextKnown && len(prevCVEs) == 0 && len(nextCVEs) > 0:
 			delta.CVEStatus = model.CVEIntroduced
 		}
 	}
@@ -137,6 +146,21 @@ func (e *Engine) EvaluateWithContext(
 				fmt.Sprintf("package.json:1 — explicitly blocked by policy (%q) [%s@%s]", pat, next.Package, next.Version),
 			},
 			Delta: delta,
+		}
+	}
+
+	// 0b. An OSV malicious-package advisory (MAL-*) on this exact version
+	//     always denies, like the blocklist: neither audit-only mode nor a
+	//     SHA-512 approval overrides it. The advisory is a third-party finding
+	//     about name@version that an approval usually predates, and a reviewer
+	//     who approved the tarball's capabilities has not cleared it of malware.
+	//     An advisory whose ID is too malformed to list still counts.
+	if mal := delta.MalwareAdvisories; len(mal) > 0 || delta.MalwareOmitted > 0 {
+		return model.PolicyDecision{
+			Decision:      model.DecisionQuarantine,
+			Reason:        fmt.Sprintf("OSV malware advisory %s flags this exact version as malicious", FormatAdvisoryIDs(mal, delta.MalwareOmitted)),
+			ForensicLines: malwareForensicLines(mal, next),
+			Delta:         delta,
 		}
 	}
 
@@ -195,6 +219,53 @@ func (e *Engine) EvaluateWithContext(
 		ForensicLines: buildEvidenceLines(delta, next, false),
 		Delta:         delta,
 	}
+}
+
+// lookupTarget makes sure delta carries OSV's answer for next.Version. If the
+// caller already looked it up (delta.OSVStatus set), that answer is kept;
+// otherwise the engine asks OSV itself and records the result. It reports
+// whether delta.NewVersionCVEs reflects a real answer.
+func (e *Engine) lookupTarget(ctx context.Context, delta *model.DeltaReport, next model.Fingerprint) bool {
+	if delta.OSVStatus == "" {
+		adv, err := e.opts.OSVClient.Lookup(ctx, next.Package, next.Version)
+		if err != nil {
+			delta.OSVStatus = model.OSVUnavailable
+			return false
+		}
+		delta.OSVStatus = model.OSVAnswered
+		delta.MalwareAdvisories = adv.Malware
+		delta.MalwareOmitted = adv.MalwareOmitted
+		delta.NewVersionCVEs = adv.Vulns
+		delta.NewCVEsOmitted = adv.VulnsOmitted
+	}
+	return delta.OSVStatus == model.OSVAnswered
+}
+
+// FormatAdvisoryIDs renders advisory IDs for a reason: the listed ones, then
+// how many more OSV gave. With none listed, every ID OSV gave was invalid, and
+// it says so instead (see osv.Advisories).
+func FormatAdvisoryIDs(ids []string, omitted int) string {
+	switch {
+	case omitted == 0:
+		return strings.Join(ids, ", ")
+	case len(ids) > 0:
+		return fmt.Sprintf("%s and %d more", strings.Join(ids, ", "), omitted)
+	case omitted == 1:
+		return osv.InvalidIDLabel
+	default:
+		return fmt.Sprintf("(%d invalid IDs)", omitted)
+	}
+}
+
+func malwareForensicLines(ids []string, next model.Fingerprint) []string {
+	lines := make([]string, 0, len(ids)+1)
+	for _, id := range ids {
+		if len(lines) >= maxForensicEvidenceLines {
+			break
+		}
+		lines = append(lines, fmt.Sprintf("osv.dev/vulnerability/%s: OSV malware advisory lists %s@%s as malicious", id, next.Package, next.Version))
+	}
+	return append(lines, "SHA-512 approvals do not override a malware advisory; use a version without one")
 }
 
 func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint, now time.Time) bool {
@@ -324,9 +395,9 @@ func buildFastLaneReason(prev *model.Fingerprint, delta model.DeltaReport, cves 
 	case model.CVERemediated:
 		return fmt.Sprintf("%s (emergency CVE fix verified: %s)", base, strings.Join(cves, ", "))
 	case model.CVEPersists:
-		return fmt.Sprintf("%s (warning: CVE persists in %s: %s)", base, delta.NewVersion, strings.Join(delta.NewVersionCVEs, ", "))
+		return fmt.Sprintf("%s (warning: CVE persists in %s: %s)", base, delta.NewVersion, FormatAdvisoryIDs(delta.NewVersionCVEs, delta.NewCVEsOmitted))
 	case model.CVEIntroduced:
-		return fmt.Sprintf("%s (warning: known CVE in %s: %s)", base, delta.NewVersion, strings.Join(delta.NewVersionCVEs, ", "))
+		return fmt.Sprintf("%s (warning: known CVE in %s: %s)", base, delta.NewVersion, FormatAdvisoryIDs(delta.NewVersionCVEs, delta.NewCVEsOmitted))
 	default:
 		if len(cves) > 0 {
 			return fmt.Sprintf("%s (emergency CVE fix context: %s)", base, strings.Join(cves, ", "))

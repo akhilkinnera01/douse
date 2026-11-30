@@ -541,11 +541,12 @@ func TestMalwareReleaseDoesNotMakeALookalikeEstablished(t *testing.T) {
 }
 
 // TestOSVErrorStillCountsAnAgedRelease pins what an OSV error means when a
-// request is left without a baseline. As in the predecessor and anchor checks,
-// OSV lookups fail open: an aged release whose advisories cannot be fetched
-// still counts, so react-dnd, whose young 16.0.1 cannot be checked because the
-// tarball of its aged 16.0.0 is gone, keeps the fast lane instead of being
-// quarantined as a possible slopsquat of react-dom.
+// request is left without a baseline under osv-fail-mode open, the default:
+// an aged release whose advisories cannot be fetched still counts, as it
+// would without OSV, so react-dnd, whose young 16.0.1 cannot be checked
+// because the tarball of its aged 16.0.0 is gone, keeps the fast lane instead
+// of being quarantined as a possible slopsquat of react-dom. Under closed the
+// request is refused instead; see TestOSVErrorOnAgedReleaseFollowsOSVFailMode.
 func TestOSVErrorStillCountsAnAgedRelease(t *testing.T) {
 	now := time.Now()
 	pkg := "react-dnd"
