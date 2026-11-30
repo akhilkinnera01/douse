@@ -249,6 +249,9 @@ type dxAnalysis struct {
 	promiseTaint   map[int]uint8
 	requireAliases map[string]bool
 	zxGlobals      bool
+	ends           []int32 // exprEnd results by start token, -1 if unknown
+	endScratch     []int32
+	endSteps       int // tokens exprEnd has scanned, for tests
 	budget         int
 	exhausted      bool
 	findings       []downloadExecFinding
@@ -436,13 +439,47 @@ func startsStatement(t lexer.Token) bool {
 
 // exprEnd returns the index just past the expression starting at from: the
 // next top-level ",", ";", unmatched closing bracket, or statement boundary.
+//
+// Expressions nest: in a = b = c or x => y => z, the expression at b ends
+// where the one at a does. A scan from from that passes a token at template
+// depth 0 without stopping there has reached the state a scan from that token
+// starts in, so both end at the same index. Every such token is remembered
+// with the result and a later scan stops at the first remembered one it
+// reaches, so the scans of a file visit each token about once in all,
+// however deeply its expressions nest.
 func (a *dxAnalysis) exprEnd(from int) int {
 	t := a.toks
+	if from >= len(t) {
+		return len(t)
+	}
+	if a.ends == nil {
+		a.ends = make([]int32, len(t))
+		for i := range a.ends {
+			a.ends[i] = -1
+		}
+	}
+	if e := a.ends[from]; e >= 0 {
+		return int(e)
+	}
+	visited := a.endScratch[:0]
+	end := len(t)
 	tdepth := 0
+scan:
 	for j := from; j < len(t); j++ {
+		a.endSteps++
 		tok := t[j]
-		if j > from && tdepth == 0 && tok.Line > t[j-1].Line && endsValue(t[j-1]) && startsStatement(tok) {
-			return j
+		if tdepth == 0 {
+			if j > from {
+				if tok.Line > t[j-1].Line && endsValue(t[j-1]) && startsStatement(tok) {
+					end = j
+					break scan
+				}
+				if e := a.ends[j]; e >= 0 {
+					end = int(e)
+					break scan
+				}
+			}
+			visited = append(visited, int32(j))
 		}
 		switch tok.Kind {
 		case lexer.TokenTemplateHead:
@@ -456,19 +493,26 @@ func (a *dxAnalysis) exprEnd(from int) int {
 			case "(", "[", "{":
 				m := a.matchOf(j)
 				if m < 0 {
-					return len(t)
+					end = len(t)
+					break scan
 				}
 				j = m
 			case ")", "]", "}":
-				return j
+				end = j
+				break scan
 			case ",", ";":
 				if tdepth == 0 {
-					return j
+					end = j
+					break scan
 				}
 			}
 		}
 	}
-	return len(t)
+	for _, v := range visited {
+		a.ends[v] = int32(end)
+	}
+	a.endScratch = visited
+	return end
 }
 
 // skipType skips a TypeScript type annotation and returns the index of the

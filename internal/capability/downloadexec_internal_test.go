@@ -1,0 +1,105 @@
+package capability
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/akhilkinnera01/capgate/internal/lexer"
+)
+
+// scanExprEnd is exprEnd without the remembered results: one scan from from.
+func scanExprEnd(a *dxAnalysis, from int) int {
+	t := a.toks
+	tdepth := 0
+	for j := from; j < len(t); j++ {
+		tok := t[j]
+		if j > from && tdepth == 0 && tok.Line > t[j-1].Line && endsValue(t[j-1]) && startsStatement(tok) {
+			return j
+		}
+		switch tok.Kind {
+		case lexer.TokenTemplateHead:
+			tdepth++
+		case lexer.TokenTemplateTail:
+			if tdepth > 0 {
+				tdepth--
+			}
+		case lexer.TokenPunct:
+			switch tok.Value {
+			case "(", "[", "{":
+				m := a.matchOf(j)
+				if m < 0 {
+					return len(t)
+				}
+				j = m
+			case ")", "]", "}":
+				return j
+			case ",", ";":
+				if tdepth == 0 {
+					return j
+				}
+			}
+		}
+	}
+	return len(t)
+}
+
+var exprEndSources = []string{
+	"a = b = c = d(1, 2) + [e, f]; g = h",
+	"const f = (x) => (y) => z => x + y + z, g = 1;",
+	"let s = `a${b = c, d}e${`f${g}`}h` + i; j = `k${l}`\nm()",
+	"x = y\n(z)\nw = v\n++u\nt = s\n[1].map(q => q)",
+	"call(a = b, c = (d, e), { f: g = h }); k = l = m;",
+	"if (a) b = c\nelse d = e => f => g\nh = i ? j : k = l",
+	"o = { a: (b) => c, d: [e = f, g], h() { return i = j } }",
+	"p = q ? r : s; t = `${u ? v : w}`, x = 1",
+	"unclosed = (a, b",
+	"a = `x${b}y${c = d}z` , e = f ; g",
+	"v = a\n`t${b}`\nw = c",
+}
+
+// TestExprEndMatchesASingleScan checks that remembering results changes no
+// answer: from every start, and in either order of calls, exprEnd ends where
+// one scan from that start does.
+func TestExprEndMatchesASingleScan(t *testing.T) {
+	for _, src := range exprEndSources {
+		toks := lexer.ExtractTokens("x.js", []byte(src))
+		for _, reverse := range []bool{false, true} {
+			a := &dxAnalysis{toks: toks}
+			a.matchBrackets()
+			for k := range toks {
+				from := k
+				if reverse {
+					from = len(toks) - 1 - k
+				}
+				if got, want := a.exprEnd(from), scanExprEnd(a, from); got != want {
+					t.Fatalf("%q (reverse=%v): exprEnd(%d) = %d, want %d", src, reverse, from, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestExprEndIsLinearInNestedExpressions keeps the expression scans of a
+// file linear in its size. Curried arrows and chained assignments each start
+// an expression at every link, and each of those expressions runs to the end
+// of the chain; scanned one by one, 20000 links took 200 million steps.
+func TestExprEndIsLinearInNestedExpressions(t *testing.T) {
+	const n = 20000
+	names := make([]string, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("a%d", i)
+	}
+	sources := map[string]string{
+		"curried arrows":      "const f = " + strings.Join(names, " => ") + " => 0;\n",
+		"chained assignments": "let " + strings.Join(names, ", ") + ";\n" + strings.Join(names, " = ") + " = 0;\n",
+		"chained in template": "let " + strings.Join(names, ", ") + ";\nconst s = `${" + strings.Join(names, " = ") + " = 0}`;\n",
+	}
+	for name, src := range sources {
+		toks := lexer.ExtractTokens("x.js", []byte(src))
+		a := newDXAnalysis(toks)
+		if limit := 4 * len(toks); a.endSteps > limit {
+			t.Errorf("%s: exprEnd scanned %d tokens for a file of %d, want at most %d", name, a.endSteps, len(toks), limit)
+		}
+	}
+}
