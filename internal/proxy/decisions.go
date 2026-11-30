@@ -67,6 +67,7 @@ func (s *Server) seedQuarantineState() error {
 			return auditErr
 		}
 		rebuilt := map[string]model.DecisionRecord{}
+		cleared := map[string]bool{}
 		s.quarMu.Lock()
 		for _, ev := range events {
 			if ev.Package == "" || ev.NewVersion == "" {
@@ -74,22 +75,28 @@ func (s *Server) seedQuarantineState() error {
 			}
 			key := ev.Package + "@" + ev.NewVersion
 			old, existed := s.quarantined[key]
+			// OSV answered for the version without an advisory, or an
+			// operator cleared the mark (capgate clear-malware-mark).
+			clears := ev.Decision == model.DecisionMalwareMarkCleared ||
+				(ev.OSVStatus == model.OSVAnswered && len(ev.MalwareAdvisories) == 0 && ev.MalwareOmitted == 0)
 			switch {
 			case ev.Decision == model.DecisionQuarantine:
-				entry := quarantineEntry{sha512: ev.SHA512, malware: auditKeepsMalwareMark(ev, existed && old.malware)}
+				entry := quarantineEntry{sha512: ev.SHA512, malware: auditKeepsMalwareMark(ev, existed && old.malware, cleared[key])}
 				s.quarantined[key] = entry
 				if entry.malware {
 					rebuilt[key] = rebuiltMalwareRecord(ev, rebuilt[key])
+					delete(cleared, key)
 				} else {
 					delete(rebuilt, key)
 				}
-			case existed && old.malware && (ev.OSVStatus == model.OSVAnswered || ev.Decision == model.DecisionMalwareMarkCleared):
-				// OSV answered without an advisory, or an operator cleared
-				// the mark (capgate clear-malware-mark), which clears it.
+			case existed && old.malware && clears:
 				// The entry stays, as every entry replayed from the log does.
 				old.malware = false
 				s.quarantined[key] = old
 				delete(rebuilt, key)
+			}
+			if clears {
+				cleared[key] = true
 			}
 		}
 		s.quarMu.Unlock()
@@ -103,17 +110,27 @@ func (s *Server) seedQuarantineState() error {
 }
 
 // auditKeepsMalwareMark reports whether the version of QUARANTINE event ev
-// holds a malware mark after it, given whether it held one before: OSV
-// listed a malware advisory for it, the quarantine was kept for the
-// advisories on record, or OSV gave no answer and a mark it held stays. The
-// last case covers kept refusals logged before they listed the advisories
-// on record.
-func auditKeepsMalwareMark(ev model.AuditEvent, marked bool) bool {
+// holds a malware mark after it, given whether it held one before and
+// whether OSV answered for it without an advisory or an operator cleared the
+// mark since it last held one: OSV listed a malware advisory for it, the
+// quarantine was kept for the advisories on record, or OSV gave no answer
+// and a mark it held stays. The last case covers kept refusals logged before
+// they listed the advisories on record.
+//
+// A refusal kept with nothing on record still counts one advisory not
+// listed (keptMalwareQuarantine), and so does one kept for a record that
+// lists none by ID. After a clear, such a count comes from a capgate that
+// kept refusing with the mark it held until it restarted, so it does not
+// mark the version again; a refusal that lists the advisories on record
+// does.
+func auditKeepsMalwareMark(ev model.AuditEvent, marked, cleared bool) bool {
 	switch {
 	case len(ev.MalwareAdvisories) > 0 || ev.MalwareOmitted > 0:
 		return true
-	case len(ev.MalwareOnRecord) > 0 || ev.OnRecordOmitted > 0:
+	case len(ev.MalwareOnRecord) > 0:
 		return true
+	case ev.OnRecordOmitted > 0:
+		return !cleared
 	}
 	return marked && ev.OSVStatus != model.OSVAnswered
 }
