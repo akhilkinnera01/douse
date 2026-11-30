@@ -79,12 +79,19 @@ func decide(t *testing.T, upstream string, st *store.Store, prof policy.Profile,
 // current trust rules.
 func seedCurrentAdmission(t *testing.T, st *store.Store, pkg, version string, tv timedVersion, baselineSource string) {
 	t.Helper()
+	seedAdmissionUnderRules(t, st, pkg, version, tv, baselineSource, trustRules)
+}
+
+// seedAdmissionUnderRules stores pkg@version as a version of capgate that
+// applies trust rules revision rules leaves a release it admitted.
+func seedAdmissionUnderRules(t *testing.T, st *store.Store, pkg, version string, tv timedVersion, baselineSource string, rules int) {
+	t.Helper()
 	seedAdmitted(t, st, pkg, version, tv, baselineSource)
 	rec, err := st.GetDecision(pkg, version)
 	if err != nil || rec == nil {
 		t.Fatalf("%s@%s: %v", pkg, version, err)
 	}
-	rec.TrustRules = trustRules
+	rec.TrustRules = rules
 	if err := st.PutDecision(*rec); err != nil {
 		t.Fatal(err)
 	}
@@ -391,6 +398,164 @@ func TestSomeReleasesWithoutPublishTimes(t *testing.T) {
 				}
 				if got, prev := decide(t, reg.URL, newTestStore(t), prof, true, pkg, tc.request); got != want || prev != tc.wantPrev {
 					t.Fatalf("%s: %s got %s against %q, want %s against %q", prof, tc.request, got, prev, want, tc.wantPrev)
+				}
+			}
+		})
+	}
+}
+
+// TestAdmissionsWithoutPublishTimesAreVerifiedAgain starts from a store written
+// by a version that applied trust rules revision 1, which let copies of a
+// payload without publish times vouch for one another when missing timestamps
+// were allowed. With them allowed, such a version admitted 1.0.2 of a package
+// whose 1.0.1 to 1.0.4 carry the same dropper, and then 1.0.3 against it.
+// After the upgrade those records must not let the next copy through, so
+// while missing timestamps are allowed a revision 1 ADMITTED record of a
+// release of unknown age is verified again before it serves as a baseline,
+// whether the walk reaches it or only the fallback to stored baselines does.
+// A release that passes is still used and rewritten under the current rules.
+// A release that was judged without a baseline, or against an approved
+// release, cannot have been admitted through a copy and keeps its trust as it
+// is, as does every revision 1 record with timestamps required, which admits
+// the same releases under both revisions.
+func TestAdmissionsWithoutPublishTimesAreVerifiedAgain(t *testing.T) {
+	network := `const https = require("https"); module.exports = (u) => https.get(u + "%d");`
+	dropper := repeatedPayloads[0].src
+	series := func(last int, src func(patch int) string) map[string]string {
+		m := map[string]string{}
+		for patch := 0; patch <= last; patch++ {
+			m[fmt.Sprintf("1.0.%d", patch)] = src(patch)
+		}
+		return m
+	}
+	copies := func(last int) map[string]string {
+		return series(last, func(p int) string {
+			if p == 0 {
+				return cleanSrc
+			}
+			return dropper
+		})
+	}
+	library := func(last int) map[string]string { return series(last, func(int) string { return network }) }
+
+	cases := []struct {
+		name         string
+		src          map[string]string // index.js per version, formatted with the patch number; no version has a publish time
+		allowMissing bool
+		approved     string            // a version the operator approved, if any
+		seeded       map[string]string // version -> baseline source of its revision 1 ADMITTED record
+		request      string
+		fastLane     bool   // the request gets the fast lane; otherwise what a fresh store decides, which must not be the fast lane
+		wantPrev     string // the version the request is judged against
+		after        map[string]model.DecisionRecord
+	}{
+		{
+			name:         "copies admitted through the gap",
+			src:          copies(4),
+			allowMissing: true,
+			seeded:       map[string]string{"1.0.2": "standalone_clean", "1.0.3": "standalone_clean"},
+			request:      "1.0.4",
+			after: map[string]model.DecisionRecord{
+				"1.0.2": {State: model.TrustObserved},
+				"1.0.3": {State: model.TrustObserved},
+			},
+		},
+		{
+			// The walk spends its four checks on 1.0.5 to 1.0.2, so only the
+			// fallback reaches 1.0.1; it cannot verify the record, so it
+			// passes it over and leaves it as it is.
+			name:         "copy admitted through the gap, past the walk",
+			src:          copies(6),
+			allowMissing: true,
+			seeded:       map[string]string{"1.0.1": "aged_anchor_verified"},
+			request:      "1.0.6",
+			after:        map[string]model.DecisionRecord{"1.0.1": {State: model.TrustAdmitted, TrustRules: 1}},
+		},
+		{
+			name:         "release whose chain reaches an approval",
+			src:          library(2),
+			allowMissing: true,
+			approved:     "1.0.0",
+			seeded:       map[string]string{"1.0.1": "standalone_clean"},
+			request:      "1.0.2",
+			fastLane:     true,
+			wantPrev:     "1.0.1",
+			after:        map[string]model.DecisionRecord{"1.0.1": {State: model.TrustAdmitted, TrustRules: trustRules}},
+		},
+		{
+			name:         "release judged without a baseline",
+			src:          library(3),
+			allowMissing: true,
+			seeded:       map[string]string{"1.0.0": "none"},
+			request:      "1.0.3",
+			fastLane:     true,
+			wantPrev:     "1.0.2",
+			after: map[string]model.DecisionRecord{
+				"1.0.0": {State: model.TrustAdmitted, TrustRules: 1},
+				"1.0.1": {State: model.TrustAdmitted, TrustRules: trustRules},
+				"1.0.2": {State: model.TrustAdmitted, TrustRules: trustRules},
+			},
+		},
+		{
+			name:         "release judged against an approved one",
+			src:          library(2),
+			allowMissing: true,
+			approved:     "1.0.0",
+			seeded:       map[string]string{"1.0.1": "cached_approved"},
+			request:      "1.0.2",
+			fastLane:     true,
+			wantPrev:     "1.0.1",
+			after:        map[string]model.DecisionRecord{"1.0.1": {State: model.TrustAdmitted, TrustRules: 1}},
+		},
+		{
+			name:     "timestamps required",
+			src:      library(2),
+			seeded:   map[string]string{"1.0.1": "standalone_clean"},
+			request:  "1.0.2",
+			fastLane: true,
+			wantPrev: "1.0.1",
+			after:    map[string]model.DecisionRecord{"1.0.1": {State: model.TrustAdmitted, TrustRules: 1}},
+		},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := fmt.Sprintf("revision-1-%d", i)
+			versions := map[string]timedVersion{}
+			for ver, src := range tc.src {
+				patch := int(ver[len(ver)-1] - '0')
+				versions[ver] = timedVersion{tgz: buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": fmt.Sprintf(src, patch)})}
+			}
+			reg := newTimedRegistry(t, pkg, tc.request, versions)
+			approve := func(st *store.Store) {
+				if tc.approved == "" {
+					return
+				}
+				if err := st.PutApproval(model.ApprovalRecord{Package: pkg, Version: tc.approved, SHA512: store.SHA512Hex(versions[tc.approved].tgz), ApprovedBy: "secops", ApprovedAt: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, prof := range profiles {
+				want := string(model.DecisionAllowFastLane)
+				if !tc.fastLane {
+					fresh := newTestStore(t)
+					approve(fresh)
+					if want, _ = decide(t, reg.URL, fresh, prof, tc.allowMissing, pkg, tc.request); want == string(model.DecisionAllowFastLane) {
+						t.Fatalf("%s: a fresh store fast-laned %s; the case does not test anything", prof, tc.request)
+					}
+				}
+				st := newTestStore(t)
+				approve(st)
+				for ver, src := range tc.seeded {
+					seedAdmissionUnderRules(t, st, pkg, ver, versions[ver], src, 1)
+				}
+				if got, prev := decide(t, reg.URL, st, prof, tc.allowMissing, pkg, tc.request); got != want || prev != tc.wantPrev {
+					t.Fatalf("%s: %s over the revision 1 records got %s against %q, want %s against %q", prof, tc.request, got, prev, want, tc.wantPrev)
+				}
+				for ver, want := range tc.after {
+					rec, err := st.GetDecision(pkg, ver)
+					if err != nil || rec == nil || rec.State != want.State || rec.TrustRules != want.TrustRules {
+						t.Fatalf("%s: %s record %+v (err %v), want state %s with trust rules %d", prof, ver, rec, err, want.State, want.TrustRules)
+					}
 				}
 			}
 		})
