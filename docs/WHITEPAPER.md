@@ -1,5 +1,7 @@
 # `capgate`: Zero-Wait Structural Capability-Delta ($\Delta\text{Cap}^+$) Security Proxy for `npm` and MCP Ecosystems
 
+This report describes v0.8.0 and analyzer 6. The latency measurements for GuardDog include Python and Semgrep startup. Malware recall uses single-version archives. Current phase 1 results are in [the verification history](../NEXT_STEPS.md#phase-1-verification).
+
 **Technical Whitepaper, Guardrail Reference & Production Evaluation Report (`v0.8.0`)**
 
 > **Repository:** [`github.com/akhilkinnera01/capgate`](https://github.com/akhilkinnera01/capgate)  
