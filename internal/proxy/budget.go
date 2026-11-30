@@ -192,7 +192,7 @@ func scanReservation(compressed int, limits tarball.Limits) int64 {
 func inspectionReservation(compressed int, st tarball.Stats) int64 {
 	outputs := min(maxOutputBytes, st.SourceTokens*outputBytesPerToken+st.SourceBytes*outputBytesPerByte)
 	return int64(compressed) + inspectionBase +
-		st.RetainedBytes + int64(st.Entries)*bytesPerEntry +
+		st.RetainedBytes + st.ScratchBytes + st.ModuleReferenceBytes + int64(st.Entries)*bytesPerEntry +
 		(st.ManifestBytes+st.ArtifactBytes)*bytesPerDecodedByte +
 		int64(st.MaxFileTokens)*bytesPerToken + st.MaxFileBytes*bytesPerFileByte +
 		outputs
