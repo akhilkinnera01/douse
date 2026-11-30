@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/akhilkinnera01/capgate/internal/lexer"
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
@@ -29,7 +30,25 @@ const (
 	// DefaultMaxSingleFileBytes caps any single extracted file at 16 MiB
 	// (accommodates large compiler bundles such as typescript/lib/typescript.js).
 	DefaultMaxSingleFileBytes int64 = 16 << 20
+	// DefaultMaxFileTokens caps the lexer tokens of any one source file at 4M.
+	// Analysis holds every token of a file at once, so this, not the file's
+	// size, bounds its working set: 16 MiB of "a;" compresses to 16 KiB and
+	// lexes to 8M tokens. The largest file in a sample of 31 large npm
+	// packages had 2.79M tokens (babylonjs's babylon.es5.js, 13.1 MiB); the
+	// densest large bundle there would reach 4M at about 10 MiB.
+	DefaultMaxFileTokens = 4_000_000
+	// DefaultMaxArchiveTokens caps lexer tokens summed over all source files
+	// at 32M, bounding total analysis work. The largest archive in the same
+	// sample held 15.2M (next@16).
+	DefaultMaxArchiveTokens int64 = 32_000_000
 )
+
+// maxArchivePathLen caps the length of an entry's path. Inspect and Scan keep
+// the path of every entry, so without a cap a 223 KB tarball of 200 entries
+// with 1 MB paths grew the heap by 382 MiB. macOS accepts no longer path,
+// so such a package could not be installed there anyway; the longest among
+// 31 large npm packages was 137 bytes.
+const maxArchivePathLen = 1024
 
 var (
 	// ErrLimitExceeded indicates an archive exceeded a configured size or file count limit.
@@ -43,13 +62,16 @@ var (
 	ErrDuplicatePath = errors.New("tarball duplicate archive path rejected")
 )
 
-// Limits bounds compressed size, decompressed size, file count, and per-file size.
+// Limits bounds compressed size, decompressed size, file count, per-file
+// size, and the lexer tokens handed to analysis per file and per archive.
 // Any field <= 0 falls back to its default value.
 type Limits struct {
 	MaxCompressedBytes   int64
 	MaxUncompressedBytes int64
 	MaxFiles             int
 	MaxSingleFileBytes   int64
+	MaxFileTokens        int
+	MaxArchiveTokens     int64
 }
 
 // DefaultLimits returns the default strict security limits for npm tarball inspection.
@@ -59,6 +81,8 @@ func DefaultLimits() Limits {
 		MaxUncompressedBytes: DefaultMaxUncompressedBytes,
 		MaxFiles:             DefaultMaxFiles,
 		MaxSingleFileBytes:   DefaultMaxSingleFileBytes,
+		MaxFileTokens:        DefaultMaxFileTokens,
+		MaxArchiveTokens:     DefaultMaxArchiveTokens,
 	}
 }
 
@@ -75,6 +99,12 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.MaxSingleFileBytes <= 0 {
 		l.MaxSingleFileBytes = d.MaxSingleFileBytes
+	}
+	if l.MaxFileTokens <= 0 {
+		l.MaxFileTokens = d.MaxFileTokens
+	}
+	if l.MaxArchiveTokens <= 0 {
+		l.MaxArchiveTokens = d.MaxArchiveTokens
 	}
 	return l
 }
@@ -136,6 +166,34 @@ type Result struct {
 	MCPArtifacts   []model.MCPArtifact
 	FileCount      int
 	TotalBytes     int64
+	Stats          Stats
+}
+
+// Stats describes what an archive hands to analysis. Inspect reports it in
+// Result.Stats; Scan computes the same numbers without keeping file
+// contents, so a caller can size memory before Inspect holds the sources.
+type Stats struct {
+	// RetainedBytes counts what Inspect keeps in memory: the path of every
+	// entry but a directory, and the contents of source files and agent
+	// artifacts.
+	RetainedBytes int64
+	// Entries counts the entries whose paths RetainedBytes includes.
+	Entries int
+	// SourceFiles counts the files kept for analysis (Result.SourceFiles).
+	SourceFiles int
+	// SourceBytes and SourceTokens sum the sizes of those files and
+	// lexer.CountTokens over them.
+	SourceBytes  int64
+	SourceTokens int64
+	// MaxFileTokens and MaxFileBytes are the largest token count and the
+	// largest size among those files, not necessarily from the same file.
+	MaxFileTokens int
+	MaxFileBytes  int64
+	// ManifestBytes is the size of the largest package.json at the root of
+	// the archive, which bounds the one Inspect decodes. ArtifactBytes sums
+	// the sizes of the agent artifacts, whose text Inspect searches for URLs.
+	ManifestBytes int64
+	ArtifactBytes int64
 }
 
 var (
@@ -174,8 +232,45 @@ func InspectBytes(data []byte, limits Limits) (*Result, error) {
 
 // Inspect streams a .tgz archive from r, enforcing zip-bomb limits and path
 // traversal checks, and extracts package metadata, JS/TS/MJS/CJS sources,
-// binding.gyp presence, and bundled agent/MCP artifacts.
+// binding.gyp presence, and bundled agent/MCP artifacts. Every source file it
+// keeps is counted with lexer.CountTokens, and an archive over the token
+// limits fails with ErrLimitExceeded before anything analyzes it.
 func Inspect(r io.Reader, limits Limits) (*Result, error) {
+	return inspect(r, limits, true)
+}
+
+// ScanBytes is a convenience wrapper around Scan for an in-memory .tgz buffer.
+func ScanBytes(data []byte, limits Limits) (Stats, error) {
+	return Scan(bytes.NewReader(data), limits)
+}
+
+// Scan walks a .tgz archive under the same limits as Inspect and returns the
+// Stats Inspect would report, holding at most one file in memory at a time;
+// ScanMemory bounds what it holds. It does not parse package.json or extract
+// artifacts, so Inspect can still reject an archive that Scan accepts.
+func Scan(r io.Reader, limits Limits) (Stats, error) {
+	res, err := inspect(r, limits, false)
+	if err != nil {
+		return Stats{}, err
+	}
+	return res.Stats, nil
+}
+
+// ScanMemory bounds the memory Scan holds beyond its input under limits: the
+// contents of one file and the lexer's state while counting its tokens, the
+// path of every entry, and the state of the gzip and tar readers, which
+// read a special tar entry such as a PAX header of up to 1 MiB whole.
+func ScanMemory(limits Limits) int64 {
+	const perEntry = 256 // map entry and allocation slack of each path
+	const readers = 4 << 20
+	limits = limits.withDefaults()
+	return limits.MaxSingleFileBytes + limits.MaxSingleFileBytes/4 +
+		int64(limits.MaxFiles)*(maxArchivePathLen+perEntry) + readers
+}
+
+// inspect implements Inspect, and Scan when keep is false: Scan reads only
+// what token counting needs, into one reused buffer, and keeps nothing.
+func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 	if r == nil {
 		return nil, errors.New("tarball: nil reader")
 	}
@@ -194,8 +289,9 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 	uncompLR := io.LimitReader(gz, limits.MaxUncompressedBytes+1).(*io.LimitedReader)
 	tr := tar.NewReader(uncompLR)
 
-	res := &Result{
-		SourceFiles: make(map[string][]byte),
+	res := &Result{}
+	if keep {
+		res.SourceFiles = make(map[string][]byte)
 	}
 
 	var (
@@ -203,6 +299,7 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 		fallbackPkgBytes []byte
 		exactPkgFound    bool
 		seenPaths        = make(map[string]bool)
+		scratch          []byte
 	)
 
 	for {
@@ -224,10 +321,18 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 		if entryCount > limits.MaxFiles {
 			return nil, fmt.Errorf("%w: archive exceeds max entries (%d)", ErrLimitExceeded, limits.MaxFiles)
 		}
+		if len(hdr.Name) > maxArchivePathLen {
+			return nil, fmt.Errorf("%w: entry path of %d bytes exceeds limit %d", ErrLimitExceeded, len(hdr.Name), maxArchivePathLen)
+		}
 
 		cleanName, err := validateArchivePath(hdr.Name, hdr.Typeflag == tar.TypeDir)
 		if err != nil {
 			return nil, err
+		}
+
+		if hdr.Typeflag != tar.TypeDir {
+			res.Stats.RetainedBytes += int64(len(cleanName))
+			res.Stats.Entries++
 		}
 
 		switch hdr.Typeflag {
@@ -290,8 +395,23 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 			res.WasmModules = append(res.WasmModules, cleanName)
 		}
 
-		needsContent := isExactPkg || isTopLevelPkg || isArtifact || isSource || isExecCandidate
-		n, content, err := readBoundedEntry(tr, limits.MaxSingleFileBytes, needsContent)
+		needsContent := isSource || isExecCandidate
+		if keep {
+			needsContent = needsContent || isExactPkg || isTopLevelPkg || isArtifact
+		}
+		var buf []byte
+		if !keep {
+			// A larger file replaces the scratch buffer rather than being
+			// read while it is still held.
+			if needsContent && int64(cap(scratch)) < hdr.Size {
+				scratch = nil
+			}
+			buf = scratch
+		}
+		n, content, err := readBoundedEntry(tr, hdr.Size, limits.MaxSingleFileBytes, needsContent, buf)
+		if !keep && cap(content) > cap(scratch) {
+			scratch = content
+		}
 		if compLR.N <= 0 {
 			return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
 		}
@@ -310,7 +430,7 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 			return nil, fmt.Errorf("%w: total file bytes %d exceeds limit %d", ErrLimitExceeded, res.TotalBytes, limits.MaxUncompressedBytes)
 		}
 
-		if isExactPkg {
+		if keep && isExactPkg {
 			var pj PackageJSON
 			if err := json.Unmarshal(content, &pj); err != nil {
 				return nil, fmt.Errorf("tarball: parse %s: %w", cleanName, err)
@@ -319,15 +439,27 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 			res.HasPackage = true
 			exactPkgFound = true
 			fallbackPkgBytes = nil
-		} else if isTopLevelPkg && fallbackPkgBytes == nil {
+		} else if keep && isTopLevelPkg && fallbackPkgBytes == nil {
 			fallbackPkgBytes = content
 		}
 
 		if isSource || (isExecCandidate && (bytes.HasPrefix(content, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/"))) {
-			res.SourceFiles[cleanName] = content
+			if err := res.Stats.addSource(cleanName, content, limits); err != nil {
+				return nil, err
+			}
+			if keep {
+				res.SourceFiles[cleanName] = content
+			}
 		}
 
+		if isRootPackageJSON(cleanName) {
+			res.Stats.ManifestBytes = max(res.Stats.ManifestBytes, n)
+		}
 		if isArtifact {
+			res.Stats.RetainedBytes += n
+			res.Stats.ArtifactBytes += n
+		}
+		if keep && isArtifact {
 			text := string(content)
 			res.MCPArtifacts = append(res.MCPArtifacts, model.MCPArtifact{
 				Source:  canonicalArtifact,
@@ -370,9 +502,33 @@ func Inspect(r io.Reader, limits Limits) (*Result, error) {
 	return res, nil
 }
 
-func readBoundedEntry(r io.Reader, maxBytes int64, keep bool) (int64, []byte, error) {
-	lr := io.LimitReader(r, maxBytes+1)
+// addSource counts the tokens of a source file kept for analysis and
+// enforces the token limits on it.
+func (st *Stats) addSource(name string, content []byte, limits Limits) error {
+	tokens := lexer.CountTokens(content)
+	if tokens > limits.MaxFileTokens {
+		return fmt.Errorf("%w: file %q has %d tokens, limit %d", ErrLimitExceeded, name, tokens, limits.MaxFileTokens)
+	}
+	st.SourceTokens += int64(tokens)
+	if st.SourceTokens > limits.MaxArchiveTokens {
+		return fmt.Errorf("%w: source files exceed %d tokens", ErrLimitExceeded, limits.MaxArchiveTokens)
+	}
+	st.SourceFiles++
+	st.SourceBytes += int64(len(content))
+	st.RetainedBytes += int64(len(content))
+	st.MaxFileTokens = max(st.MaxFileTokens, tokens)
+	st.MaxFileBytes = max(st.MaxFileBytes, int64(len(content)))
+	return nil
+}
+
+// readBoundedEntry reads the current tar entry of the given header size,
+// which the caller has checked against maxBytes. With keep it returns the
+// content, reusing buf when it is large enough; the tar reader yields
+// exactly size bytes, so reading into an exact buffer avoids the discarded
+// copies of a growing one.
+func readBoundedEntry(r io.Reader, size, maxBytes int64, keep bool, buf []byte) (int64, []byte, error) {
 	if !keep {
+		lr := io.LimitReader(r, maxBytes+1)
 		n, err := io.Copy(io.Discard, lr)
 		if err != nil {
 			return n, nil, err
@@ -382,15 +538,18 @@ func readBoundedEntry(r io.Reader, maxBytes int64, keep bool) (int64, []byte, er
 		}
 		return n, nil, nil
 	}
-	data, err := io.ReadAll(lr)
-	n := int64(len(data))
+	if size < 0 || size > maxBytes {
+		return 0, nil, ErrLimitExceeded
+	}
+	if int64(cap(buf)) < size {
+		buf = make([]byte, size)
+	}
+	data := buf[:size]
+	n, err := io.ReadFull(r, data)
 	if err != nil {
-		return n, nil, err
+		return int64(n), nil, err
 	}
-	if n > maxBytes {
-		return n, nil, ErrLimitExceeded
-	}
-	return n, data, nil
+	return int64(n), data, nil
 }
 
 func validateArchivePath(raw string, isDir bool) (string, error) {

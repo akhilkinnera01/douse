@@ -203,7 +203,7 @@ func validateTarballManifestIdentity(pkg, ver string, res *tarball.Result) error
 	return nil
 }
 
-func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) model.Fingerprint {
+func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) (model.Fingerprint, error) {
 	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
 		Package:              pkg,
 		Version:              ver,
@@ -262,6 +262,18 @@ func (s *Server) fetchAndEvaluateTarball(
 	// for good, and as waiters are served in arrival order, a waiter that no
 	// longer fits would hold up every request behind it. The explicit calls
 	// below release earlier on the normal path; a second call does nothing.
+	if err := s.inspectionRefusal(vm.integrity); err != nil {
+		return tarballEvalResult{}, err
+	}
+	// Bound temporary files through evaluation. Predecessors have independent
+	// slots so a target waiting for its baseline can always make progress.
+	select {
+	case s.targetStages <- struct{}{}:
+		defer func() { <-s.targetStages }()
+	case <-ctx.Done():
+		return tarballEvalResult{}, &httpStatusError{code: http.StatusServiceUnavailable, msg: "inspection queue saturated"}
+	}
+	maxComp = min(maxComp, s.memBudget.limit)
 	releaseMem, err := s.memBudget.Acquire(ctx, maxComp)
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
@@ -289,7 +301,6 @@ func (s *Server) fetchAndEvaluateTarball(
 
 	sha512Hex, err := verifyTarballIntegrity(tgzBytes, vm, s.cfg.FailMode == FailClosed)
 	releaseSlot()
-	releaseMem()
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
@@ -297,19 +308,23 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	// The download reservation only covered compressed bytes. Decompressing and
-	// lexing costs far more, so charge the budget for that working set before
-	// inspecting. The fetch slot is already free, which keeps this wait from
-	// deadlocking against requests that hold memory and wait for a slot.
-	releaseInspect, err := s.memBudget.Acquire(ctx, inspectionReservation(len(tgzBytes)))
+	archive, err := stageArchive(s.cfg.Store.BaseDir(), tgzBytes)
 	if err != nil {
-		return tarballEvalResult{}, &httpStatusError{
-			code: http.StatusServiceUnavailable,
-			msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, vm.version, err),
-		}
+		return tarballEvalResult{}, err
+	}
+	defer archive.remove()
+	tgzBytes = nil
+	releaseMem()
+	releaseInspect, err := s.reserveInspection(ctx, pkg, vm.version, sha512Hex, archive)
+	if err != nil {
+		return tarballEvalResult{}, err
 	}
 	defer releaseInspect()
 
+	tgzBytes, err = archive.bytes()
+	if err != nil {
+		return tarballEvalResult{}, err
+	}
 	res, err := s.inspectTarball(tgzBytes, s.cfg.TarballLimits)
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
@@ -326,10 +341,18 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	fp := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
+	fp, err := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
+	if err != nil {
+		s.rememberLimit(sha512Hex, err)
+		return tarballEvalResult{}, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, vm.version, err),
+		}
+	}
 	fp.PublishedAt = vm.publishedAt
 	// Release the inspection budget before fetching the predecessor so primary
 	// and predecessor work share the budget without deadlock.
+	tgzBytes = nil
 	releaseInspect()
 
 	prevFP, baselineSource, baselineOSV, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
@@ -383,6 +406,15 @@ func (s *Server) fetchAndEvaluateTarball(
 
 	// Only persist approved/allowed tarballs and fingerprints to CAS so
 	// quarantined artifacts are never cached or indexed as safe predecessors.
+	releaseResponse, err := s.memBudget.Acquire(ctx, int64(archive.size))
+	if err != nil {
+		return tarballEvalResult{}, err
+	}
+	defer releaseResponse()
+	tgzBytes, err = archive.bytes()
+	if err != nil {
+		return tarballEvalResult{}, err
+	}
 	if _, err := s.cfg.Store.PutTarball(sha512Hex, tgzBytes); err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusInternalServerError,
@@ -472,7 +504,7 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
 		defer cancel()
 
-		releaseMem, err := s.memBudget.Acquire(sfCtx, s.packumentBudgetReservation())
+		releaseMem, err := s.metadataBudget.Acquire(sfCtx, s.packumentBudgetReservation())
 		if err != nil {
 			return nil, &httpStatusError{code: http.StatusServiceUnavailable, msg: fmt.Sprintf("proxy memory budget saturated for security packument %s: %v", pkg, err)}
 		}
