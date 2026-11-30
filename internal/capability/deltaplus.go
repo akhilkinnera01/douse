@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/akhilkinnera01/capgate/internal/lexer"
@@ -93,10 +95,12 @@ var suspiciousEgressHostPaths = []struct {
 
 // propagateConstStrings performs single-pass constant string propagation for
 // simple local declarations (`const a = "child_"; const b = "process"; require(a + b)`),
-// then re-runs lexer.FoldStringConcats so split module names and properties resolve.
-func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
+// then re-runs string concatenation folding within budget so split module
+// names and properties resolve. It rewrites tokens in place, so callers must
+// use the returned slice and not reuse the argument.
+func propagateConstStrings(tokens []lexer.Token, budget *lexer.FoldBudget) ([]lexer.Token, error) {
 	if len(tokens) < 4 {
-		return tokens
+		return tokens, nil
 	}
 
 	// Pass 1: collect unambiguous string bindings (drop any identifier that is reassigned).
@@ -133,16 +137,16 @@ func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 		}
 	}
 	if len(bindings) == 0 {
-		return tokens
+		return tokens, nil
 	}
 
 	// Pass 2: substitute constant string identifiers in expression positions
 	// (never replacing property names after '.', declaration LHS, or object keys).
-	out := make([]lexer.Token, len(tokens))
-	copy(out, tokens)
+	// Substitution rewrites tokens in place: the caller hands over the slice,
+	// and a copy would double the memory held for the largest file.
 	changed := false
-	for i := 0; i < len(out); i++ {
-		tok := out[i]
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
 		if tok.Kind != lexer.TokenIdent {
 			continue
 		}
@@ -150,10 +154,15 @@ func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 		if !ok {
 			continue
 		}
-		if !isSafeConstSubPosition(out, i) {
+		if !isSafeConstSubPosition(tokens, i) {
 			continue
 		}
-		out[i] = lexer.Token{
+		// The token shares the bound string, but analysis scans every
+		// occurrence, so each one is charged to the budget.
+		if err := budget.Take(len(val)); err != nil {
+			return nil, err
+		}
+		tokens[i] = lexer.Token{
 			Kind:  lexer.TokenString,
 			Value: val,
 			Raw:   tok.Raw,
@@ -163,9 +172,9 @@ func propagateConstStrings(tokens []lexer.Token) []lexer.Token {
 		changed = true
 	}
 	if !changed {
-		return tokens
+		return tokens, nil
 	}
-	return lexer.FoldStringConcats(out)
+	return lexer.FoldStringConcatsInPlace(tokens, budget)
 }
 
 func isConstDeclTerminator(tok lexer.Token) bool {
@@ -323,11 +332,12 @@ func matchDynamicRootSubscript(tokens []lexer.Token, idx int) (string, bool) {
 
 // isLiteralCharCodeCall reports whether `fromCharCode(...)` is invoked purely
 // with numeric literal arguments (e.g. `String.fromCharCode(112)`).
-func isLiteralCharCodeCall(tokens []lexer.Token, idx int) bool {
+func (s *fileScan) isLiteralCharCodeCall(idx int) bool {
+	tokens := s.tokens
 	if idx+1 >= len(tokens) || tokens[idx+1].Value != "(" {
 		return false
 	}
-	args, closeParen := splitCallArgs(tokens, idx+1)
+	args, closeParen := s.splitCallArgs(idx + 1)
 	if closeParen <= idx+1 || len(args) == 0 {
 		return false
 	}
@@ -349,7 +359,8 @@ func isLiteralCharCodeCall(tokens []lexer.Token, idx int) bool {
 //
 // Plain scalar parser calls like `String.fromCharCode(code)` in UTF-8, glob, or
 // HTTP header decoders are intentionally excluded to prevent false positives.
-func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
+func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
+	tokens := s.tokens
 	// Case 1: `.apply(` or `.call(` chained onto `fromCharCode`.
 	if idx+3 < len(tokens) && tokens[idx+1].Value == "." &&
 		(tokens[idx+2].Value == "apply" || tokens[idx+2].Value == "call") &&
@@ -364,7 +375,7 @@ func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
 	}
 	// Case 3: called with spread, arithmetic/XOR cipher expression, or inside `.map(...)`.
 	if idx+1 < len(tokens) && tokens[idx+1].Value == "(" {
-		args, closeParen := splitCallArgs(tokens, idx+1)
+		args, closeParen := s.splitCallArgs(idx + 1)
 		if closeParen > idx+1 && len(args) > 0 {
 			for _, arg := range args {
 				if len(arg.tokens) == 0 {
@@ -376,6 +387,7 @@ func isDynamicCharCodeUse(tokens []lexer.Token, idx int) bool {
 				}
 				// Arithmetic or bitwise cipher expression: `c ^ k`, `n - 1`, `b + 3`
 				if len(arg.tokens) >= 3 {
+					s.spend(len(arg.tokens))
 					for _, t := range arg.tokens {
 						if t.Kind == lexer.TokenPunct && (t.Value == "^" || t.Value == "-" || t.Value == "+" || t.Value == "|" || t.Value == "&" || t.Value == ">>" || t.Value == "<<" || t.Value == ">>>") {
 							return true
@@ -470,9 +482,17 @@ func inspectDecodedPayload(decoded string) (caps model.Capability, reasons []str
 	return caps, reasons, hosts, suspicious
 }
 
+// maxHostLen is the longest name DNS resolves, 253 bytes. Hosts and sinks up
+// to this length are kept as they are; longer ones are kept as the bounded
+// stand-ins boundEgressName makes, after they have been classified whole.
+const maxHostLen = 253
+
 // extractEgressDestinations scans a string for http(s)/ws(s) URLs using stdlib
 // net/url + net/netip (no backtracking regexes) and returns normalized external
 // hosts plus any high-risk suspicious egress sinks (raw public IPs, webhooks, OAST/C2).
+// Each host is normalized as a URL parser would before resolving it, and is
+// classified whole however long it is, since the length that reaches DNS can
+// be far shorter: the parser drops soft hyphens and encodes non-ASCII labels.
 func extractEgressDestinations(text string) (hosts []string, suspicious []string) {
 	if len(text) < 10 {
 		return nil, nil
@@ -480,9 +500,8 @@ func extractEgressDestinations(text string) (hosts []string, suspicious []string
 	seenHost := map[string]bool{}
 	seenSusp := map[string]bool{}
 
-	lower := strings.ToLower(text)
-	for pos := 0; pos < len(lower); {
-		idx := findNextURLScheme(lower, pos)
+	for pos := 0; pos < len(text); {
+		idx := findNextURLScheme(text, pos)
 		if idx < 0 {
 			break
 		}
@@ -497,17 +516,20 @@ func extractEgressDestinations(text string) (hosts []string, suspicious []string
 		if err != nil || u.Host == "" {
 			continue
 		}
-		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		host := normalizeHost(u.Hostname())
 		if host == "" || ignoredEgressHosts[host] {
 			continue
 		}
-		if !seenHost[host] {
-			seenHost[host] = true
-			hosts = append(hosts, host)
+		label, isSusp := classifySuspiciousEgress(host, strings.ToLower(u.Path))
+		if kept := boundEgressName(host); !seenHost[kept] {
+			seenHost[kept] = true
+			hosts = append(hosts, kept)
 		}
-		if label, isSusp := classifySuspiciousEgress(host, strings.ToLower(u.Path)); isSusp && !seenSusp[label] {
-			seenSusp[label] = true
-			suspicious = append(suspicious, label)
+		if isSusp {
+			if kept := boundEgressName(label); !seenSusp[kept] {
+				seenSusp[kept] = true
+				suspicious = append(suspicious, kept)
+			}
 		}
 	}
 	slices.Sort(hosts)
@@ -515,17 +537,117 @@ func extractEgressDestinations(text string) (hosts []string, suspicious []string
 	return hosts, suspicious
 }
 
-func findNextURLScheme(lower string, from int) int {
-	best := -1
-	for _, scheme := range []string{"https://", "http://", "wss://", "ws://"} {
-		if idx := strings.Index(lower[from:], scheme); idx >= 0 {
-			abs := from + idx
-			if best < 0 || abs < best {
-				best = abs
-			}
+// normalizeHost maps a URL host the way WHATWG URL parsers such as Node's
+// do before resolving it, so a host is classified as the name that would be
+// looked up. It lowercases, drops the code points IDNA ignores (soft
+// hyphens, zero width spaces, word joiners, variation selectors), maps
+// fullwidth ASCII, the ideographic full stops and long s to ASCII, and trims
+// trailing dots. Other IDNA compatibility mappings are not applied.
+func normalizeHost(host string) string {
+	ascii := true
+	for i := 0; i < len(host); i++ {
+		if host[i] >= utf8.RuneSelf {
+			ascii = false
+			break
 		}
 	}
-	return best
+	if ascii {
+		return strings.TrimRight(strings.ToLower(host), ".")
+	}
+	var b strings.Builder
+	b.Grow(len(host))
+	for _, r := range host {
+		switch {
+		case isIDNAIgnored(r):
+			continue
+		case r >= 0xFF01 && r <= 0xFF5E: // fullwidth ASCII, including the fullwidth full stop
+			r -= 0xFF01 - '!'
+		case r == 0x3002 || r == 0xFF61: // ideographic and halfwidth ideographic full stops
+			r = '.'
+		case r == 0x017F: // long s
+			r = 's'
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return strings.TrimRight(b.String(), ".")
+}
+
+// isIDNAIgnored reports whether IDNA mapping (UTS #46) removes r from a
+// domain name, as it does soft hyphens and zero width spaces.
+func isIDNAIgnored(r rune) bool {
+	switch {
+	case r == 0x00AD, r == 0x034F, r >= 0x180B && r <= 0x180D, r == 0x180F,
+		r == 0x200B, r == 0x2060, r == 0x2064, r >= 0xFE00 && r <= 0xFE0F,
+		r == 0xFEFF, r >= 0x1BCA0 && r <= 0x1BCA3, r >= 0xE0100 && r <= 0xE01EF:
+		return true
+	}
+	return false
+}
+
+// boundEgressName returns a host or sink label longer than maxHostLen as a
+// stand-in of a bounded length: a hash of the whole name followed by its
+// last bytes, so the stand-in still ends in the name's domain. Distinct
+// names keep distinct stand-ins, and every stand-in is longer than
+// maxHostLen, so none can equal a name that is kept as it is.
+func boundEgressName(name string) string {
+	if len(name) <= maxHostLen {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	prefix := hex.EncodeToString(sum[:16]) + "~"
+	// Start the tail just far enough back that the stand-in exceeds
+	// maxHostLen even after moving forward to a rune boundary.
+	start := len(name) - (maxHostLen + utf8.UTFMax - len(prefix))
+	for i := 0; i < utf8.UTFMax-1 && !utf8.RuneStart(name[start]); i++ {
+		start++
+	}
+	return prefix + name[start:]
+}
+
+// urlSchemes are the URL schemes extractEgressDestinations looks for, in
+// lowercase. None ends with another, so at most one ends at a given "://".
+var urlSchemes = [...]string{"https", "http", "wss", "ws"}
+
+// findNextURLScheme returns the offset in text of the next http, https, ws
+// or wss URL that starts at or after from, or -1 if there is none. Schemes
+// match in any ASCII case, as URL parsers read them. It searches text
+// itself, not a lowercased copy, whose offsets differ wherever lowercasing
+// changes a character's length, and it finds each "://" once and checks
+// the letters before it, so a scan of the whole text is linear in its
+// length however many URLs it holds.
+func findNextURLScheme(text string, from int) int {
+	for search := from; search < len(text); {
+		i := strings.Index(text[search:], "://")
+		if i < 0 {
+			return -1
+		}
+		sep := search + i
+		for _, scheme := range urlSchemes {
+			if start := sep - len(scheme); start >= from && asciiEqualFold(text[start:sep], scheme) {
+				return start
+			}
+		}
+		search = sep + len("://")
+	}
+	return -1
+}
+
+// asciiEqualFold reports whether s equals lower, a lowercase ASCII word,
+// when ASCII letters in s are lowercased. Other bytes must match exactly.
+func asciiEqualFold(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func isURLStopByte(b byte) bool {
@@ -563,6 +685,7 @@ func classifySuspiciousEgress(host, lowerPath string) (string, bool) {
 // downloaders, inline execution, and suspicious egress URLs.
 func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model.Evidence, hosts []string, suspicious []string) {
 	lower := strings.ToLower(cmd)
+	snippet := scriptSnippet(hook, cmd)
 	shellSignals := []struct {
 		needle string
 		capBit model.Capability
@@ -592,7 +715,7 @@ func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model
 				CapName:    sig.capBit.String(),
 				File:       "package.json",
 				Line:       1,
-				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+				Snippet:    snippet,
 				Reason:     fmt.Sprintf("%s (%q)", sig.reason, hook),
 			})
 		}
@@ -626,17 +749,33 @@ func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model
 	if len(suspicious) > 0 {
 		caps |= model.CapNetEgress
 		for _, s := range suspicious {
+			// A fingerprint keeps no more evidence than this, however many
+			// sinks a script names.
+			if len(ev) == maxEvidence {
+				break
+			}
 			ev = append(ev, model.Evidence{
 				Capability: model.CapNetEgress,
 				CapName:    model.CapNetEgress.String(),
 				File:       "package.json",
 				Line:       1,
-				Snippet:    truncateSnippet(fmt.Sprintf("%s: %s", hook, cmd)),
+				Snippet:    snippet,
 				Reason:     fmt.Sprintf("install hook references suspicious egress sink %q", s),
 			})
 		}
 	}
 	return caps, ev, hosts, suspicious
+}
+
+// scriptSnippet is truncateSnippet of "hook: cmd", made from the start of
+// cmd alone. A script can be as large as the manifest, and copying all of
+// it for each piece of evidence made a 1 MiB script naming 30,000 sinks
+// take 9 s.
+func scriptSnippet(hook, cmd string) string {
+	if len(cmd) > maxSnippetLen {
+		cmd = cmd[:maxSnippetLen]
+	}
+	return truncateSnippet(hook + ": " + cmd)
 }
 
 func diffStringSets(prev, next []string) []string {
@@ -655,24 +794,6 @@ func diffStringSets(prev, next []string) []string {
 	}
 	slices.Sort(added)
 	return added
-}
-
-func appendUniqueSorted(dst []string, items ...string) []string {
-	if len(items) == 0 {
-		return dst
-	}
-	seen := make(map[string]bool, len(dst)+len(items))
-	for _, s := range dst {
-		seen[s] = true
-	}
-	for _, s := range items {
-		if s != "" && !seen[s] {
-			seen[s] = true
-			dst = append(dst, s)
-		}
-	}
-	slices.Sort(dst)
-	return dst
 }
 
 // normalizeCoupledFilePath canonicalizes a relative file path for cross-version

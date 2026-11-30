@@ -610,6 +610,18 @@ func (s *Server) fetchPredecessorFingerprint(
 		// As on the primary path, deferred calls give back the download
 		// reservation and the fetch slot if the download panics; the explicit
 		// calls below give them back as soon as it is done.
+		if err := s.inspectionRefusal(prevMeta.integrity); err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
+		// Bound temporary files through evaluation. Predecessors have independent
+		// slots so a target waiting for its baseline can always make progress.
+		select {
+		case s.prevStages <- struct{}{}:
+			defer func() { <-s.prevStages }()
+		case <-sfCtx.Done():
+			return (*model.Fingerprint)(nil), &httpStatusError{code: http.StatusServiceUnavailable, msg: "inspection queue saturated"}
+		}
+		maxComp = min(maxComp, s.memBudget.limit)
 		releaseMem, err := s.memBudget.Acquire(sfCtx, maxComp)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
@@ -624,7 +636,6 @@ func (s *Server) fetchPredecessorFingerprint(
 		s.metrics.upstreamFetches.Add(1)
 		tgzBytes, _, err := s.fetchUpstreamBytes(sfCtx, prevMeta.tarballURL, authHeaders, maxComp)
 		releasePrev()
-		releaseMem()
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
@@ -632,12 +643,22 @@ func (s *Server) fetchPredecessorFingerprint(
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
-		// Charge the decompress-and-lex working set, as the primary path does.
-		releaseInspect, err := s.memBudget.Acquire(sfCtx, inspectionReservation(len(tgzBytes)))
+		archive, err := stageArchive(s.cfg.Store.BaseDir(), tgzBytes)
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
+		defer archive.remove()
+		tgzBytes = nil
+		releaseMem()
+		releaseInspect, err := s.reserveInspection(sfCtx, pkg, prevMeta.version, sha512Hex, archive)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
 		defer releaseInspect()
+		tgzBytes, err = archive.bytes()
+		if err != nil {
+			return (*model.Fingerprint)(nil), err
+		}
 		res, err := s.inspectTarball(tgzBytes, s.cfg.TarballLimits)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
@@ -647,7 +668,11 @@ func (s *Server) fetchPredecessorFingerprint(
 				return (*model.Fingerprint)(nil), fmt.Errorf("predecessor manifest identity mismatch for %s@%s: %w", pkg, prevMeta.version, err)
 			}
 		}
-		fp := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
+		fp, err := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
+		if err != nil {
+			s.rememberLimit(sha512Hex, err)
+			return (*model.Fingerprint)(nil), err
+		}
 		fp.PublishedAt = prevMeta.publishedAt
 		_ = s.cfg.Store.PutFingerprint(fp)
 		// Mark OBSERVED only — inspecting a tarball never grants baseline trust.

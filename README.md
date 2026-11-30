@@ -129,14 +129,15 @@ Usage:
   capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate]
                 [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true]
                 [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true]
-                [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256]
+                [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 320]
                 [--max-memory-mb 512]
                 [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256]
                 [--max-files 12000] [--max-file-mb 16]
+                [--max-file-tokens 4000000] [--max-archive-tokens 32000000]
                 [--allow-private-upstream=false] [--allowed-tarball-hosts ""]
                 [--trust-proxy-headers=false] [--log-format text|json]
   capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] -- <cmd> [args...]
-  capgate inspect <tarball.tgz> [--json|--sarif]
+  capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
@@ -153,6 +154,8 @@ Usage:
 `--max-memory-mb` sets the Go soft heap limit (`0` turns it off, and so does a value too large to count in bytes, with a warning). When the flag is not given and `GOMEMLIMIT` is set to a non-empty value, the environment value is used instead.
 
 ---
+
+The default in-flight budget is 320 MiB. Package metadata has a dedicated share (64 MiB by default), leaving 256 MiB for archives. A scan or inspection whose estimated working set exceeds the archive share receives HTTP 502. Queued archives use temporary files in the data directory, limited to one per concurrent target or predecessor slot. Token limits apply independently. The reservation estimates analysis memory. The Go heap soft limit and the container memory limit apply to the process as a whole.
 
 ## Limitations & Operational Security Boundaries
 

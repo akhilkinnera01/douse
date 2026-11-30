@@ -187,6 +187,11 @@ type Server struct {
 	httpClient     *http.Client
 	fetchSem       chan struct{}
 	memBudget      *byteBudget
+	metadataBudget *byteBudget
+	refusalMu      sync.Mutex
+	refusedUntil   map[string]time.Time
+	targetStages   chan struct{}
+	prevStages     chan struct{}
 	sf             singleflight.Group
 	metrics        metricsCounters
 	logger         *slog.Logger
@@ -252,7 +257,7 @@ func NewServer(cfg Config) (*Server, error) {
 		cfg.MaxPackCacheBytes = 64 << 20 // 64 MiB default packument cache ceiling (CG-14)
 	}
 	if cfg.MaxInFlightBytes <= 0 {
-		cfg.MaxInFlightBytes = 256 << 20 // 256 MiB default in-flight archive memory budget (CG-13)
+		cfg.MaxInFlightBytes = 320 << 20 // 320 MiB default in-flight archive memory budget (CG-13)
 	}
 	if cfg.MaxConcurrentFetches <= 0 {
 		cfg.MaxConcurrentFetches = defaultMaxConcurrentFetch
@@ -296,13 +301,20 @@ func NewServer(cfg Config) (*Server, error) {
 
 	guard := newEgressGuard(parsedUpstream, cfg.AllowPrivateUpstream, cfg.AllowedTarballHosts)
 
+	// Keep metadata responsive when an inspection fills its budget. Both pools
+	// draw from the configured total.
+	metadataBytes := max(1, min(cfg.MaxPackumentBytes, cfg.MaxInFlightBytes/4))
 	s := &Server{
 		cfg:            cfg,
 		upstreamOrigin: strings.ToLower(parsedUpstream.Scheme) + "://" + strings.ToLower(parsedUpstream.Host),
 		egress:         guard,
 		httpClient:     guard.newHTTPClient(cfg.UpstreamTimeout),
 		fetchSem:       make(chan struct{}, cfg.MaxConcurrentFetches),
-		memBudget:      newByteBudget(cfg.MaxInFlightBytes),
+		memBudget:      newByteBudget(max(1, cfg.MaxInFlightBytes-metadataBytes)),
+		metadataBudget: newByteBudget(metadataBytes),
+		refusedUntil:   make(map[string]time.Time),
+		targetStages:   make(chan struct{}, cfg.MaxConcurrentFetches),
+		prevStages:     make(chan struct{}, cfg.MaxConcurrentFetches),
 		logger:         logger,
 		inspectTarball: tarball.InspectBytes,
 		stopCh:         make(chan struct{}),
@@ -667,7 +679,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	// min(MaxPackumentBytes, MaxInFlightBytes/2)) so concurrent large packuments
 	// (e.g. next/vite) backpressure cleanly instead of OOMing the container.
 	packReserve := s.packumentBudgetReservation()
-	releaseMem, err := s.memBudget.Acquire(r.Context(), packReserve)
+	releaseMem, err := s.metadataBudget.Acquire(r.Context(), packReserve)
 	if err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("proxy memory budget saturated for packument %s: %v", pkg, err))
 		return
