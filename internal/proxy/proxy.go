@@ -232,6 +232,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("proxy: Store is required")
 	}
+	cfg.TarballLimits.ScratchDir = cfg.Store.BaseDir()
 	cfg.UpstreamURL = strings.TrimRight(strings.TrimSpace(cfg.UpstreamURL), "/")
 	if cfg.UpstreamURL == "" {
 		cfg.UpstreamURL = defaultUpstreamURL

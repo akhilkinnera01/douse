@@ -3,6 +3,7 @@
 package lexer
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -661,9 +662,13 @@ type scanner struct {
 	// count is the number of tokens emitted so far. In countOnly mode the
 	// scanner runs the same state machine but keeps no tokens and skips
 	// building their text, so counting allocates almost nothing.
-	count         int
-	countOnly     bool
-	prevControlKw bool // last emitted token was if, while, for or with
+	count              int
+	countOnly          bool
+	visitModule        func(string)
+	previousModuleWord string
+	expectModule       bool
+	tokenStart         int
+	prevControlKw      bool // last emitted token was if, while, for or with
 	// braces holds a bit per open brace, set when it opened a template
 	// substitution, so the brace that closes it resumes the template.
 	braces bitStack
@@ -688,6 +693,15 @@ func lexRaw(src []byte) []Token {
 // merges tokens, so the count also bounds the folded token stream.
 func CountTokens(src []byte) int {
 	s := newScanner(src, true)
+	s.run()
+	return s.count
+}
+
+// CountModuleTokens uses the counting scanner and decodes only literals in
+// module positions, without retaining the full token stream.
+func CountModuleTokens(src []byte, visit func(string)) int {
+	s := newScanner(src, true)
+	s.visitModule = visit
 	s.run()
 	return s.count
 }
@@ -720,6 +734,7 @@ func (s *scanner) run() {
 			break
 		}
 
+		s.tokenStart = s.pos
 		ch := s.src[s.pos]
 
 		// Comments or regex or division.
@@ -868,6 +883,39 @@ func (s *scanner) skipBlockComment() {
 }
 
 func (s *scanner) emit(tok Token) {
+	if s.visitModule != nil {
+		if s.expectModule && tok.IsStringLiteral() {
+			// Decode escaped paths with the same scanner as normal analysis.
+			raw := s.src[s.tokenStart:s.pos]
+			if len(raw) >= 2 {
+				value := string(raw[1 : len(raw)-1])
+				if bytes.IndexByte(raw, '\\') >= 0 {
+					d := newScanner(raw, false)
+					if raw[0] == 96 {
+						d.scanTemplate(true)
+						if len(d.tokens) == 1 {
+							value = d.tokens[0].Value
+						}
+					} else {
+						value = d.scanString(raw[0]).Value
+					}
+				}
+				s.visitModule(value)
+			}
+		}
+		word := tok.Value
+		if tok.Kind == TokenIdent {
+			raw := s.src[s.tokenStart:s.pos]
+			switch string(raw) {
+			case "require":
+				word = "require"
+			case "from":
+				word = "from"
+			}
+		}
+		s.expectModule = word == "import" || word == "from" || (word == "(" && (s.previousModuleWord == "import" || s.previousModuleWord == "require"))
+		s.previousModuleWord = word
+	}
 	// Update paren/brace state and regex allowance based on emitted token.
 	switch tok.Kind {
 	case TokenIdent, TokenNumber, TokenString, TokenTemplate, TokenTemplateTail, TokenRegex:
