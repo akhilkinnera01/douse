@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/policy"
 )
 
 // quarantineEntry is a version in the in-memory quarantine set. A matching
@@ -18,7 +19,8 @@ import (
 // it as latest or trusting it as a baseline would contradict the engine. The
 // malware mark stays until OSV answers for the version without an advisory;
 // see evaluateTarget and updateQuarantineState. A restart rebuilds it from the
-// malware advisories on record in decisions.json, which every write keeps.
+// malware advisories on record in decisions.json, which every write keeps, or
+// from the audit log when decisions.json holds no records.
 type quarantineEntry struct {
 	sha512  string
 	malware bool
@@ -49,24 +51,92 @@ func (s *Server) seedQuarantineState() error {
 
 	// Backwards-compatible fallback for legacy data dirs populated before decisions.json:
 	// only seed quarantine entries not already tracked in decisions.json.
+	// It also serves a data dir whose decisions.json was lost. The events are
+	// replayed in order, so a malware mark ends as the last verdict about its
+	// version left it (see auditKeepsMalwareMark). The marks are then written
+	// back to decisions.json with the advisories the log recorded, since the
+	// first write to decisions.json ends this fallback for later restarts.
 	if len(decisions) == 0 {
 		events, auditErr := s.cfg.Store.QueryAudit(0)
 		if auditErr != nil {
 			return auditErr
 		}
+		rebuilt := map[string]model.DecisionRecord{}
 		s.quarMu.Lock()
 		for _, ev := range events {
 			if ev.Package == "" || ev.NewVersion == "" {
 				continue
 			}
 			key := ev.Package + "@" + ev.NewVersion
-			if ev.Decision == model.DecisionQuarantine {
-				s.quarantined[key] = quarantineEntry{sha512: ev.SHA512, malware: len(ev.MalwareAdvisories) > 0 || ev.MalwareOmitted > 0}
+			old, existed := s.quarantined[key]
+			switch {
+			case ev.Decision == model.DecisionQuarantine:
+				entry := quarantineEntry{sha512: ev.SHA512, malware: auditKeepsMalwareMark(ev, existed && old.malware)}
+				s.quarantined[key] = entry
+				if entry.malware {
+					rebuilt[key] = rebuiltMalwareRecord(ev, rebuilt[key])
+				} else {
+					delete(rebuilt, key)
+				}
+			case existed && old.malware && ev.OSVStatus == model.OSVAnswered:
+				// OSV answered without an advisory, which clears the mark.
+				// The entry stays, as every entry replayed from the log does.
+				old.malware = false
+				s.quarantined[key] = old
+				delete(rebuilt, key)
 			}
 		}
 		s.quarMu.Unlock()
+		for _, rec := range rebuilt {
+			if err := s.cfg.Store.PutDecisionAfterOSVAnswer(rec); err != nil {
+				s.logger.Warn("failed to write a malware mark rebuilt from the audit log to decisions.json", "pkg", rec.Package, "version", rec.Version, "error", err)
+			}
+		}
 	}
 	return nil
+}
+
+// auditKeepsMalwareMark reports whether the version of QUARANTINE event ev
+// holds a malware mark after it, given whether it held one before: OSV
+// listed a malware advisory for it, the quarantine was kept for the
+// advisories on record, or OSV gave no answer and a mark it held stays. The
+// last case covers kept refusals logged before they listed the advisories
+// on record.
+func auditKeepsMalwareMark(ev model.AuditEvent, marked bool) bool {
+	switch {
+	case len(ev.MalwareAdvisories) > 0 || ev.MalwareOmitted > 0:
+		return true
+	case len(ev.MalwareOnRecord) > 0 || ev.OnRecordOmitted > 0:
+		return true
+	}
+	return marked && ev.OSVStatus != model.OSVAnswered
+}
+
+// rebuiltMalwareRecord returns the decisions.json record of the malware mark
+// that QUARANTINE event ev leaves its version with, given the record rebuilt
+// from the events before it (empty if none). Its advisories are those OSV
+// listed in ev, else those ev lists as on record, else the ones rebuilt
+// before, else as many as ev counts as not listed, at least one.
+func rebuiltMalwareRecord(ev model.AuditEvent, prev model.DecisionRecord) model.DecisionRecord {
+	ids, omitted := prev.MalwareAdvisories, prev.MalwareOmitted
+	switch {
+	case len(ev.MalwareAdvisories) > 0 || ev.MalwareOmitted > 0:
+		ids, omitted = ev.MalwareAdvisories, ev.MalwareOmitted
+	case len(ev.MalwareOnRecord) > 0:
+		ids, omitted = ev.MalwareOnRecord, ev.OnRecordOmitted
+	case len(ids) == 0 && omitted == 0:
+		omitted = max(ev.OnRecordOmitted, 1)
+	}
+	return model.DecisionRecord{
+		Package:           ev.Package,
+		Version:           ev.NewVersion,
+		SHA512:            ev.SHA512,
+		State:             model.TrustQuarantined,
+		Quarantined:       true,
+		Reason:            fmt.Sprintf("%s %s recorded in the audit log, rebuilt while decisions.json held no records", malwareAdvisoryReason, policy.FormatAdvisoryIDs(ids, omitted)),
+		MalwareAdvisories: ids,
+		MalwareOmitted:    omitted,
+	}
 }
 
 // versionLockStripes is how many locks the versions share; see lockVersion.
