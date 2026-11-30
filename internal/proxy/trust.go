@@ -35,136 +35,26 @@ func (s *Server) ensurePrevFingerprint(
 	authScope string,
 ) (*model.Fingerprint, string, model.OSVStatus, error) {
 	if meta != nil {
-		candidates := listPreviousVersions(pkg, targetVer, meta.versions, s.isDisallowedBaseline)
-		// Versions whose tarball could not be fetched as a continuity anchor.
-		// They are skipped as candidates and never picked as anchors again.
-		unavailable := map[string]bool{}
-		hops := 0
-		for i, prevMeta := range candidates {
-			if unavailable[prevMeta.version] {
+		w := &predecessorWalk{
+			s:           s,
+			pkg:         pkg,
+			candidates:  listPreviousVersions(pkg, targetVer, meta.versions, s.isDisallowedBaseline),
+			authHeaders: authHeaders,
+			authScope:   authScope,
+			unavailable: map[string]bool{},
+		}
+	walk:
+		for i, prevMeta := range w.candidates {
+			if w.unavailable[prevMeta.version] {
 				continue
 			}
-			if hops >= maxPredecessorBootstrapHops {
-				break
-			}
-			hops++
-
-			// 1. If this predecessor is already durably ADMITTED or APPROVED (non-expired)
-			//    with a current cached fingerprint, reuse it immediately, unless an
-			//    earlier version admitted it while it was young (needsReverification)
-			//    or OSV has flagged it as malware since it was trusted.
-			if trustedFP, src, ok := s.loadTrustedCachedFingerprint(pkg, prevMeta.version, prevMeta.publishedAt); ok {
-				malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevMeta.version)
-				if err != nil {
-					return nil, "none", "", err
-				}
-				if malID == "" {
-					return trustedFP, src, osvStatus, nil
-				}
-				s.rejectMalwareBaseline(pkg, prevMeta.version, trustedFP.SHA512, malID)
-				continue
-			}
-
-			// 2. Fetch and fingerprint the unseen predecessor (state = OBSERVED until verified).
-			fp, err := s.fetchPredecessorFingerprint(ctx, pkg, prevMeta, authHeaders, authScope)
-			if err != nil {
-				s.metrics.prevFetchErrors.Add(1)
-				if len(unavailable) > 0 {
-					// The walk only got this far because an anchor was
-					// unavailable; a second failed download ends it without a
-					// baseline rather than failing the request.
-					s.logger.Warn("older predecessor unavailable; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
-					break
-				}
-				return nil, "none", "", fmt.Errorf("fetch predecessor %s@%s: %w", pkg, prevMeta.version, err)
-			}
-
-			// 3. Neither an approval nor a lockfile seed lifts an OSV malware
-			//    advisory, just as neither does for the requested version: a
-			//    baseline that holds the payload would let the next copy of it
-			//    through as zero delta.
-			malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevMeta.version)
-			if err != nil {
-				return nil, "none", "", err
-			}
-			if malID != "" {
-				s.rejectMalwareBaseline(pkg, prevMeta.version, fp.SHA512, malID)
-				continue
-			}
-
-			// 4. CG-01 / Trust Bootstrap: verify whether prevMeta earns baseline trust
-			//    via explicit SHA-512 approval, lockfile TOFU seed, standalone clean
-			//    admission, or aged (>=72h) OSV-checked zero-escalation continuity.
-			older := candidates[i+1:]
-			if len(unavailable) > 0 {
-				older = slices.DeleteFunc(slices.Clone(older), func(m versionMeta) bool { return unavailable[m.version] })
-			}
-			anchorMeta := selectContinuityAnchor(prevMeta, older)
-			admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, pkg, fp, osvStatus, anchorMeta, authHeaders, authScope)
-			if errors.Is(err, errCandidateFlagged) {
-				// A concurrent evaluation recorded a malware advisory for
-				// the candidate after the walk asked OSV about it.
-				s.logger.Warn("predecessor got a malware mark while it was verified; trying older releases", "pkg", pkg, "predecessor", prevMeta.version)
-				continue
-			}
-			if errors.Is(err, errYoungPredecessorUnverifiable) {
-				// The anchor's tarball could not be fetched. Older candidates
-				// can still serve: an aged low-capability release needs no
-				// anchor at all, and a younger one can be checked against a
-				// different anchor. Skip this anchor from here on and keep
-				// walking; if nothing qualifies, the request is evaluated
-				// without a baseline.
-				s.metrics.prevFetchErrors.Add(1)
-				s.logger.Warn("young predecessor could not be verified; trying older releases", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
-				_ = s.recordCandidate(model.DecisionRecord{
-					Package: pkg,
-					Version: prevMeta.version,
-					SHA512:  fp.SHA512,
-					State:   model.TrustObserved,
-					Reason:  "predecessor bootstrap skipped: " + err.Error(),
-				}, false)
-				unavailable[anchorMeta.version] = true
-				continue
-			}
-			if err != nil {
-				if isOSVRefusal(err) {
-					// OSV did not answer for the continuity anchor and
-					// osv-fail-mode is closed. That is a refusal, not a
-					// predecessor that could not be verified, so it must not
-					// end the walk without a baseline either.
-					return nil, "none", "", err
-				}
-				s.metrics.prevFetchErrors.Add(1)
-				if len(unavailable) > 0 {
-					s.logger.Warn("older predecessor could not be verified; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
-					break
-				}
-				return nil, "none", "", fmt.Errorf("verify predecessor %s@%s: %w", pkg, prevMeta.version, err)
-			}
-			if admitted {
-				return fp, srcOrReason, osvStatus, nil
-			}
-			s.logger.Warn("rejected untrusted predecessor baseline", "pkg", pkg, "predecessor", prevMeta.version, "hard_quarantine", hardQuarantine, "reason", srcOrReason)
-			if hardQuarantine {
-				_ = s.recordCandidate(model.DecisionRecord{
-					Package:     pkg,
-					Version:     prevMeta.version,
-					SHA512:      fp.SHA512,
-					State:       model.TrustQuarantined,
-					Quarantined: true,
-					Reason:      predecessorRejectedPrefix + srcOrReason,
-				}, false)
-			} else {
-				// Bootstrap could not prove continuity (e.g. missing aged anchor or
-				// missing timestamps): leave as OBSERVED so legitimate packages are
-				// never falsely poisoned as QUARANTINED in decisions.json.
-				_ = s.recordCandidate(model.DecisionRecord{
-					Package: pkg,
-					Version: prevMeta.version,
-					SHA512:  fp.SHA512,
-					State:   model.TrustObserved,
-					Reason:  "predecessor bootstrap skipped: " + srcOrReason,
-				}, false)
+			switch c := w.check(ctx, i); c.step {
+			case stepFound:
+				return c.fp, c.src, c.osvStatus, nil
+			case stepEnd:
+				break walk
+			case stepFail:
+				return nil, "none", "", c.err
 			}
 		}
 	}
@@ -211,6 +101,182 @@ func (s *Server) ensurePrevFingerprint(
 		return prevFP, src, osvStatus, nil
 	}
 	return nil, "none", "", nil
+}
+
+// predecessorWalk is one search for the baseline of a requested version. It
+// checks the older releases newest first, at most maxPredecessorBootstrapHops
+// of them.
+type predecessorWalk struct {
+	s           *Server
+	pkg         string
+	candidates  []versionMeta // the older releases that may serve, newest first
+	authHeaders http.Header
+	authScope   string
+	// unavailable holds the versions whose tarball could not be fetched as a
+	// continuity anchor. They are skipped as candidates and never picked as
+	// anchors again.
+	unavailable map[string]bool
+	hops        int // candidates checked so far
+}
+
+// walkStep is what the walk does after checking a candidate.
+type walkStep int
+
+const (
+	// stepNext: the candidate cannot serve as the baseline; try the next
+	// older one.
+	stepNext walkStep = iota
+	// stepFound: the candidate is the baseline.
+	stepFound
+	// stepEnd: stop looking, and fall back to the stored trusted baselines.
+	stepEnd
+	// stepFail: the walk fails with the error of the check.
+	stepFail
+)
+
+// candidateCheck is what the walk found when it checked a candidate.
+type candidateCheck struct {
+	step      walkStep
+	fp        *model.Fingerprint // with stepFound, the baseline
+	src       string             // with stepFound, its baseline source
+	osvStatus model.OSVStatus    // with stepFound, the status of its OSV malware lookup
+	err       error              // with stepFail
+}
+
+// check checks candidate i, counting it against maxPredecessorBootstrapHops,
+// and ends the walk once those are used up.
+func (w *predecessorWalk) check(ctx context.Context, i int) candidateCheck {
+	if w.hops >= maxPredecessorBootstrapHops {
+		return candidateCheck{step: stepEnd}
+	}
+	w.hops++
+	return w.checkCandidate(ctx, i)
+}
+
+// checkCandidate decides whether candidate i can serve as the baseline: it
+// reuses a stored trusted baseline, or fetches the release and verifies it
+// (verifyPredecessorTrust), and records what it found in decisions.json.
+func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCheck {
+	s, pkg, prevMeta := w.s, w.pkg, w.candidates[i]
+
+	// 1. If this predecessor is already durably ADMITTED or APPROVED (non-expired)
+	//    with a current cached fingerprint, reuse it immediately, unless an
+	//    earlier version admitted it while it was young (needsReverification)
+	//    or OSV has flagged it as malware since it was trusted.
+	if trustedFP, src, ok := s.loadTrustedCachedFingerprint(pkg, prevMeta.version, prevMeta.publishedAt); ok {
+		malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevMeta.version)
+		if err != nil {
+			return candidateCheck{step: stepFail, err: err}
+		}
+		if malID == "" {
+			return candidateCheck{step: stepFound, fp: trustedFP, src: src, osvStatus: osvStatus}
+		}
+		s.rejectMalwareBaseline(pkg, prevMeta.version, trustedFP.SHA512, malID)
+		return candidateCheck{step: stepNext}
+	}
+
+	// 2. Fetch and fingerprint the unseen predecessor (state = OBSERVED until verified).
+	fp, err := s.fetchPredecessorFingerprint(ctx, pkg, prevMeta, w.authHeaders, w.authScope)
+	if err != nil {
+		s.metrics.prevFetchErrors.Add(1)
+		if len(w.unavailable) > 0 {
+			// The walk only got this far because an anchor was
+			// unavailable; a second failed download ends it without a
+			// baseline rather than failing the request.
+			s.logger.Warn("older predecessor unavailable; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
+			return candidateCheck{step: stepEnd}
+		}
+		return candidateCheck{step: stepFail, err: fmt.Errorf("fetch predecessor %s@%s: %w", pkg, prevMeta.version, err)}
+	}
+
+	// 3. Neither an approval nor a lockfile seed lifts an OSV malware
+	//    advisory, just as neither does for the requested version: a
+	//    baseline that holds the payload would let the next copy of it
+	//    through as zero delta.
+	malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevMeta.version)
+	if err != nil {
+		return candidateCheck{step: stepFail, err: err}
+	}
+	if malID != "" {
+		s.rejectMalwareBaseline(pkg, prevMeta.version, fp.SHA512, malID)
+		return candidateCheck{step: stepNext}
+	}
+
+	// 4. CG-01 / Trust Bootstrap: verify whether prevMeta earns baseline trust
+	//    via explicit SHA-512 approval, lockfile TOFU seed, standalone clean
+	//    admission, or aged (>=72h) OSV-checked zero-escalation continuity.
+	older := w.candidates[i+1:]
+	if len(w.unavailable) > 0 {
+		older = slices.DeleteFunc(slices.Clone(older), func(m versionMeta) bool { return w.unavailable[m.version] })
+	}
+	anchorMeta := selectContinuityAnchor(prevMeta, older)
+	admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, pkg, fp, osvStatus, anchorMeta, w.authHeaders, w.authScope)
+	if errors.Is(err, errCandidateFlagged) {
+		// A concurrent evaluation recorded a malware advisory for
+		// the candidate after the walk asked OSV about it.
+		s.logger.Warn("predecessor got a malware mark while it was verified; trying older releases", "pkg", pkg, "predecessor", prevMeta.version)
+		return candidateCheck{step: stepNext}
+	}
+	if errors.Is(err, errYoungPredecessorUnverifiable) {
+		// The anchor's tarball could not be fetched. Older candidates
+		// can still serve: an aged low-capability release needs no
+		// anchor at all, and a younger one can be checked against a
+		// different anchor. Skip this anchor from here on and keep
+		// walking; if nothing qualifies, the request is evaluated
+		// without a baseline.
+		s.metrics.prevFetchErrors.Add(1)
+		s.logger.Warn("young predecessor could not be verified; trying older releases", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
+		_ = s.recordCandidate(model.DecisionRecord{
+			Package: pkg,
+			Version: prevMeta.version,
+			SHA512:  fp.SHA512,
+			State:   model.TrustObserved,
+			Reason:  "predecessor bootstrap skipped: " + err.Error(),
+		}, false)
+		w.unavailable[anchorMeta.version] = true
+		return candidateCheck{step: stepNext}
+	}
+	if err != nil {
+		if isOSVRefusal(err) {
+			// OSV did not answer for the continuity anchor and
+			// osv-fail-mode is closed. That is a refusal, not a
+			// predecessor that could not be verified, so it must not
+			// end the walk without a baseline either.
+			return candidateCheck{step: stepFail, err: err}
+		}
+		s.metrics.prevFetchErrors.Add(1)
+		if len(w.unavailable) > 0 {
+			s.logger.Warn("older predecessor could not be verified; evaluating without a baseline", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
+			return candidateCheck{step: stepEnd}
+		}
+		return candidateCheck{step: stepFail, err: fmt.Errorf("verify predecessor %s@%s: %w", pkg, prevMeta.version, err)}
+	}
+	if admitted {
+		return candidateCheck{step: stepFound, fp: fp, src: srcOrReason, osvStatus: osvStatus}
+	}
+	s.logger.Warn("rejected untrusted predecessor baseline", "pkg", pkg, "predecessor", prevMeta.version, "hard_quarantine", hardQuarantine, "reason", srcOrReason)
+	if hardQuarantine {
+		_ = s.recordCandidate(model.DecisionRecord{
+			Package:     pkg,
+			Version:     prevMeta.version,
+			SHA512:      fp.SHA512,
+			State:       model.TrustQuarantined,
+			Quarantined: true,
+			Reason:      predecessorRejectedPrefix + srcOrReason,
+		}, false)
+	} else {
+		// Bootstrap could not prove continuity (e.g. missing aged anchor or
+		// missing timestamps): leave as OBSERVED so legitimate packages are
+		// never falsely poisoned as QUARANTINED in decisions.json.
+		_ = s.recordCandidate(model.DecisionRecord{
+			Package: pkg,
+			Version: prevMeta.version,
+			SHA512:  fp.SHA512,
+			State:   model.TrustObserved,
+			Reason:  "predecessor bootstrap skipped: " + srcOrReason,
+		}, false)
+	}
+	return candidateCheck{step: stepNext}
 }
 
 // Reasons recorded for rejected predecessors. store.PurgeBootstrapQuarantines
