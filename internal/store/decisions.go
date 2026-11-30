@@ -321,7 +321,9 @@ const (
 // reason that names none, so a malware quarantine never reads as clean. A
 // predecessor refused because its continuity anchor is flagged ("continuity
 // anchor ... has OSV malware advisory ...") does not count: the anchor is the
-// flagged one.
+// flagged one. Counts are capped at maxLegacyOmitted, and a reason with the
+// malware prefix always reads as at least one advisory, so no count in a
+// hand-edited decisions.json can wrap around and erase the mark.
 func legacyMalwareAdvisories(reason string) (ids []string, omitted int, ok bool) {
 	list, found := strings.CutPrefix(strings.TrimPrefix(reason, legacyRejectedPrefix), legacyMalwarePrefix)
 	if !found {
@@ -330,7 +332,7 @@ func legacyMalwareAdvisories(reason string) (ids []string, omitted int, ok bool)
 	list = strings.TrimSuffix(list, legacyMalwareSuffix)
 	if head, tail, cut := strings.Cut(list, " and "); cut && strings.HasSuffix(tail, " more") {
 		if n, err := strconv.Atoi(strings.TrimSuffix(tail, " more")); err == nil && n > 0 {
-			list, omitted = head, n
+			list, omitted = head, min(n, maxLegacyOmitted)
 		}
 	}
 	switch {
@@ -341,7 +343,7 @@ func legacyMalwareAdvisories(reason string) (ids []string, omitted int, ok bool)
 		if err != nil || n < 1 {
 			n = 1
 		}
-		omitted += n
+		omitted += min(n, maxLegacyOmitted)
 	default:
 		for _, id := range strings.Split(list, ", ") {
 			if osv.ValidID(id) && len(ids) < osv.MaxListedIDs {
@@ -351,8 +353,15 @@ func legacyMalwareAdvisories(reason string) (ids []string, omitted int, ok bool)
 			}
 		}
 	}
-	if len(ids) == 0 && omitted == 0 {
-		omitted = 1
+	omitted = min(omitted, maxLegacyOmitted)
+	if len(ids) == 0 {
+		omitted = max(omitted, 1)
 	}
 	return ids, omitted, true
 }
+
+// maxLegacyOmitted caps the count of advisories not listed that a legacy
+// reason gives. No OSV answer comes near it; it only keeps an edited count
+// such as "and 9223372036854775807 more" from overflowing into a negative
+// count, which would read as no advisory at all.
+const maxLegacyOmitted = 1 << 20
