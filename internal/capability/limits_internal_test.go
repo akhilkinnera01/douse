@@ -241,6 +241,77 @@ func TestFingerprintCapsEgressHosts(t *testing.T) {
 	}
 }
 
+// sinksSource returns JavaScript naming n distinct suspicious egress sinks,
+// one URL per string literal, the f-th file's sinks differing from every
+// other file's.
+func sinksSource(f, n int) []byte {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "fetch(\"https://h%d.f%d.oast.fun/x\");\n", i, f)
+	}
+	return []byte(b.String())
+}
+
+// TestFingerprintCapsSuspiciousEgress checks that a package naming more
+// distinct suspicious egress sinks than a fingerprint keeps is refused,
+// whether one file or several name them, and that one at the cap keeps
+// every sink in order. Every sink is also one of the package's egress
+// hosts, so the cap on hosts is reached first; the cap on sinks holds on its
+// own as well, as TestCheckFingerprintCaps checks.
+func TestFingerprintCapsSuspiciousEgress(t *testing.T) {
+	t.Parallel()
+	fp, err := buildFiles(map[string][]byte{"package/index.js": sinksSource(0, maxEgressDestinations)})
+	if err != nil {
+		t.Fatalf("sinks at the cap: %v", err)
+	}
+	if len(fp.SuspiciousEgress) != maxEgressDestinations || !slices.IsSorted(fp.SuspiciousEgress) {
+		t.Fatalf("kept %d sinks (sorted %v), want all %d in order", len(fp.SuspiciousEgress), slices.IsSorted(fp.SuspiciousEgress), maxEgressDestinations)
+	}
+	if !slices.Equal(fp.SuspiciousEgress, fp.EgressHosts) {
+		t.Fatalf("sinks differ from the egress hosts they were found in")
+	}
+
+	over := map[string]map[string][]byte{
+		"one file": {"package/index.js": sinksSource(0, maxEgressDestinations+1)},
+		"many files": {
+			"package/a.js": sinksSource(0, maxEgressDestinations/2),
+			"package/b.js": sinksSource(1, maxEgressDestinations/2),
+			"package/c.js": sinksSource(2, 1),
+		},
+	}
+	for name, files := range over {
+		if _, err := buildFiles(files); !errors.Is(err, ErrFingerprintLimit) {
+			t.Fatalf("%s over the cap: want ErrFingerprintLimit, got %v", name, err)
+		}
+	}
+}
+
+// TestCheckFingerprintCaps checks each cap checkFingerprintCaps enforces on
+// its own, the other counts being zero: a count at its cap passes, and one
+// past it fails with ErrFingerprintLimit naming what was over.
+func TestCheckFingerprintCaps(t *testing.T) {
+	t.Parallel()
+	caps := []struct {
+		what  string
+		limit int
+		check func(n int) error
+	}{
+		{"egress hosts", maxEgressDestinations, func(n int) error { return checkFingerprintCaps(n, 0, 0, 0) }},
+		{"suspicious egress sinks", maxEgressDestinations, func(n int) error { return checkFingerprintCaps(0, n, 0, 0) }},
+		{"MCP artifacts", maxMCPArtifacts, func(n int) error { return checkFingerprintCaps(0, 0, n, 0) }},
+		{"bytes of MCP artifact text in code", maxMCPArtifactText, func(n int) error { return checkFingerprintCaps(0, 0, 0, n) }},
+	}
+	for _, c := range caps {
+		if err := c.check(c.limit); err != nil {
+			t.Errorf("%s at the cap: %v", c.what, err)
+		}
+		err := c.check(c.limit + 1)
+		if want := fmt.Sprintf("more than %d %s", c.limit, c.what); !errors.Is(err, ErrFingerprintLimit) || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s past the cap: got %v, want ErrFingerprintLimit ending %q", c.what, err, want)
+		}
+	}
+}
+
 // TestFingerprintBoundsOverlongHosts checks that a host at the length DNS
 // allows is kept as it is, that longer hosts are kept as distinct bounded
 // stand-ins ending in their domains, and that a suspicious sink is flagged
