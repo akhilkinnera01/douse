@@ -175,19 +175,9 @@ func (s *Server) tryServeFromCAS(
 	// startTargetLookup and baselineMalware use: a client that hangs up must
 	// not cut that lookup short and change what is recorded. The cold path
 	// calls the engine on a detached context already.
-	decision, kept := s.evaluateTarget(context.WithoutCancel(ctx), delta, fpCopy, prevFP, approval)
-	if err := s.recordAudit(decision, prevFP, baselineSource, baselineOSV, true); err != nil {
-		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
-		if s.cfg.FailMode == FailClosed {
-			return tarballEvalResult{}, false, &httpStatusError{
-				code: http.StatusInternalServerError,
-				msg:  fmt.Sprintf("audit log write failed (fail-closed): %v", err),
-			}
-		}
-	}
-	if !kept {
-		s.recordDurableDecision(pkg, vm.version, verifiedSHA, decision, baselineSource)
-		s.updateQuarantineState(pkg, vm.version, verifiedSHA, decision)
+	decision, err := s.decideTarget(context.WithoutCancel(ctx), delta, fpCopy, prevFP, approval, baselineSource, baselineOSV, true)
+	if err != nil {
+		return tarballEvalResult{}, false, err
 	}
 
 	if decision.Decision == model.DecisionQuarantine {
@@ -382,19 +372,9 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	decision, kept := s.evaluateTarget(ctx, delta, fp, prevFP, approval)
-	if err := s.recordAudit(decision, prevFP, baselineSource, baselineOSV, false); err != nil {
-		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
-		if s.cfg.FailMode == FailClosed {
-			return tarballEvalResult{}, &httpStatusError{
-				code: http.StatusInternalServerError,
-				msg:  fmt.Sprintf("audit log write failed (fail-closed): %v", err),
-			}
-		}
-	}
-	if !kept {
-		s.recordDurableDecision(pkg, vm.version, sha512Hex, decision, baselineSource)
-		s.updateQuarantineState(pkg, vm.version, sha512Hex, decision)
+	decision, err := s.decideTarget(ctx, delta, fp, prevFP, approval, baselineSource, baselineOSV, false)
+	if err != nil {
+		return tarballEvalResult{}, err
 	}
 
 	if decision.Decision == model.DecisionQuarantine {

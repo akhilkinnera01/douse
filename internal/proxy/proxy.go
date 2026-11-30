@@ -205,6 +205,15 @@ type Server struct {
 
 	quarMu      sync.RWMutex
 	quarantined map[string]quarantineEntry // keyed by pkg@version
+
+	// versionLocks order the commit of a verdict and the writes of the
+	// predecessor walk for one version; see lockVersion.
+	versionLocks [versionLockStripes]sync.Mutex
+
+	// hooks run at fixed points of a commit so that tests can replay an
+	// interleaving of two evaluations deterministically. They are nil
+	// outside tests.
+	hooks commitHooks
 }
 
 // NewServer constructs a proxy Server from cfg, applying sensible defaults for

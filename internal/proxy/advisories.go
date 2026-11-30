@@ -58,14 +58,26 @@ func (s *Server) startTargetLookup(ctx context.Context, pkg, version string) <-c
 // a *baselineOSVError, which the evaluation paths answer with 503. With
 // OSVFailMode open the release is used as it would be without OSV, and a
 // baseline's "unavailable" status is recorded in the audit event.
+//
+// A release with a malware mark is flagged whenever OSV gives no answer for
+// it, failed or turned off, as the requested version is (evaluateTarget): it
+// returns the advisory on record, and never the 503, since nothing is left
+// to decide. The walk passes over a marked release before it gets here, so
+// this is for a mark that a concurrent evaluation recorded meanwhile.
 func (s *Server) baselineMalware(ctx context.Context, pkg, version string) (string, model.OSVStatus, error) {
 	if s.cfg.OSVClient == nil {
+		if s.hasMalwareMark(pkg, version) {
+			return s.recordedMalwareID(pkg, version), model.OSVDisabled, nil
+		}
 		return "", model.OSVDisabled, nil
 	}
 	malID, _, err := s.cfg.OSVClient.HasMalwareAdvisory(context.WithoutCancel(ctx), pkg, version)
 	if err != nil {
 		s.metrics.osvLookupErrors.Add(1)
 		s.logger.Warn("OSV advisory lookup failed for an older release", "pkg", pkg, "release", version, "osv_fail_mode", s.cfg.OSVFailMode, "error", err)
+		if s.hasMalwareMark(pkg, version) {
+			return s.recordedMalwareID(pkg, version), model.OSVUnavailable, nil
+		}
 		if s.cfg.OSVFailMode == FailClosed {
 			return "", model.OSVUnavailable, &baselineOSVError{pkg: pkg, version: version, err: err}
 		}
@@ -193,6 +205,25 @@ func (s *Server) keptMalwareQuarantine(delta model.DeltaReport, next model.Finge
 		},
 		Delta: delta,
 	}
+}
+
+// unrecordedAdvisoryLabel stands for the advisory of a malware mark that
+// decisions.json holds no advisory for, such as a mark rebuilt from the
+// audit log.
+const unrecordedAdvisoryLabel = "(ID not recorded)"
+
+// recordedMalwareID returns the first malware advisory on record for
+// pkg@version: its first ID, osv.InvalidIDLabel when none of its IDs was
+// valid, or unrecordedAdvisoryLabel when none is on record.
+func (s *Server) recordedMalwareID(pkg, version string) string {
+	rec, err := s.cfg.Store.GetDecision(pkg, version)
+	switch {
+	case err != nil || rec == nil || !rec.HasMalwareAdvisory():
+		return unrecordedAdvisoryLabel
+	case len(rec.MalwareAdvisories) > 0:
+		return rec.MalwareAdvisories[0]
+	}
+	return osv.InvalidIDLabel
 }
 
 // recordedMalwareAdvisory returns the malware advisories on record for
