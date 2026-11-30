@@ -11,7 +11,9 @@ The balanced calibration used six consecutive stable versions of each package in
 | Reachable modules (`4f1340e`) | 894 | 13 | 18 |
 | Binaries and registry dependencies (`e8ea6e3`, analyzer 12) | 888 | 18 | 19 |
 
-The first three revisions agreed on every pair. In the last revision, `source-map@0.7.5` changed the bytes of `lib/mappings.wasm` and moved from fast lane to quarantine. Five upgrades moved from fast lane to warning because a newly declared dependency had no literal import in the scanned sources. They were `@apollo/server@5.5.2`, `nuxt@4.7.0`, `styled-components@6.6.0`, `swc@1.0.11` and `@babel/core@8.1.3`. These counts measure policy decisions. The packages lack malicious/benign ground-truth labels for each individual change.
+The strict profile evaluated the same 925 pairs with zero errors. The advisory recovery baseline yielded 894 fast lane, zero warnings and 31 quarantines. Analyzer 12 yielded 888 fast lane, five warnings and 32 quarantines. The same six pairs changed in both profiles.
+
+The first three balanced revisions agreed on every pair. In the last revision, `source-map@0.7.5` changed the bytes of `lib/mappings.wasm` and moved from fast lane to quarantine. Five upgrades moved from fast lane to warning because a newly declared dependency had no literal import in the scanned sources. They were `@apollo/server@5.5.2`, `nuxt@4.7.0`, `styled-components@6.6.0`, `swc@1.0.11` and `@babel/core@8.1.3`. These counts measure policy decisions. The packages lack malicious/benign ground-truth labels for each individual change.
 
 To run the same protocol with a registry snapshot, build with `make build` and run `./bin/capgate calibrate --registry <snapshot-url> --packages-file bench/calibration/packages.txt --pairs 5 --profile balanced --json`. Calibration compares fingerprints. The live proxy also checks the age of newly added dependencies and the trustworthiness of predecessors. [Dependency history tests](internal/proxy/dependency_history_test.go) · [Predecessor tests](internal/proxy/dropper_quarantine_test.go)
 
