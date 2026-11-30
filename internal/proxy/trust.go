@@ -70,7 +70,7 @@ func (s *Server) ensurePrevFingerprint(
 			cp := withPublishTime(*fp, meta.versions[rec.Version].publishedAt)
 			fp = &cp
 		}
-		return !needsReverification(rec, fp)
+		return !s.needsReverification(rec, fp)
 	}
 	for range maxPredecessorBootstrapHops {
 		prevFP, err := s.cfg.Store.GetTrustedPrevFingerprint(pkg, targetVer, usable)
@@ -171,8 +171,9 @@ func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCh
 
 	// 1. If this predecessor is already durably ADMITTED or APPROVED (non-expired)
 	//    with a current cached fingerprint, reuse it immediately, unless an
-	//    earlier version admitted it while it was young (needsReverification)
-	//    or OSV has flagged it as malware since it was trusted.
+	//    earlier version admitted it under rules that may not hold today
+	//    (needsReverification) or OSV has flagged it as malware since it was
+	//    trusted.
 	if trustedFP, src, ok := s.loadTrustedCachedFingerprint(pkg, prevMeta.version, prevMeta.publishedAt); ok {
 		malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevMeta.version)
 		if err != nil {
@@ -488,7 +489,7 @@ func (s *Server) loadTrustedCachedFingerprint(pkg, version string, publishedAt t
 		return nil, "", false
 	}
 	cp := withPublishTime(*prevFP, publishedAt)
-	if needsReverification(*rec, &cp) {
+	if s.needsReverification(*rec, &cp) {
 		return nil, "", false
 	}
 	cp.Package = pkg
@@ -513,25 +514,45 @@ func withPublishTime(fp model.Fingerprint, publishedAt time.Time) model.Fingerpr
 // trustRules is the revision of the admission rules this version applies, and
 // is stored on every ADMITTED record it writes. Revision 1 is the first that
 // checks a release younger than 72h against an aged anchor before trusting it.
-const trustRules = 1
+// Revision 2 is the first that, with missing publish timestamps allowed, lets
+// an anchor without a publish time vouch only if it is a trusted baseline
+// (anchorVouches).
+const trustRules = 2
 
 // needsReverification reports whether a stored ADMITTED record must be
-// verified again before it may serve as a baseline. Versions before trust
-// rules revision 1 admitted a low-capability release on its own however new it
-// was, and a release that then got the fast lane against it was admitted in
-// turn, so such a record does not show that the release would pass today.
-// While the release is younger than 72h, or of unknown age, it is verified
-// like a predecessor seen for the first time; a record that passes is
-// rewritten under the current revision, so this happens once. From 72h on the
-// current rules admit a clean low-capability release on its own, so the old
-// record grants nothing they would not. Approvals are re-checked separately
-// and lockfile seeds are trust roots the operator chose, so neither is
-// affected.
-func needsReverification(rec model.DecisionRecord, fp *model.Fingerprint) bool {
-	return rec.State == model.TrustAdmitted &&
-		rec.TrustRules < trustRules &&
-		rec.BaselineSource != "lockfile_seed" &&
-		!publishedOutsideWindow(fp.PublishedAt)
+// verified again before it may serve as a baseline; fp is the release's
+// fingerprint with its publish time. A record that the current rules might
+// not have written is verified like a predecessor seen for the first time
+// while the release is younger than 72h, or of unknown age; a record that
+// passes is rewritten under the current revision, so this happens once. From
+// 72h on the current rules admit a clean low-capability release on its own,
+// so the old record grants nothing they would not. Approvals are re-checked
+// separately and lockfile seeds are trust roots the operator chose, so
+// neither is affected.
+//
+// Versions before revision 1 admitted a low-capability release on its own
+// however new it was, and a release that then got the fast lane against it
+// was admitted in turn, so such a record is verified again whether or not
+// missing timestamps are allowed. Versions before revision 2 let copies of a
+// payload without publish times vouch for one another when missing
+// timestamps were allowed, so while they are allowed a revision 1 record is
+// verified again too, unless its release was judged without a baseline or
+// against an approved release, which no copy can have vouched for. With
+// timestamps required, revisions 1 and 2 admit the same releases, so a
+// revision 1 record is trusted as before; one written while missing
+// timestamps were allowed keeps its trust if they are required later.
+func (s *Server) needsReverification(rec model.DecisionRecord, fp *model.Fingerprint) bool {
+	if rec.State != model.TrustAdmitted || rec.BaselineSource == "lockfile_seed" || publishedOutsideWindow(fp.PublishedAt) {
+		return false
+	}
+	switch {
+	case rec.TrustRules < 1:
+		return true
+	case rec.TrustRules < trustRules:
+		return s.cfg.AllowMissingPublishTimestamps &&
+			rec.BaselineSource != "none" && rec.BaselineSource != "cached_approved"
+	}
+	return false
 }
 
 func (s *Server) fetchPredecessorFingerprint(
