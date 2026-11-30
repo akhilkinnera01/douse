@@ -181,7 +181,8 @@ func (s *Server) evaluateTarget(ctx context.Context, delta model.DeltaReport, ne
 // the audit event records them. A mark with no advisory on record, such as
 // one rebuilt from the audit log, counts as one advisory not listed, so the
 // event still marks the version for the next restart from the audit log.
-// The forensic lines say what clears the mark.
+// The forensic lines say what clears the mark: an answered lookup or an
+// operator's capgate clear-malware-mark.
 func (s *Server) keptMalwareQuarantine(delta model.DeltaReport, next model.Fingerprint) model.PolicyDecision {
 	if delta.Package == "" {
 		delta.Package = next.Package
@@ -210,6 +211,7 @@ func (s *Server) keptMalwareQuarantine(delta model.DeltaReport, next model.Finge
 		Reason:   fmt.Sprintf("%s recorded for this exact version still applies: %s", advisory, why),
 		ForensicLines: []string{
 			fmt.Sprintf("%s@%s stays quarantined until an OSV lookup for it is answered without a malware advisory; OSV's query API leaves withdrawn advisories out, so the first answer OSV gives after the advisory is withdrawn clears the mark", next.Package, next.Version),
+			fmt.Sprintf("an operator who has checked the advisory can clear the mark with capgate clear-malware-mark %s@%s --reason \"...\" and then restart capgate", next.Package, next.Version),
 			"SHA-512 approvals and policy files do not clear the mark; use a version without a malware advisory",
 		},
 		Delta: delta,

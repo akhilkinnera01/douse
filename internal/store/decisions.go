@@ -40,10 +40,63 @@ func (s *Store) PutDecision(rec model.DecisionRecord) error {
 // PutDecisionAfterOSVAnswer persists a decision reached with OSV's answer for
 // this exact version. The malware advisories the record carries replace the
 // ones on record, so an answer that lists none clears them: OSV's query API
-// leaves withdrawn advisories out. This is the only write that sets or clears
-// them.
+// leaves withdrawn advisories out. Apart from ClearMalwareAdvisories, which
+// an operator runs, this is the only write that sets or clears them.
 func (s *Store) PutDecisionAfterOSVAnswer(rec model.DecisionRecord) error {
 	return s.putDecision(rec, true)
+}
+
+// ClearMalwareAdvisories clears the OSV malware advisories on record for
+// pkg@version, for an operator who has checked them, and keeps the rest of
+// the record, its state included; the reason of the audit event becomes the
+// record's reason. Under the decisions lock it first appends the audit event
+// that event returns for the record as it stands, so the audit log names
+// exactly the advisories cleared, and it clears nothing if that append
+// fails. It returns the record as it was before, or ErrNotFound when no
+// advisory is on record for the version. An answer from OSV that still
+// lists an advisory records it again.
+func (s *Store) ClearMalwareAdvisories(pkg, version string, event func(rec model.DecisionRecord) model.AuditEvent) (model.DecisionRecord, error) {
+	s.decisionMu.Lock()
+	defer s.decisionMu.Unlock()
+
+	path := filepath.Join(s.baseDir, decisionsFile)
+	unlock, err := acquireFileLock(path)
+	if err != nil {
+		return model.DecisionRecord{}, fmt.Errorf("store: lock decisions: %w", err)
+	}
+	defer unlock()
+
+	decisions, err := s.loadDecisionsLocked()
+	if err != nil {
+		return model.DecisionRecord{}, err
+	}
+	key := pkgVersionKey(pkg, version)
+	rec, found := decisions[key]
+	if !found || !rec.HasMalwareAdvisory() {
+		return model.DecisionRecord{}, ErrNotFound
+	}
+	ev := event(rec)
+	// A reason that reads as a legacy malware reason would bring the
+	// advisories back on the next load (see loadDecisionsLocked).
+	if _, _, legacy := legacyMalwareAdvisories(ev.Reason); legacy {
+		return model.DecisionRecord{}, errors.New("store: a reason for clearing malware advisories must not read as a malware quarantine reason")
+	}
+	if err := s.AppendAudit(ev); err != nil {
+		return model.DecisionRecord{}, err
+	}
+	cleared := rec
+	cleared.MalwareAdvisories, cleared.MalwareOmitted = nil, 0
+	cleared.Reason = ev.Reason
+	cleared.UpdatedAt = time.Now().UTC()
+	decisions[key] = cleared
+	data, err := json.MarshalIndent(decisions, "", "  ")
+	if err == nil {
+		err = writeFileAtomic(path, data, filePerm)
+	}
+	if err != nil {
+		return model.DecisionRecord{}, fmt.Errorf("store: the audit log records the clearance, but decisions.json was not written: %w", err)
+	}
+	return rec, nil
 }
 
 func (s *Store) putDecision(rec model.DecisionRecord, osvAnswered bool) error {
