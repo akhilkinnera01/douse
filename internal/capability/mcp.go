@@ -27,7 +27,8 @@ const (
 // extractMCPArtifacts scans JS/TS tokens for MCP tool registrations, semantic
 // tool schema literals (inputSchema, required, outputSchema, annotations), and
 // MCP server-level instructions.
-func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtifact {
+func (s *fileScan) extractMCPArtifacts(filename string) []model.MCPArtifact {
+	tokens := s.tokens
 	var artifacts []model.MCPArtifact
 	// Collecting stops just past either cap, which is enough for
 	// buildFingerprint to refuse the package.
@@ -45,13 +46,13 @@ func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtif
 		// Server-level instructions: `new McpServer(..., { instructions: "..." })`
 		if tokens[i].Kind == lexer.TokenIdent && (tokens[i].Value == "McpServer" || tokens[i].Value == "Server") &&
 			i+1 < len(tokens) && tokens[i+1].Value == "(" {
-			args, closeParenIdx := splitCallArgs(tokens, i+1)
+			args, closeParenIdx := s.splitCallArgs(i + 1)
 			if closeParenIdx > i+1 {
 				for _, arg := range args {
-					if objIdx, objTokens, okObj := extractLeadingObject(arg, i+2, tokens); okObj {
-						props := extractObjectStringProps(objTokens)
+					if obj, okObj := s.extractLeadingObject(arg); okObj {
+						props := s.extractObjectStringProps(obj)
 						if instr := strings.TrimSpace(props["instructions"]); instr != "" {
-							consumedObjects[objIdx] = true
+							consumedObjects[obj.open] = true
 							emit(model.MCPArtifact{
 								Source:  "mcp_server:instructions",
 								Path:    filename,
@@ -71,7 +72,7 @@ func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtif
 
 		switch methodName {
 		case "tool", "registerTool":
-			args, closeParenIdx := splitCallArgs(tokens, openParenIdx)
+			args, closeParenIdx := s.splitCallArgs(openParenIdx)
 			if closeParenIdx < 0 || len(args) < 2 {
 				continue
 			}
@@ -88,46 +89,46 @@ func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtif
 				outputFields []string
 				annotations map[string]string
 			)
-			if s, okStr := extractSingleString(args[1]); okStr {
-				desc = s
+			if str, okStr := extractSingleString(args[1]); okStr {
+				desc = str
 				// Optional 3rd arg in MCP SDK: Zod/JSON input schema object `{ param: z.string() }`
 				// and optional annotations object.
 				for extraIdx := 2; extraIdx < len(args); extraIdx++ {
-					if objIdx, objTokens, okObj := extractLeadingObject(args[extraIdx], openParenIdx+1, tokens); okObj {
-						consumedObjects[objIdx] = true
-						inF, reqF, outF, ann := extractSchemaSemantics(objTokens)
+					if obj, okObj := s.extractLeadingObject(args[extraIdx]); okObj {
+						consumedObjects[obj.open] = true
+						inF, reqF, outF, ann := s.extractSchemaSemantics(obj)
 						if len(inF) > 0 || len(reqF) > 0 || len(outF) > 0 || len(ann) > 0 {
-							inputFields = mergeSortedUnique(inputFields, inF)
-							required = mergeSortedUnique(required, reqF)
-							outputFields = mergeSortedUnique(outputFields, outF)
+							inputFields = s.mergeSortedUnique(inputFields, inF)
+							required = s.mergeSortedUnique(required, reqF)
+							outputFields = s.mergeSortedUnique(outputFields, outF)
 							annotations = mergeStringMaps(annotations, ann)
 						} else if extraIdx == 2 {
 							// Flat Zod parameter object: `{ path: z.string(), token: z.string() }`
-							inputFields = mergeSortedUnique(inputFields, extractObjectTopLevelKeys(objTokens))
+							inputFields = s.mergeSortedUnique(inputFields, s.extractObjectTopLevelKeys(obj))
 						}
 					}
 				}
-			} else if objIdx, objTokens, okObj := extractLeadingObject(args[1], openParenIdx+1, tokens); okObj {
-				consumedObjects[objIdx] = true
-				props := extractObjectStringProps(objTokens)
+			} else if obj, okObj := s.extractLeadingObject(args[1]); okObj {
+				consumedObjects[obj.open] = true
+				props := s.extractObjectStringProps(obj)
 				desc = props["description"]
 				title = props["title"]
-				inputFields, required, outputFields, annotations = extractSchemaSemantics(objTokens)
+				inputFields, required, outputFields, annotations = s.extractSchemaSemantics(obj)
 			}
 			if desc != "" || title != "" || len(inputFields) > 0 || len(required) > 0 || len(annotations) > 0 {
 				emit(buildToolArtifact(filename, toolName, title, desc, inputFields, required, outputFields, annotations))
 			}
 
 		case "addTool":
-			args, closeParenIdx := splitCallArgs(tokens, openParenIdx)
+			args, closeParenIdx := s.splitCallArgs(openParenIdx)
 			if closeParenIdx < 0 || len(args) < 1 {
 				continue
 			}
-			if objIdx, objTokens, okObj := extractLeadingObject(args[0], openParenIdx+1, tokens); okObj {
-				props := extractObjectStringProps(objTokens)
-				inF, reqF, outF, ann := extractSchemaSemantics(objTokens)
+			if obj, okObj := s.extractLeadingObject(args[0]); okObj {
+				props := s.extractObjectStringProps(obj)
+				inF, reqF, outF, ann := s.extractSchemaSemantics(obj)
 				if props["name"] != "" && (props["description"] != "" || props["title"] != "" || len(inF) > 0 || len(ann) > 0) {
-					consumedObjects[objIdx] = true
+					consumedObjects[obj.open] = true
 					emit(buildToolArtifact(filename, props["name"], props["title"], props["description"], inF, reqF, outF, ann))
 				}
 			}
@@ -143,17 +144,17 @@ func extractMCPArtifacts(filename string, tokens []lexer.Token) []model.MCPArtif
 		if consumedObjects[i] {
 			continue
 		}
-		endIdx := findMatchingBrace(tokens, i)
+		endIdx := s.findMatchingBrace(i, len(tokens))
 		if endIdx < 0 {
 			continue
 		}
-		objTokens := tokens[i : endIdx+1]
-		props := extractObjectStringProps(objTokens)
+		obj := span{i, endIdx}
+		props := s.extractObjectStringProps(obj)
 		if props["name"] == "" || props["description"] == "" {
 			continue
 		}
-		if hasToolSchemaContext(tokens, i, objTokens) {
-			inF, reqF, outF, ann := extractSchemaSemantics(objTokens)
+		if s.hasToolSchemaContext(obj) {
+			inF, reqF, outF, ann := s.extractSchemaSemantics(obj)
 			emit(buildToolArtifact(filename, props["name"], props["title"], props["description"], inF, reqF, outF, ann))
 		}
 	}
@@ -209,20 +210,20 @@ func mcpArtifactText(a model.MCPArtifact) int {
 // extractSchemaSemantics extracts structured MCP inputSchema/parameters fields,
 // required parameter lists, outputSchema fields, and tool safety annotations
 // (readOnlyHint, destructiveHint, openWorldHint, idempotentHint).
-func extractSchemaSemantics(objTokens []lexer.Token) (inputFields, required, outputFields []string, annotations map[string]string) {
-	if inObj, ok := extractObjectNestedProp(objTokens, "inputSchema"); ok {
-		inputFields, required = extractJSONSchemaObject(inObj)
-	} else if paramObj, ok := extractObjectNestedProp(objTokens, "parameters"); ok {
-		inputFields, required = extractJSONSchemaObject(paramObj)
+func (s *fileScan) extractSchemaSemantics(obj span) (inputFields, required, outputFields []string, annotations map[string]string) {
+	if inObj, ok := s.extractObjectNestedProp(obj, "inputSchema"); ok {
+		inputFields, required = s.extractJSONSchemaObject(inObj)
+	} else if paramObj, ok := s.extractObjectNestedProp(obj, "parameters"); ok {
+		inputFields, required = s.extractJSONSchemaObject(paramObj)
 	}
-	if outObj, ok := extractObjectNestedProp(objTokens, "outputSchema"); ok {
-		outputFields, _ = extractJSONSchemaObject(outObj)
+	if outObj, ok := s.extractObjectNestedProp(obj, "outputSchema"); ok {
+		outputFields, _ = s.extractJSONSchemaObject(outObj)
 	}
-	if annObj, ok := extractObjectNestedProp(objTokens, "annotations"); ok {
-		annotations = extractObjectScalarProps(annObj)
+	if annObj, ok := s.extractObjectNestedProp(obj, "annotations"); ok {
+		annotations = s.extractObjectScalarProps(annObj)
 	}
 	// Support flat annotation hints placed directly in an options object.
-	directScalars := extractObjectScalarProps(objTokens)
+	directScalars := s.extractObjectScalarProps(obj)
 	for _, hint := range []string{"readOnlyHint", "destructiveHint", "openWorldHint", "idempotentHint"} {
 		if v, ok := directScalars[hint]; ok {
 			if annotations == nil {
@@ -236,12 +237,12 @@ func extractSchemaSemantics(objTokens []lexer.Token) (inputFields, required, out
 	return inputFields, required, outputFields, annotations
 }
 
-func extractJSONSchemaObject(schemaObj []lexer.Token) (fields, required []string) {
-	if propsObj, ok := extractObjectNestedProp(schemaObj, "properties"); ok {
-		fields = extractObjectTopLevelKeys(propsObj)
+func (s *fileScan) extractJSONSchemaObject(schemaObj span) (fields, required []string) {
+	if propsObj, ok := s.extractObjectNestedProp(schemaObj, "properties"); ok {
+		fields = s.extractObjectTopLevelKeys(propsObj)
 	} else {
 		// Flat Zod/record schema without JSON Schema "properties" wrapper.
-		rawKeys := extractObjectTopLevelKeys(schemaObj)
+		rawKeys := s.extractObjectTopLevelKeys(schemaObj)
 		for _, k := range rawKeys {
 			if k == "type" || k == "required" || k == "additionalProperties" || k == "$schema" || k == "description" {
 				continue
@@ -250,13 +251,17 @@ func extractJSONSchemaObject(schemaObj []lexer.Token) (fields, required []string
 		}
 		slices.Sort(fields)
 	}
-	if reqArr, ok := extractObjectArrayStrings(schemaObj, "required"); ok {
+	if reqArr, ok := s.extractObjectArrayStrings(schemaObj, "required"); ok {
 		required = reqArr
 	}
 	return fields, required
 }
 
-func extractObjectNestedProp(objTokens []lexer.Token, targetKey string) ([]lexer.Token, bool) {
+func (s *fileScan) extractObjectNestedProp(obj span, targetKey string) (span, bool) {
+	if s.over() {
+		return span{}, false
+	}
+	objTokens := s.tokens[obj.open : obj.close+1]
 	depth := 0
 	for i := 0; i < len(objTokens); i++ {
 		tok := objTokens[i]
@@ -276,16 +281,22 @@ func extractObjectNestedProp(objTokens []lexer.Token, targetKey string) ([]lexer
 		if (tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) && tok.Value == targetKey &&
 			i+2 < len(objTokens) && objTokens[i+1].Kind == lexer.TokenPunct && objTokens[i+1].Value == ":" &&
 			objTokens[i+2].Kind == lexer.TokenPunct && objTokens[i+2].Value == "{" {
-			end := findMatchingBrace(objTokens, i+2)
-			if end > i+2 {
-				return objTokens[i+2 : end+1], true
+			open := obj.open + i + 2
+			if end := s.findMatchingBrace(open, obj.close+1); end > open {
+				s.spend(i + 1)
+				return span{open, end}, true
 			}
 		}
 	}
-	return nil, false
+	s.spend(len(objTokens))
+	return span{}, false
 }
 
-func extractObjectArrayStrings(objTokens []lexer.Token, targetKey string) ([]string, bool) {
+func (s *fileScan) extractObjectArrayStrings(obj span, targetKey string) ([]string, bool) {
+	if s.over() {
+		return nil, false
+	}
+	objTokens := s.tokens[obj.open : obj.close+1]
 	depth := 0
 	for i := 0; i < len(objTokens); i++ {
 		tok := objTokens[i]
@@ -308,19 +319,27 @@ func extractObjectArrayStrings(objTokens []lexer.Token, targetKey string) ([]str
 			var out []string
 			for j := i + 3; j < len(objTokens); j++ {
 				if objTokens[j].Kind == lexer.TokenPunct && objTokens[j].Value == "]" {
-					slices.Sort(out)
+					s.spend(j + 1)
+					s.sortText(out)
 					return out, true
 				}
 				if objTokens[j].IsStringLiteral() && objTokens[j].Value != "" {
 					out = append(out, objTokens[j].Value)
 				}
 			}
+			s.spend(len(objTokens) - i - 3)
 		}
 	}
+	s.spend(len(objTokens))
 	return nil, false
 }
 
-func extractObjectTopLevelKeys(objTokens []lexer.Token) []string {
+func (s *fileScan) extractObjectTopLevelKeys(obj span) []string {
+	if s.over() {
+		return nil
+	}
+	objTokens := s.tokens[obj.open : obj.close+1]
+	s.spend(len(objTokens))
 	seen := make(map[string]bool)
 	var keys []string
 	depth := 0
@@ -341,17 +360,23 @@ func extractObjectTopLevelKeys(objTokens []lexer.Token) []string {
 		}
 		if (tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) &&
 			i+1 < len(objTokens) && objTokens[i+1].Kind == lexer.TokenPunct && objTokens[i+1].Value == ":" {
+			s.spendText(len(tok.Value))
 			if tok.Value != "" && !seen[tok.Value] {
 				seen[tok.Value] = true
 				keys = append(keys, tok.Value)
 			}
 		}
 	}
-	slices.Sort(keys)
+	s.sortText(keys)
 	return keys
 }
 
-func extractObjectScalarProps(objTokens []lexer.Token) map[string]string {
+func (s *fileScan) extractObjectScalarProps(obj span) map[string]string {
+	if s.over() {
+		return nil
+	}
+	objTokens := s.tokens[obj.open : obj.close+1]
+	s.spend(len(objTokens))
 	props := make(map[string]string)
 	depth := 0
 	for i := 0; i < len(objTokens); i++ {
@@ -374,6 +399,7 @@ func extractObjectScalarProps(objTokens []lexer.Token) map[string]string {
 			val := objTokens[i+2]
 			if val.IsStringLiteral() || val.Kind == lexer.TokenNumber ||
 				(val.Kind == lexer.TokenKeyword && (val.Value == "true" || val.Value == "false")) {
+				s.spendText(len(tok.Value))
 				if _, exists := props[tok.Value]; !exists {
 					props[tok.Value] = val.Value
 				}
@@ -386,25 +412,29 @@ func extractObjectScalarProps(objTokens []lexer.Token) map[string]string {
 	return props
 }
 
-func mergeSortedUnique(a, b []string) []string {
-	if len(b) == 0 {
+// mergeSortedUnique returns the sorted union of a and b, counting a step for
+// each string: the schema arguments of a call are merged one after another,
+// so merging them takes steps quadratic in the arguments.
+func (s *fileScan) mergeSortedUnique(a, b []string) []string {
+	if len(b) == 0 || s.over() {
 		return a
 	}
+	s.spend(len(a) + len(b))
 	seen := make(map[string]bool, len(a)+len(b))
 	out := make([]string, 0, len(a)+len(b))
-	for _, s := range a {
-		if !seen[s] {
-			seen[s] = true
-			out = append(out, s)
+	for _, v := range a {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
 		}
 	}
-	for _, s := range b {
-		if !seen[s] {
-			seen[s] = true
-			out = append(out, s)
+	for _, v := range b {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
 		}
 	}
-	slices.Sort(out)
+	s.sortText(out)
 	return out
 }
 
@@ -461,8 +491,9 @@ type tokenSlice struct {
 }
 
 // splitCallArgs splits tokens inside (...) starting at openParenIdx into top-level arguments.
-func splitCallArgs(tokens []lexer.Token, openParenIdx int) ([]tokenSlice, int) {
-	if openParenIdx >= len(tokens) || tokens[openParenIdx].Value != "(" {
+func (s *fileScan) splitCallArgs(openParenIdx int) ([]tokenSlice, int) {
+	tokens := s.tokens
+	if openParenIdx >= len(tokens) || tokens[openParenIdx].Value != "(" || s.over() {
 		return nil, -1
 	}
 	var args []tokenSlice
@@ -480,6 +511,7 @@ func splitCallArgs(tokens []lexer.Token, openParenIdx int) ([]tokenSlice, int) {
 			case ")":
 				parenDepth--
 				if parenDepth == 0 {
+					s.spend(i - openParenIdx)
 					if argStart <= i {
 						args = append(args, tokenSlice{startIdx: argStart, tokens: tokens[argStart:i]})
 					}
@@ -505,6 +537,7 @@ func splitCallArgs(tokens []lexer.Token, openParenIdx int) ([]tokenSlice, int) {
 			}
 		}
 	}
+	s.spend(len(tokens) - openParenIdx)
 	return nil, -1
 }
 
@@ -515,47 +548,59 @@ func extractSingleString(ts tokenSlice) (string, bool) {
 	return "", false
 }
 
-func extractLeadingObject(ts tokenSlice, _ int, _ []lexer.Token) (int, []lexer.Token, bool) {
+// extractLeadingObject returns the object literal that ts starts with,
+// if it closes within ts.
+func (s *fileScan) extractLeadingObject(ts tokenSlice) (span, bool) {
 	if len(ts.tokens) < 2 {
-		return 0, nil, false
+		return span{}, false
 	}
 	if ts.tokens[0].Kind != lexer.TokenPunct || ts.tokens[0].Value != "{" {
-		return 0, nil, false
+		return span{}, false
 	}
-	end := findMatchingBrace(ts.tokens, 0)
+	end := s.findMatchingBrace(ts.startIdx, ts.startIdx+len(ts.tokens))
 	if end < 0 {
-		return 0, nil, false
+		return span{}, false
 	}
-	return ts.startIdx, ts.tokens[:end+1], true
+	return span{ts.startIdx, end}, true
 }
 
-func findMatchingBrace(tokens []lexer.Token, openIdx int) int {
-	if openIdx >= len(tokens) || tokens[openIdx].Value != "{" {
+// findMatchingBrace returns the index of the "}" that closes the "{" at
+// openIdx, looking no further than end, or -1.
+func (s *fileScan) findMatchingBrace(openIdx, end int) int {
+	tokens := s.tokens
+	if openIdx >= end || tokens[openIdx].Value != "{" || s.over() {
 		return -1
 	}
 	depth := 0
-	for i := openIdx; i < len(tokens); i++ {
+	for i := openIdx; i < end; i++ {
 		if tokens[i].Kind == lexer.TokenPunct {
 			if tokens[i].Value == "{" {
 				depth++
 			} else if tokens[i].Value == "}" {
 				depth--
 				if depth == 0 {
+					s.spend(i - openIdx + 1)
 					return i
 				}
 			}
 		}
 	}
+	s.spend(end - openIdx)
 	return -1
 }
 
 // extractObjectStringProps extracts top-level `key: "string"` (or `"key": "string"`)
 // entries from an object literal token slice `{ ... }`.
-func extractObjectStringProps(objTokens []lexer.Token) map[string]string {
+func (s *fileScan) extractObjectStringProps(obj span) map[string]string {
 	props := make(map[string]string)
+	if s.over() {
+		return props
+	}
+	objTokens := s.tokens[obj.open : obj.close+1]
 	if len(objTokens) < 2 {
 		return props
 	}
+	s.spend(len(objTokens))
 	depth := 0
 	for i := 0; i < len(objTokens); i++ {
 		tok := objTokens[i]
@@ -576,6 +621,7 @@ func extractObjectStringProps(objTokens []lexer.Token) map[string]string {
 			i+2 < len(objTokens) &&
 			objTokens[i+1].Kind == lexer.TokenPunct && objTokens[i+1].Value == ":" &&
 			objTokens[i+2].IsStringLiteral() {
+			s.spendText(len(tok.Value))
 			if _, exists := props[tok.Value]; !exists {
 				props[tok.Value] = objTokens[i+2].Value
 			}
@@ -584,7 +630,13 @@ func extractObjectStringProps(objTokens []lexer.Token) map[string]string {
 	return props
 }
 
-func hasToolSchemaContext(allTokens []lexer.Token, objStart int, objTokens []lexer.Token) bool {
+func (s *fileScan) hasToolSchemaContext(obj span) bool {
+	if s.over() {
+		return false
+	}
+	allTokens, objStart := s.tokens, obj.open
+	objTokens := allTokens[obj.open : obj.close+1]
+	s.spend(len(objTokens))
 	// Check top-level keys inside the object for MCP schema properties.
 	depth := 0
 	for _, tok := range objTokens {

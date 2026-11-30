@@ -52,6 +52,25 @@ const maxEgressDestinations = 10_000
 // fingerprint keeps.
 var ErrFingerprintLimit = errors.New("fingerprint exceeds limit")
 
+// analysisWorkBase and analysisWorkPerToken bound the steps that analyzing a
+// file may take: a bounded analysis refuses a file whose scans take more
+// than analysisWorkBase steps plus analysisWorkPerToken steps per token.
+// A scan that can run past the token it starts from, such as matching a
+// brace, counts each token it visits as a step, and each 64 bytes of text
+// it hashes or sorts; other work is linear in the tokens. Without the
+// limit, a file of unclosed braces, or of calls nested in calls, takes
+// time quadratic in its tokens while holding its share of the inspection
+// budget: 100,000 unclosed braces took 18 s. The most among 31 large npm
+// packages was 66 steps per token (pdfjs-dist).
+const (
+	analysisWorkBase     = 1 << 16
+	analysisWorkPerToken = 512
+)
+
+// ErrAnalysisLimit is returned when analyzing a file takes more steps than
+// analysisWorkBase and analysisWorkPerToken allow.
+var ErrAnalysisLimit = errors.New("analysis exceeds work limit")
+
 var secretPathSubstrings = []string{
 	".ssh",
 	".aws",
@@ -150,11 +169,12 @@ var globalObjects = map[string]bool{
 
 // AnalyzeSource lexes and inspects a single JS/TS/MJS/CJS source file, returning
 // pinned capability evidence, the combined capability bitmask, and any extracted
-// MCP tool-registration artifacts. Its constant folding is unbounded, as in
-// BuildFingerprint, and it stops collecting artifacts just past their caps.
+// MCP tool-registration artifacts. Its constant folding and analysis work
+// are unbounded, as in BuildFingerprint, and it stops collecting artifacts
+// just past their caps.
 func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact) {
 	tokens, _ := sourceTokens(filename, src, nil)
-	ev, caps, arts, _, _ := analyzeSourceDetailed(filename, src, tokens)
+	ev, caps, arts, _, _, _ := analyzeSourceDetailed(filename, src, tokens, false)
 	return ev, caps, arts
 }
 
@@ -168,7 +188,21 @@ func sourceTokens(filename string, src []byte, budget *lexer.FoldBudget) ([]lexe
 	return propagateConstStrings(tokens, budget)
 }
 
-func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
+// analyzeSourceDetailed inspects the tokens of one file, returning its
+// evidence, capabilities, MCP artifacts, egress hosts and suspicious egress
+// sinks. If bounded, a file whose scans take more steps than its tokens
+// allow fails with ErrAnalysisLimit.
+func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token, bounded bool) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string, error) {
+	s := newFileScan(tokens, bounded)
+	ev, caps, arts, hosts, susp := s.analyze(filename, src)
+	if s.over() {
+		return nil, 0, nil, nil, nil, fmt.Errorf("%w: more than %d steps for %d tokens", ErrAnalysisLimit, s.limit, len(tokens))
+	}
+	return ev, caps, arts, hosts, susp, nil
+}
+
+func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
+	tokens := s.tokens
 	var (
 		evidence         []model.Evidence
 		caps             model.Capability
@@ -198,7 +232,7 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 	osAliases := map[string]bool{"os": true}
 	osFnAliases := map[string]bool{}
 	vmAliases := map[string]bool{"vm": true}
-	collectModuleBindings(tokens, osAliases, osFnAliases, vmAliases)
+	s.collectModuleBindings(osAliases, osFnAliases, vmAliases)
 	requireAliases := collectRequireAliases(tokens)
 
 	// 1. Imports & require(...) checks (NetEgress and CodeExec).
@@ -347,18 +381,18 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 			if charCodeFirstLine == 0 {
 				charCodeFirstLine = tok.Line
 			}
-			if isLiteralCharCodeCall(tokens, i) {
+			if s.isLiteralCharCodeCall(i) {
 				literalCharCodeCalls++
 			}
-			if isCharCodeFlood(tokens, i) {
+			if s.isCharCodeFlood(i) {
 				addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("constructs string via String.%s() numeric sequence", tok.Value))
-			} else if isDynamicCharCodeUse(tokens, i) {
+			} else if s.isDynamicCharCodeUse(i) {
 				addEvidence(model.CapDynamicReflection|model.CapObfuscation, tok.Line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", tok.Value))
 			}
 		}
 
 		// Encoded decode call detection: Buffer.from(..., "base64"|"hex") or atob(...).
-		if bc, ok := matchBase64Call(tokens, i); ok {
+		if bc, ok := s.matchBase64Call(i); ok {
 			base64Calls = append(base64Calls, bc)
 			if bc.decoded != "" {
 				decCaps, decReasons, decHosts, decSusp := inspectDecodedPayload(bc.decoded)
@@ -404,7 +438,7 @@ func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token) ([
 	}
 
 	fillSnippets(src, evidence)
-	artifacts := extractMCPArtifacts(filename, tokens)
+	artifacts := s.extractMCPArtifacts(filename)
 	return evidence, caps, artifacts, egressHosts.sorted(), suspiciousEgress.sorted()
 }
 
@@ -442,7 +476,9 @@ type FingerprintInput struct {
 // without those folds could miss capabilities. Likewise, a package with
 // more egress hosts, suspicious egress sinks or MCP artifacts than a
 // fingerprint keeps fails with an error wrapping ErrFingerprintLimit, since
-// dropping some could hide a change that decisions depend on.
+// dropping some could hide a change that decisions depend on, and one with a
+// file whose analysis takes more steps than its tokens allow fails with an
+// error wrapping ErrAnalysisLimit.
 func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 	return buildFingerprint(
 		in.Package,
@@ -466,8 +502,8 @@ func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 // version from its metadata, lifecycle scripts, binding.gyp presence, source
 // files, and any pre-extracted non-code MCP artifacts (such as SKILL.md).
 // Unlike BuildFingerprintFromInput it does not bound constant folding or
-// refuse a package past the fingerprint's caps, so it suits trusted
-// fixtures, not untrusted packages.
+// analysis work or refuse a package past the fingerprint's caps, so it
+// suits trusted fixtures, not untrusted packages.
 func BuildFingerprint(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -481,7 +517,7 @@ func BuildFingerprint(
 // BuildFingerprintWithExtras constructs a Fingerprint including archive-level
 // extras such as prebuilt .node native binaries, .wasm modules, and remote
 // URL/git dependencies. Like BuildFingerprint, it does not bound constant
-// folding or refuse a package past the fingerprint's caps.
+// folding or analysis work or refuse a package past the fingerprint's caps.
 func BuildFingerprintWithExtras(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -495,10 +531,10 @@ func BuildFingerprintWithExtras(
 }
 
 // buildFingerprint implements the fingerprint builders. With bounded,
-// folding runs within lexer.FoldBudgets, and a package whose egress
-// destinations or MCP artifacts exceed their caps fails with
-// ErrFingerprintLimit. Otherwise it cannot fail, and stops collecting each
-// of those just past its cap.
+// folding runs within lexer.FoldBudgets, analysis within the steps each
+// file's tokens allow, and a package whose egress destinations or MCP
+// artifacts exceed their caps fails with ErrFingerprintLimit. Otherwise it
+// cannot fail, and stops collecting each of those just past its cap.
 func buildFingerprint(
 	pkg, ver, sha512 string,
 	scripts map[string]string,
@@ -634,7 +670,10 @@ func buildFingerprint(
 		if err != nil {
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
-		ev, caps, arts, hosts, susp := analyzeSourceDetailed(name, content, tokens)
+		ev, caps, arts, hosts, susp, err := analyzeSourceDetailed(name, content, tokens, bounded)
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
+		}
 		fp.Capabilities |= caps
 		if caps != 0 {
 			if fp.FileCaps == nil {
@@ -931,6 +970,13 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 }
 
 func extractFirstStringArg(tokens []lexer.Token, openParenIdx int) (string, bool) {
+	val, _, ok := firstStringArg(tokens, openParenIdx)
+	return val, ok
+}
+
+// firstStringArg is extractFirstStringArg, also returning the index of the
+// last token it looks at.
+func firstStringArg(tokens []lexer.Token, openParenIdx int) (string, int, bool) {
 	j := openParenIdx + 1
 	parenDepth := 0
 	for j < len(tokens) && tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "(" {
@@ -938,28 +984,42 @@ func extractFirstStringArg(tokens []lexer.Token, openParenIdx int) (string, bool
 		j++
 	}
 	if j >= len(tokens) || !tokens[j].IsStringLiteral() {
-		return "", false
+		return "", j, false
 	}
 	val := tokens[j].Value
 	j++
 	for parenDepth > 0 {
 		if j >= len(tokens) || tokens[j].Value != ")" {
-			return "", false
+			return "", j, false
 		}
 		parenDepth--
 		j++
 	}
 	if j < len(tokens) && (tokens[j].Value == ")" || tokens[j].Value == ",") {
-		return val, true
+		return val, j, true
 	}
-	return "", false
+	return "", j, false
+}
+
+// requireArg returns the first string argument of the require call whose
+// "(" is at openParenIdx, counting the tokens it looks at as steps: the
+// braces that strings hold before a destructuring pattern share its
+// closing brace, and so its require.
+func (s *fileScan) requireArg(openParenIdx int) (string, bool) {
+	if s.over() {
+		return "", false
+	}
+	val, last, ok := firstStringArg(s.tokens, openParenIdx)
+	s.spend(last - openParenIdx)
+	return val, ok
 }
 
 func isNonEmptyCall(tokens []lexer.Token, openParenIdx int) bool {
 	return openParenIdx+1 < len(tokens) && tokens[openParenIdx+1].Value != ")"
 }
 
-func collectModuleBindings(tokens []lexer.Token, osAliases, osFnAliases, vmAliases map[string]bool) {
+func (s *fileScan) collectModuleBindings(osAliases, osFnAliases, vmAliases map[string]bool) {
+	tokens := s.tokens
 	for i := 0; i < len(tokens); i++ {
 		// `const alias = require("os"|"vm")`
 		if tokens[i].Kind == lexer.TokenIdent && i+4 < len(tokens) &&
@@ -977,13 +1037,13 @@ func collectModuleBindings(tokens []lexer.Token, osAliases, osFnAliases, vmAlias
 
 		// `const { homedir, userInfo } = require("os")`
 		if tokens[i].Value == "{" {
-			closeBrace := findMatchingBrace(tokens, i)
+			closeBrace := s.findMatchingBrace(i, len(tokens))
 			if closeBrace > i && closeBrace+3 < len(tokens) &&
 				tokens[closeBrace+1].Value == "=" &&
 				tokens[closeBrace+2].Value == "require" &&
 				tokens[closeBrace+3].Value == "(" {
-				if mod, ok := extractFirstStringArg(tokens, closeBrace+3); ok && (mod == "os" || mod == "node:os") {
-					recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
+				if mod, ok := s.requireArg(closeBrace + 3); ok && (mod == "os" || mod == "node:os") {
+					s.recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
 				}
 			}
 		}
@@ -1004,7 +1064,7 @@ func collectModuleBindings(tokens []lexer.Token, osAliases, osFnAliases, vmAlias
 						} else if len(spec) == 3 && spec[0].Value == "*" && spec[1].Value == "as" && spec[2].Kind == lexer.TokenIdent {
 							osAliases[spec[2].Value] = true
 						} else if len(spec) >= 2 && spec[0].Value == "{" {
-							recordOSDestructuredNames(spec[1:len(spec)-1], osFnAliases)
+							s.recordOSDestructuredNames(spec[1:len(spec)-1], osFnAliases)
 						}
 					case "vm", "node:vm":
 						if len(spec) == 1 && spec[0].Kind == lexer.TokenIdent {
@@ -1020,10 +1080,15 @@ func collectModuleBindings(tokens []lexer.Token, osAliases, osFnAliases, vmAlias
 	}
 }
 
-func recordOSDestructuredNames(spec []lexer.Token, osFnAliases map[string]bool) {
+func (s *fileScan) recordOSDestructuredNames(spec []lexer.Token, osFnAliases map[string]bool) {
+	if s.over() {
+		return
+	}
+	s.spend(len(spec))
 	for k := 0; k < len(spec); k++ {
 		if spec[k].Kind == lexer.TokenIdent && (spec[k].Value == "homedir" || spec[k].Value == "userInfo") {
 			if k+2 < len(spec) && spec[k+1].Value == ":" && spec[k+2].Kind == lexer.TokenIdent {
+				s.spendText(len(spec[k+2].Value))
 				osFnAliases[spec[k+2].Value] = true
 				k += 2
 			} else {
@@ -1208,11 +1273,12 @@ func isChainedConstructorCall(tokens []lexer.Token, idx int) bool {
 	return false
 }
 
-func isCharCodeFlood(tokens []lexer.Token, idx int) bool {
+func (s *fileScan) isCharCodeFlood(idx int) bool {
+	tokens := s.tokens
 	if idx+1 >= len(tokens) || tokens[idx+1].Value != "(" {
 		return false
 	}
-	args, closeParen := splitCallArgs(tokens, idx+1)
+	args, closeParen := s.splitCallArgs(idx + 1)
 	if closeParen < 0 || len(args) < 6 {
 		return false
 	}
@@ -1441,7 +1507,8 @@ type base64Call struct {
 	decoded           string
 }
 
-func matchBase64Call(tokens []lexer.Token, idx int) (base64Call, bool) {
+func (s *fileScan) matchBase64Call(idx int) (base64Call, bool) {
+	tokens := s.tokens
 	tok := tokens[idx]
 
 	// atob(...)
@@ -1470,7 +1537,7 @@ func matchBase64Call(tokens []lexer.Token, idx int) (base64Call, bool) {
 			openParen = idx + 4
 		}
 		if openParen > 0 {
-			args, closeParen := splitCallArgs(tokens, openParen)
+			args, closeParen := s.splitCallArgs(openParen)
 			if closeParen > openParen && len(args) >= 2 {
 				if enc, ok := extractSingleString(args[1]); ok {
 					lower := strings.ToLower(enc)
