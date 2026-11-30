@@ -668,8 +668,8 @@ func (s *Server) fetchPredecessorFingerprint(
 //     PHANTOM_GYP, INSTALL_HOOK, CODE_EXEC+OBFUSCATION, DYNAMIC_REFLECTION+OBFUSCATION) ->
 //     require aged (>=72h) OSV-clean zero-escalation continuity against an older anchor release.
 //  5. Clean low-capability predecessors -> TrustAdmitted ("standalone_clean"); one
-//     younger than 72h or of unknown age must first earn ALLOW_FAST_LANE against a
-//     continuity anchor.
+//     younger than 72h, of unknown age, or holding a download-and-execute pattern
+//     must first earn ALLOW_FAST_LANE against a continuity anchor.
 //
 // Without publish times, an anchor that the predecessor passes against must
 // also be a trusted baseline before it vouches for it (anchorVouches). w is
@@ -773,14 +773,13 @@ func (s *Server) verifyPredecessorTrust(
 		// predecessor; when there is none it takes the oldest older release,
 		// which loadContinuityAnchor accepts only if it is 72h old itself. When
 		// missing timestamps are allowed and a version has none, the anchor is
-		// the next older release, which can be another copy of the same
-		// payload. It then vouches only if it is a trusted baseline itself
-		// (anchorVouches), so copies of a payload cannot vouch for one another
-		// however many of them there are.
-		if !publishedOutsideWindow(fp.PublishedAt) {
+		// next older release. Undated anchors must earn trust themselves.
+		if !publishedOutsideWindow(fp.PublishedAt) || fp.Capabilities.Has(model.CapDownloadExec) {
 			age := "is younger than 72h"
 			if fp.PublishedAt.IsZero() {
 				age = "has no publish time"
+			} else if publishedOutsideWindow(fp.PublishedAt) {
+				age = "holds a download-and-execute pattern"
 			}
 			if anchorMeta == nil {
 				return false, false, fmt.Sprintf("predecessor %s %s and has no older release to verify against", fp.Version, age), nil
