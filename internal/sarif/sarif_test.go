@@ -71,3 +71,38 @@ func TestFromDecision_ValidSARIF210(t *testing.T) {
 		t.Fatalf("missing $schema URI")
 	}
 }
+
+// TestDownloadExecEvidenceGetsItsOwnRule checks that download-and-execute
+// evidence, which also carries NET_EGRESS and CODE_EXEC, is reported under its
+// own rule rather than as plain code execution, and that capgate inspect
+// reports it as an error.
+func TestDownloadExecEvidenceGetsItsOwnRule(t *testing.T) {
+	bits := model.CapDownloadExec | model.CapNetEgress | model.CapCodeExec
+	fp := model.Fingerprint{
+		Package:      "dropper",
+		Version:      "1.0.0",
+		SHA512:       "cafe",
+		Capabilities: bits,
+		Evidence: []model.Evidence{{
+			Capability: bits,
+			CapName:    bits.String(),
+			File:       "index.js",
+			Line:       3,
+			Reason:     "passes fetched content to eval()",
+		}},
+	}
+	run := sarif.FromFingerprint("0.4.0", fp).Runs[0]
+	if len(run.Results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(run.Results))
+	}
+	r := run.Results[0]
+	if r.RuleID != "CAPGATE015" {
+		t.Fatalf("rule %s, want CAPGATE015", r.RuleID)
+	}
+	if r.Level != "error" {
+		t.Fatalf("level %s, want error", r.Level)
+	}
+	if len(run.Tool.Driver.Rules) != 1 || run.Tool.Driver.Rules[0].Name != "DownloadExecute" {
+		t.Fatalf("rules %+v, want DownloadExecute", run.Tool.Driver.Rules)
+	}
+}

@@ -86,7 +86,7 @@ Reproduce the air-gapped Docker benchmark with `make bench-datadog` (see [`bench
 ## How $\Delta\text{Cap}^+$ & the Trust State Machine Work
 
 ```text
-ΔCap           = Capabilities(v_new) \ Capabilities(v_prev)              // 10-bit capability escalation + behavioral source×sink coupling
+ΔCap           = Capabilities(v_new) \ Capabilities(v_prev)              // 11-bit capability escalation + behavioral source×sink coupling
 ΔFileCoupling  = CoupledFiles(v_new) \ CoupledFiles(v_prev)              // Normalized coupled-file set diff (Rollup/Vite hash & semver aware)
 ΔEgress        = SuspiciousEgress(v_new) \ SuspiciousEgress(v_prev)      // Raw public IPs, webhooks, OAST/C2 + optional allowed_egress_hosts
 ΔDeps          = NonRegistryDeps(v_new) \ NonRegistryDeps(v_prev)        // First-class URL/git/tarball dependency deltas

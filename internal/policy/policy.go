@@ -180,6 +180,9 @@ func (e *Engine) EvaluateWithContext(
 
 	// 2. Hard QUARANTINE rules (regardless of package age or Sigstore provenance).
 	if reasons := e.quarantineReasons(delta, next, prev); len(reasons) > 0 {
+		if unverifiedHistory(delta, prev) {
+			reasons = append(reasons, unverifiedHistoryNote)
+		}
 		lines := buildEvidenceLines(delta, next, true)
 		lines = append(lines, fmt.Sprintf("capgate approve %s@%s --sha512 %s", next.Package, next.Version, next.SHA512))
 		if e.opts.AuditOnly {
@@ -212,6 +215,9 @@ func (e *Engine) EvaluateWithContext(
 	warnReason := fmt.Sprintf("non-coupled capability addition (%s); allowed with warning", delta.Added.String())
 	if delta.Added == 0 && delta.FileCouplingAdded {
 		warnReason = fmt.Sprintf("newly coupled file(s) on already-coupled package (%s); allowed with warning in balanced mode", strings.Join(delta.CoupledFilesAdded, ", "))
+	}
+	if unverifiedHistory(delta, prev) {
+		warnReason += "; " + unverifiedHistoryNote
 	}
 	return model.PolicyDecision{
 		Decision:      model.DecisionAllowWarn,
@@ -346,6 +352,16 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if delta.Added.Has(model.CapNativeBinary) || (prev == nil && next.Capabilities.Has(model.CapNativeBinary)) {
 		reasons = append(reasons, "precompiled native binary (.node) introduced")
 	}
+	// Fetched content run as code lets a release become anything once it
+	// runs, so a newly added pattern quarantines whatever else the package
+	// already does. One the baseline already had is inherited.
+	if delta.Added.Has(model.CapDownloadExec) {
+		if prev == nil && !delta.Established {
+			reasons = append(reasons, "brand-new package contains a download-and-execute pattern (fetched code is executed)")
+		} else {
+			reasons = append(reasons, "download-and-execute pattern introduced (fetched code is executed)")
+		}
+	}
 	if delta.Added.Has(model.CapObfuscation) && next.Capabilities.Has(model.CapCodeExec) {
 		reasons = append(reasons, "obfuscation added alongside code execution capability")
 	}
@@ -382,9 +398,20 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	return reasons
 }
 
+// unverifiedHistoryNote explains a verdict reached without a baseline for a
+// package that is not brand-new (see unverifiedHistory).
+const unverifiedHistoryNote = "unverified history: older releases exist but none could be verified as a baseline, so every capability counts as added"
+
+// unverifiedHistory reports whether a delta has no baseline although the
+// package has an older release public for at least 72h. Its capabilities all
+// count as added, as for a brand-new package, so its verdict says why.
+func unverifiedHistory(delta model.DeltaReport, prev *model.Fingerprint) bool {
+	return prev == nil && delta.Established
+}
+
 func buildFastLaneReason(prev *model.Fingerprint, delta model.DeltaReport, cves []string) string {
 	var base string
-	if prev == nil && delta.Established {
+	if unverifiedHistory(delta, prev) {
 		base = "zero-delta fast lane: no verified baseline, and the package declares no sensitive capabilities"
 	} else if prev == nil {
 		base = "zero-delta fast lane: brand-new package introduces no sensitive capabilities"
