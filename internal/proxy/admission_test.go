@@ -79,7 +79,7 @@ func TestWarmCacheEnforcesAuthoritativeFailClosedIntegrity(t *testing.T) {
 }
 
 func TestWarmCacheBindsRequestedIdentityAndInvalidatesOldAnalyzerVersion(t *testing.T) {
-	// Stale AnalyzerVersion=1 tarball for stale-native plus identical-SHA alias test.
+	// Stale AnalyzerVersion=7 tarball for stale-native plus identical-SHA alias test.
 	tgz := buildTestTarball(t, "stale-native", "1.0.0", nil, map[string]string{
 		"index.js":             "module.exports = 1;\n",
 		"prebuilds/addon.node": "\x7fELF",
@@ -110,9 +110,9 @@ func TestWarmCacheBindsRequestedIdentityAndInvalidatesOldAnalyzerVersion(t *test
 	if _, err := st.PutTarball(sha, tgz); err != nil {
 		t.Fatal(err)
 	}
-	// Seed a legacy v1 fingerprint missing CapNativeBinary and naming "benign-pkg".
+	// Seed a legacy v7 fingerprint missing CapNativeBinary and naming "benign-pkg".
 	if err := st.PutFingerprint(model.Fingerprint{
-		AnalyzerVersion: 1,
+		AnalyzerVersion: 7,
 		Package:         "benign-pkg",
 		Version:         "1.0.0",
 		SHA512:          sha,
@@ -133,7 +133,7 @@ func TestWarmCacheBindsRequestedIdentityAndInvalidatesOldAnalyzerVersion(t *test
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	// 1. Stale AnalyzerVersion=1 must re-analyze and quarantine CapNativeBinary.
+	// 1. Stale AnalyzerVersion=7 must re-analyze and quarantine CapNativeBinary.
 	r1, err := http.Get(ts.URL + "/stale-native/-/stale-native-1.0.0.tgz")
 	if err != nil {
 		t.Fatal(err)
