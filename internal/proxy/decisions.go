@@ -333,6 +333,8 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 		Reason:            decision.Reason,
 		MalwareAdvisories: decision.Delta.MalwareAdvisories,
 		MalwareOmitted:    decision.Delta.MalwareOmitted,
+		MalwareOnRecord:   decision.Delta.MalwareOnRecord,
+		OnRecordOmitted:   decision.Delta.OnRecordOmitted,
 		NewVersionCVEs:    decision.Delta.NewVersionCVEs,
 		NewCVEsOmitted:    decision.Delta.NewCVEsOmitted,
 		OSVStatus:         decision.Delta.OSVStatus,
