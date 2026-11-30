@@ -632,6 +632,25 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		}
 	}
 
+	// Another capgate on the same data directory may have recorded malware
+	// advisories that this process holds no mark for. Rebuild those marks
+	// before the rewrite, so dist-tags.latest never names a version with an
+	// advisory on record. A rebuilt mark moves decisionEpoch, and a rewrite
+	// cached under an earlier epoch is neither revalidated nor served again.
+	// A rewrite still fresh in the cache is served without this check until
+	// its TTL runs out; the tarball itself is refused either way.
+	if err := s.rebuildRecordedMarks(pkg); err != nil {
+		s.logger.Error("failed to read the malware advisories on record for a packument", "pkg", pkg, "fail_mode", s.cfg.FailMode, "error", err)
+		if s.cfg.FailMode == FailClosed {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("durable decisions for %s could not be read (fail-closed)", pkg))
+			return
+		}
+	}
+	if epoch := s.decisionEpoch.Load(); epoch != curEpoch {
+		curEpoch = epoch
+		staleETag, staleEntry = "", cachedPackResp{}
+	}
+
 	// Charge in-flight packument memory against global byteBudget (bounded at
 	// min(MaxPackumentBytes, MaxInFlightBytes/2)) so concurrent large packuments
 	// (e.g. next/vite) backpressure cleanly instead of OOMing the container.

@@ -412,6 +412,31 @@ func (s *Server) markFromRecord(pkg, version string) (bool, error) {
 	return true, nil
 }
 
+// rebuildRecordedMarks rebuilds the malware marks of the versions of pkg that
+// decisions.json lists with an advisory and this process holds no mark for,
+// such as marks that another capgate on the same data directory recorded.
+// Each version is read again under its version lock (markFromRecord), so a
+// verdict committed meanwhile is not undone. A rebuilt mark moves
+// decisionEpoch.
+func (s *Server) rebuildRecordedMarks(pkg string) error {
+	versions, err := s.cfg.Store.MalwareAdvisoryVersions(pkg)
+	if err != nil {
+		return err
+	}
+	for _, version := range versions {
+		if s.hasMalwareMark(pkg, version) {
+			continue
+		}
+		unlock := s.lockVersion(pkg, version)
+		_, err := s.markFromRecord(pkg, version)
+		unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // markQuarantined adds pkg@version to the quarantine set, where a matching
 // approval lifts it. A malware mark the version holds stays: no approval
 // lifts that one.

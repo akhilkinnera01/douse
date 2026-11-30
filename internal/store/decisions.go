@@ -200,6 +200,40 @@ func (s *Store) GetDecision(pkg, version string) (*model.DecisionRecord, error) 
 	return &cp, nil
 }
 
+// MalwareAdvisoryVersions returns, in semver order, the versions of pkg that
+// decisions.json lists with an OSV malware advisory, legacy reasons included.
+// It reads the file as it is now, so it sees advisories that another capgate
+// sharing the data directory recorded. A file that mentions no malware
+// advisory at all is not decoded, so the check costs one read while no
+// version on record has one.
+func (s *Store) MalwareAdvisoryVersions(pkg string) ([]string, error) {
+	s.decisionMu.RLock()
+	defer s.decisionMu.RUnlock()
+
+	data, err := s.readDecisionsLocked()
+	if err != nil {
+		return nil, err
+	}
+	// capgate writes every record with an advisory with a malware_advisories
+	// field or, before those fields existed, with a reason that holds
+	// legacyMalwarePrefix, and escapes neither.
+	if !bytes.Contains(data, []byte(`"malware_advisories`)) && !bytes.Contains(data, []byte(legacyMalwarePrefix)) {
+		return nil, nil
+	}
+	decisions, err := decodeDecisions(data)
+	if err != nil {
+		return nil, err
+	}
+	var versions []string
+	for _, rec := range decisions {
+		if rec.Package == pkg && rec.HasMalwareAdvisory() {
+			versions = append(versions, rec.Version)
+		}
+	}
+	sort.Slice(versions, func(i, j int) bool { return compareSemver(versions[i], versions[j]) < 0 })
+	return versions, nil
+}
+
 // ListDecisions returns all durable decision records sorted by package and version.
 func (s *Store) ListDecisions() ([]model.DecisionRecord, error) {
 	s.decisionMu.RLock()
@@ -301,14 +335,29 @@ func (s *Store) PurgeBootstrapQuarantines() (int, error) {
 }
 
 func (s *Store) loadDecisionsLocked() (map[string]model.DecisionRecord, error) {
-	path := filepath.Join(s.baseDir, decisionsFile)
-	data, err := os.ReadFile(path)
+	data, err := s.readDecisionsLocked()
+	if err != nil {
+		return nil, err
+	}
+	return decodeDecisions(data)
+}
+
+// readDecisionsLocked returns the contents of decisions.json, or nil when
+// there is none.
+func (s *Store) readDecisionsLocked() ([]byte, error) {
+	data, err := os.ReadFile(filepath.Join(s.baseDir, decisionsFile))
 	if errors.Is(err, os.ErrNotExist) {
-		return make(map[string]model.DecisionRecord), nil
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("store: read decisions: %w", err)
 	}
+	return data, nil
+}
+
+// decodeDecisions decodes the contents of decisions.json and reads the
+// malware advisories of legacy records back from their reasons.
+func decodeDecisions(data []byte) (map[string]model.DecisionRecord, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return make(map[string]model.DecisionRecord), nil
 	}
