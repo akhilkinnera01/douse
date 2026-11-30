@@ -214,6 +214,7 @@ func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Resul
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,
+		BinaryDigests:        res.BinaryDigests,
 		ReachableFiles:       res.ReachableFiles,
 		ExtraArtifacts:       res.MCPArtifacts,
 		NativeBinaries:       res.NativeBinaries,

@@ -6,6 +6,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -165,6 +168,7 @@ type Result struct {
 	PackageJSON    PackageJSON
 	HasPackage     bool
 	HasBindingGyp  bool
+	BinaryDigests  map[string]string
 	NativeBinaries []string
 	WasmModules    []string
 	ReachableFiles map[string]bool
@@ -397,13 +401,6 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 		if isBindingGyp {
 			res.HasBindingGyp = true
 		}
-		if ext == ".node" {
-			res.NativeBinaries = append(res.NativeBinaries, cleanName)
-		}
-		if ext == ".wasm" {
-			res.WasmModules = append(res.WasmModules, cleanName)
-		}
-
 		reuse := !keep || !(isSource || isExecCandidate || isArtifact || isExactPkg || isTopLevelPkg)
 		var buf []byte
 		if reuse {
@@ -431,6 +428,21 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
 		}
 
+		format := binaryFormat(content)
+		isWasm := ext == ".wasm" || format == "wasm"
+		isBinary := isWasm || ext == ".node" || format != ""
+		if isBinary && keep {
+			if res.BinaryDigests == nil {
+				res.BinaryDigests = make(map[string]string)
+			}
+			sum := sha256.Sum256(content)
+			res.BinaryDigests[cleanName] = hex.EncodeToString(sum[:])
+			if isWasm {
+				res.WasmModules = append(res.WasmModules, cleanName)
+			} else {
+				res.NativeBinaries = append(res.NativeBinaries, cleanName)
+			}
+		}
 		res.TotalBytes += n
 		if res.TotalBytes > limits.MaxUncompressedBytes {
 			return nil, fmt.Errorf("%w: total file bytes %d exceeds limit %d", ErrLimitExceeded, res.TotalBytes, limits.MaxUncompressedBytes)
@@ -451,14 +463,14 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			fallbackPkgBytes = bytes.Clone(content)
 		}
 
-		if isSource || (isExecCandidate && (bytes.HasPrefix(content, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/"))) {
+		if !isBinary && (isSource || (isExecCandidate && (bytes.HasPrefix(content, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/")))) {
 			if err := res.Stats.addSource(cleanName, content, limits, graph); err != nil {
 				return nil, err
 			}
 			if keep {
 				res.SourceFiles[cleanName] = content
 			}
-		} else if ext != ".json" && ext != ".node" && ext != ".wasm" {
+		} else if !isBinary && ext != ".json" {
 			if err := graph.save(cleanName, content); err != nil {
 				return nil, err
 			}
@@ -689,4 +701,40 @@ func extractURLs(content string) []string {
 		out = append(out, u)
 	}
 	return out
+}
+
+func binaryFormat(data []byte) string {
+	if bytes.HasPrefix(data, []byte("MZ")) {
+		return "pe"
+	}
+	if len(data) < 4 {
+		return ""
+	}
+	switch binary.BigEndian.Uint32(data) {
+	case 0x7f454c46:
+		return "elf"
+	case 0x0061736d:
+		return "wasm"
+	case 0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe:
+		return "mach-o"
+	case 0xcafebabe, 0xcafebabf, 0xbebafeca, 0xbfbafeca:
+		// Java class files share the big-endian fat header magic. Check the
+		// architecture table fits before classifying that format.
+		if len(data) < 8 {
+			return ""
+		}
+		var order binary.ByteOrder = binary.BigEndian
+		if data[0] != 0xca {
+			order = binary.LittleEndian
+		}
+		entrySize := 20
+		if order.Uint32(data) == 0xcafebabf {
+			entrySize = 32
+		}
+		n := order.Uint32(data[4:8])
+		if n != 0 && uint64(n) <= uint64((len(data)-8)/entrySize) {
+			return "mach-o"
+		}
+	}
+	return ""
 }

@@ -112,6 +112,7 @@ type MCPArtifact struct {
 
 // Fingerprint summarizes the static security footprint of a single package version.
 type Fingerprint struct {
+	BinaryDigests      map[string]string     `json:"binary_digests,omitempty"`
 	AnalyzerVersion    int                   `json:"analyzer_version,omitempty"`
 	Package            string                `json:"package"`
 	Version            string                `json:"version"`
@@ -148,6 +149,7 @@ type MCPDiffEntry struct {
 // NewVersion, from an earlier answer from OSV, when they keep it quarantined
 // because OSV gave no answer this time; they are empty otherwise.
 type DeltaReport struct {
+	ChangedBinaries         []string          `json:"changed_binaries,omitempty"`
 	Package                 string            `json:"package"`
 	PrevVersion             string            `json:"prev_version,omitempty"`
 	NewVersion              string            `json:"new_version"`
