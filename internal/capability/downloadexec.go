@@ -33,8 +33,9 @@ import (
 // through variables in scope, callback parameters of network calls and of
 // promise chains on fetched values, promise executors, and the return values
 // of named functions. It does not follow object properties. Its work is
-// bounded per file. Static command lines are read by the shell matcher in
-// downloadshell.go.
+// bounded per file, and a file whose analysis runs out of budget counts as a
+// pattern (see untracedReason). Static command lines are read by the shell
+// matcher in downloadshell.go.
 
 type downloadExecFinding struct {
 	line   int
@@ -267,14 +268,44 @@ func findDownloadExec(tokens []lexer.Token) []downloadExecFinding {
 		return nil
 	}
 	a := newDXAnalysis(tokens)
+	a.run(exec, runFlow)
+	return a.findings
+}
+
+// untracedReason is the finding for a file whose flow analysis ran out of
+// budget. Such a file both fetches content and can run code, and what it does
+// between the two was not followed to the end, so it counts as a
+// download-and-execute pattern: padding a dropper with code that is costly to
+// analyze must not hide it.
+const untracedReason = "fetches content and runs code, but the flow between them is too costly to trace; counted as download-and-execute"
+
+// run checks static commands when the file can run commands, and follows
+// fetched content into code sinks when it also fetches content.
+func (a *dxAnalysis) run(exec, runFlow bool) {
 	if exec {
 		a.findShellCommands()
 	}
-	if runFlow {
-		a.computeTaint()
-		a.findFlows()
+	if !runFlow {
+		return
 	}
-	return a.findings
+	a.computeTaint()
+	a.findFlows()
+	if a.exhausted {
+		a.add(a.networkLine(), untracedReason)
+	}
+}
+
+// networkLine returns the line of the first fetch or network module in the
+// file.
+func (a *dxAnalysis) networkLine() int {
+	for i, t := range a.toks {
+		switch {
+		case t.Kind == lexer.TokenIdent && t.Value == "fetch",
+			t.Kind == lexer.TokenString && isModuleSpecifierAt(a.toks, i) && isDownloadModuleName(t.Value):
+			return t.Line
+		}
+	}
+	return 1
 }
 
 // scanDownloadExecCandidates is a cheap first pass: a file with no network
