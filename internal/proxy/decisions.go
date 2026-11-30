@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/policy"
+	"github.com/akhilkinnera01/capgate/internal/store"
 )
 
 // quarantineEntry is a version in the in-memory quarantine set. A matching
@@ -20,7 +22,9 @@ import (
 // malware mark stays until OSV answers for the version without an advisory;
 // see evaluateTarget and updateQuarantineState. A restart rebuilds it from the
 // malware advisories on record in decisions.json, which every write keeps, or
-// from the audit log when decisions.json holds no records.
+// from the audit log when decisions.json holds no records. A commit rebuilds
+// a mark that decisions.json lists and this process lacks (markFromRecord),
+// such as one that another capgate on the same data directory recorded.
 type quarantineEntry struct {
 	sha512  string
 	malware bool
@@ -181,11 +185,14 @@ type commitHooks struct {
 // other verdict or walk write for the version falls between the check for a
 // malware mark and these writes, and the audit log records the verdicts in
 // the order they took effect. A verdict reached without an answer from OSV
-// is kept as the malware quarantine when a concurrent evaluation recorded
-// the mark after this one checked for it. The verdict is recorded under
-// next.SHA512, the digest of the requested version's tarball. With FailMode
-// closed, a failed audit write is returned as a 500 and nothing else is
-// written.
+// is kept as the malware quarantine when the version holds a malware mark by
+// then: one that a concurrent evaluation recorded after this one checked for
+// it, or one rebuilt here from a malware advisory that decisions.json lists,
+// which another capgate on the same data directory may have recorded. The
+// verdict is recorded under next.SHA512, the digest of the requested
+// version's tarball. With FailMode closed, a failed audit write, or a
+// decisions.json that cannot be read for that check, is returned as a 500 and
+// nothing else is written.
 func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval *model.ApprovalRecord, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) (model.PolicyDecision, error) {
 	pkg, version := next.Package, next.Version
 	decision, kept := s.evaluateTarget(ctx, delta, next, prev, approval)
@@ -194,8 +201,20 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	}
 	unlock := s.lockVersion(pkg, version)
 	defer unlock()
-	if !kept && delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(pkg, version) {
-		decision, kept = s.keptMalwareQuarantine(delta, next), true
+	if !kept && delta.OSVStatus != model.OSVAnswered {
+		marked, err := s.markFromRecord(pkg, version)
+		if err != nil {
+			s.logger.Error("failed to read the durable decision for a verdict reached without an answer from OSV", "pkg", pkg, "version", version, "fail_mode", s.cfg.FailMode, "error", err)
+			if s.cfg.FailMode == FailClosed {
+				return model.PolicyDecision{}, &httpStatusError{
+					code: http.StatusInternalServerError,
+					msg:  fmt.Sprintf("durable decision for %s@%s could not be read (fail-closed)", pkg, version),
+				}
+			}
+		}
+		if marked {
+			decision, kept = s.keptMalwareQuarantine(delta, next), true
+		}
 	}
 	if err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit); err != nil {
 		s.logger.Error("failed to append audit record", "pkg", pkg, "version", version, "error", err)
@@ -337,6 +356,32 @@ func (s *Server) hasMalwareMark(pkg, version string) bool {
 	s.quarMu.RLock()
 	defer s.quarMu.RUnlock()
 	return s.quarantined[pkg+"@"+version].malware
+}
+
+// markFromRecord reports whether pkg@version holds a malware mark, after
+// rebuilding it when decisions.json lists a malware advisory for the version
+// that this process holds no mark for. The marks are loaded from
+// decisions.json at startup, so that is an advisory recorded later by another
+// capgate sharing the data directory, or one that a failed load left out.
+// The caller holds the version lock, so no commit for the version falls
+// between the read and the mark. An error reading decisions.json is returned
+// with false.
+func (s *Server) markFromRecord(pkg, version string) (bool, error) {
+	if s.hasMalwareMark(pkg, version) {
+		return true, nil
+	}
+	rec, err := s.cfg.Store.GetDecision(pkg, version)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	case !rec.HasMalwareAdvisory():
+		return false, nil
+	}
+	s.logger.Warn("rebuilt a malware mark from the advisory on record in decisions.json", "pkg", pkg, "version", version)
+	s.markMalwareQuarantined(pkg, version, rec.SHA512)
+	return true, nil
 }
 
 // markQuarantined adds pkg@version to the quarantine set, where a matching
