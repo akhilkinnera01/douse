@@ -193,6 +193,12 @@ type commitHooks struct {
 // version's tarball. With FailMode closed, a failed audit write, or a
 // decisions.json that cannot be read for that check, is returned as a 500 and
 // nothing else is written.
+//
+// Another capgate can still record an advisory after that check and before
+// the durable write. The write of a verdict reached without an answer from
+// OSV then refuses it (store.ErrMalwareOnRecord), and the verdict, already in
+// the audit log, is replaced by the malware quarantine, which is logged after
+// it.
 func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval *model.ApprovalRecord, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) (model.PolicyDecision, error) {
 	pkg, version := next.Package, next.Version
 	decision, kept := s.evaluateTarget(ctx, delta, next, prev, approval)
@@ -225,21 +231,42 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 			}
 		}
 	}
-	if !kept {
-		s.recordDurableDecision(pkg, version, next.SHA512, decision, baselineSource)
-		s.updateQuarantineState(pkg, version, next.SHA512, decision)
+	if kept {
+		return decision, nil
 	}
+	if err := s.recordDurableDecision(pkg, version, next.SHA512, decision, baselineSource); errors.Is(err, store.ErrMalwareOnRecord) {
+		s.logger.Warn("a malware advisory was recorded for the version while its verdict was committed; refusing the verdict", "pkg", pkg, "version", version, "decision", decision.Decision)
+		s.markMalwareQuarantined(pkg, version, next.SHA512)
+		decision = s.keptMalwareQuarantine(delta, next)
+		if err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit); err != nil {
+			s.logger.Error("failed to append audit record", "pkg", pkg, "version", version, "error", err)
+			if s.cfg.FailMode == FailClosed {
+				return model.PolicyDecision{}, &httpStatusError{
+					code: http.StatusInternalServerError,
+					msg:  fmt.Sprintf("audit log write failed (fail-closed): %v", err),
+				}
+			}
+		}
+		return decision, nil
+	}
+	s.updateQuarantineState(pkg, version, next.SHA512, decision)
 	return decision, nil
 }
 
 // recordDurableDecision writes the verdict for pkg@version to decisions.json.
-// The caller holds the version lock (decideTarget).
-func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision model.PolicyDecision, baselineSource string) {
-	// A verdict reached without an answer from OSV for this version knows
-	// nothing about its malware advisory, so it must not replace the malware
-	// quarantine on record, which a restart rebuilds the mark from.
-	if decision.Delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(pkg, version) {
-		return
+// The caller holds the version lock (decideTarget). It returns
+// store.ErrMalwareOnRecord, and writes nothing, for a verdict reached without
+// an answer from OSV for a version that holds a malware mark or has an
+// advisory on record: that verdict knew nothing of the advisory and must not
+// stand. A verdict reached with OSV's answer is never refused that way, since
+// an answer that lists an advisory makes the engine quarantine the version.
+// Other write errors are logged and returned.
+func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision model.PolicyDecision, baselineSource string) error {
+	// It must not replace the malware quarantine on record either, which a
+	// restart rebuilds the mark from.
+	answered := decision.Delta.OSVStatus == model.OSVAnswered
+	if !answered && s.hasMalwareMark(pkg, version) {
+		return store.ErrMalwareOnRecord
 	}
 	if s.hooks.beforeDurableWrite != nil {
 		s.hooks.beforeDurableWrite(pkg, version)
@@ -274,7 +301,7 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 		TrustRules:     rules,
 	}
 	var err error
-	if decision.Delta.OSVStatus == model.OSVAnswered {
+	if answered {
 		// OSV's answer for this exact version sets the malware advisories on
 		// record, or clears them when it lists none. That holds whatever the
 		// verdict names: the blocklist, checked before malware, still leaves
@@ -283,11 +310,12 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 		rec.MalwareOmitted = decision.Delta.MalwareOmitted
 		err = s.cfg.Store.PutDecisionAfterOSVAnswer(rec)
 	} else {
-		err = s.cfg.Store.PutDecision(rec)
+		err = s.cfg.Store.PutDecisionUnlessMalware(rec)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, store.ErrMalwareOnRecord) {
 		s.logger.Warn("failed to persist durable decision", "pkg", pkg, "version", version, "error", err)
 	}
+	return err
 }
 
 func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
