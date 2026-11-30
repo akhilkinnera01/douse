@@ -593,3 +593,40 @@ func TestStoreAuditPrefixTruncationAndMultiStoreConcurrency(t *testing.T) {
 		t.Fatalf("expected ErrAuditTampered after deleting prefix line, got %v", err)
 	}
 }
+
+func TestRestoreMissingMalwareDecisionsPreservesConcurrentClear(t *testing.T) {
+	dir := t.TempDir()
+	recovery, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := model.DecisionRecord{Package: "sample", Version: "1", State: model.TrustQuarantined, Quarantined: true, MalwareAdvisories: []string{"MAL-2025-1"}}
+	if err := writer.PutDecisionAfterOSVAnswer(flag); err != nil {
+		t.Fatal(err)
+	}
+	// The startup audit snapshot predates this clear on a separate store.
+	_, err = writer.ClearMalwareAdvisories("sample", "1", func(rec model.DecisionRecord) model.AuditEvent {
+		return model.AuditEvent{Package: rec.Package, NewVersion: rec.Version, Decision: model.DecisionMalwareMarkCleared, Reason: "review complete"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := flag
+	missing.Version = "2"
+	current, err := recovery.RestoreMissingMalwareDecisions(map[string]model.DecisionRecord{"sample@1": flag, "sample@2": missing})
+	if err != nil || len(current) != 1 || current[0].Version != "1" || current[0].HasMalwareAdvisory() {
+		t.Fatalf("current records = %+v, %v", current, err)
+	}
+	first, err := writer.GetDecision("sample", "1")
+	if err != nil || first.HasMalwareAdvisory() || first.Reason != "review complete" {
+		t.Fatalf("cleared decision = %+v, %v", first, err)
+	}
+	second, err := writer.GetDecision("sample", "2")
+	if err != nil || !second.HasMalwareAdvisory() || second.UpdatedAt.IsZero() {
+		t.Fatalf("restored decision = %+v, %v", second, err)
+	}
+}

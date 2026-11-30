@@ -322,11 +322,11 @@ func NewServer(cfg Config) (*Server, error) {
 		if cfg.FailMode == FailClosed {
 			return nil, fmt.Errorf("proxy: load durable decision state: %w", err)
 		}
-		// The process starts without the quarantines on record. A malware
+		// The process keeps any quarantines loaded before the error. A malware
 		// mark is still rebuilt from decisions.json, once it can be read,
 		// before its version is served while OSV gives no answer and before
 		// a packument rewrite (markFromRecord, rebuildRecordedMarks).
-		s.logger.Error("failed to load durable decision state; starting without the quarantines on record (fail-open)", "error", err)
+		s.logger.Error("failed to load durable decision state; starting with the quarantine state available (fail-open)", "error", err)
 	}
 	return s, nil
 }

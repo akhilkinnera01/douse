@@ -183,6 +183,49 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 	return writeFileAtomic(path, data, filePerm)
 }
 
+// RestoreMissingMalwareDecisions inserts the marks reconstructed from the audit
+// log in one ledger write. It returns records another writer installed first,
+// so the caller can use those decisions in its startup snapshot.
+func (s *Store) RestoreMissingMalwareDecisions(rebuilt map[string]model.DecisionRecord) ([]model.DecisionRecord, error) {
+	if len(rebuilt) == 0 {
+		return nil, nil
+	}
+	s.decisionMu.Lock()
+	defer s.decisionMu.Unlock()
+	path := filepath.Join(s.baseDir, decisionsFile)
+	unlock, err := acquireFileLock(path)
+	if err != nil {
+		return nil, fmt.Errorf("store: lock decisions: %w", err)
+	}
+	defer unlock()
+	decisions, err := s.loadDecisionsLocked()
+	if err != nil {
+		return nil, err
+	}
+	var current []model.DecisionRecord
+	now := time.Now().UTC()
+	for _, rec := range rebuilt {
+		key := pkgVersionKey(rec.Package, rec.Version)
+		if existing, ok := decisions[key]; ok {
+			current = append(current, existing)
+			continue
+		}
+		if rec.Package == "" || rec.Version == "" || rec.State != model.TrustQuarantined || !rec.Quarantined || !rec.HasMalwareAdvisory() {
+			return nil, errors.New("store: expected a quarantined version with a malware advisory")
+		}
+		rec.UpdatedAt = now
+		decisions[key] = rec
+	}
+	if len(current) == len(rebuilt) {
+		return current, nil
+	}
+	data, err := json.MarshalIndent(decisions, "", "  ")
+	if err != nil {
+		return current, err
+	}
+	return current, writeFileAtomic(path, data, filePerm)
+}
+
 // GetDecision returns the durable decision record for pkg@version, or ErrNotFound.
 func (s *Store) GetDecision(pkg, version string) (*model.DecisionRecord, error) {
 	s.decisionMu.RLock()
