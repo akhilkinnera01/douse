@@ -423,7 +423,7 @@ func TestSharedPredecessorFingerprintStaysUnchanged(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			admitted, hard, reason, err := srv.verifyPredecessorTrust(ctx, pkg, fp, &anchorMeta, nil, "")
+			admitted, hard, reason, err := srv.verifyPredecessorTrust(ctx, pkg, fp, model.OSVDisabled, &anchorMeta, nil, "")
 			if err != nil || admitted || !hard || !strings.Contains(reason, "escalation vs 1.0.0") {
 				errs <- fmt.Errorf("verify 1.0.1 = (admitted %v, hard %v, %q, %v), want a hard rejection for the escalation over 1.0.0", admitted, hard, reason, err)
 			}

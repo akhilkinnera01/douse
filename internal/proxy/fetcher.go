@@ -123,8 +123,14 @@ func (s *Server) tryServeFromCAS(
 	}
 
 	start := time.Now()
-	prevFP, baselineSource, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
+	// A cached tarball was clean when it was stored, but OSV can flag the
+	// version later, so every cache hit asks again (through the client cache).
+	osvResult := s.startTargetLookup(ctx, pkg, vm.version)
+	prevFP, baselineSource, baselineOSV, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
 	if err != nil {
+		if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
+			return tarballEvalResult{}, false, refusal
+		}
 		s.logger.Warn("predecessor baseline fetch failed", "pkg", pkg, "version", vm.version, "fail_mode", s.cfg.FailMode, "error", err)
 		if s.cfg.FailMode == FailClosed {
 			return tarballEvalResult{}, false, &httpStatusError{
@@ -134,6 +140,7 @@ func (s *Server) tryServeFromCAS(
 		}
 		prevFP = nil
 		baselineSource = "none"
+		baselineOSV = ""
 	}
 	fpCopy := *fp
 	// Bind cached fingerprint identity to the requested package@version so two
@@ -142,9 +149,19 @@ func (s *Server) tryServeFromCAS(
 	fpCopy.Version = vm.version
 	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
+	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
+		return tarballEvalResult{}, false, err
+	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
-		delta.Established = s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		established, err := s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		if err != nil {
+			if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
+				err = refusal
+			}
+			return tarballEvalResult{}, false, err
+		}
+		delta.Established = established
 	}
 
 	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
@@ -152,18 +169,16 @@ func (s *Server) tryServeFromCAS(
 		return tarballEvalResult{}, false, err
 	}
 
-	decision := s.cfg.Engine.EvaluateWithContext(ctx, delta, fpCopy, prevFP, approval, nil)
-	if err := s.recordAudit(decision, prevFP, baselineSource, true); err != nil {
-		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
-		if s.cfg.FailMode == FailClosed {
-			return tarballEvalResult{}, false, &httpStatusError{
-				code: http.StatusInternalServerError,
-				msg:  fmt.Sprintf("audit log write failed (fail-closed): %v", err),
-			}
-		}
+	// For a zero-delta update the engine asks OSV about prevFP to tell a
+	// remediated CVE from one that persists. A cache hit runs on the
+	// request's own context, so give the engine the detached context that
+	// startTargetLookup and baselineMalware use: a client that hangs up must
+	// not cut that lookup short and change what is recorded. The cold path
+	// calls the engine on a detached context already.
+	decision, err := s.decideTarget(context.WithoutCancel(ctx), delta, fpCopy, prevFP, approval, baselineSource, baselineOSV, true)
+	if err != nil {
+		return tarballEvalResult{}, false, err
 	}
-	s.recordDurableDecision(pkg, vm.version, verifiedSHA, decision, baselineSource)
-	s.updateQuarantineState(pkg, vm.version, verifiedSHA, decision.Decision)
 
 	if decision.Decision == model.DecisionQuarantine {
 		return tarballEvalResult{decision: decision}, true, nil
@@ -233,6 +248,9 @@ func (s *Server) fetchAndEvaluateTarball(
 			msg:  fmt.Sprintf("disallowed tarball URL for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
+	// Ask OSV about this exact version while the tarball downloads; the
+	// answer is only needed at evaluation time.
+	osvResult := s.startTargetLookup(ctx, pkg, vm.version)
 
 	maxComp := s.cfg.TarballLimits.MaxCompressedBytes
 	if maxComp <= 0 {
@@ -314,8 +332,11 @@ func (s *Server) fetchAndEvaluateTarball(
 	// and predecessor work share the budget without deadlock.
 	releaseInspect()
 
-	prevFP, baselineSource, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
+	prevFP, baselineSource, baselineOSV, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
 	if err != nil {
+		if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
+			return tarballEvalResult{}, refusal
+		}
 		s.logger.Warn("predecessor baseline fetch failed", "pkg", pkg, "version", vm.version, "fail_mode", s.cfg.FailMode, "error", err)
 		if s.cfg.FailMode == FailClosed {
 			return tarballEvalResult{}, &httpStatusError{
@@ -325,11 +346,22 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 		prevFP = nil
 		baselineSource = "none"
+		baselineOSV = ""
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
+	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
+		return tarballEvalResult{}, err
+	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
-		delta.Established = s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		established, err := s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		if err != nil {
+			if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
+				err = refusal
+			}
+			return tarballEvalResult{}, err
+		}
+		delta.Established = established
 	}
 
 	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
@@ -340,18 +372,10 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	decision := s.cfg.Engine.EvaluateWithContext(ctx, delta, fp, prevFP, approval, nil)
-	if err := s.recordAudit(decision, prevFP, baselineSource, false); err != nil {
-		s.logger.Error("failed to append audit record", "pkg", pkg, "version", vm.version, "error", err)
-		if s.cfg.FailMode == FailClosed {
-			return tarballEvalResult{}, &httpStatusError{
-				code: http.StatusInternalServerError,
-				msg:  fmt.Sprintf("audit log write failed (fail-closed): %v", err),
-			}
-		}
+	decision, err := s.decideTarget(ctx, delta, fp, prevFP, approval, baselineSource, baselineOSV, false)
+	if err != nil {
+		return tarballEvalResult{}, err
 	}
-	s.recordDurableDecision(pkg, vm.version, sha512Hex, decision, baselineSource)
-	s.updateQuarantineState(pkg, vm.version, sha512Hex, decision.Decision)
 
 	if decision.Decision == model.DecisionQuarantine {
 		return tarballEvalResult{decision: decision}, nil

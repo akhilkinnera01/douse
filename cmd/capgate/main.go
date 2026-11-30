@@ -79,6 +79,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runApprove(rest, stdout, stderr)
 	case "revoke":
 		return runRevoke(rest, stdout, stderr)
+	case "clear-malware-mark":
+		return runClearMalwareMark(rest, stdout, stderr)
 	case "allowlist":
 		return runAllowlist(rest, stdout, stderr)
 	case "seed":
@@ -107,13 +109,14 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
+  capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]   # after checking an OSV malware advisory; restart capgate afterwards
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
@@ -134,10 +137,11 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	addr := fs.String("addr", "127.0.0.1:4873", "listen address")
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
-	enableOSV := fs.Bool("osv", true, "enable OSV emergency CVE lookup")
+	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
+	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
@@ -186,13 +190,16 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	effectiveFailMode := normalizeFailMode(*failMode, proxy.FailClosed)
+	effectiveOSVFailMode := normalizeFailMode(*osvFailMode, proxy.FailOpen)
 	srv, err := proxy.NewServer(proxy.Config{
 		UpstreamURL:                   *upstream,
 		ListenAddr:                    *addr,
 		Store:                         st,
 		Engine:                        engine,
 		OSVClient:                     osvClient,
-		FailMode:                      proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		FailMode:                      effectiveFailMode,
+		OSVFailMode:                   effectiveOSVFailMode,
 		AllowMissingPublishTimestamps: !*requireTimestamps,
 		MaxConcurrentFetches:          *maxConcFetches,
 		MaxInFlightBytes:              mbToOptionBytes(*maxInFlightMB),
@@ -207,7 +214,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "capgate listening on %s -> %s (data-dir: %s, osv: %v, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, *failMode)
+	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
+	fmt.Fprintf(stdout, "capgate listening on %s -> %s (data-dir: %s, osv: %v, osv-fail-mode: %s, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, effectiveOSVFailMode, effectiveFailMode)
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -238,10 +246,11 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
-	enableOSV := fs.Bool("osv", true, "enable OSV emergency CVE lookup")
+	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
+	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
@@ -300,6 +309,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	proxyURL := "http://" + ln.Addr().String()
 
+	effectiveFailMode := normalizeFailMode(*failMode, proxy.FailClosed)
+	effectiveOSVFailMode := normalizeFailMode(*osvFailMode, proxy.FailOpen)
 	srv, err := proxy.NewServer(proxy.Config{
 		UpstreamURL:                   *upstream,
 		ListenAddr:                    ln.Addr().String(),
@@ -307,7 +318,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		Store:                         st,
 		Engine:                        engine,
 		OSVClient:                     osvClient,
-		FailMode:                      proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
+		FailMode:                      effectiveFailMode,
+		OSVFailMode:                   effectiveOSVFailMode,
 		AllowMissingPublishTimestamps: !*requireTimestamps,
 		MaxConcurrentFetches:          *maxConcFetches,
 		MaxInFlightBytes:              mbToOptionBytes(*maxInFlightMB),
@@ -321,6 +333,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		_ = ln.Close()
 		return err
 	}
+	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
 
 	srvErrCh := make(chan error, 1)
 	go func() {
@@ -448,6 +461,27 @@ func splitCSV(raw string) []string {
 		}
 	}
 	return out
+}
+
+// normalizeFailMode reads a --fail-mode or --osv-fail-mode value as the
+// proxy does: case and surrounding space are ignored, and an empty value
+// means def. proxy.NewServer rejects a result that is neither closed nor
+// open, so once it accepts one, that is the mode in effect.
+func normalizeFailMode(raw string, def proxy.FailMode) proxy.FailMode {
+	if mode := proxy.FailMode(strings.ToLower(strings.TrimSpace(raw))); mode != "" {
+		return mode
+	}
+	return def
+}
+
+// warnOSVFailModeWithoutOSV warns that --osv-fail-mode closed does nothing
+// when --osv=false turns the lookups off: with no lookup to fail, no install
+// is refused for lack of an OSV answer, and every install goes ahead without
+// an OSV check.
+func warnOSVFailModeWithoutOSV(logger *slog.Logger, enableOSV bool, osvFailMode proxy.FailMode) {
+	if !enableOSV && osvFailMode == proxy.FailClosed {
+		logger.Warn("--osv-fail-mode closed has no effect with --osv=false; installs go ahead without an OSV advisory check")
+	}
 }
 
 func buildLogger(w io.Writer, format string) (*slog.Logger, error) {
@@ -685,6 +719,65 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "Revoked approval for %s@%s\n", pkg, ver)
+	return nil
+}
+
+// runClearMalwareMark clears the OSV malware advisories on record for a
+// version, which keep it quarantined while OSV gives no answer for it, after
+// an operator has checked them: for an advisory that OSV withdrew while it
+// could not be reached, or with OSV turned off. It writes an audit event
+// naming the advisories before it clears them. A running capgate holds the
+// mark in memory and keeps refusing the version until it restarts, and an
+// answer from OSV that still lists an advisory records it again.
+func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
+	defaultDataDir, err := store.DefaultDir()
+	if err != nil {
+		defaultDataDir = ".capgate"
+	}
+
+	fs := flag.NewFlagSet("clear-malware-mark", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	by := fs.String("by", currentUser(), "operator clearing the mark")
+	reason := fs.String("reason", "", "why the advisory no longer applies (required)")
+	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || strings.TrimSpace(*reason) == "" {
+		return errors.New("usage: capgate clear-malware-mark <pkg>@<ver> --reason \"...\" [--by user] [--data-dir ~/.capgate]")
+	}
+	pkg, ver, err := parsePkgVersion(pos[0])
+	if err != nil {
+		return err
+	}
+	st, err := store.New(*dataDir)
+	if err != nil {
+		return err
+	}
+	was := ""
+	_, err = st.ClearMalwareAdvisories(pkg, ver, func(rec model.DecisionRecord) model.AuditEvent {
+		was = "OSV malware advisory " + policy.FormatAdvisoryIDs(rec.MalwareAdvisories, rec.MalwareOmitted)
+		return model.AuditEvent{
+			Timestamp:       time.Now().UTC(),
+			Package:         pkg,
+			NewVersion:      ver,
+			SHA512:          rec.SHA512,
+			Decision:        model.DecisionMalwareMarkCleared,
+			Reason:          fmt.Sprintf("malware mark cleared via CLI by %s: %s (was %s)", *by, strings.TrimSpace(*reason), was),
+			MalwareOnRecord: rec.MalwareAdvisories,
+			OnRecordOmitted: rec.MalwareOmitted,
+		}
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("no OSV malware advisory is on record for %s@%s", pkg, ver)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Cleared the malware mark of %s@%s (was %s) and recorded it in the audit log.\n", pkg, ver, was)
+	fmt.Fprintln(stdout, "Restart capgate: a running proxy keeps refusing the version until then. An OSV answer that still lists an advisory marks it again.")
 	return nil
 }
 

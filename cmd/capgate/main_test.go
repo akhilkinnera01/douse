@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -394,6 +395,122 @@ func TestCLISeedLockfile(t *testing.T) {
 	}
 }
 
+// A lockfile does not clear an OSV malware advisory: seeding skips a version
+// with one on record, whatever its state, instead of trusting it as a
+// baseline (the store refuses that write).
+func TestCLISeedSkipsMalwareAdvisoryOnRecord(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := t.TempDir()
+	shaB64 := "m3HSJL1i83hdltRq0+o9czGb+8KJDKra4t/3JRlnPKcjI8PZm6XBHXx6zG4UuMXaDEZjR1wuXDre9G9zvN7AQw=="
+	lockJSON := `{
+  "name": "app",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "app", "version": "1.0.0" },
+    "node_modules/react": { "version": "19.3.1", "integrity": "sha512-` + shaB64 + `" },
+    "node_modules/left-pad": { "version": "1.3.0", "integrity": "sha512-` + shaB64 + `" }
+  }
+}`
+	lockPath := filepath.Join(dir, "package-lock.json")
+	if err := os.WriteFile(lockPath, []byte(lockJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDecisionAfterOSVAnswer(model.DecisionRecord{Package: "react", Version: "19.3.1", State: model.TrustQuarantined, MalwareAdvisories: []string{"MAL-2025-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	// A later write without an answer from OSV changes the state, not the advisory.
+	if err := st.PutDecision(model.DecisionRecord{Package: "react", Version: "19.3.1", State: model.TrustObserved, Reason: "observed as candidate predecessor"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"seed", "--lockfile", lockPath, "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("seed failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Seeded 1 trusted lockfile baseline(s)") || !strings.Contains(out.String(), "(1 skipped)") {
+		t.Fatalf("unexpected seed output: %s", out.String())
+	}
+	rec, err := st.GetDecision("react", "19.3.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != model.TrustObserved || !rec.HasMalwareAdvisory() {
+		t.Fatalf("seeding replaced the flagged version's record: %+v", rec)
+	}
+}
+
+// clear-malware-mark takes a version's malware mark away for an operator who
+// has checked the advisory: it needs a reason, writes an audit event naming
+// the advisories it clears before it clears them, keeps the record's state
+// and says that a running capgate keeps refusing the version until it
+// restarts.
+func TestCLIClearMalwareMark(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDecisionAfterOSVAnswer(model.DecisionRecord{
+		Package: "left-pad", Version: "1.3.0", SHA512: "ab12", State: model.TrustQuarantined,
+		Reason:            "OSV malware advisory MAL-2025-1 and 1 more flags this exact version as malicious",
+		MalwareAdvisories: []string{"MAL-2025-1"}, MalwareOmitted: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"clear-malware-mark", "left-pad@1.3.0", "--data-dir", dataDir}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--reason") {
+		t.Fatalf("clear-malware-mark without --reason = %v, want the usage error", err)
+	}
+	if rec, err := st.GetDecision("left-pad", "1.3.0"); err != nil || !rec.HasMalwareAdvisory() {
+		t.Fatalf("a refused clear-malware-mark changed the record: %+v %v", rec, err)
+	}
+
+	if err := run([]string{"clear-malware-mark", "left-pad@1.3.0", "--reason", "vendor confirmed a false positive", "--by", "alice", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("clear-malware-mark failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	for _, want := range []string{"Cleared the malware mark of left-pad@1.3.0 (was OSV malware advisory MAL-2025-1 and 1 more)", "Restart capgate"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("clear-malware-mark output %q, want it to say %q", out.String(), want)
+		}
+	}
+	const wantReason = "malware mark cleared via CLI by alice: vendor confirmed a false positive (was OSV malware advisory MAL-2025-1 and 1 more)"
+	reopened, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := reopened.GetDecision("left-pad", "1.3.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.HasMalwareAdvisory() || rec.State != model.TrustQuarantined || !rec.Quarantined || rec.Reason != wantReason {
+		t.Fatalf("record after clear-malware-mark: %+v; want QUARANTINED, no advisory, reason %q", rec, wantReason)
+	}
+	events, err := reopened.QueryAudit(0)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("audit log holds %d events (%v), want the clearance", len(events), err)
+	}
+	ev := events[0]
+	if ev.Decision != model.DecisionMalwareMarkCleared || ev.Package != "left-pad" || ev.NewVersion != "1.3.0" || ev.SHA512 != "ab12" || ev.Reason != wantReason ||
+		len(ev.MalwareOnRecord) != 1 || ev.MalwareOnRecord[0] != "MAL-2025-1" || ev.OnRecordOmitted != 1 {
+		t.Fatalf("audit event %+v, want MALWARE_MARK_CLEARED naming MAL-2025-1 and 1 more", ev)
+	}
+	if _, err := reopened.VerifyAuditChain(); err != nil {
+		t.Fatalf("audit chain after the clearance: %v", err)
+	}
+
+	for _, spec := range []string{"left-pad@1.3.0", "left-pad@9.9.9"} {
+		err := run([]string{"clear-malware-mark", spec, "--reason", "again", "--data-dir", dataDir}, &out, &errBuf)
+		if err == nil || !strings.Contains(err.Error(), "no OSV malware advisory is on record") {
+			t.Fatalf("clear-malware-mark %s with no advisory on record = %v, want it refused", spec, err)
+		}
+	}
+}
+
 func TestCLIArchiveLimitFlags(t *testing.T) {
 	maxPack, lim, err := parseArchiveLimits(64, 48, 256, 16, 12000)
 	if err != nil {
@@ -436,5 +553,86 @@ func TestCLIReplay(t *testing.T) {
 	}
 	if !rep.AllPassed || rep.ErrorCount != 0 || rep.IncidentDetected != rep.IncidentTotal || rep.BenignFalsePositives != 0 {
 		t.Fatalf("unexpected replay report: %+v", rep)
+	}
+}
+
+func TestCLIOSVFailModeFlag(t *testing.T) {
+	// start and run both reject an unknown mode before serving anything.
+	for _, args := range [][]string{
+		{"start", "--data-dir", t.TempDir(), "--addr", "127.0.0.1:0", "--osv-fail-mode", "sometimes"},
+		{"run", "--data-dir", t.TempDir(), "--osv-fail-mode", "sometimes", "--", "true"},
+	} {
+		var out, errBuf bytes.Buffer
+		err := run(args, &out, &errBuf)
+		if err == nil || !strings.Contains(err.Error(), "OSVFailMode") {
+			t.Fatalf("%v: expected an invalid OSVFailMode error, got %v (stderr=%s)", args[0], err, errBuf.String())
+		}
+	}
+
+	// A valid mode is accepted and the wrapped command runs.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"name":"child-pkg","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/child-pkg/-/child-pkg-1.0.0.tgz"}}}}`)
+	}))
+	defer upstream.Close()
+	t.Setenv("GO_WANT_CAPGATE_CHILD", "1")
+	t.Setenv("WANT_IGNORE_SCRIPTS", "true")
+	t.Setenv("CHILD_EXIT_CODE", "")
+
+	var out, errBuf bytes.Buffer
+	err := run([]string{
+		"run",
+		"--upstream", upstream.URL,
+		"--data-dir", t.TempDir(),
+		"--osv=false",
+		"--osv-fail-mode", "Closed",
+		"--",
+		os.Args[0], "-test.run=^TestHelperChildProcess$",
+	}, &out, &errBuf)
+	if err != nil {
+		t.Fatalf("capgate run --osv-fail-mode closed failed: %v\nstderr:\n%s", err, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), osvOffWarning) {
+		t.Fatalf("expected a warning that --osv-fail-mode closed does nothing with --osv=false, got stderr:\n%s", errBuf.String())
+	}
+}
+
+const osvOffWarning = "--osv-fail-mode closed has no effect with --osv=false"
+
+// start prints the fail modes the proxy runs with, not the flags as typed,
+// and warns when --osv=false leaves --osv-fail-mode closed nothing to do. The
+// listen address is taken, so start returns right after its startup line.
+func TestCLIStartPrintsEffectiveFailModes(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		modes string // how the startup line ends
+		warn  bool
+	}{
+		{"defaults", nil, "osv: true, osv-fail-mode: open, fail-mode: closed)", false},
+		{"case and space ignored", []string{"--osv-fail-mode", " Closed ", "--fail-mode", "OPEN"}, "osv: true, osv-fail-mode: closed, fail-mode: open)", false},
+		{"empty values take the defaults", []string{"--osv-fail-mode", "", "--fail-mode", ""}, "osv: true, osv-fail-mode: open, fail-mode: closed)", false},
+		{"closed with OSV off", []string{"--osv=false", "--osv-fail-mode", "CLOSED"}, "osv: false, osv-fail-mode: closed, fail-mode: closed)", true},
+		{"open with OSV off", []string{"--osv=false"}, "osv: false, osv-fail-mode: open, fail-mode: closed)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"start", "--data-dir", t.TempDir(), "--addr", busy.Addr().String()}, tc.flags...)
+			var out, errBuf bytes.Buffer
+			if err := run(args, &out, &errBuf); err == nil {
+				t.Fatal("expected start to fail on an address that is taken")
+			}
+			if line := strings.TrimSpace(out.String()); !strings.HasPrefix(line, "capgate listening on ") || !strings.HasSuffix(line, tc.modes) {
+				t.Fatalf("startup line = %q, want it to end with %q", line, tc.modes)
+			}
+			if got := strings.Contains(errBuf.String(), osvOffWarning); got != tc.warn {
+				t.Fatalf("warning logged = %v, want %v; stderr:\n%s", got, tc.warn, errBuf.String())
+			}
+		})
 	}
 }

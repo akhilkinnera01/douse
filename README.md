@@ -101,12 +101,13 @@ flowchart LR
     Proxy -->|"5-tuple SHA-256 singleflight + memBudget"| SF["singleflight.Group"]
     SF -->|"SSRF IP-pinned fetch + same-origin auth + forced Accept: application/json"| Upstream["registry.npmjs.org"]
     Upstream -->|"Bounded gzip/tar (SRI, duplicate-path & manifest-ID verified)"| Analyzer["lexer + DeltaCap+ (v7) + mcpdiff"]
-    SF -->|"Two-sided 1.5s fail-open CVE + MAL-* query"| OSV["api.osv.dev"]
+    Proxy -->|"1.5s MAL-* + CVE lookup per requested version and baseline (osv-fail-mode open or closed)"| OSV["api.osv.dev"]
     Store["CAS Store (~/.capgate, OS kernel locks)"] -->|"Strictly older ADMITTED/APPROVED v_prev"| Analyzer
     Analyzer --> Policy["policy.Engine.Evaluate"]
     OSV --> Policy
     Policy -->|"ALLOW_FAST_LANE / APPROVED / WARN"| Allow["200 OK stream .tgz"]
     Policy -->|"QUARANTINE"| Block["403 Forbidden + ForensicLines + dist-tags.latest rewrite"]
+    Store -->|"MAL-* advisory on record while OSV gives no answer"| Block
     Allow & Block --> Audit["Fail-closed O(1)-tail SHA-256 audit.jsonl + decisions.json"]
 ```
 
@@ -116,7 +117,7 @@ Observing or fingerprinting an artifact (`OBSERVED`) never makes it a trusted ba
 
 1. **Explicit SHA-512 Approval (`APPROVED`):** Operator approved the exact digest via `capgate approve <pkg>@<ver> --sha512 <hex>`.
 2. **Lockfile TOFU Seed (`lockfile_seed`):** Operator seeded existing lockfile SHA-512 hashes via `capgate seed --lockfile package-lock.json`.
-3. **Standalone Clean Admission (`standalone_clean`):** Predecessor holds no sensitive/coupled capabilities, hooks, native binaries, or disqualifiers. If it was published less than 72h ago (or its publish time is unknown), it must also earn `ALLOW_FAST_LANE` against an anchor release that has been public for at least 72h, so a burst of copies of the same payload cannot vouch for itself. That check compares the predecessor with the anchor rather than with its own predecessor, so a capability the anchor already had does not count against it even if a release in between dropped it. With `--require-publish-timestamps=false` and no publish times, the anchor is just the next older release: that stops a payload published twice in a row, but not three or more times. If that anchor's tarball cannot be downloaded, the walk skips it and keeps looking for an older baseline instead of failing the install; if none qualifies, the requested version is evaluated with no baseline. A package left without a baseline is still not judged as brand-new if it has an older release published at least 72h ago (with `--require-publish-timestamps=false`, an older release with no publish time also counts): the slopsquatting and brand-new rules then do not apply, and all of its capabilities count as newly added. An aged release that has an OSV `MAL-*` advisory, or that is quarantined, blocked, revoked or warned without an approval, does not count, so a look-alike whose only aged release is flagged as malware is still checked as brand-new. If OSV cannot be reached, the release counts, as OSV lookups fail open throughout the bootstrap.
+3. **Standalone Clean Admission (`standalone_clean`):** Predecessor holds no sensitive/coupled capabilities, hooks, native binaries, or disqualifiers. If it was published less than 72h ago (or its publish time is unknown), it must also earn `ALLOW_FAST_LANE` against an anchor release that has been public for at least 72h, so a burst of copies of the same payload cannot vouch for itself. That check compares the predecessor with the anchor rather than with its own predecessor, so a capability the anchor already had does not count against it even if a release in between dropped it. With `--require-publish-timestamps=false` and no publish times, the anchor is just the next older release: that stops a payload published twice in a row, but not three or more times. If that anchor's tarball cannot be downloaded, the walk skips it and keeps looking for an older baseline instead of failing the install; if none qualifies, the requested version is evaluated with no baseline. A package left without a baseline is still not judged as brand-new if it has an older release published at least 72h ago (with `--require-publish-timestamps=false`, an older release with no publish time also counts): the slopsquatting and brand-new rules then do not apply, and all of its capabilities count as newly added. An aged release that has an OSV `MAL-*` advisory, or that is quarantined, blocked, revoked or warned without an approval, does not count, so a look-alike whose only aged release is flagged as malware is still checked as brand-new. If OSV cannot answer for an aged release, it counts under `--osv-fail-mode open` (the default), and the install is answered with 503 under `closed`. At most four aged releases are looked up, newest first; if all four are flagged, the package is checked as brand-new.
 4. **Aged Continuity Anchor (`aged_anchor_verified`):** Predecessor holding established sensitive capabilities (e.g. `axios`, `@aws-sdk/*`, `sharp`) passes OSV `MAL-*` screening and exhibits zero capability escalation against an older anchor release aged `>= 72h` (verified using `capgate`'s own `Accept: application/json` full packument fetch so abbreviated `pnpm` clients cannot strip `time` metadata).
 
 ---
@@ -127,7 +128,7 @@ Observing or fingerprinting an artifact (`OBSERVED`) never makes it a trusted ba
 Usage:
   capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate]
                 [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true]
-                [--fail-mode closed|open] [--require-publish-timestamps=true]
+                [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true]
                 [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256]
                 [--max-memory-mb 512]
                 [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256]
@@ -140,6 +141,7 @@ Usage:
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
+  capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]
@@ -159,7 +161,7 @@ Usage:
 - **Brand-New Packages (`prev == nil`):** A brand-new package with no prior release history cannot be diffed against a baseline. Protection on first publish relies on standalone hard disqualifiers (install hooks, `binding.gyp`, native binaries, non-registry deps, source×sink coupling, slopsquatting), OSV `MAL-*` advisories, and `--profile strict` (or a release cooldown).
 - **Runtime-Registered MCP Tools:** `capgate` statically diffs bundled `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `mcp.json`, and literal `server.tool(...)` / `registerTool(...)` schemas. MCP servers that fetch or synthesize tool descriptions dynamically at runtime can evade static diffs.
 - **Static JS Analysis Scope:** Custom JS bytecode VMs or low-entropy runtime decoders that never reference `globalThis[...]`/`process[...]`/`eval`/`Function` cannot be resolved statically. Newly introduced ordinary C2 domains inside an already-coupled file are logged in `NewEgressHosts` and SARIF; auto-blocking them requires `quarantine_new_egress_hosts: true` + `allowed_egress_hosts` in `policy.json`.
-- **Single-Node Storage Locking:** `decisions.json`, `approvals.json`, and `audit.jsonl` use OS kernel advisory locks (`flock` on Unix, `LockFileEx` on Windows). They are safe across multiple local processes on one host, **not** across multi-replica containers sharing NFS/EFS. Multi-replica deployments should run a single stateful proxy or front a shared read-through cache with centralized persistence.
+- **Single-Node Storage Locking:** `decisions.json`, `approvals.json`, and `audit.jsonl` use OS kernel advisory locks (`flock` on Unix, `LockFileEx` on Windows). They are safe across multiple local processes on one host, **not** across multi-replica containers sharing NFS/EFS. Each process caches rewritten package metadata for 30 seconds by default. When one process records a malware mark, another can still advertise that version as latest until its cached response expires. The tarball request checks the durable mark. Next time the metadata is rebuilt, it also checks the mark. Multi-replica deployments should run a single stateful proxy or front a shared read-through cache with centralized persistence.
 - **External Audit Head Anchoring:** `audit.jsonl` is SHA-256 hash-chained and verified fail-closed at startup and via `capgate audit --verify`. To detect full-file rewrite by a compromised host/root user, ship audit records or periodic head hashes to an external append-only sink (SIEM, S3 Object Lock, or WORM storage).
 - **Proxy Auth & Upstream Token Forwarding:** `capgate` binds to `127.0.0.1:4873` by default; `/healthz` and `/metrics` are unauthenticated local endpoints, and `approve`/`revoke`/`seed` are gated by OS filesystem permissions (`0700`/`0600`) on `--data-dir`. Client `Authorization` / `Npm-Auth-Type` headers are forwarded **same-origin only** to the configured upstream registry and stripped on cross-origin tarball CDN redirects.
 
