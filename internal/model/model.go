@@ -21,6 +21,7 @@ const (
 	CapMCPRugPull
 	CapNativeBinary
 	CapDynamicReflection
+	CapDownloadExec
 )
 
 var capabilityMeta = []struct {
@@ -37,6 +38,7 @@ var capabilityMeta = []struct {
 	{CapMCPRugPull, "MCP_RUG_PULL"},
 	{CapNativeBinary, "NATIVE_BINARY"},
 	{CapDynamicReflection, "DYNAMIC_REFLECTION"},
+	{CapDownloadExec, "DOWNLOAD_EXEC"},
 }
 
 // Has reports whether all bits in flag are set in c.
