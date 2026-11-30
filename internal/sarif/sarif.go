@@ -270,7 +270,7 @@ func FromFingerprint(toolVersion string, fp model.Fingerprint) Log {
 			NewSuspiciousEgress: fp.SuspiciousEgress,
 		},
 	}
-	if fp.Capabilities.Has(model.CapInstallHook) || fp.Capabilities.Has(model.CapPhantomGyp) || fp.Capabilities.Has(model.CapNativeBinary) || len(fp.SuspiciousEgress) > 0 {
+	if fp.Capabilities.Has(model.CapInstallHook) || fp.Capabilities.Has(model.CapPhantomGyp) || fp.Capabilities.Has(model.CapNativeBinary) || fp.Capabilities.Has(model.CapDownloadExec) || len(fp.SuspiciousEgress) > 0 {
 		dec.Decision = model.DecisionQuarantine
 	}
 	return FromDecision(toolVersion, dec)
@@ -278,6 +278,8 @@ func FromFingerprint(toolVersion string, fp model.Fingerprint) Log {
 
 func ruleForCapability(c model.Capability) (string, string) {
 	switch {
+	case c.Has(model.CapDownloadExec):
+		return "CAPGATE015", "DownloadExecute"
 	case c.Has(model.CapInstallHook):
 		return "CAPGATE005", "InstallHook"
 	case c.Has(model.CapPhantomGyp):

@@ -857,8 +857,8 @@ func TestFallbackSkipsAdmissionsThatNeedVerifying(t *testing.T) {
 	seedAdmitted(t, st, pkg, "1.0.0", versions["1.0.0"], "standalone_clean")
 	seedAdmitted(t, st, pkg, "1.0.1", versions["1.0.1"], "standalone_clean")
 
-	if got := warmDecision(t, st, reg.URL, pkg, "1.0.6"); got != string(model.DecisionAllowWarn) {
-		t.Fatalf("1.0.6 got %s, want ALLOW_WARN against the aged 1.0.0", got)
+	if got := warmDecision(t, st, reg.URL, pkg, "1.0.6"); got != string(model.DecisionQuarantine) {
+		t.Fatalf("1.0.6 got %s, want QUARANTINE against the aged 1.0.0", got)
 	}
 	events, err := st.QueryAudit(1)
 	if err != nil || len(events) != 1 {

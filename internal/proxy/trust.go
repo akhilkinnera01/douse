@@ -38,6 +38,7 @@ func (s *Server) ensurePrevFingerprint(
 		w := &predecessorWalk{
 			s:           s,
 			pkg:         pkg,
+			versions:    meta.versions,
 			candidates:  listPreviousVersions(pkg, targetVer, meta.versions, s.isDisallowedBaseline),
 			authHeaders: authHeaders,
 			authScope:   authScope,
@@ -112,6 +113,7 @@ func (s *Server) ensurePrevFingerprint(
 type predecessorWalk struct {
 	s           *Server
 	pkg         string
+	versions    map[string]versionMeta
 	candidates  []versionMeta // the older releases that may serve, newest first
 	authHeaders http.Header
 	authScope   string
@@ -452,6 +454,12 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 	return false, nil
 }
 
+// baselineUnverified is the baseline source recorded for a request judged
+// without a baseline although hasAgedRelease found an aged older release: the
+// package has a history, but none of it could be verified. A brand-new
+// package is recorded as "none", so the audit log tells the two apart.
+const baselineUnverified = "unverified"
+
 // maxAgedReleaseLookups caps the OSV lookups hasAgedRelease makes for one
 // request. Only a release with a malware advisory sends it on to the next
 // one, so a package would need that many flagged releases in a row to reach
@@ -517,7 +525,7 @@ func withPublishTime(fp model.Fingerprint, publishedAt time.Time) model.Fingerpr
 // Revision 2 is the first that, with missing publish timestamps allowed, lets
 // an anchor without a publish time vouch only if it is a trusted baseline
 // (anchorVouches).
-const trustRules = 2
+const trustRules = 3
 
 // needsReverification reports whether a stored ADMITTED record must be
 // verified again before it may serve as a baseline; fp is the release's
@@ -542,13 +550,19 @@ const trustRules = 2
 // revision 1 record is trusted as before; one written while missing
 // timestamps were allowed keeps its trust if they are required later.
 func (s *Server) needsReverification(rec model.DecisionRecord, fp *model.Fingerprint) bool {
-	if rec.State != model.TrustAdmitted || rec.BaselineSource == "lockfile_seed" || publishedOutsideWindow(fp.PublishedAt) {
+	if rec.State != model.TrustAdmitted || rec.BaselineSource == "lockfile_seed" {
+		return false
+	}
+	if rec.TrustRules < 3 && fp.Capabilities.Has(model.CapDownloadExec) {
+		return true
+	}
+	if publishedOutsideWindow(fp.PublishedAt) {
 		return false
 	}
 	switch {
 	case rec.TrustRules < 1:
 		return true
-	case rec.TrustRules < trustRules:
+	case rec.TrustRules < 2:
 		return s.cfg.AllowMissingPublishTimestamps &&
 			rec.BaselineSource != "none" && rec.BaselineSource != "cached_approved"
 	}
@@ -693,8 +707,8 @@ func (s *Server) fetchPredecessorFingerprint(
 //     PHANTOM_GYP, INSTALL_HOOK, CODE_EXEC+OBFUSCATION, DYNAMIC_REFLECTION+OBFUSCATION) ->
 //     require aged (>=72h) OSV-clean zero-escalation continuity against an older anchor release.
 //  5. Clean low-capability predecessors -> TrustAdmitted ("standalone_clean"); one
-//     younger than 72h or of unknown age must first earn ALLOW_FAST_LANE against a
-//     continuity anchor.
+//     younger than 72h, of unknown age, or holding a download-and-execute pattern
+//     must first earn ALLOW_FAST_LANE against a continuity anchor.
 //
 // Without publish times, an anchor that the predecessor passes against must
 // also be a trusted baseline before it vouches for it (anchorVouches). w is
@@ -798,14 +812,13 @@ func (s *Server) verifyPredecessorTrust(
 		// predecessor; when there is none it takes the oldest older release,
 		// which loadContinuityAnchor accepts only if it is 72h old itself. When
 		// missing timestamps are allowed and a version has none, the anchor is
-		// the next older release, which can be another copy of the same
-		// payload. It then vouches only if it is a trusted baseline itself
-		// (anchorVouches), so copies of a payload cannot vouch for one another
-		// however many of them there are.
-		if !publishedOutsideWindow(fp.PublishedAt) {
+		// next older release. Undated anchors must earn trust themselves.
+		if !publishedOutsideWindow(fp.PublishedAt) || fp.Capabilities.Has(model.CapDownloadExec) {
 			age := "is younger than 72h"
 			if fp.PublishedAt.IsZero() {
 				age = "has no publish time"
+			} else if publishedOutsideWindow(fp.PublishedAt) {
+				age = "holds a download-and-execute pattern"
 			}
 			if anchorMeta == nil {
 				return false, false, fmt.Sprintf("predecessor %s %s and has no older release to verify against", fp.Version, age), nil
@@ -842,7 +855,7 @@ func (s *Server) verifyPredecessorTrust(
 			if verdict.Decision != model.DecisionAllowFastLane {
 				return false, false, fmt.Sprintf("predecessor %s %s and would get %s against anchor %s (%s)", fp.Version, age, verdict.Decision, anchorFP.Version, verdict.Reason), nil
 			}
-			why, err := s.anchorVouches(ctx, w, fp, anchorMeta)
+			why, err := s.anchorVouches(ctx, w, fp, anchorMeta, anchorFP)
 			if err != nil {
 				return false, false, "", err
 			}
@@ -891,7 +904,7 @@ func (s *Server) verifyPredecessorTrust(
 		len(anchorDelta.MCPDiffs) > 0 || len(anchorDelta.ScriptsChanged) > 0 {
 		return false, true, fmt.Sprintf("unreviewed capability escalation vs %s (%s)", anchorFP.Version, anchorDelta.Added.String()), nil
 	}
-	why, err := s.anchorVouches(ctx, w, fp, anchorMeta)
+	why, err := s.anchorVouches(ctx, w, fp, anchorMeta, anchorFP)
 	if err != nil {
 		return false, false, "", err
 	}
@@ -996,8 +1009,24 @@ func (s *Server) loadContinuityAnchor(
 // any candidate, which counts against maxPredecessorBootstrapHops, so a chain
 // is followed at most that far. The error is an OSV refusal from a release in
 // the anchor's chain, which ends the walk (see ensurePrevFingerprint).
-func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *model.Fingerprint, anchorMeta *versionMeta) (string, error) {
-	if !s.anchorNeedsTrust(fp, anchorMeta) {
+func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *model.Fingerprint, anchorMeta *versionMeta, anchor *model.Fingerprint) (string, error) {
+	if anchor.Capabilities.Has(model.CapDownloadExec) {
+		// Only an aged first release can start a chain on age alone. Inspect
+		// the complete version list: an unavailable or disallowed older
+		// release still means that this is not the first release.
+		if w != nil && len(w.versions) > 0 && publishedOutsideWindow(anchorMeta.publishedAt) {
+			first := true
+			for version := range w.versions {
+				if compareSemver(version, anchorMeta.version) < 0 {
+					first = false
+					break
+				}
+			}
+			if first {
+				return "", nil
+			}
+		}
+	} else if !s.anchorNeedsTrust(fp, anchorMeta) {
 		return "", nil
 	}
 	age := "has no publish time"
