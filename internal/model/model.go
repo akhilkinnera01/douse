@@ -213,6 +213,10 @@ const (
 	DecisionAllowApproved DecisionKind = "ALLOW_APPROVED"
 	DecisionAllowWarn     DecisionKind = "ALLOW_WARN"
 	DecisionQuarantine    DecisionKind = "QUARANTINE"
+	// DecisionMalwareMarkCleared is not a verdict: an audit event with it
+	// records that an operator cleared the OSV malware advisories on record
+	// for the version (capgate clear-malware-mark).
+	DecisionMalwareMarkCleared DecisionKind = "MALWARE_MARK_CLEARED"
 )
 
 // PolicyDecision is the final verdict and forensic explanation produced by the policy engine.
@@ -312,9 +316,10 @@ func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 // MalwareOnRecord and OnRecordOmitted name the malware advisories on record
 // that kept the version quarantined while OSV gave no answer for it (see
 // DeltaReport); OnRecordOmitted is 1 with no ID listed for a mark that has no
-// advisory on record, such as one rebuilt from this log. The OSV fields are
-// omitempty so entries written before they existed still hash to the same
-// value and the chain keeps verifying.
+// advisory on record, such as one rebuilt from this log. On a
+// MALWARE_MARK_CLEARED event they name the advisories cleared. The OSV
+// fields are omitempty so entries written before they existed still hash to
+// the same value and the chain keeps verifying.
 type AuditEvent struct {
 	Timestamp         time.Time    `json:"timestamp"`
 	Package           string       `json:"package"`

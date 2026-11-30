@@ -443,6 +443,74 @@ func TestCLISeedSkipsMalwareAdvisoryOnRecord(t *testing.T) {
 	}
 }
 
+// clear-malware-mark takes a version's malware mark away for an operator who
+// has checked the advisory: it needs a reason, writes an audit event naming
+// the advisories it clears before it clears them, keeps the record's state
+// and says that a running capgate keeps refusing the version until it
+// restarts.
+func TestCLIClearMalwareMark(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDecisionAfterOSVAnswer(model.DecisionRecord{
+		Package: "left-pad", Version: "1.3.0", SHA512: "ab12", State: model.TrustQuarantined,
+		Reason:            "OSV malware advisory MAL-2025-1 and 1 more flags this exact version as malicious",
+		MalwareAdvisories: []string{"MAL-2025-1"}, MalwareOmitted: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"clear-malware-mark", "left-pad@1.3.0", "--data-dir", dataDir}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--reason") {
+		t.Fatalf("clear-malware-mark without --reason = %v, want the usage error", err)
+	}
+	if rec, err := st.GetDecision("left-pad", "1.3.0"); err != nil || !rec.HasMalwareAdvisory() {
+		t.Fatalf("a refused clear-malware-mark changed the record: %+v %v", rec, err)
+	}
+
+	if err := run([]string{"clear-malware-mark", "left-pad@1.3.0", "--reason", "vendor confirmed a false positive", "--by", "alice", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("clear-malware-mark failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	for _, want := range []string{"Cleared the malware mark of left-pad@1.3.0 (was OSV malware advisory MAL-2025-1 and 1 more)", "Restart capgate"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("clear-malware-mark output %q, want it to say %q", out.String(), want)
+		}
+	}
+	const wantReason = "malware mark cleared via CLI by alice: vendor confirmed a false positive (was OSV malware advisory MAL-2025-1 and 1 more)"
+	reopened, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := reopened.GetDecision("left-pad", "1.3.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.HasMalwareAdvisory() || rec.State != model.TrustQuarantined || !rec.Quarantined || rec.Reason != wantReason {
+		t.Fatalf("record after clear-malware-mark: %+v; want QUARANTINED, no advisory, reason %q", rec, wantReason)
+	}
+	events, err := reopened.QueryAudit(0)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("audit log holds %d events (%v), want the clearance", len(events), err)
+	}
+	ev := events[0]
+	if ev.Decision != model.DecisionMalwareMarkCleared || ev.Package != "left-pad" || ev.NewVersion != "1.3.0" || ev.SHA512 != "ab12" || ev.Reason != wantReason ||
+		len(ev.MalwareOnRecord) != 1 || ev.MalwareOnRecord[0] != "MAL-2025-1" || ev.OnRecordOmitted != 1 {
+		t.Fatalf("audit event %+v, want MALWARE_MARK_CLEARED naming MAL-2025-1 and 1 more", ev)
+	}
+	if _, err := reopened.VerifyAuditChain(); err != nil {
+		t.Fatalf("audit chain after the clearance: %v", err)
+	}
+
+	for _, spec := range []string{"left-pad@1.3.0", "left-pad@9.9.9"} {
+		err := run([]string{"clear-malware-mark", spec, "--reason", "again", "--data-dir", dataDir}, &out, &errBuf)
+		if err == nil || !strings.Contains(err.Error(), "no OSV malware advisory is on record") {
+			t.Fatalf("clear-malware-mark %s with no advisory on record = %v, want it refused", spec, err)
+		}
+	}
+}
+
 func TestCLIArchiveLimitFlags(t *testing.T) {
 	maxPack, lim, err := parseArchiveLimits(64, 48, 256, 16, 12000)
 	if err != nil {

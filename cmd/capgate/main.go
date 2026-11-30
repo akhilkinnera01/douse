@@ -79,6 +79,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runApprove(rest, stdout, stderr)
 	case "revoke":
 		return runRevoke(rest, stdout, stderr)
+	case "clear-malware-mark":
+		return runClearMalwareMark(rest, stdout, stderr)
 	case "allowlist":
 		return runAllowlist(rest, stdout, stderr)
 	case "seed":
@@ -114,6 +116,7 @@ Usage:
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
+  capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]   # after checking an OSV malware advisory; restart capgate afterwards
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
@@ -716,6 +719,65 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "Revoked approval for %s@%s\n", pkg, ver)
+	return nil
+}
+
+// runClearMalwareMark clears the OSV malware advisories on record for a
+// version, which keep it quarantined while OSV gives no answer for it, after
+// an operator has checked them: for an advisory that OSV withdrew while it
+// could not be reached, or with OSV turned off. It writes an audit event
+// naming the advisories before it clears them. A running capgate holds the
+// mark in memory and keeps refusing the version until it restarts, and an
+// answer from OSV that still lists an advisory records it again.
+func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
+	defaultDataDir, err := store.DefaultDir()
+	if err != nil {
+		defaultDataDir = ".capgate"
+	}
+
+	fs := flag.NewFlagSet("clear-malware-mark", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	by := fs.String("by", currentUser(), "operator clearing the mark")
+	reason := fs.String("reason", "", "why the advisory no longer applies (required)")
+	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || strings.TrimSpace(*reason) == "" {
+		return errors.New("usage: capgate clear-malware-mark <pkg>@<ver> --reason \"...\" [--by user] [--data-dir ~/.capgate]")
+	}
+	pkg, ver, err := parsePkgVersion(pos[0])
+	if err != nil {
+		return err
+	}
+	st, err := store.New(*dataDir)
+	if err != nil {
+		return err
+	}
+	was := ""
+	_, err = st.ClearMalwareAdvisories(pkg, ver, func(rec model.DecisionRecord) model.AuditEvent {
+		was = "OSV malware advisory " + policy.FormatAdvisoryIDs(rec.MalwareAdvisories, rec.MalwareOmitted)
+		return model.AuditEvent{
+			Timestamp:       time.Now().UTC(),
+			Package:         pkg,
+			NewVersion:      ver,
+			SHA512:          rec.SHA512,
+			Decision:        model.DecisionMalwareMarkCleared,
+			Reason:          fmt.Sprintf("malware mark cleared via CLI by %s: %s (was %s)", *by, strings.TrimSpace(*reason), was),
+			MalwareOnRecord: rec.MalwareAdvisories,
+			OnRecordOmitted: rec.MalwareOmitted,
+		}
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("no OSV malware advisory is on record for %s@%s", pkg, ver)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Cleared the malware mark of %s@%s (was %s) and recorded it in the audit log.\n", pkg, ver, was)
+	fmt.Fprintln(stdout, "Restart capgate: a running proxy keeps refusing the version until then. An OSV answer that still lists an advisory marks it again.")
 	return nil
 }
 

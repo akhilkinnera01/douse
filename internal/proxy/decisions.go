@@ -78,8 +78,9 @@ func (s *Server) seedQuarantineState() error {
 				} else {
 					delete(rebuilt, key)
 				}
-			case existed && old.malware && ev.OSVStatus == model.OSVAnswered:
-				// OSV answered without an advisory, which clears the mark.
+			case existed && old.malware && (ev.OSVStatus == model.OSVAnswered || ev.Decision == model.DecisionMalwareMarkCleared):
+				// OSV answered without an advisory, or an operator cleared
+				// the mark (capgate clear-malware-mark), which clears it.
 				// The entry stays, as every entry replayed from the log does.
 				old.malware = false
 				s.quarantined[key] = old
