@@ -1,8 +1,10 @@
 package capability
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/akhilkinnera01/capgate/internal/lexer"
@@ -145,5 +147,31 @@ func TestBracketTablesMatchScans(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestSortTextCountsTheTextItCompares checks that sorting the text of
+// tokens counts toward the work limit, as hashing it does. Each string is
+// compared about log2(n) times, up to the end of the prefix they share, so
+// sorting 1,024 strings of 1 KiB counts at least ten steps for each 64
+// bytes, more than a scan of no tokens may take.
+func TestSortTextCountsTheTextItCompares(t *testing.T) {
+	t.Parallel()
+	const n, size = 1024, 1 << 10
+	prefix := strings.Repeat("k", size-4)
+	strs := make([]string, n)
+	for i := range strs {
+		strs[i] = fmt.Sprintf("%s%04d", prefix, n-i)
+	}
+	s := newFileScan(nil, true)
+	s.sortText(strs)
+	if !slices.IsSorted(strs) {
+		t.Fatal("sortText left the strings unsorted")
+	}
+	if want := int64(n*size) * 10 >> 6; s.steps < want {
+		t.Fatalf("sorting %d bytes in %d strings counted %d steps, want at least %d", n*size, n, s.steps, want)
+	}
+	if !s.over() {
+		t.Fatalf("%d steps are within the limit of %d", s.steps, s.limit)
 	}
 }
