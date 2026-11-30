@@ -21,7 +21,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 11
+const AnalyzerVersion = 12
 
 const (
 	maxSnippetLen      = 160
@@ -669,6 +669,7 @@ func buildFingerprint(
 		packageBudget = lexer.NewFoldBudget(analyzed)
 	}
 
+	imported := map[string]bool{}
 	for _, name := range filenames {
 		content := files[name]
 		fp.TotalBytes += int64(len(content))
@@ -682,6 +683,21 @@ func buildFingerprint(
 		tokens, err := sourceTokens(name, content, budget)
 		if err != nil {
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
+		}
+		if len(fp.RegistryDependencies) > 0 {
+			for _, ref := range extractImports(tokens, collectRequireAliases(tokens)) {
+				mod := ref.module
+				if strings.HasPrefix(mod, "@") {
+					scope, rest, _ := strings.Cut(mod, "/")
+					pkg, _, _ := strings.Cut(rest, "/")
+					mod = scope + "/" + pkg
+				} else {
+					mod, _, _ = strings.Cut(mod, "/")
+				}
+				if _, ok := fp.RegistryDependencies[mod]; ok {
+					imported[mod] = true
+				}
+			}
 		}
 		ev, caps, arts, hosts, susp, err := analyzeSourceDetailed(name, content, tokens, bounded)
 		if err != nil {
@@ -711,6 +727,7 @@ func buildFingerprint(
 		}
 	}
 
+	fp.ImportedDependencies = slices.Sorted(maps.Keys(imported))
 	if len(extraArtifacts) > 0 {
 		fp.MCPArtifacts = append(fp.MCPArtifacts, extraArtifacts...)
 	}
@@ -829,6 +846,17 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 			}
 		}
 	} else {
+		for name, target := range next.RegistryDependencies {
+			if old, existed := prev.RegistryDependencies[name]; existed && target == old {
+				continue
+			}
+			report.AddedRegistryDependencies = append(report.AddedRegistryDependencies, name)
+			if _, used := slices.BinarySearch(next.ImportedDependencies, name); !used {
+				report.UnimportedDependencies = append(report.UnimportedDependencies, name)
+			}
+		}
+		slices.Sort(report.AddedRegistryDependencies)
+		slices.Sort(report.UnimportedDependencies)
 		report.AddedNonstandardModules = diffStringSets(prev.NonstandardModules, next.NonstandardModules)
 		report.NewEgressHosts = diffStringSets(prev.EgressHosts, next.EgressHosts)
 		report.NewSuspiciousEgress = diffStringSets(prev.SuspiciousEgress, next.SuspiciousEgress)
@@ -1336,6 +1364,16 @@ func (s *fileScan) isCharCodeFlood(idx int) bool {
 	return numArgs >= 6
 }
 
+func registryTarget(name, spec string) string {
+	if target, alias := strings.CutPrefix(spec, "npm:"); alias {
+		if i := strings.LastIndex(target, "@"); i > 0 {
+			target = target[:i]
+		}
+		return target
+	}
+	return name
+}
+
 func inspectRemoteDeps(fp *model.Fingerprint, section string, deps map[string]string) {
 	if len(deps) == 0 {
 		return
@@ -1347,7 +1385,12 @@ func inspectRemoteDeps(fp *model.Fingerprint, section string, deps map[string]st
 	slices.Sort(names)
 	for _, name := range names {
 		spec := strings.TrimSpace(deps[name])
-		if isNonRegistryDepSpec(spec) {
+		if !isNonRegistryDepSpec(spec) {
+			if fp.RegistryDependencies == nil {
+				fp.RegistryDependencies = map[string]string{}
+			}
+			fp.RegistryDependencies[name] = registryTarget(name, spec)
+		} else {
 			if fp.NonRegistryDeps == nil {
 				fp.NonRegistryDeps = make(map[string]string)
 			}

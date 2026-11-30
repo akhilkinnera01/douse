@@ -149,6 +149,9 @@ func (s *Server) tryServeFromCAS(
 	fpCopy.Version = vm.version
 	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
+	if err := s.checkDependencyHistory(ctx, &delta, &fpCopy, authHeaders); err != nil {
+		return tarballEvalResult{}, false, err
+	}
 	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
 		return tarballEvalResult{}, false, err
 	}
@@ -377,6 +380,9 @@ func (s *Server) fetchAndEvaluateTarball(
 		baselineOSV = ""
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
+	if err := s.checkDependencyHistory(ctx, &delta, &fp, authHeaders); err != nil {
+		return tarballEvalResult{}, err
+	}
 	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
 		return tarballEvalResult{}, err
 	}
