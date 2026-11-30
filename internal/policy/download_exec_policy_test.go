@@ -107,3 +107,40 @@ func TestDownloadExecCanBeDeniedByName(t *testing.T) {
 		t.Fatalf("got %s (%s), want the deny rule", dec.Decision, dec.Reason)
 	}
 }
+
+// TestUnverifiedHistoryReasons checks that a verdict reached without a
+// baseline for a package with an aged older release names its unverified
+// history, whatever the verdict, and one for a brand-new package does not.
+func TestUnverifiedHistoryReasons(t *testing.T) {
+	net := dlxFingerprint("2.0.0", model.CapNetEgress)
+	cases := []struct {
+		name     string
+		profile  policy.Profile
+		next     model.Fingerprint
+		added    model.Capability
+		decision model.DecisionKind
+		want     string
+	}{
+		{"warn", policy.ProfileBalanced, net, model.CapNetEgress, model.DecisionAllowWarn, "unverified history"},
+		{"strict", policy.ProfileStrict, net, model.CapNetEgress, model.DecisionQuarantine, "unverified history"},
+		{"dropper", policy.ProfileBalanced, dlxFingerprint("2.0.0", dlxBits), dlxBits, model.DecisionQuarantine, "unverified history"},
+		{"audit-only dropper", policy.ProfileAuditOnly, dlxFingerprint("2.0.0", dlxBits), dlxBits, model.DecisionAllowWarn, "unverified history"},
+		{"fast lane", policy.ProfileBalanced, dlxFingerprint("2.0.0", 0), 0, model.DecisionAllowFastLane, "no verified baseline"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := dlxEngine(t, tc.profile)
+			dec := eng.Evaluate(model.DeltaReport{Added: tc.added, Established: true}, tc.next, nil, nil, nil)
+			if dec.Decision != tc.decision || !strings.Contains(dec.Reason, tc.want) {
+				t.Fatalf("got %s (%s), want %s with %q", dec.Decision, dec.Reason, tc.decision, tc.want)
+			}
+			if strings.Contains(dec.Reason, "brand-new") {
+				t.Fatalf("reason %q calls a package with a history brand-new", dec.Reason)
+			}
+			brandNew := eng.Evaluate(model.DeltaReport{Added: tc.added}, tc.next, nil, nil, nil)
+			if strings.Contains(brandNew.Reason, "unverified history") || strings.Contains(brandNew.Reason, "no verified baseline") {
+				t.Fatalf("brand-new reason %q names an unverified history", brandNew.Reason)
+			}
+		})
+	}
+}

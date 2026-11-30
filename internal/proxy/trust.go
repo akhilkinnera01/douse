@@ -452,6 +452,12 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 	return false, nil
 }
 
+// baselineUnverified is the baseline source recorded for a request judged
+// without a baseline although hasAgedRelease found an aged older release: the
+// package has a history, but none of it could be verified. A brand-new
+// package is recorded as "none", so the audit log tells the two apart.
+const baselineUnverified = "unverified"
+
 // maxAgedReleaseLookups caps the OSV lookups hasAgedRelease makes for one
 // request. Only a release with a malware advisory sends it on to the next
 // one, so a package would need that many flagged releases in a row to reach

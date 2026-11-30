@@ -162,6 +162,9 @@ func (s *Server) tryServeFromCAS(
 			return tarballEvalResult{}, false, err
 		}
 		delta.Established = established
+		if established {
+			baselineSource = baselineUnverified
+		}
 	}
 
 	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
@@ -362,6 +365,9 @@ func (s *Server) fetchAndEvaluateTarball(
 			return tarballEvalResult{}, err
 		}
 		delta.Established = established
+		if established {
+			baselineSource = baselineUnverified
+		}
 	}
 
 	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
