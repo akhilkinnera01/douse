@@ -217,6 +217,12 @@ type dxAssign struct {
 	from, to int
 }
 
+// dxTaintMemo is what exprTaint found for a range of tokens.
+type dxTaintMemo struct {
+	level   uint8
+	literal bool
+}
+
 type dxExecutor struct {
 	open     int // "(" of new Promise(...)
 	fn       int
@@ -255,6 +261,7 @@ type dxAnalysis struct {
 	endSteps       int // tokens exprEnd has scanned, for tests
 	budget         int
 	exhausted      bool
+	memo           map[uint64]dxTaintMemo // exprTaint results of the current pass of computeTaint
 	findings       []downloadExecFinding
 	seen           map[string]bool
 }
@@ -1327,6 +1334,15 @@ func (a *dxAnalysis) collectAssignments() {
 		}
 		a.assigns = append(a.assigns, dxAssign{bind: b, from: s.from, to: s.to})
 	}
+	// Inner assignments first: in a = b = c the value of b = c is traced
+	// before a's, so tracing a's can use it (see exprTaint).
+	sort.SliceStable(a.assigns, func(x, y int) bool {
+		p, q := a.assigns[x], a.assigns[y]
+		if p.to != q.to {
+			return p.to < q.to
+		}
+		return p.from > q.from
+	})
 }
 
 func isAssignOp(v string) bool {
@@ -1869,7 +1885,10 @@ func (a *dxAnalysis) hasShellOption(args [][2]int) bool {
 // computeTaint propagates fetched content through bindings, callback
 // parameters, promise executors and function returns until nothing changes.
 func (a *dxAnalysis) computeTaint() {
+	a.memo = map[uint64]dxTaintMemo{}
+	defer func() { a.memo = nil }()
 	for pass := 0; pass < 8 && !a.exhausted; pass++ {
+		clear(a.memo)
 		changed := false
 		raise := func(b int, lvl uint8) {
 			if lvl > a.binds[b].taint {
@@ -2001,7 +2020,31 @@ func (a *dxAnalysis) callFrame(c *dxCall) (capLvl, forced uint8) {
 // exprTaint returns the taint of the expression in tokens [from, to) and
 // whether a literal sits at its top level. Function bodies inside it are
 // skipped: their values only flow out through calls.
+//
+// Within a pass of computeTaint a range is traced once: names destructured
+// from one initializer share it, and tracing it again for each name made
+// the cost names times elements. A traced range costs one step after that.
 func (a *dxAnalysis) exprTaint(from, to int) (uint8, bool) {
+	key := uint64(from)<<32 | uint64(uint32(to))
+	if a.memo != nil {
+		if m, ok := a.memo[key]; ok {
+			if a.budget <= 0 {
+				a.exhausted = true
+				return taintNone, m.literal
+			}
+			a.budget--
+			return m.level, m.literal
+		}
+	}
+	lvl, literal := a.traceExpr(from, to)
+	if a.memo != nil && !a.exhausted {
+		a.memo[key] = dxTaintMemo{level: lvl, literal: literal}
+	}
+	return lvl, literal
+}
+
+// traceExpr is exprTaint without the remembered results.
+func (a *dxAnalysis) traceExpr(from, to int) (uint8, bool) {
 	type frame struct {
 		level, capLvl, forced uint8
 		brace                 bool
@@ -2033,6 +2076,23 @@ func (a *dxAnalysis) exprTaint(from, to int) (uint8, bool) {
 			}
 			if b := a.resolve(tok.Value, i); b >= 0 && a.binds[b].taint > cur.level {
 				cur.level = a.binds[b].taint
+			}
+			// x = v has the value of v. In a chain a = b = c each link
+			// is an assignment computeTaint traced earlier in the pass,
+			// so its result stands in for the rest of the chain; read
+			// token by token, the chain cost its length squared.
+			if a.memo != nil && i+2 < to && t[i+1].Kind == lexer.TokenPunct && isAssignOp(t[i+1].Value) {
+				if e := a.exprEnd(i + 2); e <= to {
+					if m, ok := a.memo[uint64(i+2)<<32|uint64(uint32(e))]; ok {
+						if m.level > cur.level {
+							cur.level = m.level
+						}
+						if len(stack) == 0 && m.literal {
+							literal = true
+						}
+						i = e - 1
+					}
+				}
 			}
 		case lexer.TokenString, lexer.TokenTemplate, lexer.TokenTemplateHead, lexer.TokenTemplateMiddle, lexer.TokenTemplateTail, lexer.TokenNumber:
 			if len(stack) == 0 && tok.Value != "" {
