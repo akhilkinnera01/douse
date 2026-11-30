@@ -21,7 +21,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 9
+const AnalyzerVersion = 10
 
 const (
 	maxSnippetLen      = 160
@@ -452,6 +452,7 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 // from tarball inspection (precompiled native addons, WASM binaries, and
 // dependency maps for URL/git dependency smuggling detection).
 type PackageExtras struct {
+	ReachableFiles       map[string]bool
 	NativeBinaries       []string
 	WasmModules          []string
 	Dependencies         map[string]string
@@ -467,6 +468,7 @@ type FingerprintInput struct {
 	HasBindingGyp        bool
 	Files                map[string][]byte
 	ExtraArtifacts       []model.MCPArtifact
+	ReachableFiles       map[string]bool
 	NativeBinaries       []string
 	WasmModules          []string
 	Dependencies         map[string]string
@@ -495,6 +497,7 @@ func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 		in.Files,
 		in.ExtraArtifacts,
 		PackageExtras{
+			ReachableFiles:       in.ReachableFiles,
 			NativeBinaries:       in.NativeBinaries,
 			WasmModules:          in.WasmModules,
 			Dependencies:         in.Dependencies,
@@ -655,7 +658,7 @@ func buildFingerprint(
 	if bounded {
 		analyzed := 0
 		for _, name := range filenames {
-			if isAnalyzableScript(name, files[name]) {
+			if extras.ReachableFiles[name] || isAnalyzableScript(name, files[name]) {
 				analyzed += len(files[name])
 			}
 		}
@@ -665,7 +668,7 @@ func buildFingerprint(
 	for _, name := range filenames {
 		content := files[name]
 		fp.TotalBytes += int64(len(content))
-		if !isAnalyzableScript(name, content) {
+		if !extras.ReachableFiles[name] && !isAnalyzableScript(name, content) {
 			continue
 		}
 		var budget *lexer.FoldBudget
@@ -681,6 +684,9 @@ func buildFingerprint(
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
 		fp.Capabilities |= caps
+		if extras.ReachableFiles[name] {
+			fp.NonstandardModules = append(fp.NonstandardModules, name)
+		}
 		if caps != 0 {
 			if fp.FileCaps == nil {
 				fp.FileCaps = make(map[string]model.Capability)
@@ -800,6 +806,7 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 	// 1. Static egress host & suspicious sink delta (raw public IPs, webhooks, OAST/C2).
 	if prev == nil {
 		if len(next.EgressHosts) > 0 {
+			report.AddedNonstandardModules = slices.Clone(next.NonstandardModules)
 			report.NewEgressHosts = slices.Clone(next.EgressHosts)
 		}
 		if len(next.SuspiciousEgress) > 0 {
@@ -812,6 +819,7 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 			}
 		}
 	} else {
+		report.AddedNonstandardModules = diffStringSets(prev.NonstandardModules, next.NonstandardModules)
 		report.NewEgressHosts = diffStringSets(prev.EgressHosts, next.EgressHosts)
 		report.NewSuspiciousEgress = diffStringSets(prev.SuspiciousEgress, next.SuspiciousEgress)
 
@@ -912,6 +920,17 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
 
+		// Builtin module loading APIs accept the module name as their first argument.
+		if i >= 2 && i+1 < len(tokens) && tokens[i-1].Value == "." && tokens[i+1].Value == "(" &&
+			((tokens[i-2].Value == "process" && (tok.Value == "getBuiltinModule" || tok.Value == "binding")) ||
+				(tokens[i-2].Value == "module" && tok.Value == "_load")) {
+			if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+				if tok.Value == "binding" && mod == "spawn_sync" {
+					mod = "child_process"
+				}
+				refs = append(refs, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+			}
+		}
 		// CommonJS require(...), createRequire aliases, obj.require(...), or obj["require"](...)
 		if tok.Kind == lexer.TokenIdent && (tok.Value == "require" || requireAliases[tok.Value]) && i+1 < len(tokens) && tokens[i+1].Value == "(" {
 			if mod, ok := extractFirstStringArg(tokens, i+1); ok {

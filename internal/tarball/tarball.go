@@ -66,6 +66,7 @@ var (
 // size, and the lexer tokens handed to analysis per file and per archive.
 // Any field <= 0 falls back to its default value.
 type Limits struct {
+	ScratchDir           string `json:"-"`
 	MaxCompressedBytes   int64
 	MaxUncompressedBytes int64
 	MaxFiles             int
@@ -113,6 +114,10 @@ func (l Limits) withDefaults() Limits {
 type PackageJSON struct {
 	Name                 string            `json:"name"`
 	Version              string            `json:"version"`
+	Main                 string            `json:"main,omitempty"`
+	Module               string            `json:"module,omitempty"`
+	Exports              json.RawMessage   `json:"exports,omitempty"`
+	Browser              json.RawMessage   `json:"browser,omitempty"`
 	Bin                  json.RawMessage   `json:"bin,omitempty"`
 	Scripts              map[string]string `json:"scripts,omitempty"`
 	Dependencies         map[string]string `json:"dependencies,omitempty"`
@@ -162,6 +167,7 @@ type Result struct {
 	HasBindingGyp  bool
 	NativeBinaries []string
 	WasmModules    []string
+	ReachableFiles map[string]bool
 	SourceFiles    map[string][]byte
 	MCPArtifacts   []model.MCPArtifact
 	FileCount      int
@@ -289,6 +295,8 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 	uncompLR := io.LimitReader(gz, limits.MaxUncompressedBytes+1).(*io.LimitedReader)
 	tr := tar.NewReader(uncompLR)
 
+	graph := newModuleGraph(limits)
+	defer graph.close()
 	res := &Result{}
 	if keep {
 		res.SourceFiles = make(map[string][]byte)
@@ -298,6 +306,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 		entryCount       int
 		fallbackPkgBytes []byte
 		exactPkgFound    bool
+		manifestDir      string
 		seenPaths        = make(map[string]bool)
 		scratch          []byte
 	)
@@ -395,21 +404,18 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			res.WasmModules = append(res.WasmModules, cleanName)
 		}
 
-		needsContent := isSource || isExecCandidate
-		if keep {
-			needsContent = needsContent || isExactPkg || isTopLevelPkg || isArtifact
-		}
+		reuse := !keep || !(isSource || isExecCandidate || isArtifact || isExactPkg || isTopLevelPkg)
 		var buf []byte
-		if !keep {
+		if reuse {
 			// A larger file replaces the scratch buffer rather than being
 			// read while it is still held.
-			if needsContent && int64(cap(scratch)) < hdr.Size {
+			if int64(cap(scratch)) < hdr.Size {
 				scratch = nil
 			}
 			buf = scratch
 		}
-		n, content, err := readBoundedEntry(tr, hdr.Size, limits.MaxSingleFileBytes, needsContent, buf)
-		if !keep && cap(content) > cap(scratch) {
+		n, content, err := readBoundedEntry(tr, hdr.Size, limits.MaxSingleFileBytes, true, buf)
+		if reuse && cap(content) > cap(scratch) {
 			scratch = content
 		}
 		if compLR.N <= 0 {
@@ -430,7 +436,8 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			return nil, fmt.Errorf("%w: total file bytes %d exceeds limit %d", ErrLimitExceeded, res.TotalBytes, limits.MaxUncompressedBytes)
 		}
 
-		if keep && isExactPkg {
+		if isExactPkg {
+			manifestDir = path.Dir(cleanName)
 			var pj PackageJSON
 			if err := json.Unmarshal(content, &pj); err != nil {
 				return nil, fmt.Errorf("tarball: parse %s: %w", cleanName, err)
@@ -439,16 +446,21 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			res.HasPackage = true
 			exactPkgFound = true
 			fallbackPkgBytes = nil
-		} else if keep && isTopLevelPkg && fallbackPkgBytes == nil {
-			fallbackPkgBytes = content
+		} else if isTopLevelPkg && fallbackPkgBytes == nil {
+			manifestDir = path.Dir(cleanName)
+			fallbackPkgBytes = bytes.Clone(content)
 		}
 
 		if isSource || (isExecCandidate && (bytes.HasPrefix(content, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/"))) {
-			if err := res.Stats.addSource(cleanName, content, limits); err != nil {
+			if err := res.Stats.addSource(cleanName, content, limits, graph); err != nil {
 				return nil, err
 			}
 			if keep {
 				res.SourceFiles[cleanName] = content
+			}
+		} else if ext != ".json" && ext != ".node" && ext != ".wasm" {
+			if err := graph.save(cleanName, content); err != nil {
+				return nil, err
 			}
 		}
 
@@ -499,13 +511,23 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 		res.HasPackage = true
 	}
 
+	if err := graph.resolve(res, manifestDir, keep); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 
 // addSource counts the tokens of a source file kept for analysis and
 // enforces the token limits on it.
-func (st *Stats) addSource(name string, content []byte, limits Limits) error {
-	tokens := lexer.CountTokens(content)
+func (st *Stats) addSource(name string, content []byte, limits Limits, graph *moduleGraph) error {
+	tokens := lexer.CountModuleTokens(content, func(target string) {
+		if strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
+			graph.want(path.Join(path.Dir(name), target))
+		}
+	})
+	if graph.err != nil {
+		return graph.err
+	}
 	if tokens > limits.MaxFileTokens {
 		return fmt.Errorf("%w: file %q has %d tokens, limit %d", ErrLimitExceeded, name, tokens, limits.MaxFileTokens)
 	}
