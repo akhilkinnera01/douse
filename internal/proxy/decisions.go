@@ -23,7 +23,7 @@ import (
 // malware mark stays until OSV answers for the version without an advisory;
 // see evaluateTarget and updateQuarantineState. A restart rebuilds it from the
 // malware advisories on record in decisions.json, which every write keeps, or
-// from the audit log when decisions.json holds no records. A commit rebuilds
+// from the retained audit log when its decision record is missing. A commit rebuilds
 // a mark that decisions.json lists and this process lacks (markFromRecord),
 // such as one that another capgate on the same data directory recorded.
 type quarantineEntry struct {
@@ -40,73 +40,75 @@ func (s *Server) seedQuarantineState() error {
 	if err != nil {
 		return err
 	}
-	s.quarMu.Lock()
+	// The server has not started serving yet. Existing records are authoritative,
+	// including records whose advisory was explicitly cleared.
+	recorded := make(map[string]bool, len(decisions))
 	for _, rec := range decisions {
-		if rec.Package == "" || rec.Version == "" {
-			continue
-		}
-		if rec.Quarantined || rec.State.IsDisallowedBaseline() || rec.HasMalwareAdvisory() {
-			s.quarantined[rec.Package+"@"+rec.Version] = quarantineEntry{
-				sha512:  rec.SHA512,
-				malware: rec.HasMalwareAdvisory(),
-			}
-		}
+		recorded[rec.Package+"@"+rec.Version] = true
+		s.seedDecision(rec)
 	}
-	s.quarMu.Unlock()
 
-	// Backwards-compatible fallback for legacy data dirs populated before decisions.json:
-	// only seed quarantine entries not already tracked in decisions.json.
-	// It also serves a data dir whose decisions.json was lost. The events are
-	// replayed in order, so a malware mark ends as the last verdict about its
-	// version left it (see auditKeepsMalwareMark). The marks are then written
-	// back to decisions.json with the advisories the log recorded, since the
-	// first write to decisions.json ends this fallback for later restarts.
-	if len(decisions) == 0 {
-		events, auditErr := s.cfg.Store.QueryAudit(0)
-		if auditErr != nil {
-			return auditErr
+	rebuilt := map[string]model.DecisionRecord{}
+	cleared := map[string]bool{}
+	legacy := map[string]quarantineEntry{}
+	err = s.cfg.Store.WalkAudit(func(ev model.AuditEvent) {
+		if ev.Package == "" || ev.NewVersion == "" {
+			return
 		}
-		rebuilt := map[string]model.DecisionRecord{}
-		cleared := map[string]bool{}
-		s.quarMu.Lock()
-		for _, ev := range events {
-			if ev.Package == "" || ev.NewVersion == "" {
-				continue
-			}
-			key := ev.Package + "@" + ev.NewVersion
-			old, existed := s.quarantined[key]
-			// OSV answered for the version without an advisory, or an
-			// operator cleared the mark (capgate clear-malware-mark).
-			clears := ev.Decision == model.DecisionMalwareMarkCleared ||
-				(ev.OSVStatus == model.OSVAnswered && len(ev.MalwareAdvisories) == 0 && ev.MalwareOmitted == 0)
-			switch {
-			case ev.Decision == model.DecisionQuarantine:
-				entry := quarantineEntry{sha512: ev.SHA512, malware: auditKeepsMalwareMark(ev, existed && old.malware, cleared[key])}
-				s.quarantined[key] = entry
-				if entry.malware {
-					rebuilt[key] = rebuiltMalwareRecord(ev, rebuilt[key])
-					delete(cleared, key)
-				} else {
-					delete(rebuilt, key)
-				}
-			case existed && old.malware && clears:
-				// The entry stays, as every entry replayed from the log does.
-				old.malware = false
-				s.quarantined[key] = old
+		key := ev.Package + "@" + ev.NewVersion
+		if recorded[key] {
+			return
+		}
+		clears := ev.Decision == model.DecisionMalwareMarkCleared ||
+			(ev.OSVStatus == model.OSVAnswered && len(ev.MalwareAdvisories) == 0 && ev.MalwareOmitted == 0)
+		if ev.Decision == model.DecisionQuarantine {
+			prev, marked := rebuilt[key]
+			if auditKeepsMalwareMark(ev, marked, cleared[key]) {
+				rebuilt[key] = rebuiltMalwareRecord(ev, prev)
+				delete(cleared, key)
+			} else {
 				delete(rebuilt, key)
 			}
-			if clears {
-				cleared[key] = true
+		}
+		if clears {
+			cleared[key] = true
+			if ev.Decision != model.DecisionQuarantine {
+				delete(rebuilt, key)
 			}
 		}
-		s.quarMu.Unlock()
-		for _, rec := range rebuilt {
-			if err := s.cfg.Store.PutDecisionAfterOSVAnswer(rec); err != nil {
-				s.logger.Warn("failed to write a malware mark rebuilt from the audit log to decisions.json", "pkg", rec.Package, "version", rec.Version, "error", err)
-			}
+		// Preserve the legacy quarantine set for data directories without a ledger.
+		if len(decisions) == 0 && ev.Decision == model.DecisionQuarantine {
+			legacy[key] = quarantineEntry{sha512: ev.SHA512}
 		}
+	})
+	if err != nil {
+		return err
 	}
-	return nil
+	for key, entry := range legacy {
+		s.quarantined[key] = entry
+	}
+	for _, rec := range rebuilt {
+		s.seedDecision(rec)
+	}
+	// Keep recovered marks in memory even if a fail-open startup cannot
+	// persist them. A decision written during replay wins on disk and in memory.
+	current, err := s.cfg.Store.RestoreMissingMalwareDecisions(rebuilt)
+	for _, rec := range current {
+		s.seedDecision(rec)
+	}
+	return err
+}
+
+func (s *Server) seedDecision(rec model.DecisionRecord) {
+	if rec.Package == "" || rec.Version == "" {
+		return
+	}
+	key := rec.Package + "@" + rec.Version
+	if rec.Quarantined || rec.State.IsDisallowedBaseline() || rec.HasMalwareAdvisory() {
+		s.quarantined[key] = quarantineEntry{sha512: rec.SHA512, malware: rec.HasMalwareAdvisory()}
+	} else {
+		delete(s.quarantined, key)
+	}
 }
 
 // auditKeepsMalwareMark reports whether the version of QUARANTINE event ev
@@ -156,7 +158,7 @@ func rebuiltMalwareRecord(ev model.AuditEvent, prev model.DecisionRecord) model.
 		SHA512:            ev.SHA512,
 		State:             model.TrustQuarantined,
 		Quarantined:       true,
-		Reason:            fmt.Sprintf("%s %s recorded in the audit log, rebuilt while decisions.json held no records", malwareAdvisoryReason, policy.FormatAdvisoryIDs(ids, omitted)),
+		Reason:            fmt.Sprintf("%s %s recorded in the audit log, restored missing decision", malwareAdvisoryReason, policy.FormatAdvisoryIDs(ids, omitted)),
 		MalwareAdvisories: ids,
 		MalwareOmitted:    omitted,
 	}
