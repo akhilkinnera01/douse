@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // TokenKind identifies the lexical category of a Token.
@@ -87,77 +88,230 @@ type BracketAccess struct {
 	Line     int      // 1-based line number of the bracket access.
 }
 
-var jsKeywords = map[string]bool{
-	"await":      true,
-	"break":      true,
-	"case":       true,
-	"catch":      true,
-	"class":      true,
-	"const":      true,
-	"continue":   true,
-	"debugger":   true,
-	"default":    true,
-	"delete":     true,
-	"do":         true,
-	"else":       true,
-	"enum":       true,
-	"export":     true,
-	"extends":    true,
-	"false":      true,
-	"finally":    true,
-	"for":        true,
-	"function":   true,
-	"if":         true,
-	"import":     true,
-	"in":         true,
-	"instanceof": true,
-	"let":        true,
-	"new":        true,
-	"null":       true,
-	"of":         true,
-	"return":     true,
-	"super":      true,
-	"switch":     true,
-	"this":       true,
-	"throw":      true,
-	"true":       true,
-	"try":        true,
-	"typeof":     true,
-	"var":        true,
-	"void":       true,
-	"while":      true,
-	"with":       true,
-	"yield":      true,
+// ASCII character class bitmask and static 1-byte string table so hot scanner
+// loops avoid repeated range checks and 1-byte string allocations.
+const (
+	chIdentStart uint8 = 1 << iota
+	chIdentPart
+	chHex
+	chDigit
+)
+
+var (
+	asciiClass   [256]uint8
+	asciiStrings [128]string
+)
+
+func init() {
+	for i := 0; i < 128; i++ {
+		asciiStrings[i] = string([]byte{byte(i)})
+	}
+	for c := 'a'; c <= 'z'; c++ {
+		asciiClass[c] |= chIdentStart | chIdentPart
+		if c <= 'f' {
+			asciiClass[c] |= chHex
+		}
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		asciiClass[c] |= chIdentStart | chIdentPart
+		if c <= 'F' {
+			asciiClass[c] |= chHex
+		}
+	}
+	for c := '0'; c <= '9'; c++ {
+		asciiClass[c] |= chIdentPart | chHex | chDigit
+	}
+	asciiClass['_'] |= chIdentStart | chIdentPart
+	asciiClass['$'] |= chIdentStart | chIdentPart
 }
 
-// jsKeywordText maps each keyword to its canonical string, so identifiers are
-// classified with an allocation-free map lookup and keyword tokens share one
-// copy of their text.
-var jsKeywordText = func() map[string]string {
-	m := make(map[string]string, len(jsKeywords))
-	for k := range jsKeywords {
-		m[k] = k
-	}
-	return m
-}()
+// jsKeywordFirstMask is a bitmask of lowercase ASCII letters ('a'..'z') that
+// can start a JavaScript keyword, letting scanIdent reject non-matching first
+// letters in a single shift+mask before entering lookupJSKeyword.
+const jsKeywordFirstMask uint32 = (1 << ('a' - 'a')) |
+	(1 << ('b' - 'a')) |
+	(1 << ('c' - 'a')) |
+	(1 << ('d' - 'a')) |
+	(1 << ('e' - 'a')) |
+	(1 << ('f' - 'a')) |
+	(1 << ('i' - 'a')) |
+	(1 << ('l' - 'a')) |
+	(1 << ('n' - 'a')) |
+	(1 << ('o' - 'a')) |
+	(1 << ('r' - 'a')) |
+	(1 << ('s' - 'a')) |
+	(1 << ('t' - 'a')) |
+	(1 << ('v' - 'a')) |
+	(1 << ('w' - 'a')) |
+	(1 << ('y' - 'a'))
 
-var regexPrecedingKeywords = map[string]bool{
-	"await":      true,
-	"case":       true,
-	"default":    true,
-	"delete":     true,
-	"do":         true,
-	"else":       true,
-	"export":     true,
-	"in":         true,
-	"instanceof": true,
-	"new":        true,
-	"of":         true,
-	"return":     true,
-	"throw":      true,
-	"typeof":     true,
-	"void":       true,
-	"yield":      true,
+// lookupJSKeyword returns the canonical string for a JavaScript keyword
+// without hashing or allocating. All JS keywords are 2 to 10 lowercase ASCII
+// letters.
+func lookupJSKeyword(b []byte) (string, bool) {
+	switch len(b) {
+	case 2:
+		switch string(b) {
+		case "do":
+			return "do", true
+		case "if":
+			return "if", true
+		case "in":
+			return "in", true
+		case "of":
+			return "of", true
+		}
+	case 3:
+		switch string(b) {
+		case "for":
+			return "for", true
+		case "let":
+			return "let", true
+		case "new":
+			return "new", true
+		case "try":
+			return "try", true
+		case "var":
+			return "var", true
+		}
+	case 4:
+		switch string(b) {
+		case "case":
+			return "case", true
+		case "else":
+			return "else", true
+		case "enum":
+			return "enum", true
+		case "null":
+			return "null", true
+		case "this":
+			return "this", true
+		case "true":
+			return "true", true
+		case "void":
+			return "void", true
+		case "with":
+			return "with", true
+		}
+	case 5:
+		switch string(b) {
+		case "await":
+			return "await", true
+		case "break":
+			return "break", true
+		case "catch":
+			return "catch", true
+		case "class":
+			return "class", true
+		case "const":
+			return "const", true
+		case "false":
+			return "false", true
+		case "super":
+			return "super", true
+		case "throw":
+			return "throw", true
+		case "while":
+			return "while", true
+		case "yield":
+			return "yield", true
+		}
+	case 6:
+		switch string(b) {
+		case "delete":
+			return "delete", true
+		case "export":
+			return "export", true
+		case "import":
+			return "import", true
+		case "return":
+			return "return", true
+		case "switch":
+			return "switch", true
+		case "typeof":
+			return "typeof", true
+		}
+	case 7:
+		switch string(b) {
+		case "default":
+			return "default", true
+		case "extends":
+			return "extends", true
+		case "finally":
+			return "finally", true
+		}
+	case 8:
+		switch string(b) {
+		case "continue":
+			return "continue", true
+		case "debugger":
+			return "debugger", true
+		case "function":
+			return "function", true
+		}
+	case 10:
+		if string(b) == "instanceof" {
+			return "instanceof", true
+		}
+	}
+	return "", false
+}
+
+func isRegexPrecedingKeyword(s string) bool {
+	switch s {
+	case "await", "case", "default", "delete", "do", "else", "export",
+		"in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield":
+		return true
+	}
+	return false
+}
+
+const (
+	slabInitCap = 4 << 10
+	slabMaxCap  = 64 << 10
+)
+
+// stringSlab packs lexed token strings into write-once heap chunks so scanning
+// a file does O(bytes/64KiB) allocations instead of one per token. Each slice
+// carved from a chunk is never overwritten, keeping unsafe.String values
+// immutable and GC-safe without pinning the caller's src buffer.
+type stringSlab struct {
+	buf     []byte
+	off     int
+	nextCap int
+}
+
+func (a *stringSlab) alloc(b []byte) string {
+	n := len(b)
+	if n == 0 {
+		return ""
+	}
+	if n == 1 && b[0] < utf8.RuneSelf {
+		return asciiStrings[b[0]]
+	}
+	if n > slabMaxCap/2 {
+		return string(b)
+	}
+	if len(a.buf)-a.off < n {
+		capSize := a.nextCap
+		if capSize == 0 {
+			capSize = slabInitCap
+		}
+		if capSize < n {
+			capSize = n
+		}
+		a.buf = make([]byte, capSize)
+		a.off = 0
+		next := capSize * 2
+		if next > slabMaxCap {
+			next = slabMaxCap
+		}
+		a.nextCap = next
+	}
+	off := a.off
+	copy(a.buf[off:off+n], b)
+	a.off = off + n
+	return unsafe.String(&a.buf[off], n)
 }
 
 // ErrFoldLimit is returned when folding would add more string data to a
@@ -232,13 +386,45 @@ func ExtractTokens(filename string, src []byte) []Token {
 // with ErrFoldLimit, returning no tokens, rather than analyze a file whose
 // folds it could not finish.
 func ExtractTokensWithBudget(filename string, src []byte, budget *FoldBudget) ([]Token, error) {
+	return ExtractTokensWithBudgetInto(filename, src, budget, nil)
+}
+
+// ExtractTokensWithBudgetInto is ExtractTokensWithBudget writing the lexed
+// tokens into dst (reusing its backing array when non-nil) to avoid repeated
+// token-slice allocations when scanning multiple files in sequence.
+func ExtractTokensWithBudgetInto(filename string, src []byte, budget *FoldBudget, dst []Token) ([]Token, error) {
+	return extractTokensInto(filename, src, budget, dst, 0, false)
+}
+
+// ExtractTokensZeroCopyInto is ExtractTokensWithBudgetInto borrowing immutable
+// string views directly from src instead of copying token text into a slab.
+// When tokenHint > 0 (e.g. from tarball.Inspect's CountModuleTokens pass),
+// the token slice is sized exactly without a second counting pass or slice
+// growth spike. Callers MUST NOT mutate src while the returned tokens are in
+// use and MUST clone any token strings retained beyond the lifetime of src.
+func ExtractTokensZeroCopyInto(filename string, src []byte, budget *FoldBudget, dst []Token, tokenHint int) ([]Token, error) {
+	return extractTokensInto(filename, src, budget, dst, tokenHint, true)
+}
+
+func extractTokensInto(filename string, src []byte, budget *FoldBudget, dst []Token, tokenHint int, zeroCopy bool) ([]Token, error) {
 	_ = filename
-	// The raw tokens are private here, so both folds reuse their array.
-	tokens, err := foldArrayJoins(lexRaw(src), budget)
-	if err != nil {
-		return nil, err
+	tokens, hasJoin, hasStrPlus := lexRawInto(src, dst, tokenHint, zeroCopy)
+	var err error
+	if hasJoin {
+		origLen := len(tokens)
+		tokens, err = foldArrayJoins(tokens, budget)
+		if err != nil {
+			return nil, err
+		}
+		if len(tokens) < origLen {
+			// A folded array join creates a TokenString that may precede '+'.
+			hasStrPlus = true
+		}
 	}
-	return foldStringConcats(tokens, budget)
+	if hasStrPlus {
+		return foldStringConcats(tokens, budget)
+	}
+	return tokens, nil
 }
 
 // FoldArrayJoins folds static string-array joins such as
@@ -416,8 +602,22 @@ func foldStringConcats(tokens []Token, budget *FoldBudget) ([]Token, error) {
 	if len(tokens) < 3 {
 		return tokens, nil
 	}
-	out := tokens[:0]
-	i := 0
+	// Fast-skip prefix up to the first foldable string + string pair so we
+	// avoid writing tokens back onto themselves when nothing folds early.
+	first := -1
+	for i := 0; i+2 < len(tokens); i++ {
+		if tokens[i].IsStringLiteral() &&
+			tokens[i+1].Kind == TokenPunct && tokens[i+1].Value == "+" &&
+			tokens[i+2].IsStringLiteral() {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return tokens, nil
+	}
+	out := tokens[:first]
+	i := first
 	for i < len(tokens) {
 		if tokens[i].IsStringLiteral() && i+2 < len(tokens) &&
 			tokens[i+1].Kind == TokenPunct && tokens[i+1].Value == "+" &&
@@ -596,6 +796,27 @@ func ShannonEntropy(s string) float64 {
 	if s == "" {
 		return 0
 	}
+	var ascii [128]int
+	nonASCII := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			nonASCII = true
+			break
+		}
+		ascii[c]++
+	}
+	if !nonASCII {
+		invTotal := 1.0 / float64(len(s))
+		var entropy float64
+		for _, c := range ascii {
+			if c > 0 {
+				p := float64(c) * invTotal
+				entropy -= p * math.Log2(p)
+			}
+		}
+		return entropy
+	}
 	counts := make(map[rune]int)
 	total := 0
 	for _, r := range s {
@@ -614,23 +835,36 @@ func ShannonEntropy(s string) float64 {
 	return entropy
 }
 
-// bitStack is a stack of bits. The scanner keeps one per open brace and one
-// per open paren rather than a word each, so even a file that is nothing but
-// nested templates or parens needs state of under a quarter of its size.
+// bitStack is a stack of bits. The first 64 bits live inline (zero heap
+// allocations for ordinary nesting depths); deeper nesting spills into words
+// at 1 bit per level so even 1 MiB of open braces stays well below input size.
 type bitStack struct {
-	words []uint64
-	n     int
+	inline uint64
+	words  []uint64
+	n      int
 }
 
 func (b *bitStack) push(bit bool) {
-	if b.n == len(b.words)*64 {
+	if b.n < 64 {
+		mask := uint64(1) << b.n
+		if bit {
+			b.inline |= mask
+		} else {
+			b.inline &^= mask
+		}
+		b.n++
+		return
+	}
+	idx := b.n - 64
+	w := idx / 64
+	if w == len(b.words) {
 		b.words = append(b.words, 0)
 	}
-	mask := uint64(1) << (b.n % 64)
+	mask := uint64(1) << (idx % 64)
 	if bit {
-		b.words[b.n/64] |= mask
+		b.words[w] |= mask
 	} else {
-		b.words[b.n/64] &^= mask
+		b.words[w] &^= mask
 	}
 	b.n++
 }
@@ -641,16 +875,25 @@ func (b *bitStack) top() (bit, ok bool) {
 		return false, false
 	}
 	i := b.n - 1
-	return b.words[i/64]&(uint64(1)<<(i%64)) != 0, true
+	if i < 64 {
+		return b.inline&(uint64(1)<<i) != 0, true
+	}
+	idx := i - 64
+	return b.words[idx/64]&(uint64(1)<<(idx%64)) != 0, true
 }
 
 // pop removes the innermost bit, if any, and returns it.
 func (b *bitStack) pop() bool {
-	bit, ok := b.top()
-	if ok {
-		b.n--
+	if b.n == 0 {
+		return false
 	}
-	return bit
+	b.n--
+	i := b.n
+	if i < 64 {
+		return b.inline&(uint64(1)<<i) != 0
+	}
+	idx := i - 64
+	return b.words[idx/64]&(uint64(1)<<(idx%64)) != 0
 }
 
 type scanner struct {
@@ -676,15 +919,70 @@ type scanner struct {
 	// for or with, after which a slash starts a regex.
 	parens       bitStack
 	lastAllowReg bool
+	// Fast-skip hints for ExtractTokensWithBudget: avoid full-slice folding
+	// passes when no candidate tokens were emitted.
+	// strPlusState tracks 3-token String + String sequences:
+	//   0 = idle, 1 = prev was String/Template, 2 = prev two were String/Template then "+".
+	hasJoinWord  bool
+	strPlusState uint8
+	hasStrPlus   bool
+	zeroCopy     bool
+	srcStr       string
+	slab         stringSlab
 }
 
 func lexRaw(src []byte) []Token {
-	s := newScanner(src, false)
-	// Counting first sizes the slice exactly. Growing it by appends would
-	// leave a trail of discarded copies about as large again as the result.
-	s.tokens = make([]Token, 0, CountTokens(src))
+	tokens, _, _ := lexRawInto(src, nil, 0, false)
+	return tokens
+}
+
+// exactCountThreshold bounds the file size where single-pass dynamic slice
+// growth is used without an explicit tokenHint. Larger files without a hint
+// pre-count tokens so growing the slice cannot transiently double live heap.
+const exactCountThreshold = 128 << 10
+
+func lexRawInto(src []byte, dst []Token, tokenHint int, zeroCopy bool) ([]Token, bool, bool) {
+	s := initScanner(src, false)
+	s.zeroCopy = zeroCopy
+	if zeroCopy && len(src) > 0 {
+		s.srcStr = unsafe.String(unsafe.SliceData(src), len(src))
+	} else {
+		// Size initial slab chunk proportionally to src (capped at 16 KiB) so
+		// typical 10-30 KiB JS files allocate 1 slab chunk instead of 3 growing ones,
+		// while pathological whitespace files stay tiny.
+		initSlab := len(src)/2 + 256
+		if initSlab < slabInitCap {
+			initSlab = slabInitCap
+		} else if initSlab > 16<<10 {
+			initSlab = 16 << 10
+		}
+		s.slab.nextCap = initSlab
+	}
+	switch {
+	case tokenHint > 0:
+		if cap(dst) >= tokenHint {
+			s.tokens = dst[:0]
+		} else {
+			s.tokens = make([]Token, 0, tokenHint)
+		}
+	case len(src) > exactCountThreshold && cap(dst) < len(src)/2:
+		n := CountTokens(src)
+		if cap(dst) >= n {
+			s.tokens = dst[:0]
+		} else {
+			s.tokens = make([]Token, 0, n)
+		}
+	case dst != nil:
+		s.tokens = dst[:0]
+	default:
+		initCap := len(src)/5 + 16
+		if initCap > 8192 {
+			initCap = 8192
+		}
+		s.tokens = make([]Token, 0, initCap)
+	}
 	s.run()
-	return s.tokens
+	return s.tokens, s.hasJoinWord, s.hasStrPlus
 }
 
 // CountTokens returns the number of tokens ExtractRawTokens would produce for
@@ -692,7 +990,7 @@ func lexRaw(src []byte) []Token {
 // input, so the count never exceeds len(src). Folding in ExtractTokens only
 // merges tokens, so the count also bounds the folded token stream.
 func CountTokens(src []byte) int {
-	s := newScanner(src, true)
+	s := initScanner(src, true)
 	s.run()
 	return s.count
 }
@@ -700,14 +998,14 @@ func CountTokens(src []byte) int {
 // CountModuleTokens uses the counting scanner and decodes only literals in
 // module positions, without retaining the full token stream.
 func CountModuleTokens(src []byte, visit func(string)) int {
-	s := newScanner(src, true)
+	s := initScanner(src, true)
 	s.visitModule = visit
 	s.run()
 	return s.count
 }
 
-func newScanner(src []byte, countOnly bool) *scanner {
-	s := &scanner{
+func initScanner(src []byte, countOnly bool) scanner {
+	s := scanner{
 		src:          src,
 		line:         1,
 		countOnly:    countOnly,
@@ -728,19 +1026,129 @@ func newScanner(src []byte, countOnly bool) *scanner {
 }
 
 func (s *scanner) run() {
-	for s.pos < len(s.src) {
-		s.skipWhitespace()
-		if s.pos >= len(s.src) {
+	src := s.src
+	n := len(src)
+	fastEmit := !s.countOnly && s.visitModule == nil
+	for s.pos < n {
+		// Inline fast skip for common ASCII whitespace (' ', '\t', '\n').
+		pos := s.pos
+		for pos < n {
+			c := src[pos]
+			if c == ' ' || c == '\t' {
+				pos++
+				continue
+			}
+			if c == '\n' {
+				pos++
+				s.line++
+				s.lineStart = pos
+				continue
+			}
+			if c == '\r' || c == '\v' || c == '\f' || c >= utf8.RuneSelf {
+				s.pos = pos
+				s.skipWhitespace()
+				pos = s.pos
+			}
+			break
+		}
+		s.pos = pos
+		if pos >= n {
 			break
 		}
 
-		s.tokenStart = s.pos
-		ch := s.src[s.pos]
+		s.tokenStart = pos
+		ch := src[pos]
 
-		// Comments or regex or division.
-		if ch == '/' {
-			if s.pos+1 < len(s.src) {
-				next := s.src[s.pos+1]
+		// Identifiers and keywords (hottest token class in JS).
+		if asciiClass[ch]&chIdentStart != 0 {
+			if fastEmit {
+				s.scanAndEmitIdentFast(pos)
+			} else {
+				s.emit(s.scanIdent())
+			}
+			continue
+		}
+
+		// Fast path for common single-byte punctuation that never starts a
+		// multi-character operator and is not '}' (which may close a template).
+		switch ch {
+		case '(', ')', '{', '[', ']', ',', ';', ':':
+			s.pos = pos + 1
+			raw := asciiStrings[ch]
+			if fastEmit {
+				switch ch {
+				case '{':
+					s.braces.push(false)
+					s.lastAllowReg = true
+				case '(':
+					s.parens.push(s.prevControlKw)
+					s.lastAllowReg = true
+				case ')':
+					s.lastAllowReg = s.parens.pop()
+				case ']':
+					s.lastAllowReg = false
+				default:
+					s.lastAllowReg = true
+				}
+				s.prevControlKw = false
+				s.strPlusState = 0
+				s.count++
+				s.tokens = append(s.tokens, Token{
+					Kind:  TokenPunct,
+					Value: raw,
+					Raw:   raw,
+					Line:  s.line,
+					Col:   pos - s.lineStart + 1,
+				})
+			} else {
+				s.emit(Token{
+					Kind:  TokenPunct,
+					Value: raw,
+					Raw:   raw,
+					Line:  s.line,
+					Col:   pos - s.lineStart + 1,
+				})
+			}
+			continue
+		case '}':
+			if inTemplate, _ := s.braces.top(); inTemplate {
+				s.braces.pop()
+				s.scanTemplate(false)
+				continue
+			}
+			s.pos = pos + 1
+			if fastEmit {
+				s.braces.pop()
+				s.lastAllowReg = true
+				s.prevControlKw = false
+				s.strPlusState = 0
+				s.count++
+				s.tokens = append(s.tokens, Token{
+					Kind:  TokenPunct,
+					Value: "}",
+					Raw:   "}",
+					Line:  s.line,
+					Col:   pos - s.lineStart + 1,
+				})
+			} else {
+				s.emit(Token{
+					Kind:  TokenPunct,
+					Value: "}",
+					Raw:   "}",
+					Line:  s.line,
+					Col:   pos - s.lineStart + 1,
+				})
+			}
+			continue
+		case '\'', '"':
+			s.emit(s.scanString(ch))
+			continue
+		case '`':
+			s.scanTemplate(true)
+			continue
+		case '/':
+			if pos+1 < n {
+				next := src[pos+1]
 				if next == '/' {
 					s.skipLineComment()
 					continue
@@ -756,42 +1164,81 @@ func (s *scanner) run() {
 					continue
 				}
 			}
-		}
-
-		// String literals.
-		if ch == '\'' || ch == '"' {
-			s.emit(s.scanString(ch))
-			continue
-		}
-
-		// Template literal start.
-		if ch == '`' {
-			s.scanTemplate(true)
-			continue
-		}
-
-		// Template expression closing brace resumes template scanning.
-		if inTemplate, _ := s.braces.top(); ch == '}' && inTemplate {
-			s.braces.pop()
-			s.scanTemplate(false)
+			s.emit(s.scanPunct())
 			continue
 		}
 
 		// Numbers (including .5 leading dot).
-		if (ch >= '0' && ch <= '9') || (ch == '.' && s.pos+1 < len(s.src) && s.src[s.pos+1] >= '0' && s.src[s.pos+1] <= '9') {
+		if (ch >= '0' && ch <= '9') || (ch == '.' && pos+1 < n && src[pos+1] >= '0' && src[pos+1] <= '9') {
 			s.emit(s.scanNumber())
 			continue
 		}
 
-		// Identifiers and keywords.
-		if isIdentStart(s.src, s.pos) {
+		// Non-ASCII, '#' private, or Unicode-escaped identifiers.
+		if (ch == '#' || ch == '\\' || ch >= utf8.RuneSelf) && isIdentStart(src, pos) {
 			s.emit(s.scanIdent())
 			continue
 		}
 
-		// Punctuation & operators.
+		// Remaining punctuation & multi-char operators.
 		s.emit(s.scanPunct())
 	}
+}
+
+func (s *scanner) scanAndEmitIdentFast(start int) {
+	src := s.src
+	n := len(src)
+	pos := start + 1
+	for pos < n && asciiClass[src[pos]]&chIdentPart != 0 {
+		pos++
+	}
+	s.pos = pos
+	if pos < n && (src[pos] == '\\' || src[pos] >= utf8.RuneSelf) {
+		s.emit(s.scanIdentSlow(start, s.line, start-s.lineStart+1))
+		return
+	}
+	col := start - s.lineStart + 1
+	s.strPlusState = 0
+	s.count++
+	if m := pos - start; m >= 2 && m <= 10 {
+		first := src[start]
+		if first >= 'a' && first <= 'y' && jsKeywordFirstMask&(1<<(first-'a')) != 0 {
+			if kw, ok := lookupJSKeyword(src[start:pos]); ok {
+				if kw == "this" || kw == "super" || kw == "true" || kw == "false" || kw == "null" {
+					s.lastAllowReg = false
+				} else {
+					s.lastAllowReg = isRegexPrecedingKeyword(kw)
+				}
+				s.prevControlKw = kw == "if" || kw == "while" || kw == "for" || kw == "with"
+				s.tokens = append(s.tokens, Token{
+					Kind:  TokenKeyword,
+					Value: kw,
+					Raw:   kw,
+					Line:  s.line,
+					Col:   col,
+				})
+				return
+			}
+		}
+	}
+	var raw string
+	if s.zeroCopy {
+		raw = s.srcStr[start:pos]
+	} else {
+		raw = s.slab.alloc(src[start:pos])
+	}
+	s.lastAllowReg = false
+	s.prevControlKw = false
+	if !s.hasJoinWord && len(raw) == 4 && raw == "join" {
+		s.hasJoinWord = true
+	}
+	s.tokens = append(s.tokens, Token{
+		Kind:  TokenIdent,
+		Value: raw,
+		Raw:   raw,
+		Line:  s.line,
+		Col:   col,
+	})
 }
 
 func (s *scanner) colAt(offset int) int {
@@ -882,39 +1329,43 @@ func (s *scanner) skipBlockComment() {
 	}
 }
 
+func (s *scanner) emitModule(tok Token) {
+	if s.expectModule && tok.IsStringLiteral() {
+		// Decode escaped paths with the same scanner as normal analysis.
+		raw := s.src[s.tokenStart:s.pos]
+		if len(raw) >= 2 {
+			value := string(raw[1 : len(raw)-1])
+			if bytes.IndexByte(raw, '\\') >= 0 {
+				d := initScanner(raw, false)
+				if raw[0] == 96 {
+					d.scanTemplate(true)
+					if len(d.tokens) == 1 {
+						value = d.tokens[0].Value
+					}
+				} else {
+					value = d.scanString(raw[0]).Value
+				}
+			}
+			s.visitModule(value)
+		}
+	}
+	word := tok.Value
+	if tok.Kind == TokenIdent {
+		raw := s.src[s.tokenStart:s.pos]
+		switch string(raw) {
+		case "require":
+			word = "require"
+		case "from":
+			word = "from"
+		}
+	}
+	s.expectModule = word == "import" || word == "from" || (word == "(" && (s.previousModuleWord == "import" || s.previousModuleWord == "require"))
+	s.previousModuleWord = word
+}
+
 func (s *scanner) emit(tok Token) {
 	if s.visitModule != nil {
-		if s.expectModule && tok.IsStringLiteral() {
-			// Decode escaped paths with the same scanner as normal analysis.
-			raw := s.src[s.tokenStart:s.pos]
-			if len(raw) >= 2 {
-				value := string(raw[1 : len(raw)-1])
-				if bytes.IndexByte(raw, '\\') >= 0 {
-					d := newScanner(raw, false)
-					if raw[0] == 96 {
-						d.scanTemplate(true)
-						if len(d.tokens) == 1 {
-							value = d.tokens[0].Value
-						}
-					} else {
-						value = d.scanString(raw[0]).Value
-					}
-				}
-				s.visitModule(value)
-			}
-		}
-		word := tok.Value
-		if tok.Kind == TokenIdent {
-			raw := s.src[s.tokenStart:s.pos]
-			switch string(raw) {
-			case "require":
-				word = "require"
-			case "from":
-				word = "from"
-			}
-		}
-		s.expectModule = word == "import" || word == "from" || (word == "(" && (s.previousModuleWord == "import" || s.previousModuleWord == "require"))
-		s.previousModuleWord = word
+		s.emitModule(tok)
 	}
 	// Update paren/brace state and regex allowance based on emitted token.
 	switch tok.Kind {
@@ -924,7 +1375,7 @@ func (s *scanner) emit(tok Token) {
 		if tok.Value == "this" || tok.Value == "super" || tok.Value == "true" || tok.Value == "false" || tok.Value == "null" {
 			s.lastAllowReg = false
 		} else {
-			s.lastAllowReg = regexPrecedingKeywords[tok.Value]
+			s.lastAllowReg = isRegexPrecedingKeyword(tok.Value)
 		}
 	case TokenTemplateHead, TokenTemplateMiddle:
 		s.lastAllowReg = true
@@ -950,6 +1401,22 @@ func (s *scanner) emit(tok Token) {
 	s.prevControlKw = tok.Kind == TokenKeyword && (tok.Value == "if" || tok.Value == "while" || tok.Value == "for" || tok.Value == "with")
 	s.count++
 	if !s.countOnly {
+		isStr := tok.Kind == TokenString || tok.Kind == TokenTemplate
+		if !s.hasStrPlus {
+			if isStr {
+				if s.strPlusState == 2 {
+					s.hasStrPlus = true
+				}
+				s.strPlusState = 1
+			} else if s.strPlusState == 1 && tok.Kind == TokenPunct && tok.Value == "+" {
+				s.strPlusState = 2
+			} else {
+				s.strPlusState = 0
+			}
+		}
+		if !s.hasJoinWord && (tok.Kind == TokenIdent || isStr) && len(tok.Value) == 4 && tok.Value == "join" {
+			s.hasJoinWord = true
+		}
 		s.tokens = append(s.tokens, tok)
 	}
 }
@@ -981,7 +1448,10 @@ func (s *scanner) rawText(start int) string {
 	if s.countOnly {
 		return ""
 	}
-	return string(s.src[start:s.pos])
+	if s.zeroCopy {
+		return s.srcStr[start:s.pos]
+	}
+	return s.slab.alloc(s.src[start:s.pos])
 }
 
 func (s *scanner) scanString(quote byte) Token {
@@ -990,8 +1460,74 @@ func (s *scanner) scanString(quote byte) Token {
 	startCol := s.colAt(start)
 	s.pos++ // skip opening quote
 
+	// Fast path: unescaped string literal needs no strings.Builder.
+	src := s.src
+	pos := s.pos
+	n := len(src)
+	for pos < n {
+		ch := src[pos]
+		if ch == quote {
+			valEnd := pos
+			s.pos = pos + 1
+			if s.countOnly {
+				return Token{Kind: TokenString, Line: startLine, Col: startCol}
+			}
+			var raw string
+			if s.zeroCopy {
+				raw = s.srcStr[start : pos+1]
+			} else {
+				raw = s.slab.alloc(src[start : pos+1])
+			}
+			return Token{
+				Kind:  TokenString,
+				Value: raw[1 : valEnd-start],
+				Raw:   raw,
+				Line:  startLine,
+				Col:   startCol,
+			}
+		}
+		if ch == '\\' {
+			s.pos = pos
+			break
+		}
+		if ch == '\n' || ch == '\r' {
+			// Unterminated string literal at newline.
+			s.pos = pos
+			if s.countOnly {
+				return Token{Kind: TokenString, Line: startLine, Col: startCol}
+			}
+			raw := s.rawText(start)
+			return Token{
+				Kind:  TokenString,
+				Value: raw[1:],
+				Raw:   raw,
+				Line:  startLine,
+				Col:   startCol,
+			}
+		}
+		pos++
+	}
+	if pos >= n {
+		// Unterminated string literal at EOF.
+		s.pos = pos
+		if s.countOnly {
+			return Token{Kind: TokenString, Line: startLine, Col: startCol}
+		}
+		raw := s.rawText(start)
+		return Token{
+			Kind:  TokenString,
+			Value: raw[1:],
+			Raw:   raw,
+			Line:  startLine,
+			Col:   startCol,
+		}
+	}
+
 	var sb strings.Builder
 	b := s.textBuilder(&sb)
+	if b != nil {
+		b.Write(s.src[start+1 : s.pos])
+	}
 	for s.pos < len(s.src) {
 		ch := s.src[s.pos]
 		if ch == quote {
@@ -1028,46 +1564,91 @@ func (s *scanner) scanTemplate(opening bool) {
 	startCol := s.colAt(start)
 	s.pos++ // skip '`' or '}'
 
-	var sb strings.Builder
-	b := s.textBuilder(&sb)
 	hasInterp := false
+	fastOK := true
+	valEnd := -1
 
+	// Fast path: pure ASCII template chunks without '\' or '\r' need no Builder.
 	for s.pos < len(s.src) {
 		ch := s.src[s.pos]
 		if ch == '`' {
+			valEnd = s.pos
 			s.pos++
 			break
 		}
 		if ch == '$' && s.pos+1 < len(s.src) && s.src[s.pos+1] == '{' {
 			hasInterp = true
+			valEnd = s.pos
 			s.pos += 2
 			break
 		}
-		if ch == '\\' {
+		if ch == '\\' || ch == '\r' || ch >= utf8.RuneSelf {
+			fastOK = false
+			break
+		}
+		if ch == '\n' {
 			s.pos++
-			if s.pos >= len(s.src) {
+			s.line++
+			s.lineStart = s.pos
+			continue
+		}
+		s.pos++
+	}
+
+	var val, raw string
+	if fastOK {
+		if valEnd < 0 {
+			valEnd = s.pos
+		}
+		if !s.countOnly {
+			raw = s.rawText(start)
+			val = raw[1 : valEnd-start]
+		}
+	} else {
+		var sb strings.Builder
+		b := s.textBuilder(&sb)
+		if b != nil {
+			b.Write(s.src[start+1 : s.pos])
+		}
+		for s.pos < len(s.src) {
+			ch := s.src[s.pos]
+			if ch == '`' {
+				s.pos++
 				break
 			}
-			s.writeEscape(b)
-			continue
-		}
-		if ch == '\n' || ch == '\r' {
-			putByte(b, '\n')
-			s.advanceNewline()
-			continue
-		}
-		if ch >= utf8.RuneSelf {
-			r, size := utf8.DecodeRune(s.src[s.pos:])
-			putRune(b, r)
-			s.pos += size
-			if r == '\u2028' || r == '\u2029' {
-				s.line++
-				s.lineStart = s.pos
+			if ch == '$' && s.pos+1 < len(s.src) && s.src[s.pos+1] == '{' {
+				hasInterp = true
+				s.pos += 2
+				break
 			}
-			continue
+			if ch == '\\' {
+				s.pos++
+				if s.pos >= len(s.src) {
+					break
+				}
+				s.writeEscape(b)
+				continue
+			}
+			if ch == '\n' || ch == '\r' {
+				putByte(b, '\n')
+				s.advanceNewline()
+				continue
+			}
+			if ch >= utf8.RuneSelf {
+				r, size := utf8.DecodeRune(s.src[s.pos:])
+				putRune(b, r)
+				s.pos += size
+				if r == '\u2028' || r == '\u2029' {
+					s.line++
+					s.lineStart = s.pos
+				}
+				continue
+			}
+			putByte(b, ch)
+			s.pos++
 		}
-		putByte(b, ch)
-		s.pos++
+		val = sb.String()
+		raw = s.rawText(start)
 	}
 
 	var kind TokenKind
@@ -1086,8 +1667,8 @@ func (s *scanner) scanTemplate(opening bool) {
 
 	s.emit(Token{
 		Kind:  kind,
-		Value: sb.String(),
-		Raw:   s.rawText(start),
+		Value: val,
+		Raw:   raw,
 		Line:  startLine,
 		Col:   startCol,
 	})
@@ -1320,6 +1901,41 @@ func (s *scanner) scanIdent() Token {
 		s.pos++
 	}
 
+	// Fast path: almost all identifiers are pure ASCII without Unicode escapes.
+	src := s.src
+	pos := s.pos
+	n := len(src)
+	for pos < n && asciiClass[src[pos]]&chIdentPart != 0 {
+		pos++
+	}
+	s.pos = pos
+	if pos < n && (src[pos] == '\\' || src[pos] >= utf8.RuneSelf) {
+		return s.scanIdentSlow(start, startLine, startCol)
+	}
+
+	if n := s.pos - start; n >= 2 && n <= 10 && s.src[start] >= 'a' && s.src[start] <= 'y' && jsKeywordFirstMask&(1<<(s.src[start]-'a')) != 0 {
+		// Keywords are 2 to 10 lowercase letters starting with a to y.
+		if kw, ok := lookupJSKeyword(s.src[start:s.pos]); ok {
+			return Token{
+				Kind:  TokenKeyword,
+				Value: kw,
+				Raw:   kw,
+				Line:  startLine,
+				Col:   startCol,
+			}
+		}
+	}
+	raw := s.rawText(start)
+	return Token{
+		Kind:  TokenIdent,
+		Value: raw,
+		Raw:   raw,
+		Line:  startLine,
+		Col:   startCol,
+	}
+}
+
+func (s *scanner) scanIdentSlow(start, startLine, startCol int) Token {
 	var sb strings.Builder
 	decoded := s.textBuilder(&sb)
 	escaped := false
@@ -1362,8 +1978,7 @@ func (s *scanner) scanIdent() Token {
 	}
 
 	if n := s.pos - start; !escaped && n >= 2 && n <= 10 && s.src[start] >= 'a' && s.src[start] <= 'y' {
-		// Keywords are 2 to 10 lowercase letters starting with a to y.
-		if kw, ok := jsKeywordText[string(s.src[start:s.pos])]; ok {
+		if kw, ok := lookupJSKeyword(s.src[start:s.pos]); ok {
 			return Token{
 				Kind:  TokenKeyword,
 				Value: kw,
@@ -1461,17 +2076,25 @@ func (s *scanner) scanPunct() Token {
 		}
 	}
 
+	ch := rem[0]
+	if ch < utf8.RuneSelf {
+		s.pos++
+		raw := asciiStrings[ch]
+		return Token{
+			Kind:  TokenPunct,
+			Value: raw,
+			Raw:   raw,
+			Line:  startLine,
+			Col:   startCol,
+		}
+	}
+
 	_, size := utf8.DecodeRune(rem)
 	if size == 0 {
 		size = 1
 	}
 	s.pos += size
-	// A one-byte conversion is allocation-free and emit reads ASCII
-	// punctuation, so counting keeps only that.
-	raw := string(s.src[start:s.pos])
-	if size > 1 {
-		raw = s.rawText(start)
-	}
+	raw := s.rawText(start)
 	return Token{
 		Kind:  TokenPunct,
 		Value: raw,
@@ -1483,6 +2106,9 @@ func (s *scanner) scanPunct() Token {
 
 func isIdentStart(src []byte, pos int) bool {
 	ch := src[pos]
+	if asciiClass[ch]&chIdentStart != 0 {
+		return true
+	}
 	if ch == '\\' {
 		r, _, ok := decodeIdentUnicodeEscape(src, pos)
 		return ok && (unicode.IsLetter(r) || r == '_' || r == '$')
@@ -1491,16 +2117,16 @@ func isIdentStart(src []byte, pos int) bool {
 		if ch == '#' {
 			return pos+1 < len(src) && isIdentStart(src, pos+1)
 		}
-		return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '$'
+		return false
 	}
 	r, _ := utf8.DecodeRune(src[pos:])
 	return unicode.IsLetter(r) || r == '_' || r == '$'
 }
 
 func isIdentPartByte(ch byte) bool {
-	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '$'
+	return asciiClass[ch]&chIdentPart != 0
 }
 
 func isHexDigit(ch byte) bool {
-	return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+	return asciiClass[ch]&chHex != 0
 }

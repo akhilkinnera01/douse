@@ -94,7 +94,7 @@ func TestCouldBeSinkParity(t *testing.T) {
 		toks := lexer.ExtractTokens(name, src)
 		b := newBuilder(testFrontend.withDefaults(), Limits{})
 		f := &file{name: name, src: src, toks: toks}
-		x, _, _ := newExtractorAndScan(b, f)
+		x, _, _ := initExtractorAndScan(b, f)
 
 		for i, tok := range toks {
 			if tok.Kind == lexer.TokenIdent && tok.Value == "createElement" && i+2 < len(toks) &&

@@ -2,7 +2,6 @@ package flowdiff
 
 import (
 	"encoding/binary"
-	"hash/fnv"
 	"maps"
 	"path"
 	"slices"
@@ -129,7 +128,8 @@ func (s *Summarizer) Add(name string, src []byte, toks []lexer.Token, lexTime ti
 		return
 	}
 	b.scanStart, b.scanning = time.Now(), true
-	b.scanFile(&file{name: name, src: src, toks: toks, fixture: fixturePath(name)})
+	f := file{name: name, src: src, toks: toks, fixture: fixturePath(name)}
+	b.scanFile(&f)
 	b.walk += time.Since(b.scanStart)
 	b.scanning = false
 }
@@ -139,12 +139,20 @@ func (s *Summarizer) Finish() *model.FlowSummary {
 	return s.b.finish()
 }
 
+type invSeenKey struct {
+	val     string
+	hostKey bool
+}
+
 // file is one script being summarized.
 type file struct {
-	name    string
-	src     []byte
-	toks    []lexer.Token
-	fixture bool // under a test, example or fixture path
+	name          string
+	src           []byte
+	toks          []lexer.Token
+	fixture       bool // under a test, example or fixture path
+	invSeenInline [8]invSeenKey
+	invSeenLen    int
+	invSeen       map[invSeenKey]struct{}
 }
 
 type builder struct {
@@ -208,8 +216,8 @@ func (b *builder) tick() bool {
 }
 
 func (b *builder) scanFile(f *file) {
-	x, hasHookCandidate, hasShadowOrFetch := newExtractorAndScan(b, f)
-	b.scanSinksAndInventory(f, x)
+	x, hasHookCandidate, hasShadowOrFetch := initExtractorAndScan(b, f)
+	b.scanSinksAndInventory(f, &x)
 	if hasHookCandidate {
 		b.scanHooksDetected(f, hasShadowOrFetch)
 	}
@@ -328,13 +336,41 @@ func standardsHost(host string) bool {
 
 // scanInventoryToken records host, email and wallet literals at toks[i].
 func (b *builder) scanInventoryToken(f *file, toks []lexer.Token, i int, t lexer.Token) {
+	var litBuf [4]literal
 	var lits []literal
 	switch {
 	case isStringish(t):
-		lits = classify(t.Value, atHostKey(toks, i))
+		hk := atHostKey(toks, i)
+		key := invSeenKey{val: t.Value, hostKey: hk}
+		if f.invSeen != nil {
+			if _, seen := f.invSeen[key]; seen {
+				return
+			}
+		} else {
+			for k := 0; k < f.invSeenLen; k++ {
+				if f.invSeenInline[k] == key {
+					return
+				}
+			}
+		}
+		lits = classifyInto(t.Value, hk, litBuf[:0])
+		if len(lits) > 0 {
+			if f.invSeen == nil && f.invSeenLen < len(f.invSeenInline) {
+				f.invSeenInline[f.invSeenLen] = key
+				f.invSeenLen++
+			} else if len(f.invSeen) < 512 {
+				if f.invSeen == nil {
+					f.invSeen = make(map[invSeenKey]struct{}, 16)
+					for k := 0; k < f.invSeenLen; k++ {
+						f.invSeen[f.invSeenInline[k]] = struct{}{}
+					}
+				}
+				f.invSeen[key] = struct{}{}
+			}
+		}
 	case t.Kind == lexer.TokenIdent && (t.Value == "atob" || t.Value == "Buffer"):
 		if d, _, ok := staticDecode(toks, i, b.fe.Decode); ok {
-			lits = classify(d, false)
+			lits = classifyInto(d, false, litBuf[:0])
 		}
 	default:
 		return
@@ -382,17 +418,25 @@ func newInventorySet() inventorySet {
 	return inventorySet{named: newFactSet(maxInventoryFacts), byHash: make(map[uint64]*inventoryAcc)}
 }
 
-// inventoryHash is the hash an inventory identity is stored as.
+const (
+	fnvOffset64 = 14695981039346656037
+	fnvPrime64  = 1099511628211
+)
+
+// inventoryHash is the hash an inventory identity is stored as (FNV-1a 64-bit).
 func inventoryHash(key string) uint64 {
-	h := fnv.New64a()
-	h.Write([]byte(key))
-	return h.Sum64()
+	var h uint64 = fnvOffset64
+	for i := 0; i < len(key); i++ {
+		h ^= uint64(key[i])
+		h *= fnvPrime64
+	}
+	return h
 }
 
 // add records a site for key. The first site wins; later files only raise
 // the file count.
 func (s *inventorySet) add(key, file string, line int) {
-	s.named.add(key, file, func() model.FlowFact { return model.FlowFact{Key: key, Line: line} })
+	s.named.add(key, file, func() model.FlowFact { return model.FlowFact{Key: strings.Clone(key), Line: line} })
 	h := inventoryHash(key)
 	if s.truncated && h >= s.ceiling {
 		return
@@ -404,7 +448,7 @@ func (s *inventorySet) add(key, file string, line int) {
 		}
 		return
 	}
-	s.byHash[h] = &inventoryAcc{site: model.FlowSite{Key: key, File: file, Line: line, Files: 1}, lastFile: file}
+	s.byHash[h] = &inventoryAcc{site: model.FlowSite{Key: strings.Clone(key), File: file, Line: line, Files: 1}, lastFile: file}
 	if len(s.byHash) > 2*maxInventoryHashes {
 		s.prune()
 	}
@@ -489,14 +533,24 @@ var fixtureDirs = map[string]bool{
 }
 
 func fixturePath(name string) bool {
-	segs := strings.Split(strings.ToLower(name), "/")
-	for _, s := range segs[:len(segs)-1] {
-		if fixtureDirs[s] {
+	start := 0
+	for {
+		slash := strings.IndexByte(name[start:], '/')
+		if slash < 0 {
+			break
+		}
+		seg := name[start : start+slash]
+		if len(seg) >= 4 && len(seg) <= 12 && fixtureDirs[strings.ToLower(seg)] {
 			return true
 		}
+		start += slash + 1
 	}
-	base := segs[len(segs)-1]
-	return strings.Contains(base, ".test.") || strings.Contains(base, ".spec.")
+	base := name[start:]
+	if len(base) < 7 {
+		return false
+	}
+	lowerBase := strings.ToLower(base)
+	return strings.Contains(lowerBase, ".test.") || strings.Contains(lowerBase, ".spec.")
 }
 
 // factSet collects facts by key and keeps the cap lowest keys. Pruning to the
@@ -534,8 +588,11 @@ func (s *factSet) add(key, file string, mk func() model.FlowFact) {
 		return
 	}
 	fact := mk()
+	fact.Key = strings.Clone(fact.Key)
+	fact.Slot = strings.Clone(fact.Slot)
+	fact.Snippet = strings.Clone(fact.Snippet)
 	fact.Files = 1
-	s.m[key] = &factAcc{fact: fact, file: file, lastFile: file}
+	s.m[fact.Key] = &factAcc{fact: fact, file: file, lastFile: file}
 	if len(s.m) > 2*s.cap {
 		s.prune()
 	}
@@ -579,11 +636,18 @@ type walletSet struct {
 }
 
 func walletHash(class, value string) uint64 {
-	h := fnv.New64a()
-	h.Write([]byte(class))
-	h.Write([]byte{'|'})
-	h.Write([]byte(value))
-	return h.Sum64()
+	var h uint64 = fnvOffset64
+	for i := 0; i < len(class); i++ {
+		h ^= uint64(class[i])
+		h *= fnvPrime64
+	}
+	h ^= uint64('|')
+	h *= fnvPrime64
+	for i := 0; i < len(value); i++ {
+		h ^= uint64(value[i])
+		h *= fnvPrime64
+	}
+	return h
 }
 
 func (w *walletSet) add(f *file, line int, l literal) {

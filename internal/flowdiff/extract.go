@@ -108,24 +108,22 @@ type netSite struct {
 	lits []literal
 }
 
-func newExtractorAndScan(b *builder, f *file) (*extractor, bool, bool) {
+func initExtractorAndScan(b *builder, f *file) (extractor, bool, bool) {
 	al, hasHookCandidate, hasShadowOrFetch := collectAliasesAndHookHints(f.toks)
-	x := &extractor{b: b, f: f, aliases: al, lastScript: -1, lastNet: netSite{at: -1}}
+	x := extractor{b: b, f: f, aliases: al, lastScript: -1, lastNet: netSite{at: -1}}
 	x.childProcess = bytes.Contains(f.src, []byte("child_process"))
-	for _, m := range x.aliases.mod {
-		if strings.HasPrefix(m, "mailgun") {
-			x.mailgun = true
-		}
-	}
+	x.mailgun = x.aliases.hasMailgun()
 	return x, hasHookCandidate, hasShadowOrFetch
 }
 
 func (b *builder) scanSinksAndInventory(f *file, x *extractor) {
 	toks := f.toks
-	for i, t := range toks {
+	n := len(toks)
+	for i := 0; i < n; i++ {
 		if !b.tick() {
 			return
 		}
+		t := &toks[i]
 		switch t.Kind {
 		case lexer.TokenPunct:
 			switch t.Value {
@@ -139,14 +137,14 @@ func (b *builder) scanSinksAndInventory(f *file, x *extractor) {
 		case lexer.TokenIdent:
 			switch t.Value {
 			case "createElement":
-				if i+2 < len(toks) && toks[i+2].IsStringLiteral() && strings.EqualFold(toks[i+2].Value, "script") {
+				if i+2 < n && toks[i+2].IsStringLiteral() && strings.EqualFold(toks[i+2].Value, "script") {
 					x.lastScript = i
 				}
 			case "atob", "Buffer":
-				b.scanInventoryToken(f, toks, i, t)
+				b.scanInventoryToken(f, toks, i, *t)
 			}
 		case lexer.TokenString, lexer.TokenTemplate, lexer.TokenTemplateHead, lexer.TokenTemplateMiddle, lexer.TokenTemplateTail:
-			b.scanInventoryToken(f, toks, i, t)
+			b.scanInventoryToken(f, toks, i, *t)
 		}
 	}
 }
@@ -160,12 +158,33 @@ func (x *extractor) call(open int) {
 	if open == 0 {
 		return
 	}
+	toks := x.f.toks
+	// Fast reject non-call parenthesized expressions (if/for/while/catch,
+	// grouping parens, function declarations) before walking calleeChainBuf.
+	prev := &toks[open-1]
+	switch prev.Kind {
+	case lexer.TokenIdent:
+		if open >= 2 && toks[open-2].Kind == lexer.TokenKeyword && toks[open-2].Value == "function" {
+			return
+		}
+	case lexer.TokenKeyword:
+		if prev.Value != "import" && prev.Value != "this" {
+			return
+		}
+	case lexer.TokenPunct:
+		if prev.Value != ")" && prev.Value != "]" && prev.Value != "?." {
+			return
+		}
+	default:
+		return
+	}
 	var chainBuf [maxChainLen + 1]string
-	c, ok := calleeChainBuf(x.f.toks, open, &chainBuf)
+	c, ok := calleeChainBuf(toks, open, &chainBuf)
 	if !ok || !x.couldBeSink(c, open) {
 		return
 	}
-	c, ok = completeCall(c, x.f.toks, open)
+	var argBuf [4]span
+	c, ok = completeCallInto(c, toks, open, argBuf[:0])
 	if !ok {
 		return
 	}

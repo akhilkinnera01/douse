@@ -11,12 +11,25 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/akhilkinnera01/capgate/internal/lexer"
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
+
+const maxPooledTokens = 65536
+
+type fileScratch struct {
+	tokens []lexer.Token
+	pairs  []int32
+	groups []int32
+}
+
+var fileScratchPool = sync.Pool{
+	New: func() any { return &fileScratch{} },
+}
 
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
@@ -72,31 +85,62 @@ const (
 // analysisWorkBase and analysisWorkPerToken allow.
 var ErrAnalysisLimit = errors.New("analysis exceeds work limit")
 
-var secretPathSubstrings = []string{
-	".ssh",
-	".aws",
-	".npmrc",
-	".claude",
-	".cursor",
-	"mcp.json",
-	"id_rsa",
-	"id_ed25519",
-	"id_ecdsa",
-	".kube/config",
-	".docker/config.json",
-	".netrc",
-	".gnupg",
-	".pypirc",
-	".git-credentials",
-	".bashrc",
-	".zshrc",
-	".profile",
-	".git/hooks",
-	"/etc/passwd",
-	"/etc/shadow",
-	"wallet.dat",
-	"login data",
-	"local state",
+const (
+	secretTrigDot uint8 = 1 << iota
+	secretTrigDUnder
+	secretTrigSlash
+	secretTrigSlashE
+	secretTrigSpaceDS
+)
+
+type secretPathEntry struct {
+	pat    string
+	req    uint8
+	dotBit uint32
+}
+
+const (
+	dotBitA uint32 = 1 << ('a' - 'a')
+	dotBitB uint32 = 1 << ('b' - 'a')
+	dotBitC uint32 = 1 << ('c' - 'a')
+	dotBitD uint32 = 1 << ('d' - 'a')
+	dotBitE uint32 = 1 << ('e' - 'a')
+	dotBitG uint32 = 1 << ('g' - 'a')
+	dotBitJ uint32 = 1 << ('j' - 'a')
+	dotBitK uint32 = 1 << ('k' - 'a')
+	dotBitN uint32 = 1 << ('n' - 'a')
+	dotBitP uint32 = 1 << ('p' - 'a')
+	dotBitS uint32 = 1 << ('s' - 'a')
+	dotBitZ uint32 = 1 << ('z' - 'a')
+
+	allSecretDotBits = dotBitA | dotBitB | dotBitC | dotBitD | dotBitE | dotBitG | dotBitJ | dotBitK | dotBitN | dotBitP | dotBitS | dotBitZ
+)
+
+var secretPathEntries = []secretPathEntry{
+	{".ssh", secretTrigDot, dotBitS},
+	{".aws", secretTrigDot, dotBitA},
+	{".npmrc", secretTrigDot, dotBitN},
+	{".claude", secretTrigDot, dotBitC},
+	{".cursor", secretTrigDot, dotBitC},
+	{"mcp.json", secretTrigDot, dotBitJ},
+	{"id_rsa", secretTrigDUnder, 0},
+	{"id_ed25519", secretTrigDUnder, 0},
+	{"id_ecdsa", secretTrigDUnder, 0},
+	{".kube/config", secretTrigDot | secretTrigSlash, dotBitK},
+	{".docker/config.json", secretTrigDot | secretTrigSlash, dotBitD},
+	{".netrc", secretTrigDot, dotBitN},
+	{".gnupg", secretTrigDot, dotBitG},
+	{".pypirc", secretTrigDot, dotBitP},
+	{".git-credentials", secretTrigDot, dotBitG},
+	{".bashrc", secretTrigDot, dotBitB},
+	{".zshrc", secretTrigDot, dotBitZ},
+	{".profile", secretTrigDot, dotBitP},
+	{".git/hooks", secretTrigDot | secretTrigSlash, dotBitG},
+	{"/etc/passwd", secretTrigSlashE, 0},
+	{"/etc/shadow", secretTrigSlashE, 0},
+	{"wallet.dat", secretTrigDot, dotBitD},
+	{"login data", secretTrigSpaceDS, 0},
+	{"local state", secretTrigSpaceDS, 0},
 }
 
 var secretEnvSubstrings = []string{
@@ -161,11 +205,12 @@ var lifecycleScripts = []string{
 	"postinstall",
 }
 
-var globalObjects = map[string]bool{
-	"globalThis": true,
-	"window":     true,
-	"global":     true,
-	"self":       true,
+func isGlobalObject(name string) bool {
+	switch name {
+	case "globalThis", "window", "global", "self":
+		return true
+	}
+	return false
 }
 
 // AnalyzeSource lexes and inspects a single JS/TS/MJS/CJS source file, returning
@@ -182,7 +227,17 @@ func AnalyzeSource(filename string, src []byte) ([]model.Evidence, model.Capabil
 // sourceTokens lexes src and folds its constants within budget, producing the
 // token stream that analyzeSourceDetailed inspects. A nil budget is unlimited.
 func sourceTokens(filename string, src []byte, budget *lexer.FoldBudget) ([]lexer.Token, error) {
-	tokens, err := lexer.ExtractTokensWithBudget(filename, src, budget)
+	return sourceTokensInto(filename, src, budget, nil, 0, false)
+}
+
+func sourceTokensInto(filename string, src []byte, budget *lexer.FoldBudget, dst []lexer.Token, tokenHint int, zeroCopy bool) ([]lexer.Token, error) {
+	var tokens []lexer.Token
+	var err error
+	if zeroCopy {
+		tokens, err = lexer.ExtractTokensZeroCopyInto(filename, src, budget, dst, tokenHint)
+	} else {
+		tokens, err = lexer.ExtractTokensWithBudgetInto(filename, src, budget, dst)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -194,21 +249,51 @@ func sourceTokens(filename string, src []byte, budget *lexer.FoldBudget) ([]lexe
 // sinks. If bounded, a file whose scans take more steps than its tokens
 // allow fails with ErrAnalysisLimit.
 func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token, bounded bool) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string, error) {
-	s := newFileScan(tokens, bounded)
-	ev, caps, arts, hosts, susp := s.analyze(filename, src)
-	if s.over() {
-		return nil, 0, nil, nil, nil, fmt.Errorf("%w: more than %d steps for %d tokens", ErrAnalysisLimit, s.limit, len(tokens))
+	var egressHosts, suspiciousEgress destinations
+	ev, caps, arts, _, _, err := analyzeSourceDetailedInto(filename, src, tokens, bounded, nil, nil, nil, nil, &egressHosts, &suspiciousEgress)
+	if err != nil {
+		return nil, 0, nil, nil, nil, err
 	}
-	return ev, caps, arts, hosts, susp, nil
+	return ev, caps, arts, egressHosts.sorted(), suspiciousEgress.sorted(), nil
 }
 
-func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string) {
+func analyzeSourceDetailedInto(
+	filename string,
+	src []byte,
+	tokens []lexer.Token,
+	bounded bool,
+	pairsBuf, groupsBuf []int32,
+	registryDeps map[string]string,
+	imported map[string]bool,
+	egressHosts, suspiciousEgress *destinations,
+) ([]model.Evidence, model.Capability, []model.MCPArtifact, []int32, []int32, error) {
+	s := initFileScan(tokens, bounded, pairsBuf, groupsBuf)
+	ev, caps, arts := s.analyze(filename, src, registryDeps, imported, egressHosts, suspiciousEgress)
+	if s.over() {
+		return nil, 0, nil, s.pairs, s.groups, fmt.Errorf("%w: more than %d steps for %d tokens", ErrAnalysisLimit, s.limit, len(tokens))
+	}
+	return ev, caps, arts, s.pairs, s.groups, nil
+}
+
+func isInterestingChainRoot(name string, osAliases, vmAliases map[string]bool) bool {
+	switch name {
+	case "globalThis", "window", "global", "self", "process", "Deno", "WebAssembly", "Module", "module", "os", "vm", "constructor":
+		return true
+	}
+	return osAliases[name] || vmAliases[name]
+}
+
+func (s *fileScan) analyze(
+	filename string,
+	src []byte,
+	registryDeps map[string]string,
+	imported map[string]bool,
+	egressHosts, suspiciousEgress *destinations,
+) ([]model.Evidence, model.Capability, []model.MCPArtifact) {
 	tokens := s.tokens
 	var (
-		evidence         []model.Evidence
-		caps             model.Capability
-		egressHosts      = destinations{}
-		suspiciousEgress = destinations{}
+		evidence []model.Evidence
+		caps     model.Capability
 	)
 
 	addEvidence := func(capBit model.Capability, line int, reason string) {
@@ -224,22 +309,33 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 			CapName:    capBit.String(),
 			File:       filename,
 			Line:       line,
-			Reason:     truncateSnippet(reason),
+			Reason:     strings.Clone(truncateSnippet(reason)),
 		})
 	}
 
-	// Track local module bindings (e.g. const myOS = require("os"), import { homedir } from "os")
-	// and createRequire aliases (`const req = createRequire(import.meta.url)`).
-	osAliases := map[string]bool{"os": true}
-	osFnAliases := map[string]bool{}
-	vmAliases := map[string]bool{"vm": true}
-	s.collectModuleBindings(osAliases, osFnAliases, vmAliases)
-	requireAliases := collectRequireAliases(tokens)
+	// Track local module bindings, createRequire aliases, imports, download-exec
+	// candidates, and MCP method hints in one fused token pass.
+	var osAliases, osFnAliases, vmAliases map[string]bool
+	var impBuf [8]importRef
+	imports, dxNet, dxExec, dxSink, hasMCPMethod := s.prescan(&osAliases, &osFnAliases, &vmAliases, impBuf[:0])
 
-	// 1. Imports & require(...) checks (NetEgress and CodeExec).
+	// 1. Imports & require(...) checks (NetEgress, CodeExec, and imported registry deps).
 	hasDynamicRequire := false
 	hasStaticCodeExec := false
-	for _, imp := range extractImports(tokens, requireAliases) {
+	for _, imp := range imports {
+		if len(registryDeps) > 0 && imp.module != "" {
+			mod := imp.module
+			if strings.HasPrefix(mod, "@") {
+				scope, rest, _ := strings.Cut(mod, "/")
+				pkg, _, _ := strings.Cut(rest, "/")
+				mod = scope + "/" + pkg
+			} else {
+				mod, _, _ = strings.Cut(mod, "/")
+			}
+			if _, ok := registryDeps[mod]; ok {
+				imported[mod] = true
+			}
+		}
 		if imp.isDynamic && imp.module == "" {
 			hasDynamicRequire = true
 			continue
@@ -253,19 +349,115 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 		}
 	}
 
-	// 2. Unified member access chains (covers dot access, bracket access, and mixed chains).
-	chains := extractMemberChains(tokens)
-	for _, ch := range chains {
-		if matched, reason := matchEnvAccessChain(ch, osAliases); matched {
-			addEvidence(model.CapEnvAccess, ch.line, reason)
+	// 2. Unified member access chains (zero-alloc stack buffer for chains <= 8 parts).
+	// Ordinary roots that cannot match env/net/exec chains advance without filling
+	// partsBuf or invoking matchers, tracking only adjacent ".constructor.constructor".
+	var chainBuf [8]string
+	nTokens := len(tokens)
+	for i := 0; i < nTokens; {
+		tok := &tokens[i]
+		if tok.Kind != lexer.TokenIdent && !(tok.Kind == lexer.TokenKeyword && tok.Value == "this") {
+			i++
+			continue
 		}
-		if matched, reason := matchNetEgressChain(ch); matched {
-			addEvidence(model.CapNetEgress, ch.line, reason)
+		// Fast skip: if next token cannot continue a member chain, advance immediately.
+		if i+1 >= nTokens || tokens[i+1].Kind != lexer.TokenPunct {
+			i++
+			continue
 		}
-		if matched, reason := matchCodeExecChain(ch, vmAliases); matched {
-			hasStaticCodeExec = true
-			addEvidence(model.CapCodeExec, ch.line, reason)
+		nv := tokens[i+1].Value
+		if nv != "." && nv != "?." && nv != "[" {
+			i++
+			continue
 		}
+		startLine := tok.Line
+		j := i + 1
+		if !isInterestingChainRoot(tok.Value, osAliases, vmAliases) {
+			prevCtor := false
+			hasCtorPair := false
+			for j < nTokens {
+				tj := &tokens[j]
+				if tj.Kind == lexer.TokenPunct && (tj.Value == "." || tj.Value == "?.") &&
+					j+1 < nTokens && (tokens[j+1].Kind == lexer.TokenIdent || tokens[j+1].Kind == lexer.TokenKeyword) {
+					isCtor := tokens[j+1].Value == "constructor"
+					if prevCtor && isCtor {
+						hasCtorPair = true
+					}
+					prevCtor = isCtor
+					j += 2
+					continue
+				}
+				brackIdx := j
+				if tj.Kind == lexer.TokenPunct && tj.Value == "?." &&
+					j+1 < nTokens && tokens[j+1].Value == "[" {
+					brackIdx = j + 1
+				}
+				if tokens[brackIdx].Kind == lexer.TokenPunct && tokens[brackIdx].Value == "[" {
+					if prop, nextIdx, ok := matchConstBracket(tokens, brackIdx); ok {
+						isCtor := prop == "constructor"
+						if prevCtor && isCtor {
+							hasCtorPair = true
+						}
+						prevCtor = isCtor
+						j = nextIdx
+						continue
+					}
+				}
+				break
+			}
+			if hasCtorPair {
+				hasStaticCodeExec = true
+				addEvidence(model.CapCodeExec, startLine, "accesses chained constructor.constructor (dynamic Function)")
+			}
+			i = j
+			continue
+		}
+		parts := chainBuf[:1]
+		parts[0] = tok.Value
+		hasBrack := false
+		for j < nTokens {
+			tj := &tokens[j]
+			if tj.Kind == lexer.TokenPunct && (tj.Value == "." || tj.Value == "?.") &&
+				j+1 < nTokens && (tokens[j+1].Kind == lexer.TokenIdent || tokens[j+1].Kind == lexer.TokenKeyword) {
+				parts = append(parts, tokens[j+1].Value)
+				j += 2
+				continue
+			}
+			brackIdx := j
+			if tj.Kind == lexer.TokenPunct && tj.Value == "?." &&
+				j+1 < nTokens && tokens[j+1].Value == "[" {
+				brackIdx = j + 1
+			}
+			if tokens[brackIdx].Kind == lexer.TokenPunct && tokens[brackIdx].Value == "[" {
+				if prop, nextIdx, ok := matchConstBracket(tokens, brackIdx); ok {
+					parts = append(parts, prop)
+					hasBrack = true
+					j = nextIdx
+					continue
+				}
+			}
+			break
+		}
+		if len(parts) >= 2 {
+			called := j < nTokens && tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "("
+			ch := memberChain{
+				parts:    parts,
+				called:   called,
+				line:     startLine,
+				hasBrack: hasBrack,
+			}
+			if matched, reason := matchEnvAccessChain(ch, osAliases); matched {
+				addEvidence(model.CapEnvAccess, ch.line, reason)
+			}
+			if matched, reason := matchNetEgressChain(ch); matched {
+				addEvidence(model.CapNetEgress, ch.line, reason)
+			}
+			if matched, reason := matchCodeExecChain(ch, vmAliases); matched {
+				hasStaticCodeExec = true
+				addEvidence(model.CapCodeExec, ch.line, reason)
+			}
+		}
+		i = j
 	}
 
 	// 3. Direct identifier calls/references, destructuring, and string/secret checks.
@@ -275,21 +467,52 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 	charCodeCalls := 0
 	literalCharCodeCalls := 0
 	charCodeFirstLine := 0
+	var seenURLInline [8]string
+	seenURLInlineLen := 0
+	var seenCleanURLStrings map[string]struct{}
 
-	for i := 0; i < len(tokens); i++ {
-		tok := tokens[i]
+	for i := 0; i < nTokens; i++ {
+		tok := &tokens[i]
 
-		// String literals / template parts: secret paths, egress hosts, and high Shannon entropy.
-		if tok.IsStringLiteral() || tok.Kind == lexer.TokenTemplateHead || tok.Kind == lexer.TokenTemplateMiddle || tok.Kind == lexer.TokenTemplateTail {
+		switch tok.Kind {
+		case lexer.TokenString, lexer.TokenTemplate, lexer.TokenTemplateHead, lexer.TokenTemplateMiddle, lexer.TokenTemplateTail:
+			// String literals / template parts: secret paths, egress hosts, and high Shannon entropy.
 			if pat, ok := matchSecretString(tok.Value); ok {
 				addEvidence(model.CapSecretPaths, tok.Line, fmt.Sprintf("references sensitive path/token %q", pat))
 			}
-			if hosts, susp := extractEgressDestinations(tok.Value); len(hosts) > 0 || len(susp) > 0 {
-				egressHosts.add(hosts...)
-				if len(susp) > 0 {
-					suspiciousEgress.add(susp...)
-					for _, s := range susp {
-						addEvidence(model.CapNetEgress, tok.Line, fmt.Sprintf("references suspicious egress sink %q", s))
+			if len(tok.Value) >= 10 {
+				seen := false
+				if seenCleanURLStrings != nil {
+					_, seen = seenCleanURLStrings[tok.Value]
+				} else {
+					for k := 0; k < seenURLInlineLen; k++ {
+						if seenURLInline[k] == tok.Value {
+							seen = true
+							break
+						}
+					}
+				}
+				if !seen {
+					hosts, susp := extractEgressDestinations(tok.Value)
+					if len(hosts) > 0 || len(susp) > 0 {
+						egressHosts.add(hosts...)
+						if len(susp) > 0 {
+							suspiciousEgress.add(susp...)
+							for _, s := range susp {
+								addEvidence(model.CapNetEgress, tok.Line, fmt.Sprintf("references suspicious egress sink %q", s))
+							}
+						} else if seenCleanURLStrings == nil && seenURLInlineLen < len(seenURLInline) {
+							seenURLInline[seenURLInlineLen] = tok.Value
+							seenURLInlineLen++
+						} else if len(seenCleanURLStrings) < 512 {
+							if seenCleanURLStrings == nil {
+								seenCleanURLStrings = make(map[string]struct{}, 16)
+								for k := 0; k < seenURLInlineLen; k++ {
+									seenCleanURLStrings[seenURLInline[k]] = struct{}{}
+								}
+							}
+							seenCleanURLStrings[tok.Value] = struct{}{}
+						}
 					}
 				}
 			}
@@ -299,9 +522,9 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 				}
 			}
 			continue
-		}
 
-		if tok.Kind != lexer.TokenIdent && tok.Kind != lexer.TokenKeyword {
+		case lexer.TokenIdent, lexer.TokenKeyword:
+		default:
 			continue
 		}
 
@@ -317,67 +540,70 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 			}
 		}
 
-		// Destructured env from process: `const { env } = process`
-		if isDestructuredProcessEnv(tokens, i) {
-			addEvidence(model.CapEnvAccess, tok.Line, "destructures env from process")
-		}
-
 		// Destructured os.homedir() / os.userInfo() call.
-		if osFnAliases[tok.Value] && isBareCall(tokens, i) {
+		if len(osFnAliases) > 0 && osFnAliases[tok.Value] && isBareCall(tokens, i) {
 			addEvidence(model.CapEnvAccess, tok.Line, fmt.Sprintf("calls os.%s()", tok.Value))
 		}
 
-		// Bare fetch(...) call (excluding arbitrary obj.fetch()).
-		if tok.Value == "fetch" && isBareCall(tokens, i) {
-			addEvidence(model.CapNetEgress, tok.Line, "calls global fetch()")
-		}
-
-		// XMLHttpRequest / WebSocket usage (skipping `typeof X` feature checks).
-		if (tok.Value == "XMLHttpRequest" || tok.Value == "WebSocket") && !isTypeofOperand(tokens, i) && !isMemberPropName(tokens, i) {
-			addEvidence(model.CapNetEgress, tok.Line, fmt.Sprintf("uses %s network API", tok.Value))
-		}
-
-		// Bare eval(...) or indirect (0, eval)(...).
-		if tok.Value == "eval" && (isBareCall(tokens, i) || isIndirectEval(tokens, i)) {
-			hasEvalOrExecInFile = true
-			addEvidence(model.CapCodeExec, tok.Line, "invokes eval()")
-		}
-
-		// new Function(...) or bare Function(...)
-		if tok.Value == "Function" && i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
-			if (i > 0 && tokens[i-1].Kind == lexer.TokenKeyword && tokens[i-1].Value == "new") || isBareCall(tokens, i) {
-				hasEvalOrExecInFile = true
-				addEvidence(model.CapCodeExec, tok.Line, "constructs dynamic function via Function()")
+		// Disjoint identifier-specific checks in one switch.
+		switch tok.Value {
+		case "env":
+			// Destructured env from process: `const { env } = process`
+			if isDestructuredProcessEnv(tokens, i) {
+				addEvidence(model.CapEnvAccess, tok.Line, "destructures env from process")
 			}
-		}
 
-		// Reflect.construct(Function, ...) / Reflect.apply(eval|Function, ...)
-		if tok.Value == "Reflect" {
+		case "fetch":
+			// Bare fetch(...) call (excluding arbitrary obj.fetch()).
+			if isBareCall(tokens, i) {
+				addEvidence(model.CapNetEgress, tok.Line, "calls global fetch()")
+			}
+
+		case "XMLHttpRequest", "WebSocket":
+			// XMLHttpRequest / WebSocket usage (skipping `typeof X` feature checks).
+			if !isTypeofOperand(tokens, i) && !isMemberPropName(tokens, i) {
+				addEvidence(model.CapNetEgress, tok.Line, fmt.Sprintf("uses %s network API", tok.Value))
+			}
+
+		case "eval":
+			// Bare eval(...) or indirect (0, eval)(...).
+			if isBareCall(tokens, i) || isIndirectEval(tokens, i) {
+				hasEvalOrExecInFile = true
+				addEvidence(model.CapCodeExec, tok.Line, "invokes eval()")
+			}
+
+		case "Function":
+			// new Function(...) or bare Function(...)
+			if i+1 < nTokens && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
+				if (i > 0 && tokens[i-1].Kind == lexer.TokenKeyword && tokens[i-1].Value == "new") || isBareCall(tokens, i) {
+					hasEvalOrExecInFile = true
+					addEvidence(model.CapCodeExec, tok.Line, "constructs dynamic function via Function()")
+				}
+			}
+
+		case "Reflect":
+			// Reflect.construct(Function, ...) / Reflect.apply(eval|Function, ...)
 			if reason, ok := isReflectExecCall(tokens, i); ok {
 				hasEvalOrExecInFile = true
 				addEvidence(model.CapCodeExec, tok.Line, reason)
 			}
-		}
 
-		// Prototype-chain constructor.constructor(...) code execution bypass.
-		if tok.Value == "constructor" && isChainedConstructorCall(tokens, i) {
-			hasEvalOrExecInFile = true
-			addEvidence(model.CapCodeExec, tok.Line, "invokes chained constructor.constructor() dynamic code execution")
-		}
+		case "constructor":
+			// Prototype-chain constructor.constructor(...) code execution bypass.
+			if isChainedConstructorCall(tokens, i) {
+				hasEvalOrExecInFile = true
+				addEvidence(model.CapCodeExec, tok.Line, "invokes chained constructor.constructor() dynamic code execution")
+			}
 
-		// Computed non-literal subscript on security-critical roots (globalThis[expr],
-		// global[expr], window[expr], self[expr], process[expr], module[expr]) excluding
-		// Symbol.* keys — closes fail-open dynamic reflection bypasses.
-		if reason, ok := matchDynamicRootSubscript(tokens, i); ok {
-			hasDynamicRootSubscript = true
-			addEvidence(model.CapDynamicReflection, tok.Line, reason)
-		}
+		case "globalThis", "global", "window", "self", "process", "module":
+			// Computed non-literal subscript on security-critical roots excluding Symbol.* keys.
+			if reason, ok := matchDynamicRootSubscript(tokens, i); ok {
+				hasDynamicRootSubscript = true
+				addEvidence(model.CapDynamicReflection, tok.Line, reason)
+			}
 
-		// String.fromCharCode(...) / fromCodePoint(...):
-		//  - >= 6 numeric args in one call -> CapObfuscation (classic flood)
-		//  - spread/apply, callback ref, .map(...) decoder, or arithmetic/XOR cipher -> CapDynamicReflection | CapObfuscation
-		//  - >= 3 sparse numeric-literal calls (or >= 3 calls paired with dynamic root reflection) -> CapDynamicReflection | CapObfuscation
-		if tok.Value == "fromCharCode" || tok.Value == "fromCodePoint" {
+		case "fromCharCode", "fromCodePoint":
+			// String.fromCharCode(...) / fromCodePoint(...)
 			charCodeCalls++
 			if charCodeFirstLine == 0 {
 				charCodeFirstLine = tok.Line
@@ -390,26 +616,27 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 			} else if s.isDynamicCharCodeUse(i) {
 				addEvidence(model.CapDynamicReflection|model.CapObfuscation, tok.Line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", tok.Value))
 			}
-		}
 
-		// Encoded decode call detection: Buffer.from(..., "base64"|"hex") or atob(...).
-		if bc, ok := s.matchBase64Call(i); ok {
-			base64Calls = append(base64Calls, bc)
-			if bc.decoded != "" {
-				decCaps, decReasons, decHosts, decSusp := inspectDecodedPayload(bc.decoded)
-				if decCaps != 0 {
-					for _, r := range decReasons {
-						addEvidence(decCaps, bc.line, r)
+		case "atob", "Buffer":
+			// Encoded decode call detection: Buffer.from(..., "base64"|"hex") or atob(...).
+			if bc, ok := s.matchBase64Call(i); ok {
+				base64Calls = append(base64Calls, bc)
+				if bc.decoded != "" {
+					decCaps, decReasons, decHosts, decSusp := inspectDecodedPayload(bc.decoded)
+					if decCaps != 0 {
+						for _, r := range decReasons {
+							addEvidence(decCaps, bc.line, r)
+						}
+						if decCaps.Has(model.CapCodeExec) {
+							hasEvalOrExecInFile = true
+						}
 					}
-					if decCaps.Has(model.CapCodeExec) {
-						hasEvalOrExecInFile = true
-					}
-				}
-				egressHosts.add(decHosts...)
-				if len(decSusp) > 0 {
-					suspiciousEgress.add(decSusp...)
-					for _, s := range decSusp {
-						addEvidence(model.CapNetEgress|model.CapObfuscation, bc.line, fmt.Sprintf("decoded %s payload references suspicious egress sink %q", bc.kind, s))
+					egressHosts.add(decHosts...)
+					if len(decSusp) > 0 {
+						suspiciousEgress.add(decSusp...)
+						for _, s := range decSusp {
+							addEvidence(model.CapNetEgress|model.CapObfuscation, bc.line, fmt.Sprintf("decoded %s payload references suspicious egress sink %q", bc.kind, s))
+						}
 					}
 				}
 			}
@@ -434,7 +661,7 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 	}
 
 	// 4b. Fetched content run as code (download-and-execute droppers).
-	for _, f := range findDownloadExec(tokens) {
+	for _, f := range findDownloadExecWithCandidates(tokens, dxNet, dxExec, dxSink) {
 		addEvidence(model.CapDownloadExec|model.CapNetEgress|model.CapCodeExec, f.line, f.reason)
 	}
 
@@ -444,8 +671,8 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 	}
 
 	fillSnippets(src, evidence)
-	artifacts := s.extractMCPArtifacts(filename)
-	return evidence, caps, artifacts, egressHosts.sorted(), suspiciousEgress.sorted()
+	artifacts := s.extractMCPArtifacts(filename, hasMCPMethod)
+	return evidence, caps, artifacts
 }
 
 // PackageExtras carries additional archive-level security signals extracted
@@ -454,6 +681,7 @@ func (s *fileScan) analyze(filename string, src []byte) ([]model.Evidence, model
 type PackageExtras struct {
 	BinaryDigests        map[string]string
 	ReachableFiles       map[string]bool
+	FileTokenCounts      map[string]int
 	NativeBinaries       []string
 	WasmModules          []string
 	Dependencies         map[string]string
@@ -468,6 +696,7 @@ type FingerprintInput struct {
 	Scripts              map[string]string
 	HasBindingGyp        bool
 	Files                map[string][]byte
+	FileTokenCounts      map[string]int
 	ExtraArtifacts       []model.MCPArtifact
 	BinaryDigests        map[string]string
 	ReachableFiles       map[string]bool
@@ -501,6 +730,7 @@ func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 		PackageExtras{
 			BinaryDigests:        in.BinaryDigests,
 			ReachableFiles:       in.ReachableFiles,
+			FileTokenCounts:      in.FileTokenCounts,
 			NativeBinaries:       in.NativeBinaries,
 			WasmModules:          in.WasmModules,
 			Dependencies:         in.Dependencies,
@@ -573,7 +803,7 @@ func buildFingerprint(
 		}
 	}
 
-	egressHosts, suspiciousEgress := destinations{}, destinations{}
+	var egressHosts, suspiciousEgress destinations
 	codeArtifactText := 0
 
 	// Inspect npm install lifecycle hooks and their shell command payloads.
@@ -670,7 +900,32 @@ func buildFingerprint(
 		packageBudget = lexer.NewFoldBudget(analyzed)
 	}
 
-	imported := map[string]bool{}
+	var imported map[string]bool
+	if len(fp.RegistryDependencies) > 0 {
+		imported = make(map[string]bool, len(fp.RegistryDependencies))
+	}
+	scratch := fileScratchPool.Get().(*fileScratch)
+	tokBuf := scratch.tokens[:0]
+	pairsBuf := scratch.pairs
+	groupsBuf := scratch.groups
+	defer func() {
+		if cap(tokBuf) <= maxPooledTokens {
+			scratch.tokens = tokBuf[:0]
+		} else {
+			scratch.tokens = nil
+		}
+		if cap(pairsBuf) <= maxPooledTokens {
+			scratch.pairs = pairsBuf
+		} else {
+			scratch.pairs = nil
+		}
+		if cap(groupsBuf) <= maxPooledTokens {
+			scratch.groups = groupsBuf
+		} else {
+			scratch.groups = nil
+		}
+		fileScratchPool.Put(scratch)
+	}()
 	for _, name := range filenames {
 		content := files[name]
 		fp.TotalBytes += int64(len(content))
@@ -682,31 +937,24 @@ func buildFingerprint(
 			budget = packageBudget.Sub(len(content))
 		}
 		start := time.Now()
-		tokens, err := sourceTokens(name, content, budget)
+		tokens, err := sourceTokensInto(name, content, budget, tokBuf, extras.FileTokenCounts[name], true)
 		if err != nil {
+			clear(tokBuf[:cap(tokBuf)])
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
 		lexTime := time.Since(start)
-		if len(fp.RegistryDependencies) > 0 {
-			for _, ref := range extractImports(tokens, collectRequireAliases(tokens)) {
-				mod := ref.module
-				if strings.HasPrefix(mod, "@") {
-					scope, rest, _ := strings.Cut(mod, "/")
-					pkg, _, _ := strings.Cut(rest, "/")
-					mod = scope + "/" + pkg
-				} else {
-					mod, _, _ = strings.Cut(mod, "/")
-				}
-				if _, ok := fp.RegistryDependencies[mod]; ok {
-					imported[mod] = true
-				}
-			}
-		}
-		ev, caps, arts, hosts, susp, err := analyzeSourceDetailed(name, content, tokens, bounded)
+		ev, caps, arts, nextPairs, nextGroups, err := analyzeSourceDetailedInto(
+			name, content, tokens, bounded, pairsBuf, groupsBuf, fp.RegistryDependencies, imported, &egressHosts, &suspiciousEgress,
+		)
+		pairsBuf, groupsBuf = nextPairs, nextGroups
 		if err != nil {
+			clear(tokens)
+			tokBuf = tokens[:0]
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
 		flow.Add(name, content, tokens, lexTime)
+		clear(tokens)
+		tokBuf = tokens[:0]
 		fp.Capabilities |= caps
 		if extras.ReachableFiles[name] {
 			fp.NonstandardModules = append(fp.NonstandardModules, name)
@@ -717,8 +965,6 @@ func buildFingerprint(
 			}
 			fp.FileCaps[name] = caps
 		}
-		egressHosts.add(hosts...)
-		suspiciousEgress.add(susp...)
 		fp.Evidence = appendEvidence(fp.Evidence, ev...)
 		fp.MCPArtifacts = append(fp.MCPArtifacts, arts...)
 		for _, a := range arts {
@@ -731,7 +977,9 @@ func buildFingerprint(
 		}
 	}
 
-	fp.ImportedDependencies = slices.Sorted(maps.Keys(imported))
+	if len(imported) > 0 {
+		fp.ImportedDependencies = slices.Sorted(maps.Keys(imported))
+	}
 	if len(extraArtifacts) > 0 {
 		fp.MCPArtifacts = append(fp.MCPArtifacts, extraArtifacts...)
 	}
@@ -983,91 +1231,369 @@ func findBoundedMatchingParen(tokens []lexer.Token, openIdx, maxSpan int) int {
 
 func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []importRef {
 	var refs []importRef
-	for i := 0; i < len(tokens); i++ {
-		tok := tokens[i]
-
-		// Builtin module loading APIs accept the module name as their first argument.
-		if i >= 2 && i+1 < len(tokens) && tokens[i-1].Value == "." && tokens[i+1].Value == "(" &&
-			((tokens[i-2].Value == "process" && (tok.Value == "getBuiltinModule" || tok.Value == "binding")) ||
-				((tokens[i-2].Value == "module" || tokens[i-2].Value == "Module") && tok.Value == "_load")) {
-			if mod, ok := extractFirstStringArg(tokens, i+1); ok {
-				if tok.Value == "binding" && mod == "spawn_sync" {
-					mod = "child_process"
+	n := len(tokens)
+	hasReqAliases := len(requireAliases) > 0
+	for i := 0; i < n; i++ {
+		tok := &tokens[i]
+		switch tok.Kind {
+		case lexer.TokenIdent:
+			v := tok.Value
+			if i+1 < n && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
+				switch v {
+				case "require":
+					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+						refs = append(refs, importRef{module: mod, line: tok.Line})
+					} else if isNonEmptyCall(tokens, i+1) {
+						refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+					}
+					continue
+				case "createRequire":
+					if closeIdx := findBoundedMatchingParen(tokens, i+1, 64); closeIdx > 0 && closeIdx+1 < n && tokens[closeIdx+1].Value == "(" {
+						if mod, ok := extractFirstStringArg(tokens, closeIdx+1); ok {
+							refs = append(refs, importRef{module: mod, line: tok.Line})
+						} else if isNonEmptyCall(tokens, closeIdx+1) {
+							refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+						}
+					}
+					if hasReqAliases && requireAliases[v] {
+						if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+							refs = append(refs, importRef{module: mod, line: tok.Line})
+						} else if isNonEmptyCall(tokens, i+1) {
+							refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+						}
+					}
+					continue
+				case "getBuiltinModule", "binding":
+					if i >= 2 && tokens[i-1].Value == "." && tokens[i-2].Value == "process" {
+						if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+							if v == "binding" && mod == "spawn_sync" {
+								mod = "child_process"
+							}
+							refs = append(refs, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+						}
+					}
+					if hasReqAliases && requireAliases[v] {
+						if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+							refs = append(refs, importRef{module: mod, line: tok.Line})
+						} else if isNonEmptyCall(tokens, i+1) {
+							refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+						}
+					}
+					continue
+				case "_load":
+					if i >= 2 && tokens[i-1].Value == "." && (tokens[i-2].Value == "module" || tokens[i-2].Value == "Module") {
+						if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+							refs = append(refs, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+						}
+					}
+					if hasReqAliases && requireAliases[v] {
+						if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+							refs = append(refs, importRef{module: mod, line: tok.Line})
+						} else if isNonEmptyCall(tokens, i+1) {
+							refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+						}
+					}
+					continue
+				default:
+					if hasReqAliases && requireAliases[v] {
+						if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+							refs = append(refs, importRef{module: mod, line: tok.Line})
+						} else if isNonEmptyCall(tokens, i+1) {
+							refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+						}
+					}
 				}
-				refs = append(refs, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
 			}
-		}
-		// Direct inline createRequire(import.meta.url)("mod") without assigning an alias.
-		if tok.Kind == lexer.TokenIdent && tok.Value == "createRequire" && i+1 < len(tokens) && tokens[i+1].Value == "(" {
-			if closeIdx := findBoundedMatchingParen(tokens, i+1, 64); closeIdx > 0 && closeIdx+1 < len(tokens) && tokens[closeIdx+1].Value == "(" {
-				if mod, ok := extractFirstStringArg(tokens, closeIdx+1); ok {
+
+		case lexer.TokenPunct:
+			if tok.Value == "[" &&
+				i+3 < n && tokens[i+1].IsStringLiteral() && tokens[i+1].Value == "require" &&
+				tokens[i+2].Value == "]" && tokens[i+3].Value == "(" {
+				if mod, ok := extractFirstStringArg(tokens, i+3); ok {
 					refs = append(refs, importRef{module: mod, line: tok.Line})
-				} else if isNonEmptyCall(tokens, closeIdx+1) {
+				} else if isNonEmptyCall(tokens, i+3) {
 					refs = append(refs, importRef{line: tok.Line, isDynamic: true})
 				}
 			}
-		}
-		// CommonJS require(...), createRequire aliases, obj.require(...), or obj["require"](...)
-		if tok.Kind == lexer.TokenIdent && (tok.Value == "require" || requireAliases[tok.Value]) && i+1 < len(tokens) && tokens[i+1].Value == "(" {
-			if mod, ok := extractFirstStringArg(tokens, i+1); ok {
-				refs = append(refs, importRef{module: mod, line: tok.Line})
-			} else if isNonEmptyCall(tokens, i+1) {
-				refs = append(refs, importRef{line: tok.Line, isDynamic: true})
-			}
-			continue
-		}
-		if tok.Kind == lexer.TokenPunct && tok.Value == "[" &&
-			i+3 < len(tokens) && tokens[i+1].IsStringLiteral() && tokens[i+1].Value == "require" &&
-			tokens[i+2].Value == "]" && tokens[i+3].Value == "(" {
-			if mod, ok := extractFirstStringArg(tokens, i+3); ok {
-				refs = append(refs, importRef{module: mod, line: tok.Line})
-			} else if isNonEmptyCall(tokens, i+3) {
-				refs = append(refs, importRef{line: tok.Line, isDynamic: true})
-			}
-			continue
-		}
 
-		// ES import / export ... from "mod", or side-effect import "mod", or dynamic import("mod").
-		if tok.Kind == lexer.TokenKeyword && tok.Value == "import" {
-			if i+1 < len(tokens) && tokens[i+1].Value == "(" {
-				if mod, ok := extractFirstStringArg(tokens, i+1); ok {
-					refs = append(refs, importRef{module: mod, line: tok.Line})
+		case lexer.TokenKeyword:
+			switch tok.Value {
+			case "import":
+				if i+1 < n && tokens[i+1].Value == "(" {
+					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+						refs = append(refs, importRef{module: mod, line: tok.Line})
+					}
+					continue
 				}
-				continue
-			}
-			if i+1 < len(tokens) && tokens[i+1].IsStringLiteral() {
-				refs = append(refs, importRef{module: tokens[i+1].Value, line: tok.Line})
-				continue
-			}
-			// Scan forward until ';' or newline for `from "mod"`.
-			for j := i + 1; j < len(tokens) && j < i+32; j++ {
-				if tokens[j].Value == ";" {
-					break
+				if i+1 < n && tokens[i+1].IsStringLiteral() {
+					refs = append(refs, importRef{module: tokens[i+1].Value, line: tok.Line})
+					continue
 				}
-				if tokens[j].Kind == lexer.TokenIdent && tokens[j].Value == "from" &&
-					j+1 < len(tokens) && tokens[j+1].IsStringLiteral() {
-					refs = append(refs, importRef{module: tokens[j+1].Value, line: tokens[j+1].Line})
-					break
-				}
-			}
-		}
-
-		if tok.Kind == lexer.TokenKeyword && tok.Value == "export" {
-			if i+1 < len(tokens) && (tokens[i+1].Value == "*" || tokens[i+1].Value == "{" || tokens[i+1].Value == "type") {
-				for j := i + 1; j < len(tokens) && j < i+128; j++ {
+				for j := i + 1; j < n && j < i+32; j++ {
 					if tokens[j].Value == ";" {
 						break
 					}
 					if tokens[j].Kind == lexer.TokenIdent && tokens[j].Value == "from" &&
-						j+1 < len(tokens) && tokens[j+1].IsStringLiteral() {
+						j+1 < n && tokens[j+1].IsStringLiteral() {
 						refs = append(refs, importRef{module: tokens[j+1].Value, line: tokens[j+1].Line})
 						break
+					}
+				}
+			case "export":
+				if i+1 < n && (tokens[i+1].Value == "*" || tokens[i+1].Value == "{" || tokens[i+1].Value == "type") {
+					for j := i + 1; j < n && j < i+128; j++ {
+						if tokens[j].Value == ";" {
+							break
+						}
+						if tokens[j].Kind == lexer.TokenIdent && tokens[j].Value == "from" &&
+							j+1 < n && tokens[j+1].IsStringLiteral() {
+							refs = append(refs, importRef{module: tokens[j+1].Value, line: tokens[j+1].Line})
+							break
+						}
 					}
 				}
 			}
 		}
 	}
 	return refs
+}
+
+// prescan fuses collectModuleBindings, collectRequireAliases, extractImports,
+// scanDownloadExecCandidates, and MCP method-call detection into one single
+// pass over s.tokens. When a file declares createRequire aliases, imports are
+// re-extracted via extractImports(tokens, requireAliases) to preserve exact
+// token order for hoisted aliases.
+func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, impDst []importRef) (imports []importRef, dxNet, dxExec, dxSink, hasMCPMethod bool) {
+	tokens := s.tokens
+	n := len(tokens)
+	imports = impDst
+	var osRequires map[int]bool
+	var requireAliases map[string]bool
+
+	for i := 0; i < n; i++ {
+		tok := &tokens[i]
+		switch tok.Kind {
+		case lexer.TokenIdent:
+			v := tok.Value
+			// `const alias = require("os"|"vm")`
+			if i+4 < n && tokens[i+1].Value == "=" &&
+				tokens[i+2].Value == "require" && tokens[i+3].Value == "(" {
+				if mod, ok := extractFirstStringArg(tokens, i+3); ok {
+					switch mod {
+					case "os", "node:os":
+						setAlias(osAliases, v)
+					case "vm", "node:vm":
+						setAlias(vmAliases, v)
+					}
+				}
+			}
+
+			switch v {
+			case "fetch":
+				dxNet = true
+			case "eval", "Function", "_compile", "runInThisContext", "runInNewContext", "runInContext", "compileFunction", "Script":
+				dxSink = true
+			case "$":
+				if i+1 < n && (tokens[i+1].Kind == lexer.TokenTemplate || tokens[i+1].Kind == lexer.TokenTemplateHead) {
+					dxExec = true
+				}
+			case "McpServer", "Server", "tool", "registerTool", "addTool":
+				hasMCPMethod = true
+			case "require":
+				if i+1 < n && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
+					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+						imports = append(imports, importRef{module: mod, line: tok.Line})
+					} else if isNonEmptyCall(tokens, i+1) {
+						imports = append(imports, importRef{line: tok.Line, isDynamic: true})
+					}
+				}
+			case "createRequire":
+				if i+1 < n && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
+					if closeIdx := findBoundedMatchingParen(tokens, i+1, 64); closeIdx > 0 && closeIdx+1 < n && tokens[closeIdx+1].Value == "(" {
+						if mod, ok := extractFirstStringArg(tokens, closeIdx+1); ok {
+							imports = append(imports, importRef{module: mod, line: tok.Line})
+						} else if isNonEmptyCall(tokens, closeIdx+1) {
+							imports = append(imports, importRef{line: tok.Line, isDynamic: true})
+						}
+					}
+				}
+			case "getBuiltinModule", "binding":
+				if i >= 2 && i+1 < n && tokens[i-1].Value == "." && tokens[i+1].Value == "(" && tokens[i-2].Value == "process" {
+					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+						if v == "binding" && mod == "spawn_sync" {
+							mod = "child_process"
+						}
+						imports = append(imports, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+					}
+				}
+			case "_load":
+				if i >= 2 && i+1 < n && tokens[i-1].Value == "." && tokens[i+1].Value == "(" &&
+					(tokens[i-2].Value == "module" || tokens[i-2].Value == "Module") {
+					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+						imports = append(imports, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+					}
+				}
+			}
+
+		case lexer.TokenKeyword:
+			switch tok.Value {
+			case "const", "let", "var":
+				if i+4 < n && tokens[i+1].Kind == lexer.TokenIdent && tokens[i+2].Value == "=" {
+					if tokens[i+3].Kind == lexer.TokenIdent && tokens[i+3].Value == "createRequire" && tokens[i+4].Value == "(" {
+						setAlias(&requireAliases, tokens[i+1].Value)
+					} else if i+6 < n && tokens[i+4].Value == "." && tokens[i+5].Value == "createRequire" && tokens[i+6].Value == "(" {
+						setAlias(&requireAliases, tokens[i+1].Value)
+					}
+				}
+			case "import":
+				if i+1 < n && tokens[i+1].Value == "(" {
+					dxSink = true
+					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
+						imports = append(imports, importRef{module: mod, line: tok.Line})
+					}
+					continue
+				}
+				if i+1 < n && tokens[i+1].IsStringLiteral() {
+					imports = append(imports, importRef{module: tokens[i+1].Value, line: tok.Line})
+					continue
+				}
+				for j := i + 1; j < n && j < i+32; j++ {
+					if tokens[j].Value == ";" {
+						break
+					}
+					if tokens[j].Kind == lexer.TokenIdent && tokens[j].Value == "from" &&
+						j+1 < n && tokens[j+1].IsStringLiteral() {
+						mod := tokens[j+1].Value
+						imports = append(imports, importRef{module: mod, line: tokens[j+1].Line})
+						switch mod {
+						case "os", "node:os":
+							spec := tokens[i+1 : j]
+							if len(spec) == 1 && spec[0].Kind == lexer.TokenIdent {
+								setAlias(osAliases, spec[0].Value)
+							} else if len(spec) == 3 && spec[0].Value == "*" && spec[1].Value == "as" && spec[2].Kind == lexer.TokenIdent {
+								setAlias(osAliases, spec[2].Value)
+							} else if len(spec) >= 2 && spec[0].Value == "{" {
+								s.recordOSDestructuredNames(spec[1:len(spec)-1], osFnAliases)
+							}
+						case "vm", "node:vm":
+							spec := tokens[i+1 : j]
+							if len(spec) == 1 && spec[0].Kind == lexer.TokenIdent {
+								setAlias(vmAliases, spec[0].Value)
+							} else if len(spec) == 3 && spec[0].Value == "*" && spec[1].Value == "as" && spec[2].Kind == lexer.TokenIdent {
+								setAlias(vmAliases, spec[2].Value)
+							}
+						}
+						break
+					}
+				}
+			case "export":
+				if i+1 < n && (tokens[i+1].Value == "*" || tokens[i+1].Value == "{" || tokens[i+1].Value == "type") {
+					for j := i + 1; j < n && j < i+128; j++ {
+						if tokens[j].Value == ";" {
+							break
+						}
+						if tokens[j].Kind == lexer.TokenIdent && tokens[j].Value == "from" &&
+							j+1 < n && tokens[j+1].IsStringLiteral() {
+							imports = append(imports, importRef{module: tokens[j+1].Value, line: tokens[j+1].Line})
+							break
+						}
+					}
+				}
+			}
+
+		case lexer.TokenPunct:
+			switch tok.Value {
+			case "{":
+				closeBrace := s.findMatchingBrace(i, n)
+				if closeBrace > i && closeBrace+3 < n &&
+					tokens[closeBrace+1].Value == "=" &&
+					tokens[closeBrace+2].Value == "require" &&
+					tokens[closeBrace+3].Value == "(" {
+					isOS, seen := osRequires[closeBrace]
+					if !seen {
+						mod, ok := s.requireArg(closeBrace + 3)
+						isOS = ok && (mod == "os" || mod == "node:os")
+						if osRequires == nil {
+							osRequires = make(map[int]bool, 4)
+						}
+						osRequires[closeBrace] = isOS
+					}
+					if isOS {
+						s.recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
+					}
+				}
+			case "[":
+				if i+3 < n && tokens[i+1].IsStringLiteral() && tokens[i+1].Value == "require" &&
+					tokens[i+2].Value == "]" && tokens[i+3].Value == "(" {
+					if mod, ok := extractFirstStringArg(tokens, i+3); ok {
+						imports = append(imports, importRef{module: mod, line: tok.Line})
+					} else if isNonEmptyCall(tokens, i+3) {
+						imports = append(imports, importRef{line: tok.Line, isDynamic: true})
+					}
+				}
+			}
+
+		case lexer.TokenString:
+			// Match original collectModuleBindings behavior where a string token
+			// holding "{" also participates in findMatchingBrace destructuring checks.
+			if tok.Value == "{" {
+				closeBrace := s.findMatchingBrace(i, n)
+				if closeBrace > i && closeBrace+3 < n &&
+					tokens[closeBrace+1].Value == "=" &&
+					tokens[closeBrace+2].Value == "require" &&
+					tokens[closeBrace+3].Value == "(" {
+					isOS, seen := osRequires[closeBrace]
+					if !seen {
+						mod, ok := s.requireArg(closeBrace + 3)
+						isOS = ok && (mod == "os" || mod == "node:os")
+						if osRequires == nil {
+							osRequires = make(map[int]bool, 4)
+						}
+						osRequires[closeBrace] = isOS
+					}
+					if isOS {
+						s.recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
+					}
+				}
+			}
+			if (!dxNet || !dxExec) && isModuleSpecifierAt(tokens, i) {
+				if !dxNet && isDownloadModuleName(tok.Value) {
+					dxNet = true
+				}
+				if !dxExec && isExecModuleName(tok.Value) {
+					dxExec = true
+				}
+			}
+
+		default:
+			// Template literals holding "{" can also match original collectModuleBindings.
+			if tok.Value == "{" {
+				closeBrace := s.findMatchingBrace(i, n)
+				if closeBrace > i && closeBrace+3 < n &&
+					tokens[closeBrace+1].Value == "=" &&
+					tokens[closeBrace+2].Value == "require" &&
+					tokens[closeBrace+3].Value == "(" {
+					isOS, seen := osRequires[closeBrace]
+					if !seen {
+						mod, ok := s.requireArg(closeBrace + 3)
+						isOS = ok && (mod == "os" || mod == "node:os")
+						if osRequires == nil {
+							osRequires = make(map[int]bool, 4)
+						}
+						osRequires[closeBrace] = isOS
+					}
+					if isOS {
+						s.recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
+					}
+				}
+			}
+		}
+	}
+
+	if len(requireAliases) > 0 {
+		imports = extractImports(tokens, requireAliases)
+	}
+	return imports, dxNet, dxExec, dxSink, hasMCPMethod
 }
 
 func extractFirstStringArg(tokens []lexer.Token, openParenIdx int) (string, bool) {
@@ -1117,81 +1643,14 @@ func isNonEmptyCall(tokens []lexer.Token, openParenIdx int) bool {
 	return openParenIdx+1 < len(tokens) && tokens[openParenIdx+1].Value != ")"
 }
 
-func (s *fileScan) collectModuleBindings(osAliases, osFnAliases, vmAliases map[string]bool) {
-	tokens := s.tokens
-	// osRequires records, by the closing brace of a destructuring pattern,
-	// whether the pattern is assigned from require("os"). Every brace inside
-	// a string before the pattern closes where the pattern does, so looking
-	// for the require again from each took steps in the braces times the
-	// require's tokens.
-	osRequires := map[int]bool{}
-	for i := 0; i < len(tokens); i++ {
-		// `const alias = require("os"|"vm")`
-		if tokens[i].Kind == lexer.TokenIdent && i+4 < len(tokens) &&
-			tokens[i+1].Value == "=" &&
-			tokens[i+2].Value == "require" && tokens[i+3].Value == "(" {
-			if mod, ok := extractFirstStringArg(tokens, i+3); ok {
-				switch mod {
-				case "os", "node:os":
-					osAliases[tokens[i].Value] = true
-				case "vm", "node:vm":
-					vmAliases[tokens[i].Value] = true
-				}
-			}
-		}
-
-		// `const { homedir, userInfo } = require("os")`
-		if tokens[i].Value == "{" {
-			closeBrace := s.findMatchingBrace(i, len(tokens))
-			if closeBrace > i && closeBrace+3 < len(tokens) &&
-				tokens[closeBrace+1].Value == "=" &&
-				tokens[closeBrace+2].Value == "require" &&
-				tokens[closeBrace+3].Value == "(" {
-				isOS, seen := osRequires[closeBrace]
-				if !seen {
-					mod, ok := s.requireArg(closeBrace + 3)
-					isOS = ok && (mod == "os" || mod == "node:os")
-					osRequires[closeBrace] = isOS
-				}
-				if isOS {
-					s.recordOSDestructuredNames(tokens[i+1:closeBrace], osFnAliases)
-				}
-			}
-		}
-
-		// `import os from "os"` / `import * as os from "os"` / `import { homedir } from "os"`
-		if tokens[i].Kind == lexer.TokenKeyword && tokens[i].Value == "import" {
-			for j := i + 1; j < len(tokens) && j < i+32; j++ {
-				if tokens[j].Value == ";" {
-					break
-				}
-				if tokens[j].Value == "from" && j+1 < len(tokens) && tokens[j+1].IsStringLiteral() {
-					mod := tokens[j+1].Value
-					spec := tokens[i+1 : j]
-					switch mod {
-					case "os", "node:os":
-						if len(spec) == 1 && spec[0].Kind == lexer.TokenIdent {
-							osAliases[spec[0].Value] = true
-						} else if len(spec) == 3 && spec[0].Value == "*" && spec[1].Value == "as" && spec[2].Kind == lexer.TokenIdent {
-							osAliases[spec[2].Value] = true
-						} else if len(spec) >= 2 && spec[0].Value == "{" {
-							s.recordOSDestructuredNames(spec[1:len(spec)-1], osFnAliases)
-						}
-					case "vm", "node:vm":
-						if len(spec) == 1 && spec[0].Kind == lexer.TokenIdent {
-							vmAliases[spec[0].Value] = true
-						} else if len(spec) == 3 && spec[0].Value == "*" && spec[1].Value == "as" && spec[2].Kind == lexer.TokenIdent {
-							vmAliases[spec[2].Value] = true
-						}
-					}
-					break
-				}
-			}
-		}
+func setAlias(m *map[string]bool, name string) {
+	if *m == nil {
+		*m = make(map[string]bool, 4)
 	}
+	(*m)[name] = true
 }
 
-func (s *fileScan) recordOSDestructuredNames(spec []lexer.Token, osFnAliases map[string]bool) {
+func (s *fileScan) recordOSDestructuredNames(spec []lexer.Token, osFnAliases *map[string]bool) {
 	if s.over() {
 		return
 	}
@@ -1200,10 +1659,10 @@ func (s *fileScan) recordOSDestructuredNames(spec []lexer.Token, osFnAliases map
 		if spec[k].Kind == lexer.TokenIdent && (spec[k].Value == "homedir" || spec[k].Value == "userInfo") {
 			if k+2 < len(spec) && spec[k+1].Value == ":" && spec[k+2].Kind == lexer.TokenIdent {
 				s.spendText(len(spec[k+2].Value))
-				osFnAliases[spec[k+2].Value] = true
+				setAlias(osFnAliases, spec[k+2].Value)
 				k += 2
 			} else {
-				osFnAliases[spec[k].Value] = true
+				setAlias(osFnAliases, spec[k].Value)
 			}
 		}
 	}
@@ -1214,55 +1673,6 @@ type memberChain struct {
 	called   bool // true if immediately followed by '('
 	line     int
 	hasBrack bool
-}
-
-func extractMemberChains(tokens []lexer.Token) []memberChain {
-	var chains []memberChain
-	i := 0
-	for i < len(tokens) {
-		tok := tokens[i]
-		if tok.Kind != lexer.TokenIdent && !(tok.Kind == lexer.TokenKeyword && tok.Value == "this") {
-			i++
-			continue
-		}
-		parts := []string{tok.Value}
-		startLine := tok.Line
-		hasBrack := false
-		j := i + 1
-		for j < len(tokens) {
-			if tokens[j].Kind == lexer.TokenPunct && (tokens[j].Value == "." || tokens[j].Value == "?.") &&
-				j+1 < len(tokens) && (tokens[j+1].Kind == lexer.TokenIdent || tokens[j+1].Kind == lexer.TokenKeyword) {
-				parts = append(parts, tokens[j+1].Value)
-				j += 2
-				continue
-			}
-			brackIdx := j
-			if tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "?." &&
-				j+1 < len(tokens) && tokens[j+1].Value == "[" {
-				brackIdx = j + 1
-			}
-			if tokens[brackIdx].Kind == lexer.TokenPunct && tokens[brackIdx].Value == "[" {
-				if prop, nextIdx, ok := matchConstBracket(tokens, brackIdx); ok {
-					parts = append(parts, prop)
-					hasBrack = true
-					j = nextIdx
-					continue
-				}
-			}
-			break
-		}
-		if len(parts) >= 2 {
-			called := j < len(tokens) && tokens[j].Kind == lexer.TokenPunct && tokens[j].Value == "("
-			chains = append(chains, memberChain{
-				parts:    parts,
-				called:   called,
-				line:     startLine,
-				hasBrack: hasBrack,
-			})
-		}
-		i = j
-	}
-	return chains
 }
 
 func matchConstBracket(tokens []lexer.Token, openIdx int) (string, int, bool) {
@@ -1293,7 +1703,7 @@ func matchConstBracket(tokens []lexer.Token, openIdx int) (string, int, bool) {
 func matchEnvAccessChain(ch memberChain, osAliases map[string]bool) (bool, string) {
 	p := ch.parts
 	// Strip leading global object if present (e.g. globalThis.process.env).
-	if len(p) >= 3 && globalObjects[p[0]] {
+	if len(p) >= 3 && isGlobalObject(p[0]) {
 		p = p[1:]
 	}
 	if len(p) >= 2 && p[0] == "process" && p[1] == "env" {
@@ -1305,7 +1715,7 @@ func matchEnvAccessChain(ch memberChain, osAliases map[string]bool) (bool, strin
 	if len(p) >= 2 && p[0] == "Deno" && p[1] == "env" {
 		return true, "accesses Deno.env"
 	}
-	if len(p) == 2 && osAliases[p[0]] && (p[1] == "homedir" || p[1] == "userInfo") && ch.called {
+	if len(p) == 2 && (p[0] == "os" || osAliases[p[0]]) && (p[1] == "homedir" || p[1] == "userInfo") && ch.called {
 		return true, fmt.Sprintf("calls os.%s()", p[1])
 	}
 	return false, ""
@@ -1313,7 +1723,7 @@ func matchEnvAccessChain(ch memberChain, osAliases map[string]bool) (bool, strin
 
 func matchNetEgressChain(ch memberChain) (bool, string) {
 	p := ch.parts
-	if len(p) >= 2 && globalObjects[p[0]] {
+	if len(p) >= 2 && isGlobalObject(p[0]) {
 		switch p[1] {
 		case "fetch", "XMLHttpRequest", "WebSocket":
 			return true, fmt.Sprintf("accesses %s.%s", p[0], p[1])
@@ -1324,10 +1734,10 @@ func matchNetEgressChain(ch memberChain) (bool, string) {
 
 func matchCodeExecChain(ch memberChain, vmAliases map[string]bool) (bool, string) {
 	p := ch.parts
-	if len(p) >= 3 && globalObjects[p[0]] {
+	if len(p) >= 3 && isGlobalObject(p[0]) {
 		p = p[1:]
 	}
-	if len(ch.parts) >= 2 && globalObjects[ch.parts[0]] {
+	if len(ch.parts) >= 2 && isGlobalObject(ch.parts[0]) {
 		if ch.parts[1] == "eval" || ch.parts[1] == "Function" {
 			return true, fmt.Sprintf("accesses %s.%s", ch.parts[0], ch.parts[1])
 		}
@@ -1345,7 +1755,7 @@ func matchCodeExecChain(ch memberChain, vmAliases map[string]bool) (bool, string
 	if len(p) >= 2 && p[0] == "WebAssembly" && (p[1] == "instantiate" || p[1] == "instantiateStreaming" || p[1] == "compile") {
 		return true, fmt.Sprintf("uses WebAssembly.%s", p[1])
 	}
-	if len(p) >= 2 && vmAliases[p[0]] {
+	if len(p) >= 2 && (p[0] == "vm" || vmAliases[p[0]]) {
 		switch p[1] {
 		case "runInNewContext", "runInThisContext", "runInContext", "compileFunction", "Script":
 			return true, fmt.Sprintf("invokes vm.%s", p[1])
@@ -1473,18 +1883,84 @@ func isNetEgressModule(mod string) bool {
 }
 
 func matchSecretString(val string) (string, bool) {
-	lower := strings.ToLower(val)
-	for _, pat := range secretPathSubstrings {
-		if containsPathBounded(lower, pat) {
-			return pat, true
+	n := len(val)
+	if n < 4 {
+		return "", false
+	}
+	var mask uint8
+	var dotNextMask uint32
+	var hasUpper, hasNonASCII, hasUpperUnder bool
+	for i := 0; i < n; i++ {
+		c := val[i]
+		switch {
+		case c == '.':
+			mask |= secretTrigDot
+			if i+1 < n {
+				nc := val[i+1] | 0x20
+				if nc >= 'a' && nc <= 'z' {
+					dotNextMask |= 1 << (nc - 'a')
+				}
+			}
+		case c == '_':
+			if i > 0 {
+				prev := val[i-1]
+				if prev|0x20 == 'd' {
+					mask |= secretTrigDUnder
+				}
+				if !hasUpperUnder && i+1 < n &&
+					prev >= 'A' && prev <= 'Z' &&
+					val[i+1] >= 'A' && val[i+1] <= 'Z' {
+					hasUpperUnder = true
+				}
+			}
+		case c == '/':
+			mask |= secretTrigSlash
+			if i+1 < n && val[i+1]|0x20 == 'e' {
+				mask |= secretTrigSlashE
+			}
+		case c == ' ':
+			if i+1 < n {
+				nc := val[i+1] | 0x20
+				if nc == 'd' || nc == 's' {
+					mask |= secretTrigSpaceDS
+				}
+			}
+		case c >= 'A' && c <= 'Z':
+			hasUpper = true
+		case c >= utf8.RuneSelf:
+			hasNonASCII = true
 		}
 	}
-	if lower == ".env" || strings.HasSuffix(lower, "/.env") || strings.HasSuffix(lower, `\.env`) || strings.Contains(lower, "/.env.") {
-		return ".env", true
+	if hasNonASCII {
+		// Non-ASCII code points (e.g. Kelvin sign) can lowercase into ASCII
+		// letters, so bypass the ASCII pair filter when non-ASCII is present.
+		dotNextMask = ^uint32(0)
+		mask |= secretTrigDot | secretTrigDUnder | secretTrigSlash | secretTrigSlashE | secretTrigSpaceDS
 	}
-	for _, pat := range secretEnvSubstrings {
-		if strings.Contains(val, pat) {
-			return pat, true
+	if dotNextMask&allSecretDotBits == 0 && mask&(secretTrigDUnder|secretTrigSlashE|secretTrigSpaceDS) == 0 && !hasUpperUnder {
+		return "", false
+	}
+	lower := val
+	if hasUpper || hasNonASCII {
+		lower = strings.ToLower(val)
+	}
+	if dotNextMask&allSecretDotBits != 0 || mask&(secretTrigDUnder|secretTrigSlashE|secretTrigSpaceDS) != 0 {
+		for _, entry := range secretPathEntries {
+			if mask&entry.req == entry.req && (entry.dotBit == 0 || dotNextMask&entry.dotBit != 0) && containsPathBounded(lower, entry.pat) {
+				return entry.pat, true
+			}
+		}
+		if dotNextMask&dotBitE != 0 {
+			if lower == ".env" || strings.HasSuffix(lower, "/.env") || strings.HasSuffix(lower, `\.env`) || strings.Contains(lower, "/.env.") {
+				return ".env", true
+			}
+		}
+	}
+	if hasUpperUnder && n >= 8 {
+		for _, pat := range secretEnvSubstrings {
+			if strings.Contains(val, pat) {
+				return pat, true
+			}
 		}
 	}
 	return "", false
@@ -1536,15 +2012,18 @@ func isSecretPathRightBoundary(b byte) bool {
 // error messages, URLs, and multi-word UI/template text that naturally sit
 // around 4.5-4.7 bits/char.
 func isObfuscatedHighEntropyLiteral(val string) (float64, int, bool) {
+	if len(val) < 40 {
+		return 0, 0, false
+	}
 	runeLen := utf8.RuneCountInString(val)
 	if runeLen < 40 {
 		return 0, 0, false
 	}
-	lower := strings.ToLower(strings.TrimSpace(val))
+	trimmed := strings.TrimSpace(val)
 	// Normal URLs and inline image data URIs are not code obfuscation.
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
-		strings.HasPrefix(lower, "ws://") || strings.HasPrefix(lower, "wss://") ||
-		strings.HasPrefix(lower, "data:image/") {
+	if asciiHasPrefixFold(trimmed, "http://") || asciiHasPrefixFold(trimmed, "https://") ||
+		asciiHasPrefixFold(trimmed, "ws://") || asciiHasPrefixFold(trimmed, "wss://") ||
+		asciiHasPrefixFold(trimmed, "data:image/") {
 		return 0, 0, false
 	}
 	spaces := 0
@@ -1572,6 +2051,25 @@ func isObfuscatedHighEntropyLiteral(val string) (float64, int, bool) {
 }
 
 func matchSecretIdent(ident string) (string, bool) {
+	if len(ident) < 8 {
+		return "", false
+	}
+	// Every entry in secretEnvSubstrings contains an underscore flanked by
+	// uppercase ASCII letters (e.g. GITHUB_TOKEN, AWS_SECRET). Rejecting
+	// identifiers without this pattern skips >99% of JS identifiers in a
+	// single byte scan.
+	hasUpperUnder := false
+	for i := 1; i+1 < len(ident); i++ {
+		if ident[i] == '_' &&
+			ident[i-1] >= 'A' && ident[i-1] <= 'Z' &&
+			ident[i+1] >= 'A' && ident[i+1] <= 'Z' {
+			hasUpperUnder = true
+			break
+		}
+	}
+	if !hasUpperUnder {
+		return "", false
+	}
 	for _, pat := range secretEnvSubstrings {
 		if strings.Contains(ident, pat) {
 			return pat, true
@@ -1758,6 +2256,9 @@ func hasShortIdentifiers(tokens []lexer.Token) bool {
 // start instead costs 8 bytes a line: a 16 MiB file of newlines, which gzips
 // to 16 KiB, grew the heap by 280 MiB. Items on one line share a snippet.
 func fillSnippets(src []byte, evidence []model.Evidence) {
+	if len(evidence) == 0 {
+		return
+	}
 	order := make([]int, len(evidence))
 	for i := range order {
 		order[i] = i
@@ -1826,13 +2327,19 @@ func snippetAt(src []byte, start int) string {
 // found in.
 type destinations map[string]struct{}
 
-func (d destinations) add(items ...string) {
+func (d *destinations) add(items ...string) {
+	if len(items) == 0 {
+		return
+	}
 	for _, s := range items {
-		if len(d) > maxEgressDestinations {
+		if len(*d) > maxEgressDestinations {
 			return
 		}
-		if _, ok := d[s]; !ok {
-			d[strings.Clone(s)] = struct{}{}
+		if *d == nil {
+			*d = make(destinations, len(items))
+		}
+		if _, ok := (*d)[s]; !ok {
+			(*d)[strings.Clone(s)] = struct{}{}
 		}
 	}
 }

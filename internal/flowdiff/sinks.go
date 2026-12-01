@@ -92,10 +92,15 @@ var httpMethodNames = map[string]bool{"GET": true, "POST": true, "PUT": true, "P
 // modFn is a function imported by name: const { exec } = require("child_process").
 type modFn struct{ module, export string }
 
-// aliases records which local names a file binds to modules.
+type modEntry struct{ local, mod string }
+
+// aliases records which local names a file binds to modules. Up to 4 module
+// bindings live inline so typical files with a handful of requires allocate no map.
 type aliases struct {
-	mod map[string]string // local name -> module (default, namespace or whole-module binding)
-	fn  map[string]modFn  // local name -> named export
+	modInline    [4]modEntry
+	modInlineLen int
+	mod          map[string]string // promoted when > 4 bindings
+	fn           map[string]modFn  // local name -> named export
 }
 
 // interopHelpers wrap require in TypeScript and Babel output.
@@ -107,6 +112,14 @@ var interopHelpers = map[string]bool{
 // maxImportSpan bounds how far an import statement is read.
 const maxImportSpan = 64
 
+func isHookChainRoot(s string) bool {
+	switch s {
+	case "XMLHttpRequest", "WebSocket", "ethereum", "Module", "http", "https", "navigator", "solana":
+		return true
+	}
+	return false
+}
+
 // collectAliasesAndHookHints reads require/import bindings and simultaneously
 // checks whether the token stream contains any global/hook root or Proxy token
 // so scanHooks can skip files that cannot match any hook rule.
@@ -114,34 +127,35 @@ func collectAliasesAndHookHints(toks []lexer.Token) (aliases, bool, bool) {
 	var a aliases
 	hasHookCandidate := false
 	hasShadowOrFetch := false
-	for i, t := range toks {
+	n := len(toks)
+	for i := 0; i < n; i++ {
+		t := &toks[i]
 		switch t.Kind {
 		case lexer.TokenIdent:
 			v := t.Value
-			if v == "require" && i+3 < len(toks) &&
+			if v == "require" && i+3 < n &&
 				isPunct(toks[i+1], "(") && toks[i+2].IsStringLiteral() && isPunct(toks[i+3], ")") {
 				if i == 0 || !isMemberDot(toks[i-1]) {
 					bindRequire(toks, i, normModule(toks[i+2].Value), &a)
 				}
 				continue
 			}
-			if globalRoots[v] {
-				hasHookCandidate = true
-				if shadowedRoots[v] {
+			if !hasShadowOrFetch || !hasHookCandidate {
+				switch v {
+				case "self", "global", "top", "fetch":
+					hasHookCandidate = true
 					hasShadowOrFetch = true
+				case "window", "globalThis", "Proxy",
+					"XMLHttpRequest", "WebSocket", "ethereum", "Module", "http", "https", "navigator", "solana":
+					hasHookCandidate = true
 				}
-			} else if v == "fetch" {
-				hasHookCandidate = true
-				hasShadowOrFetch = true
-			} else if hookChainRoots[v] || v == "Proxy" {
-				hasHookCandidate = true
 			}
 		case lexer.TokenKeyword:
-			if t.Value == "import" && i+1 < len(toks) && !isPunct(toks[i+1], "(") && !isPunct(toks[i+1], ".") {
+			if t.Value == "import" && i+1 < n && !isPunct(toks[i+1], "(") && !isPunct(toks[i+1], ".") {
 				bindImport(toks, i, &a)
 			}
 		case lexer.TokenString, lexer.TokenTemplate:
-			if !hasHookCandidate && hookChainRoots[t.Value] {
+			if !hasHookCandidate && isHookChainRoot(t.Value) {
 				hasHookCandidate = true
 			}
 		}
@@ -150,10 +164,55 @@ func collectAliasesAndHookHints(toks []lexer.Token) (aliases, bool, bool) {
 }
 
 func (a *aliases) setMod(local, m string) {
-	if a.mod == nil {
-		a.mod = make(map[string]string, 4)
+	if a.mod != nil {
+		a.mod[local] = m
+		return
+	}
+	for i := 0; i < a.modInlineLen; i++ {
+		if a.modInline[i].local == local {
+			a.modInline[i].mod = m
+			return
+		}
+	}
+	if a.modInlineLen < len(a.modInline) {
+		a.modInline[a.modInlineLen] = modEntry{local: local, mod: m}
+		a.modInlineLen++
+		return
+	}
+	a.mod = make(map[string]string, 8)
+	for i := 0; i < a.modInlineLen; i++ {
+		a.mod[a.modInline[i].local] = a.modInline[i].mod
 	}
 	a.mod[local] = m
+}
+
+func (a *aliases) lookupMod(local string) string {
+	if a.mod != nil {
+		return a.mod[local]
+	}
+	for i := 0; i < a.modInlineLen; i++ {
+		if a.modInline[i].local == local {
+			return a.modInline[i].mod
+		}
+	}
+	return ""
+}
+
+func (a *aliases) hasMailgun() bool {
+	if a.mod != nil {
+		for _, m := range a.mod {
+			if strings.HasPrefix(m, "mailgun") {
+				return true
+			}
+		}
+		return false
+	}
+	for i := 0; i < a.modInlineLen; i++ {
+		if strings.HasPrefix(a.modInline[i].mod, "mailgun") {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *aliases) setFn(local, m, export string) {
@@ -254,50 +313,54 @@ func bindNames(list []lexer.Token, m, sep string, a *aliases) {
 	}
 }
 
+func isGlobalOrHTTPClient(root string) bool {
+	switch root {
+	case "axios", "got", "ky", "superagent", "needle", "$", "jQuery", "http", "https", "http2", "undici":
+		return true
+	}
+	return false
+}
+
 // resolve maps a call to the module it is rooted at and the rest of its
 // chain: axios_1.default.post becomes ("axios", ["post"]).
-func (a aliases) resolve(c call) (string, []string) {
+func (a *aliases) resolve(c call) (string, []string) {
 	root := c.chain[0]
 	if c.module != "" {
 		return normModule(c.module), c.chain[1:]
 	}
-	if len(a.mod) > 0 {
-		if m := a.mod[root]; m != "" {
-			rest := c.chain[1:]
-			if len(rest) > 0 && rest[0] == "default" {
-				rest = rest[1:]
-			}
-			return m, rest
+	if m := a.lookupMod(root); m != "" {
+		rest := c.chain[1:]
+		if len(rest) > 0 && rest[0] == "default" {
+			rest = rest[1:]
 		}
+		return m, rest
 	}
 	if len(a.fn) > 0 {
 		if f := a.fn[root]; f.module != "" {
 			return f.module, append([]string{f.export}, c.chain[1:]...)
 		}
 	}
-	if globalClients[root] || httpModules[root] {
+	if isGlobalOrHTTPClient(root) {
 		return root, c.chain[1:]
 	}
 	return "", c.chain
 }
 
 // resolveMod returns the module root of c without allocating a rest slice.
-func (a aliases) resolveMod(c call) string {
+func (a *aliases) resolveMod(c call) string {
 	if c.module != "" {
 		return normModule(c.module)
 	}
 	root := c.chain[0]
-	if len(a.mod) > 0 {
-		if m := a.mod[root]; m != "" {
-			return m
-		}
+	if m := a.lookupMod(root); m != "" {
+		return m
 	}
 	if len(a.fn) > 0 {
 		if f := a.fn[root]; f.module != "" {
 			return f.module
 		}
 	}
-	if globalClients[root] || httpModules[root] {
+	if isGlobalOrHTTPClient(root) {
 		return root
 	}
 	return ""
