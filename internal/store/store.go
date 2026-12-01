@@ -828,24 +828,13 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 		ev.Timestamp = time.Now().UTC()
 	}
 
-	written, err := s.appendAuditLocked(ev)
-	if err != nil {
-		return err
-	}
-	if s.opts.AuditSink != nil {
-		s.opts.AuditSink.Enqueue(written)
-	}
-	return nil
-}
-
-func (s *Store) appendAuditLocked(ev model.AuditEvent) (model.AuditEvent, error) {
 	s.auditMu.Lock()
 	defer s.auditMu.Unlock()
 
 	path := filepath.Join(s.baseDir, auditFile)
 	unlock, err := acquireFileLock(path)
 	if err != nil {
-		return model.AuditEvent{}, fmt.Errorf("store: lock audit log: %w", err)
+		return fmt.Errorf("store: lock audit log: %w", err)
 	}
 	defer unlock()
 
@@ -855,45 +844,52 @@ func (s *Store) appendAuditLocked(ev model.AuditEvent) (model.AuditEvent, error)
 	// resetting to genesisAuditHash.
 	headHash, err := s.loadAuditHeadHashLocked()
 	if err != nil {
-		return model.AuditEvent{}, fmt.Errorf("store: load audit head hash: %w", err)
+		return fmt.Errorf("store: load audit head hash: %w", err)
 	}
 
 	ev.PrevHash = headHash
 	entryHash, err := computeAuditEntryHash(ev)
 	if err != nil {
-		return model.AuditEvent{}, fmt.Errorf("store: hash audit event: %w", err)
+		return fmt.Errorf("store: hash audit event: %w", err)
 	}
 	ev.EntryHash = entryHash
 
 	line, err := json.Marshal(ev)
 	if err != nil {
-		return model.AuditEvent{}, fmt.Errorf("store: marshal audit event: %w", err)
+		return fmt.Errorf("store: marshal audit event: %w", err)
 	}
 	line = append(line, '\n')
 
 	if s.opts.MaxAuditBytes > 0 {
 		if info, err := os.Stat(path); err == nil && info.Size()+int64(len(line)) > s.opts.MaxAuditBytes {
 			if err := s.rotateAuditLocked(path); err != nil {
-				return model.AuditEvent{}, fmt.Errorf("store: rotate audit log: %w", err)
+				return fmt.Errorf("store: rotate audit log: %w", err)
 			}
 		}
 	}
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
 	if err != nil {
-		return model.AuditEvent{}, fmt.Errorf("store: open audit log: %w", err)
+		return fmt.Errorf("store: open audit log: %w", err)
 	}
 	defer f.Close()
 
 	if _, err := f.Write(line); err != nil {
-		return model.AuditEvent{}, fmt.Errorf("store: write audit event: %w", err)
+		return fmt.Errorf("store: write audit event: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		return model.AuditEvent{}, fmt.Errorf("store: sync audit log: %w", err)
+		return fmt.Errorf("store: sync audit log: %w", err)
 	}
 	s.auditHeadHash = entryHash
 	s.auditHeadKnown = true
-	return ev, nil
+	// Enqueue while auditMu is still held so concurrent in-process writers
+	// preserve exact prev_hash -> entry_hash FIFO order. AuditSink.Enqueue is
+	// strictly non-blocking (bounded channel drop-on-full), so lock hold time
+	// is unaffected by remote collector latency.
+	if s.opts.AuditSink != nil {
+		s.opts.AuditSink.Enqueue(ev)
+	}
+	return nil
 }
 
 // loadAuditHeadHashLocked reads only the last non-empty JSON line from the
