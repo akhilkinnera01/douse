@@ -34,11 +34,16 @@ type fileScan struct {
 // newFileScan returns a scan of tokens, limited to analysisWorkBase steps
 // and analysisWorkPerToken steps per token if bounded.
 func newFileScan(tokens []lexer.Token, bounded bool) *fileScan {
-	s := &fileScan{tokens: tokens}
+	s := initFileScan(tokens, bounded, nil, nil)
+	return &s
+}
+
+func initFileScan(tokens []lexer.Token, bounded bool, pairsBuf, groupsBuf []int32) fileScan {
+	s := fileScan{tokens: tokens}
 	if bounded {
 		s.limit = analysisWorkBase + analysisWorkPerToken*int64(len(tokens))
 	}
-	s.matchBrackets()
+	s.matchBrackets(pairsBuf, groupsBuf)
 	return s
 }
 
@@ -75,10 +80,20 @@ func (s *fileScan) over() bool {
 // their own slots, each holding the index of the one opened before it,
 // until the bracket closing it overwrites the link. A "{" or "(" that is
 // not punctuation, such as a string holding one, needs another pass.
-func (s *fileScan) matchBrackets() {
+func (s *fileScan) matchBrackets(pairsBuf, groupsBuf []int32) {
 	tokens := s.tokens
-	pairs := make([]int32, len(tokens))
-	groups := make([]int32, len(tokens))
+	n := len(tokens)
+	var pairs, groups []int32
+	if cap(pairsBuf) >= n {
+		pairs = pairsBuf[:n]
+	} else {
+		pairs = make([]int32, n)
+	}
+	if cap(groupsBuf) >= n {
+		groups = groupsBuf[:n]
+	} else {
+		groups = make([]int32, n)
+	}
 	braces, parens, open := int32(-1), int32(-1), int32(-1)
 	var braceLevel, parenLevel levelRange
 	others := false
@@ -86,37 +101,48 @@ func (s *fileScan) matchBrackets() {
 		pairs[i], groups[i] = -1, -1
 		tok := &tokens[i]
 		if tok.Kind != lexer.TokenPunct {
-			others = others || tok.Value == "{" || tok.Value == "("
+			if !others && tok.Kind >= lexer.TokenString && tok.Kind <= lexer.TokenTemplateTail &&
+				len(tok.Value) == 1 && (tok.Value[0] == '{' || tok.Value[0] == '(') {
+				others = true
+			}
+			continue
+		}
+		if len(tok.Value) != 1 {
 			continue
 		}
 		at := int32(i)
-		switch tok.Value {
-		case "{":
+		switch tok.Value[0] {
+		case '{':
 			pairs[i], braces = braces, at
 			braceLevel.step(1)
-		case "(":
+			groups[i], open = open, at
+		case '(':
 			pairs[i], parens = parens, at
 			parenLevel.step(1)
-		case "}":
+			groups[i], open = open, at
+		case '[':
+			groups[i], open = open, at
+		case '}':
 			if top := braces; top >= 0 {
 				braces = pairs[top]
 				pairs[top] = at
 			}
 			braceLevel.step(-1)
-		case ")":
+			if top := open; top >= 0 {
+				open = groups[top]
+				groups[top] = at
+			}
+		case ')':
 			if top := parens; top >= 0 {
 				parens = pairs[top]
 				pairs[top] = at
 			}
 			parenLevel.step(-1)
-		case "[", "]":
-		default:
-			continue
-		}
-		switch tok.Value {
-		case "{", "[", "(":
-			groups[i], open = open, at
-		default:
+			if top := open; top >= 0 {
+				open = groups[top]
+				groups[top] = at
+			}
+		case ']':
 			if top := open; top >= 0 {
 				open = groups[top]
 				groups[top] = at

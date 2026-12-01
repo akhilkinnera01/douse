@@ -22,67 +22,66 @@ const (
 )
 
 var ignoredEgressHosts = map[string]bool{
-	"localhost":                 true,
-	"127.0.0.1":                 true,
-	"::1":                       true,
-	"0.0.0.0":                   true,
-	"example.com":               true,
-	"example.org":               true,
-	"example.net":               true,
-	"w3.org":                    true,
-	"www.w3.org":                true,
+	"localhost":                  true,
+	"127.0.0.1":                  true,
+	"::1":                        true,
+	"0.0.0.0":                    true,
+	"example.com":                true,
+	"example.org":                true,
+	"example.net":                true,
+	"w3.org":                     true,
+	"www.w3.org":                 true,
 	"schemas.openxmlformats.org": true,
-	"json-schema.org":           true,
-	"spdx.org":                  true,
-	"opensource.org":            true,
-	"creativecommons.org":       true,
-	"mozilla.org":               true,
-	"developer.mozilla.org":     true,
-	"nodejs.org":                true,
-	"ecma-international.org":    true,
-	"tc39.es":                   true,
-	"tools.ietf.org":            true,
-	"datatracker.ietf.org":      true,
-	"rfc-editor.org":            true,
-	"unicode.org":               true,
-	"github.com":                true,
-	"npmjs.org":                 true,
-	"npmjs.com":                 true,
-	"registry.npmjs.org":        true,
-	"typescriptlang.org":        true,
-	"yarnpkg.com":               true,
-	"pnpm.io":                   true,
+	"json-schema.org":            true,
+	"spdx.org":                   true,
+	"opensource.org":             true,
+	"creativecommons.org":        true,
+	"mozilla.org":                true,
+	"developer.mozilla.org":      true,
+	"nodejs.org":                 true,
+	"ecma-international.org":     true,
+	"tc39.es":                    true,
+	"tools.ietf.org":             true,
+	"datatracker.ietf.org":       true,
+	"rfc-editor.org":             true,
+	"unicode.org":                true,
+	"github.com":                 true,
+	"npmjs.org":                  true,
+	"npmjs.com":                  true,
+	"registry.npmjs.org":         true,
+	"typescriptlang.org":         true,
+	"yarnpkg.com":                true,
+	"pnpm.io":                    true,
 }
 
-var suspiciousEgressSuffixes = []string{
-	"webhook.site",
-	"pipedream.net",
-	"requestbin.net",
-	"requestbin.com",
-	"hookbin.com",
-	"oastify.com",
-	"interact.sh",
-	"oast.pro",
-	"oast.live",
-	"oast.site",
-	"oast.online",
-	"oast.fun",
-	"oast.me",
-	"burpcollaborator.net",
-	"dnslog.cn",
-	"ceye.io",
-	"canarytokens.com",
-	"ngrok.io",
-	"ngrok-free.app",
-	"ngrok.app",
-	"trycloudflare.com",
-	"localtunnel.me",
-	"serveo.net",
-	"pastebin.com",
-	"paste.ee",
-	"transfer.sh",
-	"0x0.st",
-	"api.telegram.org",
+var suspiciousEgress2Label = map[string]bool{
+	"webhook.site":         true,
+	"pipedream.net":        true,
+	"requestbin.net":       true,
+	"requestbin.com":       true,
+	"hookbin.com":          true,
+	"oastify.com":          true,
+	"interact.sh":          true,
+	"oast.pro":             true,
+	"oast.live":            true,
+	"oast.site":            true,
+	"oast.online":          true,
+	"oast.fun":             true,
+	"oast.me":              true,
+	"burpcollaborator.net": true,
+	"dnslog.cn":            true,
+	"ceye.io":              true,
+	"canarytokens.com":     true,
+	"ngrok.io":             true,
+	"ngrok-free.app":       true,
+	"ngrok.app":            true,
+	"trycloudflare.com":    true,
+	"localtunnel.me":       true,
+	"serveo.net":           true,
+	"pastebin.com":         true,
+	"paste.ee":             true,
+	"transfer.sh":          true,
+	"0x0.st":               true,
 }
 
 var suspiciousEgressHostPaths = []struct {
@@ -103,41 +102,66 @@ func propagateConstStrings(tokens []lexer.Token, budget *lexer.FoldBudget) ([]le
 		return tokens, nil
 	}
 
-	// Pass 1: collect unambiguous string bindings (drop any identifier that is reassigned).
-	bindings := make(map[string]string, 16)
-	reassigned := make(map[string]bool)
-	for i := 0; i < len(tokens); i++ {
-		tok := tokens[i]
+	// Pass 1a: collect unambiguous string bindings lazily (allocating nothing
+	// on files without `const/let/var x = "..."` declarations).
+	var bindings map[string]string
+	var dup map[string]bool
+	n := len(tokens)
+	for i := 0; i+3 < n; i++ {
+		tok := &tokens[i]
 		if tok.Kind == lexer.TokenKeyword && (tok.Value == "const" || tok.Value == "let" || tok.Value == "var") {
-			if i+3 < len(tokens) &&
-				tokens[i+1].Kind == lexer.TokenIdent &&
+			if tokens[i+1].Kind == lexer.TokenIdent &&
 				tokens[i+2].Kind == lexer.TokenPunct && tokens[i+2].Value == "=" &&
 				tokens[i+3].IsStringLiteral() &&
-				(i+4 >= len(tokens) || isConstDeclTerminator(tokens[i+4])) {
+				(i+4 >= n || isConstDeclTerminator(tokens[i+4])) {
 				name := tokens[i+1].Value
-				if !reassigned[name] {
+				if !dup[name] {
 					if _, exists := bindings[name]; exists {
 						delete(bindings, name)
-						reassigned[name] = true
+						if dup == nil {
+							dup = make(map[string]bool, 4)
+						}
+						dup[name] = true
 					} else if len(bindings) < maxConstStringBindings {
+						if bindings == nil {
+							bindings = make(map[string]string, 16)
+						}
 						bindings[name] = tokens[i+3].Value
 					}
 				}
 				i += 3
 			}
-			continue
-		}
-		// Mark identifier reassigned if followed by '=', '+=', etc. outside a declaration.
-		if tok.Kind == lexer.TokenIdent && i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenPunct {
-			op := tokens[i+1].Value
-			if op == "=" || op == "+=" {
-				delete(bindings, tok.Value)
-				reassigned[tok.Value] = true
-			}
 		}
 	}
 	if len(bindings) == 0 {
 		return tokens, nil
+	}
+
+	// Pass 1b: drop any bound identifier that is reassigned via '=' or '+='
+	// outside its own string declaration (avoiding map inserts for unbound names).
+	for i := 0; i < n; i++ {
+		tok := &tokens[i]
+		if tok.Kind == lexer.TokenKeyword && (tok.Value == "const" || tok.Value == "let" || tok.Value == "var") {
+			if i+3 < n &&
+				tokens[i+1].Kind == lexer.TokenIdent &&
+				tokens[i+2].Kind == lexer.TokenPunct && tokens[i+2].Value == "=" &&
+				tokens[i+3].IsStringLiteral() &&
+				(i+4 >= n || isConstDeclTerminator(tokens[i+4])) {
+				i += 3
+			}
+			continue
+		}
+		if tok.Kind == lexer.TokenIdent && i+1 < n && tokens[i+1].Kind == lexer.TokenPunct {
+			op := tokens[i+1].Value
+			if op == "=" || op == "+=" {
+				if _, ok := bindings[tok.Value]; ok {
+					delete(bindings, tok.Value)
+					if len(bindings) == 0 {
+						return tokens, nil
+					}
+				}
+			}
+		}
 	}
 
 	// Pass 2: substitute constant string identifiers in expression positions
@@ -226,7 +250,7 @@ func isSafeConstSubPosition(tokens []lexer.Token, idx int) bool {
 // ESM packages using `const req = createRequire(import.meta.url); req("child_process")`
 // are tracked without false-positiving benign createRequire(import.meta.url) calls.
 func collectRequireAliases(tokens []lexer.Token) map[string]bool {
-	aliases := map[string]bool{}
+	var aliases map[string]bool
 	for i := 0; i+4 < len(tokens); i++ {
 		if tokens[i].Kind != lexer.TokenKeyword {
 			continue
@@ -240,11 +264,17 @@ func collectRequireAliases(tokens []lexer.Token) map[string]bool {
 		name := tokens[i+1].Value
 		// `const req = createRequire(...)`
 		if tokens[i+3].Kind == lexer.TokenIdent && tokens[i+3].Value == "createRequire" && tokens[i+4].Value == "(" {
+			if aliases == nil {
+				aliases = make(map[string]bool, 2)
+			}
 			aliases[name] = true
 			continue
 		}
 		// `const req = Module.createRequire(...)` or `module.createRequire(...)`
 		if i+6 < len(tokens) && tokens[i+4].Value == "." && tokens[i+5].Value == "createRequire" && tokens[i+6].Value == "(" {
+			if aliases == nil {
+				aliases = make(map[string]bool, 2)
+			}
 			aliases[name] = true
 		}
 	}
@@ -270,23 +300,19 @@ func isReflectExecCall(tokens []lexer.Token, idx int) (string, bool) {
 	return "", false
 }
 
-// dynamicReflectionRoots are security-critical JS roots whose computed
-// non-literal property access (`globalThis[expr]`, `process[expr]`) can reach
-// arbitrary runtime capabilities while evading static identifier matching.
-var dynamicReflectionRoots = map[string]bool{
-	"globalThis": true,
-	"global":     true,
-	"window":     true,
-	"self":       true,
-	"process":    true,
-	"module":     true,
+func isDynamicReflectionRoot(name string) bool {
+	switch name {
+	case "globalThis", "global", "window", "self", "process", "module":
+		return true
+	}
+	return false
 }
 
 // matchDynamicRootSubscript detects `root[expr]` where root is a security-critical
 // global/process/module object and expr is a non-literal, non-Symbol expression.
 func matchDynamicRootSubscript(tokens []lexer.Token, idx int) (string, bool) {
 	tok := tokens[idx]
-	if tok.Kind != lexer.TokenIdent || !dynamicReflectionRoots[tok.Value] {
+	if tok.Kind != lexer.TokenIdent || !isDynamicReflectionRoot(tok.Value) {
 		return "", false
 	}
 	// Ignore property names like `obj.process[k]` or `obj.window[k]`.
@@ -497,14 +523,15 @@ func extractEgressDestinations(text string) (hosts []string, suspicious []string
 	if len(text) < 10 {
 		return nil, nil
 	}
-	seenHost := map[string]bool{}
-	seenSusp := map[string]bool{}
+	idx := findNextURLScheme(text, 0)
+	if idx < 0 {
+		return nil, nil
+	}
 
-	for pos := 0; pos < len(text); {
-		idx := findNextURLScheme(text, pos)
-		if idx < 0 {
-			break
-		}
+	var seenHost map[string]bool
+	var seenSusp map[string]bool
+
+	for pos := 0; idx >= 0; {
 		end := idx
 		for end < len(text) && !isURLStopByte(text[end]) {
 			end++
@@ -512,29 +539,144 @@ func extractEgressDestinations(text string) (hosts []string, suspicious []string
 		rawURL := strings.TrimRight(text[idx:end], ".,;:!?")
 		pos = end
 
-		u, err := url.Parse(rawURL)
-		if err != nil || u.Host == "" {
-			continue
+		host, urlPath, ok := fastParseEgressURL(rawURL)
+		if !ok {
+			u, err := url.Parse(rawURL)
+			if err != nil || u.Host == "" {
+				idx = findNextURLScheme(text, pos)
+				continue
+			}
+			host = normalizeHost(u.Hostname())
+			urlPath = u.Path
 		}
-		host := normalizeHost(u.Hostname())
 		if host == "" || ignoredEgressHosts[host] {
+			idx = findNextURLScheme(text, pos)
 			continue
 		}
-		label, isSusp := classifySuspiciousEgress(host, strings.ToLower(u.Path))
-		if kept := boundEgressName(host); !seenHost[kept] {
-			seenHost[kept] = true
+		label, isSusp := classifySuspiciousEgress(host, urlPath)
+		kept := boundEgressName(host)
+		switch len(hosts) {
+		case 0:
 			hosts = append(hosts, kept)
+		case 1:
+			if hosts[0] != kept {
+				seenHost = map[string]bool{hosts[0]: true, kept: true}
+				hosts = append(hosts, kept)
+			}
+		default:
+			if !seenHost[kept] {
+				seenHost[kept] = true
+				hosts = append(hosts, kept)
+			}
 		}
 		if isSusp {
-			if kept := boundEgressName(label); !seenSusp[kept] {
-				seenSusp[kept] = true
-				suspicious = append(suspicious, kept)
+			keptLabel := boundEgressName(label)
+			switch len(suspicious) {
+			case 0:
+				suspicious = append(suspicious, keptLabel)
+			case 1:
+				if suspicious[0] != keptLabel {
+					seenSusp = map[string]bool{suspicious[0]: true, keptLabel: true}
+					suspicious = append(suspicious, keptLabel)
+				}
+			default:
+				if !seenSusp[keptLabel] {
+					seenSusp[keptLabel] = true
+					suspicious = append(suspicious, keptLabel)
+				}
+			}
+		}
+		idx = findNextURLScheme(text, pos)
+	}
+	if len(hosts) > 1 {
+		slices.Sort(hosts)
+	}
+	if len(suspicious) > 1 {
+		slices.Sort(suspicious)
+	}
+	return hosts, suspicious
+}
+
+// fastParseEgressURL parses common pure-ASCII http(s)/ws(s) URLs without
+// allocating a net/url.URL. Anything with userinfo ('@'), percent-encoding,
+// IPv6 brackets, control/non-ASCII bytes, or unusual ports falls back to
+// net/url.Parse + normalizeHost for full RFC/IDNA parity.
+func fastParseEgressURL(rawURL string) (host, urlPath string, ok bool) {
+	sep := strings.Index(rawURL, "://")
+	if sep < 2 {
+		return "", "", false
+	}
+	authStart := sep + 3
+	if authStart >= len(rawURL) {
+		return "", "", false
+	}
+	authEnd := authStart
+	colon := -1
+	hasUpper := false
+	for authEnd < len(rawURL) {
+		c := rawURL[authEnd]
+		if c == '/' || c == '?' || c == '#' {
+			break
+		}
+		if c == ':' {
+			if colon >= 0 {
+				return "", "", false
+			}
+			colon = authEnd
+		} else if colon >= 0 {
+			if c < '0' || c > '9' {
+				return "", "", false
+			}
+		} else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' {
+			// valid lowercase hostname/IPv4 byte
+		} else if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		} else {
+			return "", "", false
+		}
+		authEnd++
+	}
+	hostEnd := authEnd
+	if colon >= 0 {
+		hostEnd = colon
+	}
+	if hostEnd == authStart {
+		return "", "", false
+	}
+	// Validate remainder of URL has no control/non-ASCII or percent-escapes
+	// that url.Parse would reject or unescape in Path.
+	pathStart := authEnd
+	pathEnd := authEnd
+	inPath := authEnd < len(rawURL) && rawURL[authEnd] == '/'
+	for i := authEnd; i < len(rawURL); i++ {
+		c := rawURL[i]
+		if c < 0x20 || c == 0x7f {
+			return "", "", false
+		}
+		if inPath {
+			if c == '?' || c == '#' {
+				pathEnd = i
+				inPath = false
+			} else if c == '%' {
+				return "", "", false
 			}
 		}
 	}
-	slices.Sort(hosts)
-	slices.Sort(suspicious)
-	return hosts, suspicious
+	if inPath {
+		pathEnd = len(rawURL)
+	}
+	h := rawURL[authStart:hostEnd]
+	if hasUpper {
+		h = strings.ToLower(h)
+	}
+	h = strings.TrimRight(h, ".")
+	if h == "" {
+		return "", "", false
+	}
+	if pathEnd > pathStart {
+		urlPath = rawURL[pathStart:pathEnd]
+	}
+	return h, urlPath, true
 }
 
 // normalizeHost maps a URL host the way WHATWG URL parsers such as Node's
@@ -658,25 +800,61 @@ func isURLStopByte(b byte) bool {
 	return false
 }
 
-func classifySuspiciousEgress(host, lowerPath string) (string, bool) {
+func looksLikeIP(host string) bool {
+	if len(host) == 0 {
+		return false
+	}
+	c := host[0]
+	return (c >= '0' && c <= '9') || strings.IndexByte(host, ':') >= 0
+}
+
+func hostMatchesSuffix(host, suffix string) bool {
+	if host == suffix {
+		return true
+	}
+	return len(host) > len(suffix) && host[len(host)-len(suffix)-1] == '.' && strings.HasSuffix(host, suffix)
+}
+
+func asciiHasPrefixFold(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	return asciiEqualFold(s[:len(lowerPrefix)], lowerPrefix)
+}
+
+// lastTwoLabels returns the last two dot-separated labels of host (or host
+// itself if it has fewer than two dots).
+func lastTwoLabels(host string) string {
+	last := strings.LastIndexByte(host, '.')
+	if last <= 0 {
+		return host
+	}
+	prev := strings.LastIndexByte(host[:last], '.')
+	if prev < 0 {
+		return host
+	}
+	return host[prev+1:]
+}
+
+func classifySuspiciousEgress(host, rawPath string) (string, bool) {
 	// 1. Raw public IPv4/IPv6 URL literal (excluding loopback/private/link-local/unspecified).
-	if addr, err := netip.ParseAddr(host); err == nil {
-		if !addr.IsLoopback() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast() && !addr.IsLinkLocalMulticast() && !addr.IsUnspecified() {
-			return "raw-ip:" + addr.String(), true
+	if looksLikeIP(host) {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			if !addr.IsLoopback() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast() && !addr.IsLinkLocalMulticast() && !addr.IsUnspecified() {
+				return "raw-ip:" + addr.String(), true
+			}
+			return "", false
 		}
-		return "", false
 	}
 	// 2. Known webhook / exfiltration host+path combinations (e.g. Discord webhooks).
 	for _, hp := range suspiciousEgressHostPaths {
-		if (host == hp.hostSuffix || strings.HasSuffix(host, "."+hp.hostSuffix)) && strings.HasPrefix(lowerPath, hp.pathPrefix) {
+		if hostMatchesSuffix(host, hp.hostSuffix) && asciiHasPrefixFold(rawPath, hp.pathPrefix) {
 			return host + hp.pathPrefix, true
 		}
 	}
 	// 3. Known OAST, C2 tunnel, webhook, paste, and Telegram bot API hosts.
-	for _, suffix := range suspiciousEgressSuffixes {
-		if host == suffix || strings.HasSuffix(host, "."+suffix) {
-			return host, true
-		}
+	if suspiciousEgress2Label[lastTwoLabels(host)] || hostMatchesSuffix(host, "api.telegram.org") {
+		return host, true
 	}
 	return "", false
 }
