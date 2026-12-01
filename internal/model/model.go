@@ -21,6 +21,7 @@ const (
 	CapMCPRugPull
 	CapNativeBinary
 	CapDynamicReflection
+	CapDownloadExec
 )
 
 var capabilityMeta = []struct {
@@ -37,6 +38,7 @@ var capabilityMeta = []struct {
 	{CapMCPRugPull, "MCP_RUG_PULL"},
 	{CapNativeBinary, "NATIVE_BINARY"},
 	{CapDynamicReflection, "DYNAMIC_REFLECTION"},
+	{CapDownloadExec, "DOWNLOAD_EXEC"},
 }
 
 // Has reports whether all bits in flag are set in c.
@@ -110,24 +112,28 @@ type MCPArtifact struct {
 
 // Fingerprint summarizes the static security footprint of a single package version.
 type Fingerprint struct {
-	AnalyzerVersion  int                   `json:"analyzer_version,omitempty"`
-	Package          string                `json:"package"`
-	Version          string                `json:"version"`
-	SHA512           string                `json:"sha512"`
-	PublishedAt      time.Time             `json:"published_at,omitempty"`
-	Capabilities     Capability            `json:"capabilities"`
-	FileCaps         map[string]Capability `json:"file_caps,omitempty"`
-	EgressHosts      []string              `json:"egress_hosts,omitempty"`
-	SuspiciousEgress []string              `json:"suspicious_egress,omitempty"`
-	NonRegistryDeps  map[string]string     `json:"non_registry_deps,omitempty"`
-	Evidence         []Evidence            `json:"evidence,omitempty"`
-	Scripts          map[string]string     `json:"scripts,omitempty"`
-	HasBindingGyp    bool                  `json:"has_binding_gyp"`
-	MCPArtifacts     []MCPArtifact         `json:"mcp_artifacts,omitempty"`
-	FileCount        int                   `json:"file_count"`
-	TotalBytes       int64                 `json:"total_bytes"`
-	AnalyzedAt       time.Time             `json:"analyzed_at"`
-	Flow             *FlowSummary          `json:"flow,omitempty"`
+	RegistryDependencies map[string]string     `json:"registry_dependencies,omitempty"`
+	ImportedDependencies []string              `json:"imported_dependencies,omitempty"`
+	BinaryDigests        map[string]string     `json:"binary_digests,omitempty"`
+	AnalyzerVersion      int                   `json:"analyzer_version,omitempty"`
+	Package              string                `json:"package"`
+	Version              string                `json:"version"`
+	SHA512               string                `json:"sha512"`
+	PublishedAt          time.Time             `json:"published_at,omitempty"`
+	Capabilities         Capability            `json:"capabilities"`
+	FileCaps             map[string]Capability `json:"file_caps,omitempty"`
+	EgressHosts          []string              `json:"egress_hosts,omitempty"`
+	SuspiciousEgress     []string              `json:"suspicious_egress,omitempty"`
+	NonstandardModules   []string              `json:"nonstandard_modules,omitempty"`
+	NonRegistryDeps      map[string]string     `json:"non_registry_deps,omitempty"`
+	Evidence             []Evidence            `json:"evidence,omitempty"`
+	Scripts              map[string]string     `json:"scripts,omitempty"`
+	HasBindingGyp        bool                  `json:"has_binding_gyp"`
+	MCPArtifacts         []MCPArtifact         `json:"mcp_artifacts,omitempty"`
+	FileCount            int                   `json:"file_count"`
+	TotalBytes           int64                 `json:"total_bytes"`
+	AnalyzedAt           time.Time             `json:"analyzed_at"`
+	Flow                 *FlowSummary          `json:"flow,omitempty"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or
@@ -140,31 +146,54 @@ type MCPDiffEntry struct {
 }
 
 // DeltaReport describes the capability and metadata delta between PrevVersion and NewVersion.
+// MalwareOmitted and NewCVEsOmitted count the OSV advisories for NewVersion that
+// MalwareAdvisories and NewVersionCVEs leave out (see osv.Advisories).
+// MalwareOnRecord and OnRecordOmitted are the malware advisories on record for
+// NewVersion, from an earlier answer from OSV, when they keep it quarantined
+// because OSV gave no answer this time; they are empty otherwise.
 type DeltaReport struct {
-	Package             string         `json:"package"`
-	PrevVersion         string         `json:"prev_version,omitempty"`
-	NewVersion          string         `json:"new_version"`
-	NewSHA512           string         `json:"new_sha512"`
-	Added               Capability     `json:"added"`
-	Removed             Capability     `json:"removed"`
-	AddedEvidence       []Evidence     `json:"added_evidence,omitempty"`
-	ScriptsChanged      []string       `json:"scripts_changed,omitempty"`
-	BehavioralCoupling   bool              `json:"behavioral_coupling"`
-	FileCouplingAdded    bool              `json:"file_coupling_added,omitempty"`
-	PrevCoupledCount     int               `json:"prev_coupled_count,omitempty"`
-	CoupledFilesAdded    []string          `json:"coupled_files_added,omitempty"`
-	NewEgressHosts       []string          `json:"new_egress_hosts,omitempty"`
-	NewSuspiciousEgress  []string          `json:"new_suspicious_egress,omitempty"`
-	AddedNonRegistryDeps map[string]string `json:"added_non_registry_deps,omitempty"`
-	MCPDiffs             []MCPDiffEntry    `json:"mcp_diffs,omitempty"`
-	CVEList              []string          `json:"cve_list,omitempty"`
-	NewVersionCVEs       []string          `json:"new_version_cves,omitempty"`
-	CVEStatus            CVEStatus         `json:"cve_status,omitempty"`
-	SlopsquatMatch       string            `json:"slopsquat_match,omitempty"`
-	SlopsquatDist        int               `json:"slopsquat_dist,omitempty"`
-	LatencyMs            float64           `json:"latency_ms"`
-	FlowFindings         []FlowFinding     `json:"flow_findings,omitempty"`
-	FlowBaseline         string            `json:"flow_baseline,omitempty"`
+	AddedRegistryDependencies []string `json:"added_registry_dependencies,omitempty"`
+	YoungDependencies         []string `json:"young_dependencies,omitempty"`
+	UnimportedDependencies    []string `json:"unimported_dependencies,omitempty"`
+	UnverifiedDependencies    []string `json:"unverified_dependencies,omitempty"`
+
+	ChangedBinaries         []string          `json:"changed_binaries,omitempty"`
+	Package                 string            `json:"package"`
+	PrevVersion             string            `json:"prev_version,omitempty"`
+	NewVersion              string            `json:"new_version"`
+	NewSHA512               string            `json:"new_sha512"`
+	Added                   Capability        `json:"added"`
+	Removed                 Capability        `json:"removed"`
+	AddedEvidence           []Evidence        `json:"added_evidence,omitempty"`
+	ScriptsChanged          []string          `json:"scripts_changed,omitempty"`
+	BehavioralCoupling      bool              `json:"behavioral_coupling"`
+	FileCouplingAdded       bool              `json:"file_coupling_added,omitempty"`
+	PrevCoupledCount        int               `json:"prev_coupled_count,omitempty"`
+	CoupledFilesAdded       []string          `json:"coupled_files_added,omitempty"`
+	NewEgressHosts          []string          `json:"new_egress_hosts,omitempty"`
+	NewSuspiciousEgress     []string          `json:"new_suspicious_egress,omitempty"`
+	AddedNonstandardModules []string          `json:"added_nonstandard_modules,omitempty"`
+	AddedNonRegistryDeps    map[string]string `json:"added_non_registry_deps,omitempty"`
+	MCPDiffs                []MCPDiffEntry    `json:"mcp_diffs,omitempty"`
+	CVEList                 []string          `json:"cve_list,omitempty"`
+	NewVersionCVEs          []string          `json:"new_version_cves,omitempty"`
+	NewCVEsOmitted          int               `json:"new_version_cves_omitted,omitempty"`
+	CVEStatus               CVEStatus         `json:"cve_status,omitempty"`
+	MalwareAdvisories       []string          `json:"malware_advisories,omitempty"`
+	MalwareOmitted          int               `json:"malware_advisories_omitted,omitempty"`
+	MalwareOnRecord         []string          `json:"malware_advisories_on_record,omitempty"`
+	OnRecordOmitted         int               `json:"malware_advisories_on_record_omitted,omitempty"`
+	OSVStatus               OSVStatus         `json:"osv_status,omitempty"`
+	SlopsquatMatch          string            `json:"slopsquat_match,omitempty"`
+	SlopsquatDist           int               `json:"slopsquat_dist,omitempty"`
+	// Established marks a delta with no baseline (PrevVersion empty) for a
+	// package that has an older release public for at least 72h. Such a
+	// package is not brand-new, so the slopsquatting and brand-new rules do
+	// not apply to it; every capability it declares still counts as added.
+	Established  bool          `json:"established,omitempty"`
+	LatencyMs    float64       `json:"latency_ms"`
+	FlowBaseline string        `json:"flow_baseline,omitempty"`
+	FlowFindings []FlowFinding `json:"flow_findings,omitempty"`
 }
 
 // CVEStatus classifies the two-sided OSV vulnerability relationship between v_prev and v_new.
@@ -176,6 +205,22 @@ const (
 	CVEIntroduced CVEStatus = "CVE_INTRODUCED"
 )
 
+// OSVStatus records whether OSV answered the advisory lookup for NewVersion,
+// so a clean answer can be told apart from a lookup that never happened.
+type OSVStatus string
+
+const (
+	// OSVAnswered means OSV replied; MalwareAdvisories and NewVersionCVEs,
+	// with the counts of advisories they leave out, hold its answer (all may
+	// be empty).
+	OSVAnswered OSVStatus = "answered"
+	// OSVUnavailable means the lookup failed (timeout, network error, non-200
+	// status or unreadable body), so nothing is known about NewVersion.
+	OSVUnavailable OSVStatus = "unavailable"
+	// OSVDisabled means no OSV client is configured (--osv=false).
+	OSVDisabled OSVStatus = "disabled"
+)
+
 // DecisionKind represents the policy verdict for a package version request.
 type DecisionKind string
 
@@ -184,6 +229,10 @@ const (
 	DecisionAllowApproved DecisionKind = "ALLOW_APPROVED"
 	DecisionAllowWarn     DecisionKind = "ALLOW_WARN"
 	DecisionQuarantine    DecisionKind = "QUARANTINE"
+	// DecisionMalwareMarkCleared is not a verdict: an audit event with it
+	// records that an operator cleared the OSV malware advisories on record
+	// for the version (capgate clear-malware-mark).
+	DecisionMalwareMarkCleared DecisionKind = "MALWARE_MARK_CLEARED"
 )
 
 // PolicyDecision is the final verdict and forensic explanation produced by the policy engine.
@@ -243,6 +292,27 @@ type DecisionRecord struct {
 	Quarantined    bool       `json:"quarantined,omitempty"`
 	Reason         string     `json:"reason,omitempty"`
 	UpdatedAt      time.Time  `json:"updated_at"`
+	// TrustRules is the revision of the admission rules that the capgate
+	// version writing an ADMITTED record applied. Zero means the record was
+	// written before revisions existed or by a version that does not set it.
+	TrustRules int `json:"trust_rules,omitempty"`
+	// MalwareAdvisories and MalwareOmitted are the OSV malware advisories on
+	// record for this exact version: the IDs OSV listed, then how many more
+	// it gave that the list leaves out (see osv.Advisories). They are kept
+	// apart from State and Reason because they outlive both: only a decision
+	// reached with OSV's answer for the version sets or clears them, and
+	// every other write keeps them (see store.PutDecision), so a revocation,
+	// a blocklist verdict or the predecessor walk cannot drop them. While
+	// they are set, the version is refused whenever OSV gives no answer for
+	// it, also after a restart, and it never serves as a baseline.
+	MalwareAdvisories []string `json:"malware_advisories,omitempty"`
+	MalwareOmitted    int      `json:"malware_advisories_omitted,omitempty"`
+}
+
+// HasMalwareAdvisory reports whether an OSV malware advisory is on record for
+// the version.
+func (r DecisionRecord) HasMalwareAdvisory() bool {
+	return len(r.MalwareAdvisories) > 0 || r.MalwareOmitted > 0
 }
 
 // IsExpired reports whether the approval record has passed its ExpiresAt deadline.
@@ -255,20 +325,45 @@ func (a *ApprovalRecord) IsExpired(now time.Time) bool {
 
 // AuditEvent is an append-only structured log record written for every policy decision.
 // PrevHash and EntryHash form a tamper-evident SHA-256 hash chain across entries.
+// OSVStatus is the status of the requested version's own OSV lookup, and
+// BaselineOSVStatus that of the baseline's malware lookup, which is empty when
+// there is no baseline. MalwareOmitted and NewCVEsOmitted count the advisories
+// OSV gave that the lists before them leave out (see osv.Advisories).
+// MalwareOnRecord and OnRecordOmitted name the malware advisories on record
+// that kept the version quarantined while OSV gave no answer for it (see
+// DeltaReport); OnRecordOmitted is 1 with no ID listed for a mark that has no
+// advisory on record, such as one rebuilt from this log. On a
+// MALWARE_MARK_CLEARED event they name the advisories cleared. The OSV
+// fields are omitempty so entries written before they existed still hash to
+// the same value and the chain keeps verifying.
 type AuditEvent struct {
-	Timestamp      time.Time    `json:"timestamp"`
-	Package        string       `json:"package"`
-	PrevVersion    string       `json:"prev_version,omitempty"`
-	BaselineSHA512 string       `json:"baseline_sha512,omitempty"`
-	BaselineSource string       `json:"baseline_source,omitempty"`
-	NewVersion     string       `json:"new_version"`
-	SHA512         string       `json:"sha512"`
-	Decision       DecisionKind `json:"decision"`
-	AddedCaps      []string     `json:"added_caps,omitempty"`
-	Reason         string       `json:"reason"`
-	LatencyMs      float64      `json:"latency_ms"`
-	CacheHit       bool         `json:"cache_hit"`
-	FlowFindings   []string     `json:"flow_findings,omitempty"`
-	PrevHash       string       `json:"prev_hash,omitempty"`
-	EntryHash      string       `json:"entry_hash,omitempty"`
+	AddedRegistryDependencies []string `json:"added_registry_dependencies,omitempty"`
+	YoungDependencies         []string `json:"young_dependencies,omitempty"`
+	UnimportedDependencies    []string `json:"unimported_dependencies,omitempty"`
+	UnverifiedDependencies    []string `json:"unverified_dependencies,omitempty"`
+
+	Timestamp         time.Time    `json:"timestamp"`
+	Package           string       `json:"package"`
+	PrevVersion       string       `json:"prev_version,omitempty"`
+	BaselineSHA512    string       `json:"baseline_sha512,omitempty"`
+	BaselineSource    string       `json:"baseline_source,omitempty"`
+	NewVersion        string       `json:"new_version"`
+	SHA512            string       `json:"sha512"`
+	Decision          DecisionKind `json:"decision"`
+	AddedCaps         []string     `json:"added_caps,omitempty"`
+	Reason            string       `json:"reason"`
+	MalwareAdvisories []string     `json:"malware_advisories,omitempty"`
+	MalwareOmitted    int          `json:"malware_advisories_omitted,omitempty"`
+	MalwareOnRecord   []string     `json:"malware_advisories_on_record,omitempty"`
+	OnRecordOmitted   int          `json:"malware_advisories_on_record_omitted,omitempty"`
+	NewVersionCVEs    []string     `json:"new_version_cves,omitempty"`
+	NewCVEsOmitted    int          `json:"new_version_cves_omitted,omitempty"`
+	OSVStatus         OSVStatus    `json:"osv_status,omitempty"`
+	BaselineOSVStatus OSVStatus    `json:"baseline_osv_status,omitempty"`
+	LatencyMs         float64      `json:"latency_ms"`
+	CacheHit          bool         `json:"cache_hit"`
+	FlowBaseline      string       `json:"flow_baseline,omitempty"`
+	FlowFindings      []string     `json:"flow_findings,omitempty"`
+	PrevHash          string       `json:"prev_hash,omitempty"`
+	EntryHash         string       `json:"entry_hash,omitempty"`
 }

@@ -74,11 +74,10 @@ func TestA1_AbbreviatedPackumentCannotBypassTemporalAnchor(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv, err := NewServer(Config{
-		UpstreamURL:              reg.URL,
-		Store:                    st,
-		FailMode:                 FailClosed,
-		RequirePublishTimestamps: true,
-		AllowPrivateUpstream:     true,
+		UpstreamURL:          reg.URL,
+		Store:                st,
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -114,9 +113,11 @@ func TestA1_AbbreviatedPackumentCannotBypassTemporalAnchor(t *testing.T) {
 }
 
 // TestA1_MissingTimestampsFailClosedWhenRequired verifies that if an upstream
-// strips `time` even on Accept: application/json, RequirePublishTimestamps=true
-// fails closed on rapid-fire triple-publish bursts, while RequirePublishTimestamps=false
-// supports private registries that omit timestamps.
+// strips `time` even on Accept: application/json, the default (timestamps required)
+// fails closed on rapid-fire triple-publish bursts, while AllowMissingPublishTimestamps
+// supports private registries that omit timestamps once a release is trusted: without
+// publish times a continuity anchor vouches only if it is a trusted baseline itself
+// (issue #44), so on a cold cache with nothing seeded the request has no baseline.
 func TestA1_MissingTimestampsFailClosedWhenRequired(t *testing.T) {
 	mk := func(ver string) []byte {
 		return buildTestTarball(t, "notime-pkg", ver, nil, map[string]string{
@@ -150,15 +151,14 @@ func TestA1_MissingTimestampsFailClosedWhenRequired(t *testing.T) {
 	}))
 	defer reg.Close()
 
-	// 1. RequirePublishTimestamps=true -> fails closed (403 QUARANTINE) and does NOT
+	// 1. the default (timestamps required) -> fails closed (403 QUARANTINE) and does NOT
 	//    falsely poison predecessor 1.0.1 as QUARANTINED in decisions.json.
 	stStrict, _ := store.New(t.TempDir())
 	srvStrict, err := NewServer(Config{
-		UpstreamURL:              reg.URL,
-		Store:                    stStrict,
-		FailMode:                 FailClosed,
-		RequirePublishTimestamps: true,
-		AllowPrivateUpstream:     true,
+		UpstreamURL:          reg.URL,
+		Store:                stStrict,
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -172,20 +172,31 @@ func TestA1_MissingTimestampsFailClosedWhenRequired(t *testing.T) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("RequirePublishTimestamps=true: expected 403 when time map missing, got %d", resp.StatusCode)
+		t.Fatalf("the default (timestamps required): expected 403 when time map missing, got %d", resp.StatusCode)
 	}
 	if rec, err := stStrict.GetDecision("notime-pkg", "1.0.1"); err == nil && rec != nil && rec.State == model.TrustQuarantined {
 		t.Fatalf("bootstrap skip on missing timestamps must not falsely mark 1.0.1 QUARANTINED")
 	}
 
-	// 2. RequirePublishTimestamps=false (private registry mode) -> succeeds (200).
+	// 2. AllowMissingPublishTimestamps (private registry mode) with 1.0.0 seeded
+	//    from a lockfile -> succeeds (200): 1.0.1 passes against the trusted 1.0.0.
 	stPriv, _ := store.New(t.TempDir())
+	if err := stPriv.PutDecision(model.DecisionRecord{
+		Package:        "notime-pkg",
+		Version:        "1.0.0",
+		SHA512:         store.SHA512Hex(v100),
+		State:          model.TrustAdmitted,
+		BaselineSource: "lockfile_seed",
+		Reason:         "seeded from package-lock.json (TOFU)",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	srvPriv, err := NewServer(Config{
-		UpstreamURL:              reg.URL,
-		Store:                    stPriv,
-		FailMode:                 FailClosed,
-		RequirePublishTimestamps: false,
-		AllowPrivateUpstream:     true,
+		UpstreamURL:                   reg.URL,
+		Store:                         stPriv,
+		FailMode:                      FailClosed,
+		AllowMissingPublishTimestamps: true,
+		AllowPrivateUpstream:          true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +210,36 @@ func TestA1_MissingTimestampsFailClosedWhenRequired(t *testing.T) {
 	}
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusOK {
-		t.Fatalf("RequirePublishTimestamps=false: expected 200 for private registry without time map, got %d", resp2.StatusCode)
+		t.Fatalf("AllowMissingPublishTimestamps: expected 200 for private registry without time map, got %d", resp2.StatusCode)
+	}
+
+	// 3. AllowMissingPublishTimestamps on a cold cache with nothing seeded -> 1.0.0
+	//    is not trusted, so it cannot vouch for 1.0.1, and 1.0.2 is judged without
+	//    a baseline (403), again without falsely marking 1.0.1 QUARANTINED.
+	stCold, _ := store.New(t.TempDir())
+	srvCold, err := NewServer(Config{
+		UpstreamURL:                   reg.URL,
+		Store:                         stCold,
+		FailMode:                      FailClosed,
+		AllowMissingPublishTimestamps: true,
+		AllowPrivateUpstream:          true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsCold := httptest.NewServer(srvCold)
+	defer tsCold.Close()
+
+	resp3, err := http.Get(tsCold.URL + "/notime-pkg/-/notime-pkg-1.0.2.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusForbidden {
+		t.Fatalf("AllowMissingPublishTimestamps, nothing trusted: expected 403, got %d", resp3.StatusCode)
+	}
+	if rec, err := stCold.GetDecision("notime-pkg", "1.0.1"); err == nil && rec != nil && rec.State == model.TrustQuarantined {
+		t.Fatalf("an untrusted continuity anchor must not falsely mark 1.0.1 QUARANTINED")
 	}
 }
 
@@ -253,12 +293,11 @@ func TestA3_WarnNeverPromotesToTrustedBaseline(t *testing.T) {
 
 	st, _ := store.New(t.TempDir())
 	srv, err := NewServer(Config{
-		UpstreamURL:              reg.URL,
-		Store:                    st,
-		Engine:                   policy.NewEngine(policy.DefaultOptions()),
-		FailMode:                 FailClosed,
-		RequirePublishTimestamps: true,
-		AllowPrivateUpstream:     true,
+		UpstreamURL:          reg.URL,
+		Store:                st,
+		Engine:               policy.NewEngine(policy.DefaultOptions()),
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -448,12 +487,11 @@ func TestA3_BootstrapStateMachine_EstablishedCapabilitiesAndOSVMalware(t *testin
 
 	osvClient := osv.NewClient(osv.Options{BaseURL: osvSrv.URL, Timeout: 2 * time.Second})
 	srv, err := NewServer(Config{
-		UpstreamURL:              reg.URL,
-		Store:                    st,
-		OSVClient:                osvClient,
-		FailMode:                 FailClosed,
-		RequirePublishTimestamps: true,
-		AllowPrivateUpstream:     true,
+		UpstreamURL:          reg.URL,
+		Store:                st,
+		OSVClient:            osvClient,
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
 	})
 	if err != nil {
 		t.Fatal(err)

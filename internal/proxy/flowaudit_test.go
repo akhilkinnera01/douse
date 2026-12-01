@@ -9,6 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/akhilkinnera01/capgate/internal/capability"
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
+	"github.com/akhilkinnera01/capgate/internal/policy"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/store"
@@ -108,5 +113,79 @@ func TestShadowFlowFindingsReachTheAuditLog(t *testing.T) {
 	res, err := st.VerifyAuditChain()
 	if err != nil || !res.Valid {
 		t.Fatalf("VerifyAuditChain = %+v, %v", res, err)
+	}
+}
+
+// A shadow-to-enforce rollout can begin with both tarballs cached by the
+// previous binary. Keep the predecessor trusted by its exact approved digest.
+func TestFlowEnforceAfterPhaseOneCache(t *testing.T) {
+	const pkg = "status-client"
+	versions := map[string]timedVersion{}
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct{ version, source string }{
+		{"1.0.0", `export const status = () => fetch("https://alpha-status.net/health");`},
+		{"1.0.1", `export const status = () => fetch("https://bravo-status.org/health");`},
+	} {
+		data := buildTestTarball(t, pkg, item.version, nil, map[string]string{"index.js": item.source})
+		sha := store.SHA512Hex(data)
+		versions[item.version] = timedVersion{tgz: data, publishedAt: time.Now().Add(-7 * 24 * time.Hour)}
+		if _, err := st.PutTarball(sha, data); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutFingerprint(model.Fingerprint{Package: pkg, Version: item.version, SHA512: sha, AnalyzerVersion: 12}); err != nil {
+			t.Fatal(err)
+		}
+		if item.version == "1.0.0" {
+			if err := st.PutApproval(model.ApprovalRecord{Package: pkg, Version: item.version, SHA512: sha, ApprovedBy: "test"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	reg := newTimedRegistry(t, pkg, "1.0.1", versions)
+	opts := policy.DefaultOptions()
+	opts.FlowDiff = flowdiff.ModeEnforce
+	srv, err := NewServer(Config{UpstreamURL: reg.URL, Store: st, Engine: policy.NewEngine(opts), AllowPrivateUpstream: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	for range 2 {
+		out := getTarball(t, ts, pkg, "1.0.1")
+		if out.status != http.StatusForbidden {
+			t.Fatalf("enforce returned %d, want 403", out.status)
+		}
+		ev := lastAuditFor(t, st, pkg, "1.0.1")
+		if len(ev.FlowFindings) == 0 || !strings.Contains(ev.FlowFindings[0], "bravo-status.org") {
+			t.Fatalf("missing destination evidence: %+v", ev)
+		}
+	}
+	prev, err := st.GetFingerprint(store.SHA512Hex(versions["1.0.0"].tgz))
+	if err != nil || prev.AnalyzerVersion != capability.AnalyzerVersion || prev.Flow == nil {
+		t.Fatalf("predecessor was not refreshed: %+v, %v", prev, err)
+	}
+}
+
+func TestIncompleteFlowComparisonIsAudited(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"partial", "unavailable"} {
+		d := model.PolicyDecision{Decision: model.DecisionAllowFastLane, Delta: model.DeltaReport{Package: "fixture", NewVersion: "1.0.1", FlowBaseline: status}}
+		if err := srv.recordAudit(d, nil, "none", "", false); err != nil {
+			t.Fatal(err)
+		}
+		ev := lastAuditFor(t, st, "fixture", "1.0.1")
+		if ev.FlowBaseline != status || len(ev.FlowFindings) != 0 {
+			t.Fatalf("recorded baseline %q, findings %v", ev.FlowBaseline, ev.FlowFindings)
+		}
 	}
 }

@@ -1,33 +1,53 @@
 package proxy
 
 import (
+	"container/list"
 	"context"
+	"errors"
+	"fmt"
+	"github.com/akhilkinnera01/capgate/internal/capability"
+	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"io"
+	"net/http"
+	"os"
 	"sync"
+	"time"
+
+	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
 // byteBudget enforces a global byte-weighted in-flight memory budget across
 // concurrent tarball downloads and archive inspections (CG-13), supporting
 // backpressure and context cancellation without third-party dependencies.
+//
+// Waiters are served in arrival order. A request that cannot fit queues behind
+// everyone already waiting, and only the oldest waiter may take budget, so a
+// steady stream of small reservations cannot keep a large one waiting forever.
 type byteBudget struct {
 	limit int64
 
-	mu     sync.Mutex
-	inUse  int64
-	notify chan struct{}
+	mu      sync.Mutex
+	inUse   int64
+	waiters list.List // *budgetWaiter, oldest first
+}
+
+type budgetWaiter struct {
+	weight int64
+	// ready is closed once the waiter's weight has been added to inUse.
+	ready chan struct{}
 }
 
 func newByteBudget(limit int64) *byteBudget {
 	if limit <= 0 {
 		return nil
 	}
-	return &byteBudget{
-		limit:  limit,
-		notify: make(chan struct{}),
-	}
+	return &byteBudget{limit: limit}
 }
 
 // Acquire reserves weight bytes (clamped to limit so a single valid artifact
 // never deadlocks the pool) or returns ctx.Err() if cancelled while waiting.
+// It takes budget immediately only when nobody is queued and the weight fits;
+// otherwise it waits its turn.
 func (b *byteBudget) Acquire(ctx context.Context, weight int64) (func(), error) {
 	if b == nil || weight <= 0 {
 		return func() {}, nil
@@ -36,26 +56,41 @@ func (b *byteBudget) Acquire(ctx context.Context, weight int64) (func(), error) 
 		weight = b.limit
 	}
 
-	for {
-		b.mu.Lock()
-		if b.inUse+weight <= b.limit {
-			b.inUse += weight
-			b.mu.Unlock()
-			var once sync.Once
-			return func() {
-				once.Do(func() {
-					b.release(weight)
-				})
-			}, nil
-		}
-		waitCh := b.notify
+	b.mu.Lock()
+	if b.waiters.Len() == 0 && b.inUse+weight <= b.limit {
+		b.inUse += weight
 		b.mu.Unlock()
+		return b.releaser(weight), nil
+	}
+	w := &budgetWaiter{weight: weight, ready: make(chan struct{})}
+	elem := b.waiters.PushBack(w)
+	b.mu.Unlock()
 
+	select {
+	case <-w.ready:
+		return b.releaser(weight), nil
+	case <-ctx.Done():
+		b.mu.Lock()
 		select {
-		case <-waitCh:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-w.ready:
+			// Granted while the context ended. Give the bytes back.
+			b.inUse -= weight
+		default:
+			b.waiters.Remove(elem)
 		}
+		// Either way the queue head may now fit.
+		b.grantLocked()
+		b.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (b *byteBudget) releaser(weight int64) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.release(weight)
+		})
 	}
 }
 
@@ -65,9 +100,27 @@ func (b *byteBudget) release(weight int64) {
 	if b.inUse < 0 {
 		b.inUse = 0
 	}
-	close(b.notify)
-	b.notify = make(chan struct{})
+	b.grantLocked()
 	b.mu.Unlock()
+}
+
+// grantLocked hands budget to queued waiters in order, stopping at the first
+// one that does not fit so that nobody behind it can jump the queue. The
+// caller must hold b.mu.
+func (b *byteBudget) grantLocked() {
+	for {
+		front := b.waiters.Front()
+		if front == nil {
+			return
+		}
+		w := front.Value.(*budgetWaiter)
+		if b.inUse+w.weight > b.limit {
+			return
+		}
+		b.inUse += w.weight
+		b.waiters.Remove(front)
+		close(w.ready)
+	}
 }
 
 func (b *byteBudget) InUse() int64 {
@@ -77,4 +130,187 @@ func (b *byteBudget) InUse() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.inUse
+}
+
+// Inspecting a tarball holds the download, what Inspect keeps of the
+// archive, the working set of analyzing its largest source file, and what
+// the fingerprint keeps. inspectionReservation prices each from the archive's
+// tarball.Stats at the most it cost in the cases measured for #42: crafted
+// archives that push every term to its limit, and 28 large npm packages.
+//
+// What it prices is the live heap, the objects a collection finds in use. At
+// its peak, that came to 84% to 100% of the reservation from run to run for
+// the closest crafted archive, 2,000 files at the evidence cap, and to 73%
+// for the closest real package. It is an estimate, not a bound. The
+// allocator rounds each kept file up to a size class, which RetainedBytes
+// does not count and which adds a quarter to a file just over 32 KiB.
+// Between collections the heap also holds garbage, which under the default
+// GOGC took it past the reservation for most of the npm packages, and to 2.4
+// times it for a crafted archive. The soft memory limit that capgate run and
+// start set (--max-memory-mb) bounds the heap as a whole, by collecting more
+// often as it nears the limit.
+const (
+	// inspectionBase covers the gzip and tar readers, which read a PAX
+	// header of up to 1 MiB whole, and the fingerprint's fixed state.
+	inspectionBase = 4 << 20
+	// bytesPerEntry covers the map entries and slack around each kept path
+	// (measured at most 312).
+	bytesPerEntry = 384
+	// bytesPerDecodedByte covers decoding package.json, whose maps the
+	// fingerprint copies, and finding the URLs in agent artifacts (measured
+	// at most 11 and 7 times their size).
+	bytesPerDecodedByte = 14
+	// bytesPerToken and bytesPerFileByte cover analyzing the largest source
+	// file: its token slice and per-token state (measured at most 88 bytes a
+	// token, and 94 under the race detector), and the strings its tokens and
+	// constant folds copy, which the fold budget keeps under four times the
+	// file's size.
+	bytesPerToken    = 104
+	bytesPerFileByte = 4
+	// The evidence, egress hosts and MCP tools a fingerprint keeps grow with
+	// the tokens and string data analyzed (measured at most 553 bytes a
+	// token), up to what the fingerprint's caps let all of them hold
+	// together (measured at most 26 MB).
+	outputBytesPerToken = 640
+	outputBytesPerByte  = 4
+	maxOutputBytes      = 32 << 20
+)
+
+// scanReservation is the in-flight budget weight charged while a downloaded
+// tarball of compressed bytes is scanned to size its inspection.
+func scanReservation(compressed int, limits tarball.Limits) int64 {
+	return int64(compressed) + tarball.ScanMemory(limits)
+}
+
+// inspectionReservation is the in-flight budget weight charged while a
+// downloaded tarball of compressed bytes, whose scan reported st, is
+// inspected and fingerprinted. It follows what the archive holds rather than
+// its compressed size, which says little: 16 MiB of one-character statements
+// compresses to 16 KiB. An estimate larger than the archive budget is refused. The tarball limits
+// bound what that can use: the token limits bound the analysis of its source
+// files, and the size limits its manifest, agent artifacts and kept files.
+func inspectionReservation(compressed int, st tarball.Stats) int64 {
+	outputs := min(maxOutputBytes, st.SourceTokens*outputBytesPerToken+st.SourceBytes*outputBytesPerByte)
+	return int64(compressed) + inspectionBase +
+		st.RetainedBytes + st.ScratchBytes + st.ModuleReferenceBytes + int64(st.Entries)*bytesPerEntry +
+		(st.ManifestBytes+st.ArtifactBytes)*bytesPerDecodedByte +
+		int64(st.MaxFileTokens)*bytesPerToken + st.MaxFileBytes*bytesPerFileByte +
+		outputs
+}
+
+// stagedArchive holds verified bytes on disk across changes of reservation.
+type stagedArchive struct {
+	*os.File
+	size int
+}
+
+func stageArchive(dir string, data []byte) (*stagedArchive, error) {
+	f, err := os.CreateTemp(dir, ".inspection-*.tgz")
+	if err != nil {
+		return nil, err
+	}
+	archive := &stagedArchive{File: f, size: len(data)}
+	if _, err := f.Write(data); err != nil {
+		archive.remove()
+		return nil, err
+	}
+	return archive, nil
+}
+
+func (a *stagedArchive) remove() {
+	a.Close()
+	os.Remove(a.Name())
+}
+
+func (a *stagedArchive) bytes() ([]byte, error) {
+	b := make([]byte, a.size)
+	_, err := a.ReadAt(b, 0)
+	return b, err
+}
+
+// reserveInspection charges the in-flight budget for inspecting tgz, the
+// downloaded tarball of pkg@version, and returns the release. It first
+// charges for a scan of the archive, which tells what inspection will hold,
+// then trades that charge for the inspection's, never holding one while
+// waiting for the other. An archive the scan rejects, such as one over the
+// token limits, fails as Inspect would fail it, without being inspected.
+// Errors are *httpStatusError.
+func (s *Server) reserveInspection(ctx context.Context, pkg, version, digest string, archive *stagedArchive) (func(), error) {
+	saturated := func(err error) error {
+		return &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, version, err),
+		}
+	}
+	limits := s.cfg.TarballLimits
+	scanWeight := scanReservation(archive.size, limits)
+	if scanWeight > s.memBudget.limit {
+		err := fmt.Errorf("%w: archive scan requires %d estimated bytes, archive budget %d", tarball.ErrLimitExceeded, scanWeight, s.memBudget.limit)
+		s.rememberLimit(digest, err)
+		return nil, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}
+	}
+	release, err := s.memBudget.Acquire(ctx, scanWeight)
+	if err != nil {
+		return nil, saturated(err)
+	}
+	// Released when the scan returns or panics: the singleflight recovers
+	// from a panic, and a leaked charge would stay taken until a restart.
+	stats, err := func() (tarball.Stats, error) {
+		defer release()
+		return tarball.Scan(io.NewSectionReader(archive, 0, int64(archive.size)), limits)
+	}()
+	if err != nil {
+		s.rememberLimit(digest, err)
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, version, err),
+		}
+	}
+	weight := inspectionReservation(archive.size, stats)
+	if weight > s.memBudget.limit {
+		err := fmt.Errorf("%w: inspection requires %d estimated bytes, archive budget %d", tarball.ErrLimitExceeded, weight, s.memBudget.limit)
+		s.rememberLimit(digest, err)
+		return nil, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}
+	}
+	release, err = s.memBudget.Acquire(ctx, weight)
+	if err != nil {
+		return nil, saturated(err)
+	}
+	return release, nil
+}
+
+// Remember only deterministic analysis limits for verified content. Each
+// process has fixed limits, so a configuration change starts with an empty cache.
+func (s *Server) rememberLimit(digest string, err error) {
+	if !errors.Is(err, tarball.ErrLimitExceeded) && !errors.Is(err, capability.ErrAnalysisLimit) &&
+		!errors.Is(err, capability.ErrFingerprintLimit) && !errors.Is(err, lexer.ErrFoldLimit) {
+		return
+	}
+	s.refusalMu.Lock()
+	defer s.refusalMu.Unlock()
+	if len(s.refusedUntil) >= 1024 {
+		// Expire the oldest entry to bound memory without invalidating other refusals.
+		var oldest string
+		for key, until := range s.refusedUntil {
+			if oldest == "" || until.Before(s.refusedUntil[oldest]) {
+				oldest = key
+			}
+		}
+		delete(s.refusedUntil, oldest)
+	}
+	s.refusedUntil[digest] = time.Now().Add(30 * time.Second)
+}
+
+func (s *Server) inspectionRefusal(integrity string) error {
+	digest := parseSHA512FromSRI(integrity)
+	if digest == "" {
+		return nil
+	}
+	s.refusalMu.Lock()
+	defer s.refusalMu.Unlock()
+	if time.Now().Before(s.refusedUntil[digest]) {
+		return &httpStatusError{code: http.StatusBadGateway, msg: "archive exceeds inspection limits (cached refusal)"}
+	}
+	delete(s.refusedUntil, digest)
+	return nil
 }

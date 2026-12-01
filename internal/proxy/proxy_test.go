@@ -26,17 +26,18 @@ import (
 func buildTestTarball(t *testing.T, pkg, ver string, scripts map[string]string, files map[string]string) []byte {
 	t.Helper()
 
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-
-	pkgJSON := map[string]any{
-		"name":    pkg,
-		"version": ver,
-	}
+	pkgJSON := map[string]any{"name": pkg, "version": ver}
 	if len(scripts) > 0 {
 		pkgJSON["scripts"] = scripts
 	}
+	return buildManifestTarball(t, pkgJSON, files)
+}
+
+func buildManifestTarball(t *testing.T, pkgJSON map[string]any, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
 	pjBytes, err := json.Marshal(pkgJSON)
 	if err != nil {
 		t.Fatalf("marshal package.json: %v", err)

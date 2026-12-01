@@ -240,7 +240,7 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 		if f.Tier > 2 {
 			continue // Tier 3 is information only
 		}
-		addRule("CAPGATE015", "FlowDiff", "Release sends data to a new constant destination, recipient or code source through capabilities it already had")
+		addRule("CAPGATE016", "FlowDiff", "Release sends data to a new constant destination, recipient or code source through capabilities it already had")
 		results = append(results, flowResult(f, dec, fpMap))
 	}
 
@@ -288,7 +288,7 @@ func flowResult(f model.FlowFinding, dec model.PolicyDecision, fpMap map[string]
 		snippet = &Message{Text: s}
 	}
 	return Result{
-		RuleID:  "CAPGATE015",
+		RuleID:  "CAPGATE016",
 		Level:   level,
 		Message: Message{Text: fmt.Sprintf("[flowdiff tier %d] %s: %s (%s@%s)", f.Tier, f.Rule, f.Reason, dec.Delta.Package, dec.Delta.NewVersion)},
 		Locations: []Location{{
@@ -314,7 +314,7 @@ func FromFingerprint(toolVersion string, fp model.Fingerprint) Log {
 			NewSuspiciousEgress: fp.SuspiciousEgress,
 		},
 	}
-	if fp.Capabilities.Has(model.CapInstallHook) || fp.Capabilities.Has(model.CapPhantomGyp) || fp.Capabilities.Has(model.CapNativeBinary) || len(fp.SuspiciousEgress) > 0 {
+	if fp.Capabilities.Has(model.CapInstallHook) || fp.Capabilities.Has(model.CapPhantomGyp) || fp.Capabilities.Has(model.CapNativeBinary) || fp.Capabilities.Has(model.CapDownloadExec) || len(fp.SuspiciousEgress) > 0 {
 		dec.Decision = model.DecisionQuarantine
 	}
 	return FromDecision(toolVersion, dec)
@@ -322,6 +322,8 @@ func FromFingerprint(toolVersion string, fp model.Fingerprint) Log {
 
 func ruleForCapability(c model.Capability) (string, string) {
 	switch {
+	case c.Has(model.CapDownloadExec):
+		return "CAPGATE015", "DownloadExecute"
 	case c.Has(model.CapInstallHook):
 		return "CAPGATE005", "InstallHook"
 	case c.Has(model.CapPhantomGyp):

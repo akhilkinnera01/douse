@@ -40,7 +40,7 @@ At the same time, `capgate` must:
 - **Clear Enterprise Upgrade Path:** Every store interface (`tarballs`, `fingerprints`, `approvals`, `audit.jsonl`) maps 1:1 to S3/GCS + PostgreSQL + Redis when scaling to an organization-wide CI mirror (see [ARCHITECTURE.md](../ARCHITECTURE.md#4-scaling-path-laptop-daemon-to-organization-wide-ci-mirror)).
 
 ### Negative / Trade-offs
-- **Single-Host Concurrency Scope:** Filesystem locking and in-memory `sync.RWMutex` + `singleflight` assume one `capgate` daemon per `~/.capgate` directory; multi-replica deployments cannot share a local JSON index safely without migrating the store backend to PostgreSQL + S3 + Redis.
+- **Single-host concurrency.** Local capgate processes can share a data directory on one host. OS file locks serialize decision, approval and audit writes. Each process keeps its own metadata cache. After another process records a malware mark, cached metadata can advertise the version until its TTL expires (30 seconds by default). Tarball requests consult the durable decision. Replicas on a shared network filesystem require a different storage backend.
 - **Linear Index/Audit Growth:** `latest_index.json` and `audit.jsonl` require periodic compaction/rotation on heavily used developer machines over months of installs.
 - **Custom Stdlib Implementations:** Building `singleflight` and the JS lexer in-house increases internal maintenance responsibility vs. pulling `golang.org/x/sync` or tree-sitter, though keeps our dependency count at zero.
 

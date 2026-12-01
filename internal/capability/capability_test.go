@@ -342,3 +342,47 @@ func TestAnalyzeSource_AdvancedEvasionVectors(t *testing.T) {
 		}
 	})
 }
+
+// TestEgressURLsAfterTextWhoseLowercaseChangesLength checks that URLs are
+// found where they are, without a panic, after text whose lowercase form
+// has a different byte length: invalid UTF-8 (here from \xff escapes,
+// which the lexer keeps as raw bytes) lowercases to the longer U+FFFD, the
+// Kelvin sign and U+0130 to one-byte ASCII, and U+023A to the longer
+// U+2C65. Schemes still match in any ASCII case.
+func TestEgressURLsAfterTextWhoseLowercaseChangesLength(t *testing.T) {
+	prefixes := map[string]string{
+		"invalid UTF-8":    strings.Repeat(`\xff`, 100),
+		"Kelvin sign":      strings.Repeat("\u212a", 10),
+		"dotted capital I": strings.Repeat("\u0130", 10),
+		"A with stroke":    strings.Repeat("\u023a", 10),
+		"none":             "",
+	}
+	for name, prefix := range prefixes {
+		for _, url := range []string{" https://evil.example.com/x", "hTTps://evil.example.com/x"} {
+			src := []byte(`fetch("` + prefix + url + `");` + "\n")
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Errorf("%s before %q: panic: %v", name, url, r)
+					}
+				}()
+				tokens, err := sourceTokens("index.js", src, nil)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				_, caps, _, hosts, _, err := analyzeSourceDetailed("index.js", src, tokens, true)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if !caps.Has(model.CapNetEgress) || len(hosts) != 1 || hosts[0] != "evil.example.com" {
+					t.Errorf("%s before %q: caps %s, egress hosts %q, want evil.example.com", name, url, caps, hosts)
+				}
+			}()
+		}
+	}
+	// The scheme search must not stop at a "://" that follows no scheme.
+	hosts, _ := extractEgressDestinations("a://b \u212a://c ftp://d https://evil.example.com/x wss://ws.example.net")
+	if want := []string{"evil.example.com", "ws.example.net"}; strings.Join(hosts, " ") != strings.Join(want, " ") {
+		t.Errorf("egress hosts %q, want %q", hosts, want)
+	}
+}
