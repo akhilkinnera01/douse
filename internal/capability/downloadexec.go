@@ -359,7 +359,9 @@ func isModuleSpecifierAt(tokens []lexer.Token, i int) bool {
 		return true
 	case p.Kind == lexer.TokenPunct && p.Value == "(" && i >= 2:
 		q := tokens[i-2]
-		return q.Kind == lexer.TokenIdent || (q.Kind == lexer.TokenKeyword && q.Value == "import")
+		return q.Kind == lexer.TokenIdent ||
+			(q.Kind == lexer.TokenKeyword && q.Value == "import") ||
+			(q.Kind == lexer.TokenPunct && q.Value == ")")
 	}
 	return false
 }
@@ -1439,14 +1441,53 @@ func (a *dxAnalysis) moduleOfExpr(from, to, depth int) (string, string, bool) {
 	return "", "", false
 }
 
-// requireCallAt matches require("m"), a createRequire alias call, or an
-// interop wrapper around one, at i.
+// requireCallAt matches require("m"), a createRequire alias call,
+// process.getBuiltinModule("m"), module._load("m"), inline
+// createRequire(...)("m"), or an interop wrapper around one, at i.
 func (a *dxAnalysis) requireCallAt(i, depth int) (string, int, bool) {
 	t := a.toks
 	n := len(t)
 	if i+3 < n && t[i].Kind == lexer.TokenIdent && (t[i].Value == "require" || a.requireAliases[t[i].Value]) &&
 		t[i+1].Value == "(" && t[i+2].Kind == lexer.TokenString && t[i+3].Value == ")" {
-		return t[i+2].Value, i + 4, true
+		// Handle chained require("module").createRequire(...)("m").
+		end := i + 4
+		if end+3 < n && t[end].Value == "." && t[end+1].Kind == lexer.TokenIdent && t[end+1].Value == "createRequire" && t[end+2].Value == "(" {
+			if mod, after, ok := a.inlineCreateRequireAt(end + 1); ok {
+				return mod, after, true
+			}
+		}
+		return t[i+2].Value, end, true
+	}
+	// process.getBuiltinModule("m") / module._load("m") / Module._load("m")
+	// and globalThis.process.getBuiltinModule("m").
+	base := i
+	if base+2 < n && t[base].Kind == lexer.TokenIdent && globalObjects[t[base].Value] && t[base+1].Value == "." {
+		base += 2
+	}
+	if base+5 < n && t[base].Kind == lexer.TokenIdent && t[base+1].Value == "." &&
+		t[base+2].Kind == lexer.TokenIdent && t[base+3].Value == "(" &&
+		t[base+4].Kind == lexer.TokenString && t[base+5].Value == ")" &&
+		((t[base].Value == "process" && t[base+2].Value == "getBuiltinModule") ||
+			((t[base].Value == "module" || t[base].Value == "Module") && t[base+2].Value == "_load")) {
+		end := base + 6
+		// Handle chained process.getBuiltinModule("module").createRequire(...)("m").
+		if end+3 < n && t[end].Value == "." && t[end+1].Kind == lexer.TokenIdent && t[end+1].Value == "createRequire" && t[end+2].Value == "(" {
+			if mod, after, ok := a.inlineCreateRequireAt(end + 1); ok {
+				return mod, after, true
+			}
+		}
+		return t[base+4].Value, end, true
+	}
+	// Inline createRequire(...)("m") or mod.createRequire(...)("m").
+	if i+1 < n && t[i].Kind == lexer.TokenIdent && t[i].Value == "createRequire" && t[i+1].Value == "(" {
+		if mod, after, ok := a.inlineCreateRequireAt(i); ok {
+			return mod, after, true
+		}
+	}
+	if i+3 < n && t[i].Kind == lexer.TokenIdent && t[i+1].Value == "." && t[i+2].Kind == lexer.TokenIdent && t[i+2].Value == "createRequire" && t[i+3].Value == "(" {
+		if mod, after, ok := a.inlineCreateRequireAt(i + 2); ok {
+			return mod, after, true
+		}
 	}
 	if depth < 2 && i+1 < n && t[i].Kind == lexer.TokenIdent && interopWrappers[t[i].Value] && t[i+1].Value == "(" {
 		if mod, end, ok := a.requireCallAt(i+2, depth+1); ok {
@@ -1454,6 +1495,24 @@ func (a *dxAnalysis) requireCallAt(i, depth int) (string, int, bool) {
 				return mod, m + 1, true
 			}
 		}
+	}
+	return "", 0, false
+}
+
+// inlineCreateRequireAt matches createRequire(...)("m") starting at the
+// createRequire identifier token.
+func (a *dxAnalysis) inlineCreateRequireAt(crIdx int) (string, int, bool) {
+	t := a.toks
+	n := len(t)
+	if crIdx+1 >= n || t[crIdx+1].Value != "(" {
+		return "", 0, false
+	}
+	closeFactory := a.matchOf(crIdx + 1)
+	if closeFactory < 0 || closeFactory+4 >= n {
+		return "", 0, false
+	}
+	if t[closeFactory+1].Value == "(" && t[closeFactory+2].Kind == lexer.TokenString && t[closeFactory+3].Value == ")" {
+		return t[closeFactory+2].Value, closeFactory + 4, true
 	}
 	return "", 0, false
 }
