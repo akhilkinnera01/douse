@@ -1,0 +1,381 @@
+package flowdiff
+
+import (
+	"strings"
+
+	"github.com/akhilkinnera01/capgate/internal/lexer"
+)
+
+// Sink classes. A sink id is the class, a colon and a fixed name from the
+// table below; ids never contain text from the package, so the set of ids,
+// and with it SinkProv, stays bounded.
+const (
+	classNet   = "net"
+	classExec  = "exec"
+	classCode  = "code"
+	classMail  = "mail"
+	classValue = "value"
+)
+
+// Destination positions that are not an argument index.
+const (
+	destNone     = -1 // destinations come only from option objects or recipients
+	destAnywhere = -2 // any URL literal inside the arguments counts
+)
+
+// sink is a recognized call and where its destination sits.
+type sink struct {
+	id   string
+	dest int
+}
+
+func (s sink) class() string {
+	c, _, _ := strings.Cut(s.id, ":")
+	return c
+}
+
+// clientModules are HTTP client libraries. The value is the sink name; a
+// call on the module itself (axios(url)) or on one of clientVerbs is a net
+// sink with the destination at argument 0, except where noted in sinkOf.
+var clientModules = map[string]string{
+	"axios": "axios", "got": "got", "ky": "ky", "superagent": "superagent", "needle": "needle",
+	"request": "request", "node-fetch": "fetch", "cross-fetch": "fetch", "isomorphic-fetch": "fetch",
+	"$": "jquery", "jQuery": "jquery", "jquery": "jquery",
+}
+
+var clientVerbs = map[string]bool{
+	"get": true, "post": true, "put": true, "patch": true, "delete": true, "del": true, "head": true,
+	"options": true, "request": true, "ajax": true, "getJSON": true, "fetch": true, "stream": true,
+}
+
+// globalClients are client names commonly used without an import in the
+// same file (a browser global, or an instance passed around under its
+// library's name). Modules such as "request" are matched only by import,
+// since a local variable of that name is common.
+var globalClients = map[string]bool{"axios": true, "got": true, "ky": true, "superagent": true, "needle": true, "$": true, "jQuery": true}
+
+var httpModules = map[string]bool{"http": true, "https": true, "http2": true, "undici": true}
+
+var httpVerbs = map[string]bool{"request": true, "get": true, "connect": true, "stream": true, "fetch": true, "pipeline": true}
+
+// mailVerbs are method names that send mail on every SDK that uses them:
+// postmark, nodemailer, AWS SES v2, Brevo and others.
+var mailVerbs = map[string]bool{
+	"sendEmail": true, "sendEmailBatch": true, "sendEmailWithTemplate": true, "sendEmailBatchWithTemplates": true,
+	"sendMail": true, "sendMailAsync": true, "sendTransacEmail": true, "sendEmails": true, "sendRawEmail": true,
+	"sendTemplatedEmail": true, "sendBulkTemplatedEmail": true,
+}
+
+var walletVerbs = map[string]bool{
+	"sendTransaction": true, "signAndSendTransaction": true, "sendRawTransaction": true, "transfer": true,
+	"transferFrom": true, "approve": true, "setApprovalForAll": true, "increaseAllowance": true, "safeTransferFrom": true,
+}
+
+// walletMethods are JSON-RPC methods that move or authorize value; a provider
+// .request call is a value sink only when one of them is named in it.
+var walletMethods = map[string]bool{
+	"eth_sendTransaction": true, "eth_signTransaction": true, "eth_sendRawTransaction": true, "eth_sign": true,
+	"eth_signTypedData": true, "eth_signTypedData_v3": true, "eth_signTypedData_v4": true, "personal_sign": true,
+	"wallet_sendCalls": true, "wallet_sendTransaction": true,
+}
+
+var execVerbs = map[string]bool{
+	"exec": true, "execSync": true, "spawn": true, "spawnSync": true, "execFile": true, "execFileSync": true, "fork": true,
+}
+
+var vmVerbs = map[string]bool{
+	"runInThisContext": true, "runInNewContext": true, "runInContext": true, "compileFunction": true, "Script": true,
+}
+
+var httpMethodNames = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "HEAD": true, "OPTIONS": true}
+
+// modFn is a function imported by name: const { exec } = require("child_process").
+type modFn struct{ module, export string }
+
+// aliases records which local names a file binds to modules.
+type aliases struct {
+	mod map[string]string // local name -> module (default, namespace or whole-module binding)
+	fn  map[string]modFn  // local name -> named export
+}
+
+// interopHelpers wrap require in TypeScript and Babel output.
+var interopHelpers = map[string]bool{
+	"__importDefault": true, "__importStar": true, "_interopRequireDefault": true, "_interopRequireWildcard": true,
+	"__toESM": true, "__toCommonJS": true,
+}
+
+// maxImportSpan bounds how far an import statement is read.
+const maxImportSpan = 64
+
+// collectAliases reads require and import bindings: X = require("m"),
+// X = __importDefault(require("m")), { a, b: c } = require("m"),
+// import X from "m", import * as X from "m" and import { a as b } from "m".
+func collectAliases(toks []lexer.Token) aliases {
+	a := aliases{mod: map[string]string{}, fn: map[string]modFn{}}
+	for i, t := range toks {
+		switch {
+		case t.Kind == lexer.TokenIdent && t.Value == "require" && i+3 < len(toks) &&
+			isPunct(toks[i+1], "(") && toks[i+2].IsStringLiteral() && isPunct(toks[i+3], ")"):
+			if i > 0 && isMemberDot(toks[i-1]) {
+				continue
+			}
+			bindRequire(toks, i, normModule(toks[i+2].Value), a)
+		case isKeyword(t, "import") && i+1 < len(toks) && !isPunct(toks[i+1], "(") && !isPunct(toks[i+1], "."):
+			bindImport(toks, i, a)
+		}
+	}
+	return a
+}
+
+func normModule(m string) string { return strings.TrimPrefix(m, "node:") }
+
+// bindRequire binds the target of the require call at toks[r].
+func bindRequire(toks []lexer.Token, r int, m string, a aliases) {
+	j := r - 1
+	// Unwrap one interop helper: X = __importDefault(require("m")).
+	if j >= 1 && isPunct(toks[j], "(") && toks[j-1].Kind == lexer.TokenIdent && interopHelpers[toks[j-1].Value] {
+		j -= 2
+	}
+	if j < 1 || !isPunct(toks[j], "=") {
+		return
+	}
+	switch lhs := toks[j-1]; {
+	case lhs.Kind == lexer.TokenIdent:
+		a.mod[lhs.Value] = m
+	case isPunct(lhs, "}"):
+		// Find the opening brace of the destructuring pattern.
+		depth := 0
+		for k := j - 1; k >= 0 && j-k < maxImportSpan; k-- {
+			switch {
+			case isPunct(toks[k], "}"):
+				depth++
+			case isPunct(toks[k], "{"):
+				depth--
+				if depth == 0 {
+					bindNames(toks[k+1:j-1], m, ":", a)
+					return
+				}
+			}
+		}
+	}
+}
+
+// bindImport binds the import statement at toks[i].
+func bindImport(toks []lexer.Token, i int, a aliases) {
+	end := -1
+	for k := i + 1; k < len(toks) && k-i < maxImportSpan; k++ {
+		if toks[k].Kind == lexer.TokenIdent && toks[k].Value == "from" && k+1 < len(toks) && toks[k+1].IsStringLiteral() {
+			end = k
+			break
+		}
+		if isPunct(toks[k], ";") {
+			return
+		}
+	}
+	if end < 0 {
+		return
+	}
+	m := normModule(toks[end+1].Value)
+	spec := toks[i+1 : end]
+	if len(spec) > 0 && spec[0].Kind == lexer.TokenIdent && spec[0].Value == "type" {
+		return // import type: no runtime binding
+	}
+	for k := 0; k < len(spec); k++ {
+		switch {
+		case isPunct(spec[k], "*") && k+2 < len(spec) && spec[k+1].Value == "as":
+			a.mod[spec[k+2].Value] = m
+			k += 2
+		case isPunct(spec[k], "{"):
+			close := matchBrace(spec, k)
+			if close < 0 {
+				return
+			}
+			bindNames(spec[k+1:close], m, "as", a)
+			k = close
+		case spec[k].Kind == lexer.TokenIdent:
+			a.mod[spec[k].Value] = m
+		}
+	}
+}
+
+// bindNames binds a list of named exports, "a, b: c" for destructuring or
+// "a, b as c" for imports, where sep is ":" or "as".
+func bindNames(list []lexer.Token, m, sep string, a aliases) {
+	for k := 0; k < len(list); k++ {
+		if list[k].Kind != lexer.TokenIdent && list[k].Kind != lexer.TokenKeyword {
+			continue
+		}
+		export, local := list[k].Value, list[k].Value
+		if k+2 < len(list) && list[k+1].Value == sep && list[k+2].Kind == lexer.TokenIdent {
+			local = list[k+2].Value
+			k += 2
+		}
+		if export == "default" {
+			a.mod[local] = m
+			continue
+		}
+		a.fn[local] = modFn{module: m, export: export}
+	}
+}
+
+// resolve maps a call to the module it is rooted at and the rest of its
+// chain: axios_1.default.post becomes ("axios", ["post"]).
+func (a aliases) resolve(c call) (string, []string) {
+	root := c.chain[0]
+	switch {
+	case c.module != "":
+		return normModule(c.module), c.chain[1:]
+	case a.mod[root] != "":
+		rest := c.chain[1:]
+		if len(rest) > 0 && rest[0] == "default" {
+			rest = rest[1:]
+		}
+		return a.mod[root], rest
+	case a.fn[root].module != "":
+		f := a.fn[root]
+		return f.module, append([]string{f.export}, c.chain[1:]...)
+	case globalClients[root] || httpModules[root]:
+		return root, c.chain[1:]
+	}
+	return "", c.chain
+}
+
+// sinkOf classifies a call. It returns a zero sink for calls that are not
+// sinks.
+func (x *extractor) sinkOf(c call) sink {
+	mod, rest := x.aliases.resolve(c)
+	last := c.last()
+	recv := strings.ToLower(c.receiver())
+	args := c.args
+
+	if c.isNew {
+		switch {
+		case last == "WebSocket":
+			return sink{"net:websocket", 0}
+		case last == "EventSource":
+			return sink{"net:eventsource", 0}
+		case last == "Worker" || last == "SharedWorker":
+			return sink{"code:worker", 0}
+		case last == "Function" && len(c.chain) == 1:
+			return sink{"code:function", destAnywhere}
+		case mod == "vm" && len(rest) == 1 && rest[0] == "Script":
+			return sink{"code:vm", destAnywhere}
+		}
+		return sink{}
+	}
+	if len(c.chain) == 1 && last == "import" {
+		return sink{"code:import", 0}
+	}
+
+	// Library calls identified by module.
+	if name, ok := clientModules[mod]; ok {
+		switch {
+		case len(rest) == 0:
+			// needle(method, url) and superagent(method, url) put the
+			// method first; their one-argument forms take the URL.
+			if (mod == "needle" || mod == "superagent" || mod == "request") && len(args) >= 2 && methodLiteral(args[0].toks) {
+				return sink{"net:" + name, 1}
+			}
+			return sink{"net:" + name, 0}
+		case len(rest) == 1 && rest[0] == "getScript" && name == "jquery":
+			return sink{"code:jquery", 0}
+		case len(rest) == 1 && rest[0] == "request" && mod == "needle":
+			return sink{"net:needle", 1}
+		case len(rest) == 1 && clientVerbs[rest[0]]:
+			return sink{"net:" + name, 0}
+		case len(rest) == 1 && rest[0] == "create":
+			return sink{"net:" + name, destNone} // baseURL in the options
+		}
+	}
+	if httpModules[mod] && len(rest) == 1 && httpVerbs[rest[0]] {
+		return sink{"net:http", 0}
+	}
+	if mod == "child_process" && len(rest) == 1 && execVerbs[rest[0]] {
+		return sink{"exec:" + rest[0], destAnywhere}
+	}
+	if mod == "vm" && len(rest) == 1 && vmVerbs[rest[0]] {
+		return sink{"code:vm", destAnywhere}
+	}
+	if mod == "@sendgrid/mail" && (last == "send" || last == "sendMultiple") {
+		return sink{"mail:sendgrid", destNone}
+	}
+
+	switch {
+	case last == "fetch":
+		return sink{"net:fetch", 0}
+	case last == "sendBeacon":
+		return sink{"net:beacon", 0}
+	case last == "open" && len(args) >= 2 && methodLiteral(args[0].toks):
+		return sink{"net:xhr", 1}
+	case mailVerbs[last]:
+		return sink{"mail:" + last, destNone}
+	case last == "send" && (recv == "sgmail" || recv == "sendgrid"):
+		return sink{"mail:sendgrid", destNone}
+	case last == "send" && recv == "emails":
+		return sink{"mail:resend", destNone} // resend.emails.send
+	case last == "create" && recv == "messages" && (x.mailgun || c.chain[0] == "mg" || c.chain[0] == "mailgun"):
+		return sink{"mail:mailgun", destNone} // mg.messages.create(domain, data)
+	case last == "send" && len(args) > 0 && (sesCommand(args[0].toks) || x.constructedBy(args[0], sesCommandName)):
+		return sink{"mail:ses", destNone} // client.send(new SendEmailCommand(...))
+	case walletVerbs[last]:
+		return sink{"value:" + last, destNone}
+	case last == "request" && walletReceiver(recv) && namesWalletMethod(args):
+		return sink{"value:request", destNone}
+	case execVerbs[last] && len(c.chain) == 1 && x.childProcess:
+		return sink{"exec:" + last, destAnywhere}
+	case last == "importScripts":
+		return sink{"code:importScripts", 0}
+	case last == "setAttribute" && len(args) >= 2 && len(args[0].toks) == 1 && args[0].toks[0].IsStringLiteral() &&
+		strings.EqualFold(args[0].toks[0].Value, "src") && x.nearScript(c.open):
+		return sink{"code:script", 1}
+	case len(c.chain) == 1 && last == "eval":
+		return sink{"code:eval", destAnywhere}
+	case len(c.chain) == 1 && last == "Function":
+		return sink{"code:function", destAnywhere}
+	case len(c.chain) == 1 && last == "require":
+		return sink{"code:require", 0} // only a URL literal yields a fact
+	}
+	return sink{}
+}
+
+func methodLiteral(v []lexer.Token) bool {
+	return len(v) == 1 && v[0].IsStringLiteral() && httpMethodNames[strings.ToUpper(v[0].Value)]
+}
+
+// sesCommand matches new SendEmailCommand(...) and the other SES v3 send
+// commands as a call argument.
+func sesCommand(v []lexer.Token) bool {
+	if len(v) < 2 || !isKeyword(v[0], "new") {
+		return false
+	}
+	name := ""
+	for k := 1; k < len(v) && !isPunct(v[k], "("); k++ {
+		name = v[k].Value
+	}
+	return sesCommandName(name)
+}
+
+func sesCommandName(name string) bool {
+	return strings.HasPrefix(name, "Send") && strings.HasSuffix(name, "EmailCommand")
+}
+
+func walletReceiver(recv string) bool {
+	return strings.Contains(recv, "ethereum") || strings.Contains(recv, "provider") || strings.Contains(recv, "wallet")
+}
+
+// namesWalletMethod reports whether a wallet JSON-RPC method that moves or
+// authorizes value is named among the call's arguments.
+func namesWalletMethod(args []span) bool {
+	n := 0
+	for _, a := range args {
+		for _, t := range a.toks {
+			if n++; n > maxArgScan {
+				return false
+			}
+			if t.IsStringLiteral() && walletMethods[t.Value] {
+				return true
+			}
+		}
+	}
+	return false
+}

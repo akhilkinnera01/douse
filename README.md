@@ -103,7 +103,7 @@ Usage:
                 [--trust-proxy-headers=false] [--log-format text|json]
   capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
-  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
+  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
@@ -111,7 +111,7 @@ Usage:
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]
-  capgate replay [--profile balanced|strict] [--json]
+  capgate replay [--profile balanced|strict] [--flow-diff off|shadow|warn|enforce] [--json]
   capgate calibrate [--packages "..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--json]
   capgate version
 ```
@@ -121,6 +121,10 @@ Usage:
 ---
 
 The default in-flight budget is 320 MiB. Package metadata has a dedicated share (64 MiB by default), leaving 256 MiB for archives. A scan or inspection whose estimated working set exceeds the archive share receives HTTP 502. Queued archives use temporary files in the data directory, limited to one per concurrent target or predecessor slot. Token limits apply independently. The reservation estimates analysis memory. The Go heap soft limit and the container memory limit apply to the process as a whole.
+
+## Comparing destinations across upgrades
+
+By default, capgate records changes to constant destinations at supported network, mail and code-loading calls in shadow mode. To review a pair, run `capgate diff prev.tgz next.tgz --flow-diff shadow --json`. For the proxy, set `flow_diff` in the policy file. The `warn` and `enforce` modes are opt-in. Missing or incomplete comparisons limit coverage. [Modes, evidence and rollout](docs/FLOWDIFF.md)
 
 ## Known limitations
 

