@@ -290,3 +290,60 @@ func BenchmarkStore3K_PutDecision(b *testing.B) {
 		}
 	}
 }
+
+func TestApprovalCacheDoesNotShareMutableExpiresAt(t *testing.T) {
+	st, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	origExp := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	expCopy := origExp
+	sha := strings.Repeat("a", 128)
+
+	if err := st.PutApproval(model.ApprovalRecord{
+		Package:    "exp-pkg",
+		Version:    "1.0.0",
+		SHA512:     sha,
+		ApprovedBy: "reviewer",
+		ExpiresAt:  &expCopy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Mutating the caller's pointer after PutApproval must not alter cached expiry.
+	expCopy = origExp.Add(-24 * time.Hour)
+
+	got1, err := st.GetApproval("exp-pkg", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1.ExpiresAt == nil || !got1.ExpiresAt.Equal(origExp) {
+		t.Fatalf("GetApproval ExpiresAt mutated by caller after PutApproval: got %v want %v", got1.ExpiresAt, origExp)
+	}
+	// Mutating the returned pointer must not alter the cache for subsequent callers.
+	*got1.ExpiresAt = origExp.Add(-48 * time.Hour)
+
+	got2, err := st.GetApproval("exp-pkg", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.ExpiresAt == nil || !got2.ExpiresAt.Equal(origExp) {
+		t.Fatalf("GetApproval shared mutable ExpiresAt pointer: got %v want %v", got2.ExpiresAt, origExp)
+	}
+
+	listed, err := st.ListApprovals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].ExpiresAt == nil || !listed[0].ExpiresAt.Equal(origExp) {
+		t.Fatalf("ListApprovals ExpiresAt = %+v, want %v", listed, origExp)
+	}
+	*listed[0].ExpiresAt = origExp.Add(-72 * time.Hour)
+
+	got3, err := st.GetApproval("exp-pkg", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got3.ExpiresAt == nil || !got3.ExpiresAt.Equal(origExp) {
+		t.Fatalf("ListApprovals shared mutable ExpiresAt pointer: got %v want %v", got3.ExpiresAt, origExp)
+	}
+}

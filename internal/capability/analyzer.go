@@ -35,7 +35,7 @@ var fileScratchPool = sync.Pool{
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 15
+const AnalyzerVersion = 16
 
 const (
 	maxSnippetLen      = 160
@@ -2120,8 +2120,8 @@ func isBareCall(tokens []lexer.Token, idx int) bool {
 
 func isIndirectEval(tokens []lexer.Token, idx int) bool {
 	// `(0, eval)(...)`
-	if idx >= 3 && tokens[idx-1].Value == "," && tokens[idx+1].Value == ")" &&
-		idx+2 < len(tokens) && tokens[idx+2].Value == "(" {
+	if idx >= 3 && idx+2 < len(tokens) && tokens[idx-1].Value == "," &&
+		tokens[idx+1].Value == ")" && tokens[idx+2].Value == "(" {
 		return true
 	}
 	return false

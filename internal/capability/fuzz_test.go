@@ -4,7 +4,43 @@ import (
 	"testing"
 
 	"github.com/akhilkinnera01/capgate/internal/capability"
+	"github.com/akhilkinnera01/capgate/internal/model"
 )
+
+func TestTruncatedIndirectEvalDoesNotPanic(t *testing.T) {
+	for _, src := range []string{
+		`,eval`,
+		`a, b, eval`,
+		`(0, eval`,
+		`(0, eval)`,
+		`const x = 1; (0, eval`,
+	} {
+		fp, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+			Package: "edge-eval",
+			Version: "1.0.0",
+			SHA512:  "sha",
+			Files:   map[string][]byte{"package/index.js": []byte(src)},
+		})
+		if err != nil {
+			t.Fatalf("input %q failed: %v", src, err)
+		}
+		if fp.Capabilities.Has(model.CapCodeExec) {
+			t.Fatalf("truncated input %q unexpectedly flagged CapCodeExec", src)
+		}
+	}
+	fp, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{
+		Package: "real-eval",
+		Version: "1.0.0",
+		SHA512:  "sha",
+		Files:   map[string][]byte{"package/index.js": []byte(`const x = (0, eval)("1+1");`)},
+	})
+	if err != nil {
+		t.Fatalf("real indirect eval failed: %v", err)
+	}
+	if !fp.Capabilities.Has(model.CapCodeExec) {
+		t.Fatalf("expected CapCodeExec for indirect eval, got %s", fp.Capabilities)
+	}
+}
 
 // FuzzCapabilityExtraction enforces two structural invariants on arbitrary JS:
 //  1. Determinism: identical input always produces identical capabilities & egress sets.
@@ -15,6 +51,9 @@ func FuzzCapabilityExtraction(f *testing.F) {
 	f.Add([]byte(`ev\u0061l(atob("YWxlcnQoMSk="));`))
 	f.Add([]byte(`const REACT_PROFILER = Symbol.for("react.profiler");`))
 	f.Add([]byte(`const d = (a) => a.map((c) => String.fromCharCode(c)).join(""); globalThis[d([102])];`))
+	f.Add([]byte(`a, b, eval`))
+	f.Add([]byte(`(0, eval`))
+	f.Add([]byte(`x = (0, eval)("1")`))
 
 	f.Fuzz(func(t *testing.T, src []byte) {
 		if len(src) > 32*1024 {

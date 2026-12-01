@@ -837,6 +837,14 @@ func (s *Store) readLatestIndexFromDisk(path string) (map[string]string, error) 
 	return idx, nil
 }
 
+func cloneApprovalRecord(rec model.ApprovalRecord) model.ApprovalRecord {
+	if rec.ExpiresAt != nil {
+		t := *rec.ExpiresAt
+		rec.ExpiresAt = &t
+	}
+	return rec
+}
+
 // PutApproval atomically persists an ApprovalRecord in approvals.json.
 func (s *Store) PutApproval(rec model.ApprovalRecord) error {
 	if strings.TrimSpace(rec.Package) == "" || strings.TrimSpace(rec.Version) == "" {
@@ -846,6 +854,7 @@ func (s *Store) PutApproval(rec model.ApprovalRecord) error {
 	if err != nil {
 		return err
 	}
+	rec = cloneApprovalRecord(rec)
 	rec.SHA512 = norm
 	if rec.ApprovedAt.IsZero() {
 		rec.ApprovedAt = time.Now().UTC()
@@ -865,7 +874,7 @@ func (s *Store) PutApproval(rec model.ApprovalRecord) error {
 	if err != nil {
 		return err
 	}
-	approvals[pkgVersionKey(rec.Package, rec.Version)] = rec
+	approvals[pkgVersionKey(rec.Package, rec.Version)] = cloneApprovalRecord(rec)
 
 	encoded, err := json.Marshal(approvals)
 	if err != nil {
@@ -889,7 +898,10 @@ func (s *Store) GetApproval(pkg, version string) (*model.ApprovalRecord, error) 
 	var rec model.ApprovalRecord
 	var ok bool
 	err := s.withApprovalsRead(func(approvals map[string]model.ApprovalRecord) {
-		rec, ok = approvals[pkgVersionKey(pkg, version)]
+		if found, exists := approvals[pkgVersionKey(pkg, version)]; exists {
+			rec = cloneApprovalRecord(found)
+			ok = true
+		}
 	})
 	if err != nil {
 		return nil, err
@@ -945,7 +957,7 @@ func (s *Store) ListApprovals() ([]model.ApprovalRecord, error) {
 	err := s.withApprovalsRead(func(approvals map[string]model.ApprovalRecord) {
 		out = make([]model.ApprovalRecord, 0, len(approvals))
 		for _, rec := range approvals {
-			out = append(out, rec)
+			out = append(out, cloneApprovalRecord(rec))
 		}
 	})
 	if err != nil {
