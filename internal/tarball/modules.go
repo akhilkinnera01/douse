@@ -23,6 +23,7 @@ type moduleGraph struct {
 	size           int64
 	referenceBytes int64
 	locations      map[string]moduleLocation
+	oversized      map[string]int64
 	wanted         map[string]bool
 	queue          []string
 	err            error
@@ -30,6 +31,13 @@ type moduleGraph struct {
 
 func newModuleGraph(limits Limits) *moduleGraph {
 	return &moduleGraph{limits: limits, locations: map[string]moduleLocation{}, wanted: map[string]bool{}}
+}
+
+func (g *moduleGraph) markOversized(name string, size int64) {
+	if g.oversized == nil {
+		g.oversized = make(map[string]int64, 4)
+	}
+	g.oversized[name] = size
 }
 
 func (g *moduleGraph) close() {
@@ -149,12 +157,22 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 	if err := manifestStrings(r.PackageJSON.Browser, true, root); err != nil {
 		return err
 	}
-	if int64(len(patterns))*int64(len(g.locations)) > 1_000_000 {
+	if int64(len(patterns))*int64(len(g.locations)+len(g.oversized)) > 1_000_000 {
 		return fmt.Errorf("%w: too many export pattern comparisons", ErrLimitExceeded)
 	}
 	for pattern := range patterns {
 		prefix, suffix, _ := strings.Cut(pattern, "*")
 		for name := range g.locations {
+			if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
+				g.want(name)
+			}
+		}
+		for name := range g.oversized {
+			// Source maps (.map) matched only by a wildcard export (e.g. "./*": "./dist/*")
+			// are not executable modules; explicit imports still fail closed via g.queue below.
+			if strings.EqualFold(path.Ext(name), ".map") {
+				continue
+			}
 			if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
 				g.want(name)
 			}
@@ -166,6 +184,9 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 			return g.err
 		}
 		name := g.queue[i]
+		if size, over := g.oversized[name]; over {
+			return fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, name, size, g.limits.MaxSingleFileBytes)
+		}
 		// An executable under bin/ may already have been counted and retained.
 		if _, ok := r.SourceFiles[name]; keep && ok {
 			if r.ReachableFiles == nil {
