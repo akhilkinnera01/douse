@@ -1,33 +1,33 @@
 // Package lockdiff diffs two npm package-lock.json files (v1, v2, or v3) across
 // the full transitive dependency graph, flagging integrity mutations,
 // non-registry resolved URLs, newly added install scripts, and (in online mode)
-// full capability-delta and flow-diff policy escalations.
+// full capability-delta, MCP, and flow-diff policy escalations with shared
+// proxy manifest-identity verification, SSRF egress protection, and global
+// in-flight memory budgeting.
 package lockdiff
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha512"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/capability"
 	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/osv"
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/proxy"
 	"github.com/akhilkinnera01/capgate/internal/sarif"
@@ -36,12 +36,15 @@ import (
 )
 
 const (
-	defaultRegistryURL   = "https://registry.npmjs.org"
-	defaultConcurrency   = 8
-	defaultFetchTimeout  = 45 * time.Second
-	maxRedirectHops      = 5
-	maxLockfileEntries   = 100_000
-	defaultMaxTarballCap = tarball.DefaultMaxCompressedBytes
+	defaultRegistryURL       = "https://registry.npmjs.org"
+	defaultConcurrency       = 8
+	defaultFetchTimeout      = 45 * time.Second
+	defaultMaxInFlightBytes  = 256 << 20 // 256 MiB archive inspection budget (matches proxy archive share)
+	defaultMaxPackumentBytes = 64 << 20  // 64 MiB cap on upstream packument JSON
+	maxLockfileEntries       = 100_000
+	defaultMaxTarballCap     = tarball.DefaultMaxCompressedBytes
+	agedPredecessorWindow    = 72 * time.Hour
+	maxAgedCandidates        = 4
 )
 
 // ChangeKind classifies how a package changed between base and head lockfiles.
@@ -92,28 +95,32 @@ type Change struct {
 
 // Options configures lockfile diff evaluation.
 type Options struct {
-	Offline       bool
-	RegistryURL   string
-	AllowPrivate  bool
-	AllowedHosts  []string
-	Concurrency   int
-	FetchTimeout  time.Duration
-	TarballLimits tarball.Limits
-	Engine        *policy.Engine
-	Profile       policy.Profile
-	FlowDiff      flowdiff.Mode
-	HTTPClient    *http.Client
-	BasePath      string
-	HeadPath      string
+	Offline          bool
+	RegistryURL      string
+	AllowPrivate     bool
+	AllowedHosts     []string
+	Concurrency      int
+	MaxInFlightBytes int64
+	FetchTimeout     time.Duration
+	TarballLimits    tarball.Limits
+	Engine           *policy.Engine
+	OSVClient        *osv.Client
+	Profile          policy.Profile
+	FlowDiff         flowdiff.Mode
+	HTTPClient       *http.Client
+	Now              func() time.Time
+	BasePath         string
+	HeadPath         string
 }
 
 // ItemResult records the security verdict for one changed transitive package.
 type ItemResult struct {
-	Change       Change                `json:"change"`
-	Decision     model.DecisionKind    `json:"decision"`
-	Reason       string                `json:"reason,omitempty"`
-	PolicyResult *model.PolicyDecision `json:"policy_decision,omitempty"`
-	Error        string                `json:"error,omitempty"`
+	Change         Change                `json:"change"`
+	BaselineSource string                `json:"baseline_source,omitempty"`
+	Decision       model.DecisionKind    `json:"decision"`
+	Reason         string                `json:"reason,omitempty"`
+	PolicyResult   *model.PolicyDecision `json:"policy_decision,omitempty"`
+	Error          string                `json:"error,omitempty"`
 }
 
 // Report aggregates all findings across a transitive lockfile PR diff.
@@ -139,9 +146,9 @@ type Report struct {
 }
 
 type rawLockfile struct {
-	LockfileVersion int                        `json:"lockfileVersion"`
-	Packages        map[string]rawLockPkg      `json:"packages"`
-	Dependencies    map[string]rawLockV1Dep    `json:"dependencies"`
+	LockfileVersion int                     `json:"lockfileVersion"`
+	Packages        map[string]rawLockPkg   `json:"packages"`
+	Dependencies    map[string]rawLockV1Dep `json:"dependencies"`
 }
 
 type rawLockPkg struct {
@@ -164,12 +171,26 @@ type rawLockV1Dep struct {
 	Dependencies map[string]rawLockV1Dep `json:"dependencies"`
 }
 
-// ParseLockfile parses an npm package-lock.json (v1, v2, or v3).
+// ParseLockfile parses and validates an npm package-lock.json (v1, v2, or v3).
+// Non-lockfile JSON documents and unsupported lockfile versions fail closed.
 func ParseLockfile(data []byte) (Lockfile, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return Lockfile{}, errors.New("parse package-lock.json: empty input")
+	}
 	var raw rawLockfile
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return Lockfile{}, fmt.Errorf("parse package-lock.json: %w", err)
 	}
+	if raw.Packages == nil && raw.Dependencies == nil {
+		return Lockfile{}, errors.New("parse package-lock.json: unsupported or unrecognized lockfile schema (missing packages and dependencies)")
+	}
+	if raw.LockfileVersion != 0 && (raw.LockfileVersion < 1 || raw.LockfileVersion > 3) {
+		return Lockfile{}, fmt.Errorf("parse package-lock.json: unsupported lockfileVersion %d (supported: 1, 2, 3)", raw.LockfileVersion)
+	}
+	if raw.LockfileVersion == 0 && len(raw.Packages) == 0 && len(raw.Dependencies) == 0 {
+		return Lockfile{}, errors.New("parse package-lock.json: missing lockfileVersion and entries")
+	}
+
 	lf := Lockfile{LockfileVersion: raw.LockfileVersion}
 
 	if len(raw.Packages) > 0 {
@@ -330,7 +351,6 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 		}
 
 		if sameVerMismatch != nil {
-			// Same version with different integrity or resolved tarball URL.
 			changes = append(changes, Change{
 				Kind:               ChangeIntegrityMutation,
 				Package:            he.Package,
@@ -407,8 +427,6 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 }
 
 func pickClosestBaseline(baseList []Entry, targetVer string) Entry {
-	// Prefer the highest base version strictly older than targetVer; otherwise
-	// fall back to the highest base version overall.
 	var bestOlder *Entry
 	bestAny := baseList[0]
 	for i := range baseList {
@@ -430,12 +448,17 @@ func pickClosestBaseline(baseList []Entry, targetVer string) Entry {
 }
 
 // Evaluate checks all transitive lockfile changes in offline or online mode.
+// In online mode, archive inspection shares proxy's byte-weighted memory
+// budget, SSRF egress client, and package.json manifest-identity verification.
 func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, error) {
 	if opts.RegistryURL == "" {
 		opts.RegistryURL = defaultRegistryURL
 	}
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = defaultConcurrency
+	}
+	if opts.MaxInFlightBytes == 0 {
+		opts.MaxInFlightBytes = defaultMaxInFlightBytes
 	}
 	if opts.FetchTimeout <= 0 {
 		opts.FetchTimeout = defaultFetchTimeout
@@ -449,12 +472,16 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 	if opts.FlowDiff == "" {
 		opts.FlowDiff = flowdiff.ModeShadow
 	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	if opts.Engine == nil {
 		polOpts, err := policy.OptionsForProfile(opts.Profile)
 		if err != nil {
 			return nil, err
 		}
 		polOpts.FlowDiff = opts.FlowDiff
+		polOpts.OSVClient = opts.OSVClient
 		opts.Engine = policy.NewEngine(polOpts)
 	}
 
@@ -477,6 +504,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 
 	var client *http.Client
 	var regURL *url.URL
+	var budget *proxy.ByteBudget
 	if !opts.Offline && len(changes) > 0 {
 		var err error
 		regURL, err = url.Parse(opts.RegistryURL)
@@ -486,8 +514,9 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		if opts.HTTPClient != nil {
 			client = opts.HTTPClient
 		} else {
-			client = newSafeHTTPClient(regURL, opts.AllowPrivate, opts.AllowedHosts, opts.FetchTimeout)
+			client = proxy.NewEgressHTTPClient(regURL, opts.AllowPrivate, opts.AllowedHosts, opts.FetchTimeout)
 		}
+		budget = proxy.NewByteBudget(opts.MaxInFlightBytes)
 	}
 
 	sem := make(chan struct{}, opts.Concurrency)
@@ -507,7 +536,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 				}
 				return
 			}
-			rep.Items[idx] = evaluateOne(ctx, c, opts, client, regURL)
+			rep.Items[idx] = evaluateOne(ctx, c, opts, client, regURL, budget)
 		}(i, ch)
 	}
 	wg.Wait()
@@ -563,8 +592,7 @@ func decisionRank(d model.DecisionKind) int {
 	}
 }
 
-func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Client, regURL *url.URL) ItemResult {
-	// Immediate structural lockfile violations apply in both offline and online modes.
+func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Client, regURL *url.URL, budget *proxy.ByteBudget) ItemResult {
 	var lockReasons []string
 	lockQuarantine := false
 	lockWarn := false
@@ -611,9 +639,9 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 		}
 	}
 
-	// Online mode: fetch and verify head (and base when upgrading/downgrading).
+	// Online mode: fetch, SRI-verify, manifest-identity-verify, and fingerprint head.
 	nextTarURL := resolveTarballURL(c.NextResolved, regURL, c.Package, c.NextVersion)
-	nextFP, err := fetchAndFingerprint(ctx, client, nextTarURL, c.Package, c.NextVersion, c.NextSHA512, opts.TarballLimits)
+	nextFP, err := fetchAndFingerprint(ctx, client, budget, nextTarURL, c.Package, c.NextVersion, c.NextSHA512, opts.TarballLimits)
 	if err != nil {
 		return ItemResult{
 			Change:   c,
@@ -624,9 +652,11 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 	}
 
 	var prevFP *model.Fingerprint
+	baselineSource := "none"
+
 	if c.PrevVersion != "" && (c.Kind == ChangeUpgrade || c.Kind == ChangeDowngrade) {
 		prevTarURL := resolveTarballURL(c.PrevResolved, regURL, c.Package, c.PrevVersion)
-		fp, err := fetchAndFingerprint(ctx, client, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits)
+		fp, err := fetchAndFingerprint(ctx, client, budget, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits)
 		if err != nil {
 			return ItemResult{
 				Change:   c,
@@ -636,6 +666,24 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 			}
 		}
 		prevFP = &fp
+		baselineSource = "lockfile_base"
+	} else if c.Kind == ChangeAdded {
+		// For newly added packages, look up an aged (>=72h) strictly older
+		// release from the registry packument (excluding OSV MAL-* releases)
+		// so adding established libraries such as axios is diffed against prior
+		// history instead of being falsely quarantined as brand-new.
+		if agedFP, agedVer, ok := fetchAgedPredecessor(ctx, client, budget, regURL, c.Package, c.NextVersion, opts); ok {
+			prevFP = &agedFP
+			c.PrevVersion = agedVer
+			baselineSource = "registry_aged_predecessor"
+			// If the aged predecessor already had install scripts, clear the
+			// lockfile-level "newly added install script" flag so delta policy
+			// governs consistently.
+			if len(agedFP.Scripts) > 0 && c.InstallScriptAdded {
+				c.InstallScriptAdded = false
+				lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(c, opts.Profile)
+			}
+		}
 	}
 
 	delta := proxy.ComputeFullDelta(prevFP, &nextFP)
@@ -652,14 +700,149 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 	}
 
 	return ItemResult{
-		Change:       c,
-		Decision:     finalDec,
-		Reason:       reason,
-		PolicyResult: &polDec,
+		Change:         c,
+		BaselineSource: baselineSource,
+		Decision:       finalDec,
+		Reason:         reason,
+		PolicyResult:   &polDec,
 	}
 }
 
-func fetchAndFingerprint(ctx context.Context, client *http.Client, tarURL, pkg, ver, expectedSHA512 string, limits tarball.Limits) (model.Fingerprint, error) {
+func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bool, reasons []string) {
+	if c.Kind == ChangeIntegrityMutation {
+		quarantine = true
+		reasons = append(reasons, fmt.Sprintf("integrity digest or resolved URL changed for existing version %s@%s", c.Package, c.NextVersion))
+	}
+	if c.NonRegistry {
+		quarantine = true
+		reasons = append(reasons, fmt.Sprintf("non-registry resolved URL introduced: %s", c.NextResolved))
+	}
+	if c.InstallScriptAdded {
+		if prof == policy.ProfileStrict || c.Kind == ChangeAdded {
+			quarantine = true
+		} else {
+			warn = true
+		}
+		reasons = append(reasons, "lockfile metadata indicates newly introduced install script (hasInstallScript=true)")
+	}
+	if c.MissingIntegrity {
+		if prof == policy.ProfileStrict {
+			quarantine = true
+		} else {
+			warn = true
+		}
+		reasons = append(reasons, "missing sha512 integrity hash in head lockfile")
+	}
+	return quarantine, warn, reasons
+}
+
+type packumentDoc struct {
+	Time     map[string]string `json:"time"`
+	Versions map[string]struct {
+		Dist struct {
+			Tarball   string `json:"tarball"`
+			Integrity string `json:"integrity"`
+		} `json:"dist"`
+	} `json:"versions"`
+}
+
+// fetchAgedPredecessor checks the registry packument for an established
+// (published >= 72h ago) strictly older release of pkg to serve as a
+// continuity baseline for ChangeAdded. Candidates flagged with an OSV MAL-*
+// advisory are skipped.
+func fetchAgedPredecessor(
+	ctx context.Context,
+	client *http.Client,
+	budget *proxy.ByteBudget,
+	regURL *url.URL,
+	pkg, targetVer string,
+	opts Options,
+) (model.Fingerprint, string, bool) {
+	packURL := strings.TrimRight(regURL.String(), "/") + "/" + escapePackageName(pkg)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, packURL, nil)
+	if err != nil {
+		return model.Fingerprint{}, "", false
+	}
+	// Force full packument so registry includes the time map.
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return model.Fingerprint{}, "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return model.Fingerprint{}, "", false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxPackumentBytes+1))
+	if err != nil || int64(len(raw)) > defaultMaxPackumentBytes {
+		return model.Fingerprint{}, "", false
+	}
+	var doc packumentDoc
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Time) == 0 {
+		return model.Fingerprint{}, "", false
+	}
+
+	now := opts.Now().UTC()
+	type candidate struct {
+		version   string
+		tarball   string
+		sha512Hex string
+	}
+	var cands []candidate
+	for ver, meta := range doc.Versions {
+		if ver == targetVer || cmpSemver(ver, targetVer) >= 0 {
+			continue
+		}
+		tsRaw, ok := doc.Time[ver]
+		if !ok {
+			continue
+		}
+		pubAt, err := time.Parse(time.RFC3339, tsRaw)
+		if err != nil || now.Sub(pubAt) < agedPredecessorWindow {
+			continue
+		}
+		tarURL := strings.TrimSpace(meta.Dist.Tarball)
+		shaHex := ParseIntegritySHA512(meta.Dist.Integrity)
+		if tarURL == "" {
+			continue
+		}
+		cands = append(cands, candidate{version: ver, tarball: tarURL, sha512Hex: shaHex})
+	}
+	if len(cands) == 0 {
+		return model.Fingerprint{}, "", false
+	}
+	// Try newest strictly-older aged candidates first.
+	slices.SortFunc(cands, func(a, b candidate) int { return cmpSemver(b.version, a.version) })
+	if len(cands) > maxAgedCandidates {
+		cands = cands[:maxAgedCandidates]
+	}
+
+	for _, cand := range cands {
+		if opts.OSVClient != nil {
+			if _, hasMal, _ := opts.OSVClient.HasMalwareAdvisory(ctx, pkg, cand.version); hasMal {
+				continue
+			}
+		}
+		fp, err := fetchAndFingerprint(ctx, client, budget, cand.tarball, pkg, cand.version, cand.sha512Hex, opts.TarballLimits)
+		if err != nil {
+			continue
+		}
+		return fp, cand.version, true
+	}
+	return model.Fingerprint{}, "", false
+}
+
+func escapePackageName(pkg string) string {
+	return strings.ReplaceAll(pkg, "/", "%2f")
+}
+
+func fetchAndFingerprint(
+	ctx context.Context,
+	client *http.Client,
+	budget *proxy.ByteBudget,
+	tarURL, pkg, ver, expectedSHA512 string,
+	limits tarball.Limits,
+) (model.Fingerprint, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tarURL, nil)
 	if err != nil {
 		return model.Fingerprint{}, err
@@ -690,9 +873,44 @@ func fetchAndFingerprint(ctx context.Context, client *http.Client, tarURL, pkg, 
 		return model.Fingerprint{}, fmt.Errorf("SRI mismatch for %s@%s: lockfile=%s got=%s", pkg, ver, expectedSHA512[:16], gotSHA[:16])
 	}
 
+	// Charge global in-flight memory budget using the proxy's two-phase scan +
+	// inspection estimator so concurrent lockdiff workers cannot exhaust RAM.
+	if budget != nil && budget.Limit() > 0 {
+		scanWeight := proxy.ScanReservation(len(data), limits)
+		if scanWeight > budget.Limit() {
+			return model.Fingerprint{}, fmt.Errorf("%w: %s@%s scan requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, scanWeight, budget.Limit())
+		}
+		releaseScan, err := budget.Acquire(ctx, scanWeight)
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("memory budget wait for %s@%s: %w", pkg, ver, err)
+		}
+		stats, err := func() (tarball.Stats, error) {
+			defer releaseScan()
+			return tarball.Scan(bytes.NewReader(data), limits)
+		}()
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("scan %s@%s: %w", pkg, ver, err)
+		}
+		inspectWeight := proxy.InspectionReservation(len(data), stats)
+		if inspectWeight > budget.Limit() {
+			return model.Fingerprint{}, fmt.Errorf("%w: %s@%s inspection requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, inspectWeight, budget.Limit())
+		}
+		releaseInspect, err := budget.Acquire(ctx, inspectWeight)
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("memory budget wait for %s@%s: %w", pkg, ver, err)
+		}
+		defer releaseInspect()
+	}
+
 	res, err := tarball.InspectBytes(data, limits)
 	if err != nil {
 		return model.Fingerprint{}, fmt.Errorf("inspect %s@%s: %w", pkg, ver, err)
+	}
+	// Fail-closed package.json manifest identity verification: prevents a
+	// lockfile entry from labeling a different package or version's tarball
+	// with a clean name/version.
+	if err := proxy.ValidateTarballManifestIdentity(pkg, ver, res); err != nil {
+		return model.Fingerprint{}, fmt.Errorf("manifest identity check failed for %s@%s: %w", pkg, ver, err)
 	}
 
 	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
@@ -788,7 +1006,7 @@ func isNonRegistryResolved(resolved string, allowedHosts []string) bool {
 
 func hostMatchesPattern(host, pattern string) bool {
 	if strings.HasPrefix(pattern, "*.") {
-		suffix := pattern[1:] // ".npmjs.org"
+		suffix := pattern[1:]
 		return strings.HasSuffix(host, suffix) && len(host) > len(suffix)
 	}
 	return host == pattern
@@ -816,6 +1034,13 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 	}
 
 	for _, it := range rep.Items {
+		level := "note"
+		if it.Decision == model.DecisionQuarantine {
+			level = "error"
+		} else if it.Decision == model.DecisionAllowWarn {
+			level = "warning"
+		}
+
 		if it.PolicyResult != nil && (it.Decision == model.DecisionQuarantine || it.Decision == model.DecisionAllowWarn) {
 			sub := sarif.FromDecision(toolVersion, *it.PolicyResult)
 			for _, run := range sub.Runs {
@@ -867,6 +1092,32 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 				}},
 			})
 		}
+		if it.Change.InstallScriptAdded && (it.Decision == model.DecisionQuarantine || it.Decision == model.DecisionAllowWarn) {
+			addRule("CAPGATE020", "LockfileInstallScriptAdded", "Lockfile metadata indicates a newly introduced install script (hasInstallScript=true)")
+			results = append(results, sarif.Result{
+				RuleID:  "CAPGATE020",
+				Level:   level,
+				Message: sarif.Message{Text: fmt.Sprintf("Install script added in lockfile metadata for %s@%s", it.Change.Package, it.Change.NextVersion)},
+				Locations: []sarif.Location{{
+					PhysicalLocation: sarif.PhysicalLocation{
+						ArtifactLocation: sarif.ArtifactLocation{URI: lockURI},
+					},
+				}},
+			})
+		}
+		if it.Change.MissingIntegrity && (it.Decision == model.DecisionQuarantine || it.Decision == model.DecisionAllowWarn) {
+			addRule("CAPGATE021", "LockfileMissingIntegrity", "Head lockfile entry is missing a sha512 integrity digest")
+			results = append(results, sarif.Result{
+				RuleID:  "CAPGATE021",
+				Level:   level,
+				Message: sarif.Message{Text: fmt.Sprintf("Missing sha512 integrity digest in head lockfile for %s@%s", it.Change.Package, it.Change.NextVersion)},
+				Locations: []sarif.Location{{
+					PhysicalLocation: sarif.PhysicalLocation{
+						ArtifactLocation: sarif.ArtifactLocation{URI: lockURI},
+					},
+				}},
+			})
+		}
 	}
 
 	rules := make([]sarif.Rule, 0, len(rulesMap))
@@ -892,10 +1143,11 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 	}
 }
 
-// cmpSemver compares two dot-separated numeric semver strings (major.minor.patch).
+// cmpSemver compares two semantic versions according to SemVer 2.0.0 core +
+// prerelease precedence (1.0.0-alpha.1 < 1.0.0-alpha.2 < 1.0.0-beta < 1.0.0).
 func cmpSemver(a, b string) int {
-	pa := parseSemverParts(a)
-	pb := parseSemverParts(b)
+	pa, preA := parseSemver(a)
+	pb, preB := parseSemver(b)
 	for i := 0; i < 3; i++ {
 		if pa[i] != pb[i] {
 			if pa[i] < pb[i] {
@@ -904,83 +1156,62 @@ func cmpSemver(a, b string) int {
 			return 1
 		}
 	}
-	return strings.Compare(a, b)
+	if preA == "" && preB == "" {
+		return 0
+	}
+	if preA == "" {
+		return 1 // release > prerelease
+	}
+	if preB == "" {
+		return -1
+	}
+	partsA := strings.Split(preA, ".")
+	partsB := strings.Split(preB, ".")
+	for i := 0; i < len(partsA) && i < len(partsB); i++ {
+		if partsA[i] == partsB[i] {
+			continue
+		}
+		na, errA := strconv.Atoi(partsA[i])
+		nb, errB := strconv.Atoi(partsB[i])
+		switch {
+		case errA == nil && errB == nil:
+			if na < nb {
+				return -1
+			}
+			return 1
+		case errA == nil:
+			return -1 // numeric identifiers always have lower precedence than non-numeric
+		case errB == nil:
+			return 1
+		default:
+			return strings.Compare(partsA[i], partsB[i])
+		}
+	}
+	if len(partsA) != len(partsB) {
+		if len(partsA) < len(partsB) {
+			return -1
+		}
+		return 1
+	}
+	return 0
 }
 
-func parseSemverParts(v string) [3]int {
+func parseSemver(v string) ([3]int, string) {
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+	if idx := strings.IndexByte(v, '+'); idx >= 0 {
+		v = v[:idx] // build metadata does not affect precedence
+	}
+	var pre string
+	if idx := strings.IndexByte(v, '-'); idx >= 0 {
+		pre = v[idx+1:]
 		v = v[:idx]
 	}
 	parts := strings.Split(v, ".")
-	var out [3]int
+	var core [3]int
 	for i := 0; i < len(parts) && i < 3; i++ {
 		if n, err := strconv.Atoi(parts[i]); err == nil {
-			out[i] = n
+			core[i] = n
 		}
 	}
-	return out
-}
-
-// newSafeHTTPClient builds an SSRF-hardened HTTP client for lockfile tarball fetches.
-func newSafeHTTPClient(regURL *url.URL, allowPrivate bool, extraHosts []string, timeout time.Duration) *http.Client {
-	host := strings.ToLower(regURL.Hostname())
-	allowLoopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
-	allowedHosts := buildAllowedHosts(regURL.String(), extraHosts)
-	cgnat := netip.MustParsePrefix("100.64.0.0/10")
-
-	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control: func(_, address string, _ syscall.RawConn) error {
-			h, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return err
-			}
-			ip, err := netip.ParseAddr(h)
-			if err != nil {
-				return err
-			}
-			ip = ip.Unmap()
-			if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-				return fmt.Errorf("lockdiff: blocked link-local/metadata IP %s", ip)
-			}
-			if ip.IsLoopback() {
-				if allowLoopback {
-					return nil
-				}
-				return fmt.Errorf("lockdiff: blocked loopback IP %s", ip)
-			}
-			if !allowPrivate && (ip.IsPrivate() || cgnat.Contains(ip)) {
-				return fmt.Errorf("lockdiff: blocked private IP %s", ip)
-			}
-			return nil
-		},
-	}
-
-	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DialContext:           dialer.DialContext,
-			ForceAttemptHTTP2:     true,
-			ResponseHeaderTimeout: timeout,
-			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirectHops {
-				return errors.New("lockdiff: too many redirects")
-			}
-			prev := via[len(via)-1]
-			if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-				return errors.New("lockdiff: refused HTTPS to HTTP redirect downgrade")
-			}
-			h := strings.ToLower(req.URL.Hostname())
-			for _, pat := range allowedHosts {
-				if hostMatchesPattern(h, pat) {
-					return nil
-				}
-			}
-			return fmt.Errorf("lockdiff: redirect host %q not in allowlist", h)
-		},
-	}
+	return core, pre
 }

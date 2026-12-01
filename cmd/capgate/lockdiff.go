@@ -28,6 +28,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 registry targets")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups in online mode")
 	concurrency := fs.Int("concurrency", 8, "maximum concurrent tarball inspections")
+	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive inspection memory budget in MiB")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
 
@@ -36,7 +37,10 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 2 {
-		return errors.New("usage: capgate lockdiff <base-lockfile> <head-lockfile> [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--json|--sarif]")
+		return errors.New("usage: capgate lockdiff <base-lockfile> <head-lockfile> [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif]")
+	}
+	if *maxInFlightMB <= 0 || *maxInFlightMB > maxMemoryLimitMB {
+		return fmt.Errorf("invalid --max-inflight-mb %d (must be between 1 and %d)", *maxInFlightMB, int64(maxMemoryLimitMB))
 	}
 
 	baseRaw, err := os.ReadFile(pos[0])
@@ -82,17 +86,19 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	}
 
 	rep, err := lockdiff.Evaluate(context.Background(), baseLF, headLF, lockdiff.Options{
-		Offline:       *offline,
-		RegistryURL:   *registry,
-		AllowPrivate:  *allowPrivate,
-		AllowedHosts:  splitCSV(*allowedHosts),
-		Concurrency:   *concurrency,
-		TarballLimits: tarball.DefaultLimits(),
-		Engine:        engine,
-		Profile:       parsedProfile,
-		FlowDiff:      effectiveFlow,
-		BasePath:      pos[0],
-		HeadPath:      pos[1],
+		Offline:          *offline,
+		RegistryURL:      *registry,
+		AllowPrivate:     *allowPrivate,
+		AllowedHosts:     splitCSV(*allowedHosts),
+		Concurrency:      *concurrency,
+		MaxInFlightBytes: mbToOptionBytes(*maxInFlightMB),
+		TarballLimits:    tarball.DefaultLimits(),
+		Engine:           engine,
+		OSVClient:        osvClient,
+		Profile:          parsedProfile,
+		FlowDiff:         effectiveFlow,
+		BasePath:         pos[0],
+		HeadPath:         pos[1],
 	})
 	if err != nil {
 		return err

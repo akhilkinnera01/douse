@@ -34,6 +34,13 @@ type egressGuard struct {
 	allowedHosts   []string
 }
 
+// NewEgressHTTPClient builds an SSRF-hardened HTTP client pinned to upstream
+// and extraAllowedHosts, blocking link-local/metadata IPs unconditionally and
+// RFC1918/CGNAT ranges unless allowPrivate is true.
+func NewEgressHTTPClient(upstream *url.URL, allowPrivate bool, extraAllowedHosts []string, timeout time.Duration) *http.Client {
+	return newEgressGuard(upstream, allowPrivate, extraAllowedHosts).newHTTPClient(timeout)
+}
+
 func newEgressGuard(upstream *url.URL, allowPrivate bool, extraAllowedHosts []string) *egressGuard {
 	uHost := strings.ToLower(upstream.Hostname())
 	isLoopbackHost := isLoopbackHostname(uHost)
