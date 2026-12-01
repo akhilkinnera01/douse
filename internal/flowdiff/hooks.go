@@ -127,7 +127,7 @@ type hookScanner struct {
 	b                *builder
 	f                *file
 	toks             []lexer.Token
-	depths           []int32          // computed lazily on first scope check
+	depths           []int32 // computed lazily on first scope check
 	hasShadowOrFetch bool
 	bound            map[string][]int // bindings of shadowed roots and fetch
 	aliases          map[string][]int // declarations initialized to nothing but global roots
