@@ -110,8 +110,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
@@ -146,6 +146,10 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
+	auditWebhook := fs.String("audit-webhook", "", "optional external HTTP/HTTPS webhook URL for hash-chained audit events")
+	auditWebhookSecretEnv := fs.String("audit-webhook-secret-env", "CAPGATE_AUDIT_WEBHOOK_SECRET", "env var holding optional HMAC-SHA256 signing secret for --audit-webhook")
+	auditWebhookTokenEnv := fs.String("audit-webhook-token-env", "CAPGATE_AUDIT_WEBHOOK_TOKEN", "env var holding optional Bearer token for --audit-webhook")
+	auditWebhookAllowPrivate := fs.Bool("audit-webhook-allow-private", false, "allow private/RFC1918 targets for --audit-webhook")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 320, "global in-flight archive memory budget in MiB")
 	maxMemoryMB := fs.Int64("max-memory-mb", defaultStartMemoryMB, "soft Go heap limit in MiB (0 disables; GOMEMLIMIT is honored when this flag is unset)")
@@ -179,9 +183,22 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	auditSink, err := buildAuditSink(*auditWebhook, *auditWebhookSecretEnv, *auditWebhookTokenEnv, *auditWebhookAllowPrivate, logger)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if auditSink != nil {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = auditSink.Close(flushCtx)
+		}
+	}()
+
 	st, err := store.NewWithOptions(*dataDir, store.Options{
 		MaxTarballCacheBytes: mbToOptionBytes(*maxCacheMB),
 		MaxAuditBytes:        mbToOptionBytes(*maxAuditMB),
+		AuditSink:            auditSink,
 	})
 	if err != nil {
 		return err
@@ -261,6 +278,10 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
+	auditWebhook := fs.String("audit-webhook", "", "optional external HTTP/HTTPS webhook URL for hash-chained audit events")
+	auditWebhookSecretEnv := fs.String("audit-webhook-secret-env", "CAPGATE_AUDIT_WEBHOOK_SECRET", "env var holding optional HMAC-SHA256 signing secret for --audit-webhook")
+	auditWebhookTokenEnv := fs.String("audit-webhook-token-env", "CAPGATE_AUDIT_WEBHOOK_TOKEN", "env var holding optional Bearer token for --audit-webhook")
+	auditWebhookAllowPrivate := fs.Bool("audit-webhook-allow-private", false, "allow private/RFC1918 targets for --audit-webhook")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 320, "global in-flight archive memory budget in MiB")
 	maxMemoryMB := fs.Int64("max-memory-mb", defaultRunMemoryMB, "soft Go heap limit in MiB (0 disables; GOMEMLIMIT is honored when this flag is unset)")
@@ -297,9 +318,22 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	auditSink, err := buildAuditSink(*auditWebhook, *auditWebhookSecretEnv, *auditWebhookTokenEnv, *auditWebhookAllowPrivate, logger)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if auditSink != nil {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = auditSink.Close(flushCtx)
+		}
+	}()
+
 	st, err := store.NewWithOptions(*dataDir, store.Options{
 		MaxTarballCacheBytes: mbToOptionBytes(*maxCacheMB),
 		MaxAuditBytes:        mbToOptionBytes(*maxAuditMB),
+		AuditSink:            auditSink,
 	})
 	if err != nil {
 		return err
@@ -535,6 +569,26 @@ func buildLogger(w io.Writer, format string) (*slog.Logger, error) {
 	default:
 		return nil, fmt.Errorf("invalid log-format %q (want text or json)", format)
 	}
+}
+
+func buildAuditSink(rawURL, secretEnv, tokenEnv string, allowPrivate bool, logger *slog.Logger) (store.AuditSink, error) {
+	if strings.TrimSpace(rawURL) == "" {
+		return nil, nil
+	}
+	var secret, token string
+	if name := strings.TrimSpace(secretEnv); name != "" {
+		secret = os.Getenv(name)
+	}
+	if name := strings.TrimSpace(tokenEnv); name != "" {
+		token = os.Getenv(name)
+	}
+	return store.NewWebhookAuditSink(store.WebhookSinkConfig{
+		URL:          rawURL,
+		Secret:       secret,
+		BearerToken:  token,
+		AllowPrivate: allowPrivate,
+		Logger:       logger,
+	})
 }
 
 func runInspect(args []string, stdout, stderr io.Writer) error {

@@ -113,6 +113,9 @@ type MetricsSnapshot struct {
 	SingleflightShared int64 `json:"singleflight_shared"`
 	PrevFetchErrors    int64 `json:"prev_fetch_errors"`
 	OSVLookupErrors    int64 `json:"osv_lookup_errors"`
+	AuditSinkSent      int64 `json:"audit_sink_sent,omitempty"`
+	AuditSinkDropped   int64 `json:"audit_sink_dropped,omitempty"`
+	AuditSinkErrors    int64 `json:"audit_sink_errors,omitempty"`
 }
 
 // QuarantineResponse is the structured 403 JSON payload returned when a
@@ -406,6 +409,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 // Metrics returns a point-in-time snapshot of proxy counters.
 func (s *Server) Metrics() MetricsSnapshot {
+	var sinkStats store.AuditSinkStats
+	if s.cfg.Store != nil {
+		sinkStats = s.cfg.Store.AuditSinkStats()
+	}
 	return MetricsSnapshot{
 		RequestsTotal:      s.metrics.requestsTotal.Load(),
 		CacheHits:          s.metrics.cacheHits.Load(),
@@ -417,6 +424,9 @@ func (s *Server) Metrics() MetricsSnapshot {
 		SingleflightShared: s.metrics.singleflightShared.Load(),
 		PrevFetchErrors:    s.metrics.prevFetchErrors.Load(),
 		OSVLookupErrors:    s.metrics.osvLookupErrors.Load(),
+		AuditSinkSent:      sinkStats.Sent,
+		AuditSinkDropped:   sinkStats.Dropped,
+		AuditSinkErrors:    sinkStats.Errors,
 	}
 }
 
@@ -857,6 +867,15 @@ func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) 
 	b.WriteString("# HELP capgate_osv_lookup_errors_total OSV advisory lookups that got no answer, for requested versions and for the baseline candidates, continuity anchors and aged releases their verdicts depend on.\n")
 	b.WriteString("# TYPE capgate_osv_lookup_errors_total counter\n")
 	fmt.Fprintf(&b, "capgate_osv_lookup_errors_total %d\n", m.OSVLookupErrors)
+	b.WriteString("# HELP capgate_audit_sink_sent_total Hash-chained audit events delivered to the external audit sink.\n")
+	b.WriteString("# TYPE capgate_audit_sink_sent_total counter\n")
+	fmt.Fprintf(&b, "capgate_audit_sink_sent_total %d\n", m.AuditSinkSent)
+	b.WriteString("# HELP capgate_audit_sink_dropped_total Audit events dropped because the external audit sink queue was full or closed.\n")
+	b.WriteString("# TYPE capgate_audit_sink_dropped_total counter\n")
+	fmt.Fprintf(&b, "capgate_audit_sink_dropped_total %d\n", m.AuditSinkDropped)
+	b.WriteString("# HELP capgate_audit_sink_errors_total External audit sink delivery failures after retries.\n")
+	b.WriteString("# TYPE capgate_audit_sink_errors_total counter\n")
+	fmt.Fprintf(&b, "capgate_audit_sink_errors_total %d\n", m.AuditSinkErrors)
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
