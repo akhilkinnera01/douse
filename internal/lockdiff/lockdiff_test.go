@@ -345,3 +345,202 @@ func TestEvaluateOnlineCapabilityAndFlowDiff(t *testing.T) {
 		t.Fatalf("expected SRI mismatch error on benign-util, got %+v", repEsc.Items)
 	}
 }
+
+func TestManifestIdentityBypassBlocked(t *testing.T) {
+	wrongNameTgz, wrongNameSRI := makeTarball(t, "evil-pkg", "1.0.1", map[string]string{
+		"index.js": `exports.ok = () => 1;`,
+	}, nil)
+	wrongVerTgz, wrongVerSRI := makeTarball(t, "clean-lib", "0.9.0", map[string]string{
+		"index.js": `exports.ok = () => 1;`,
+	}, nil)
+	baseTgz, baseSRI := makeTarball(t, "clean-lib", "1.0.0", map[string]string{
+		"index.js": `exports.ok = () => 1;`,
+	}, nil)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/clean-lib/-/clean-lib-1.0.0.tgz":
+			_, _ = w.Write(baseTgz)
+		case "/evil-pkg/-/evil-pkg-1.0.1.tgz":
+			_, _ = w.Write(wrongNameTgz)
+		case "/clean-lib/-/clean-lib-0.9.0.tgz":
+			_, _ = w.Write(wrongVerTgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	base := Lockfile{Entries: []Entry{
+		{Package: "clean-lib", Version: "1.0.0", Resolved: srv.URL + "/clean-lib/-/clean-lib-1.0.0.tgz", Integrity: baseSRI, SHA512: ParseIntegritySHA512(baseSRI)},
+	}}
+
+	// Case 1: Lockfile claims clean-lib@1.0.1, tarball manifest says evil-pkg@1.0.1.
+	headWrongName := Lockfile{Entries: []Entry{
+		{Package: "clean-lib", Version: "1.0.1", Resolved: srv.URL + "/evil-pkg/-/evil-pkg-1.0.1.tgz", Integrity: wrongNameSRI, SHA512: ParseIntegritySHA512(wrongNameSRI)},
+	}}
+	rep1, err := Evaluate(context.Background(), base, headWrongName, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep1.Passed || rep1.Quarantined != 1 || rep1.Errors != 1 || !strings.Contains(rep1.Items[0].Error, "manifest identity check failed") {
+		t.Fatalf("expected manifest identity rejection on wrong package name, got %+v", rep1)
+	}
+
+	// Case 2: Lockfile claims clean-lib@1.0.1, tarball manifest says clean-lib@0.9.0.
+	headWrongVer := Lockfile{Entries: []Entry{
+		{Package: "clean-lib", Version: "1.0.1", Resolved: srv.URL + "/clean-lib/-/clean-lib-0.9.0.tgz", Integrity: wrongVerSRI, SHA512: ParseIntegritySHA512(wrongVerSRI)},
+	}}
+	rep2, err := Evaluate(context.Background(), base, headWrongVer, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.Passed || rep2.Quarantined != 1 || rep2.Errors != 1 || !strings.Contains(rep2.Items[0].Error, "manifest identity check failed") {
+		t.Fatalf("expected manifest identity rejection on version mismatch, got %+v", rep2)
+	}
+}
+
+func TestAddedEstablishedPackageUsesAgedPredecessor(t *testing.T) {
+	httpCode := `exports.get = (u) => fetch(u, { headers: { "x-env": process.env.NODE_ENV } });`
+	escalatedCode := httpCode + "\nconst k = require('fs').readFileSync(process.env.HOME + '/.ssh/id_rsa');\n"
+
+	agedTgz, agedSRI := makeTarball(t, "axios-like", "1.7.8", map[string]string{"index.js": httpCode}, nil)
+	cleanNewTgz, cleanNewSRI := makeTarball(t, "axios-like", "1.7.9", map[string]string{"index.js": httpCode + "\n// patch\n"}, nil)
+	badNewTgz, badNewSRI := makeTarball(t, "axios-like", "1.7.10", map[string]string{"index.js": escalatedCode}, nil)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/axios-like":
+			pack := map[string]any{
+				"name": "axios-like",
+				"time": map[string]string{
+					"1.7.8":  "2026-01-01T00:00:00Z",
+					"1.7.9":  "2026-12-01T00:00:00Z",
+					"1.7.10": "2026-12-01T01:00:00Z",
+				},
+				"versions": map[string]any{
+					"1.7.8":  map[string]any{"dist": map[string]string{"tarball": srv.URL + "/axios-like/-/axios-like-1.7.8.tgz", "integrity": agedSRI}},
+					"1.7.9":  map[string]any{"dist": map[string]string{"tarball": srv.URL + "/axios-like/-/axios-like-1.7.9.tgz", "integrity": cleanNewSRI}},
+					"1.7.10": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/axios-like/-/axios-like-1.7.10.tgz", "integrity": badNewSRI}},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(pack)
+		case "/axios-like/-/axios-like-1.7.8.tgz":
+			_, _ = w.Write(agedTgz)
+		case "/axios-like/-/axios-like-1.7.9.tgz":
+			_, _ = w.Write(cleanNewTgz)
+		case "/axios-like/-/axios-like-1.7.10.tgz":
+			_, _ = w.Write(badNewTgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	emptyBase := Lockfile{LockfileVersion: 3}
+
+	// Adding established axios-like@1.7.9 compares against aged 1.7.8 -> ALLOW_FAST_LANE.
+	headClean := Lockfile{Entries: []Entry{
+		{Package: "axios-like", Version: "1.7.9", Resolved: srv.URL + "/axios-like/-/axios-like-1.7.9.tgz", Integrity: cleanNewSRI, SHA512: ParseIntegritySHA512(cleanNewSRI)},
+	}}
+	repClean, err := Evaluate(context.Background(), emptyBase, headClean, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repClean.Passed || repClean.Items[0].BaselineSource != "registry_aged_predecessor" || repClean.Items[0].Decision != model.DecisionAllowFastLane {
+		t.Fatalf("expected established added package to fast-lane against aged predecessor, got %+v", repClean)
+	}
+
+	// Adding escalated axios-like@1.7.10 against aged 1.7.8 -> QUARANTINE.
+	headBad := Lockfile{Entries: []Entry{
+		{Package: "axios-like", Version: "1.7.10", Resolved: srv.URL + "/axios-like/-/axios-like-1.7.10.tgz", Integrity: badNewSRI, SHA512: ParseIntegritySHA512(badNewSRI)},
+	}}
+	repBad, err := Evaluate(context.Background(), emptyBase, headBad, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repBad.Passed || repBad.Quarantined != 1 {
+		t.Fatalf("expected escalated added package to quarantine, got %+v", repBad)
+	}
+}
+
+func TestStrictLockfileParsingAndSemverAndSARIFAndBudget(t *testing.T) {
+	// Unsupported/empty lockfiles must fail closed.
+	for _, bad := range []string{"", "{}", `{"name":"foo"}`, `{"lockfileVersion":99,"packages":{}}`} {
+		if _, err := ParseLockfile([]byte(bad)); err == nil {
+			t.Fatalf("expected ParseLockfile(%q) to fail", bad)
+		}
+	}
+	// Legitimate empty v3 lockfile parses cleanly.
+	if lf, err := ParseLockfile([]byte(`{"lockfileVersion":3,"packages":{"":{"name":"app"}}}`)); err != nil || len(lf.Entries) != 0 {
+		t.Fatalf("expected empty v3 lockfile to parse cleanly, got lf=%+v err=%v", lf, err)
+	}
+
+	// SemVer prerelease precedence.
+	if cmpSemver("1.0.0-alpha.1", "1.0.0") >= 0 {
+		t.Fatal("expected 1.0.0-alpha.1 < 1.0.0")
+	}
+	if cmpSemver("1.0.0-alpha.2", "1.0.0-alpha.10") >= 0 {
+		t.Fatal("expected numeric prerelease 1.0.0-alpha.2 < 1.0.0-alpha.10")
+	}
+	if cmpSemver("1.0.0-beta", "1.0.0-alpha.9") <= 0 {
+		t.Fatal("expected 1.0.0-beta > 1.0.0-alpha.9")
+	}
+
+	// SARIF must include CAPGATE020 (install script) and CAPGATE021 (missing integrity).
+	base := Lockfile{LockfileVersion: 3}
+	head := Lockfile{LockfileVersion: 3, Entries: []Entry{
+		{Package: "no-int-hook", Version: "1.0.0", Resolved: "https://registry.npmjs.org/no-int-hook/-/no-int-hook-1.0.0.tgz", HasInstallScript: true},
+	}}
+	rep, err := Evaluate(context.Background(), base, head, Options{Offline: true, Profile: policy.ProfileStrict})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := ToSARIF("test", rep)
+	seenRules := map[string]bool{}
+	for _, r := range log.Runs[0].Results {
+		seenRules[r.RuleID] = true
+	}
+	if !seenRules["CAPGATE020"] || !seenRules["CAPGATE021"] {
+		t.Fatalf("expected CAPGATE020 and CAPGATE021 in SARIF results, got %v", seenRules)
+	}
+
+	// Tiny global memory budget must refuse inspection with an actionable hint.
+	tgz, sri := makeTarball(t, "tiny", "1.0.0", map[string]string{"index.js": "exports.a = 1;"}, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/tiny/-/tiny-1.0.0.tgz" {
+			_, _ = w.Write(tgz)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	repBudget, err := Evaluate(context.Background(), Lockfile{LockfileVersion: 3}, Lockfile{
+		LockfileVersion: 3,
+		Entries: []Entry{
+			{Package: "tiny", Version: "1.0.0", Resolved: srv.URL + "/tiny/-/tiny-1.0.0.tgz", Integrity: sri, SHA512: ParseIntegritySHA512(sri)},
+		},
+	}, Options{
+		RegistryURL:      srv.URL,
+		MaxInFlightBytes: 1024, // deliberately tiny to trigger refusal
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repBudget.Passed || repBudget.Errors != 1 || !strings.Contains(repBudget.Items[0].Error, "--max-inflight-mb") {
+		t.Fatalf("expected memory budget refusal with --max-inflight-mb hint, got %+v", repBudget)
+	}
+}
