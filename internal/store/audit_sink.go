@@ -64,9 +64,13 @@ type WebhookSinkConfig struct {
 	HTTPClient   *http.Client // Optional override for testing.
 }
 
-// WebhookAuditSink ships hash-chained AuditEvents in strict FIFO order to an
-// external HTTP/HTTPS collector (SIEM, S3 Object Lock ingest, webhook) using a
-// bounded non-blocking queue and SSRF-hardened transport.
+// WebhookAuditSink is a best-effort asynchronous exporter that ships
+// hash-chained AuditEvents in single-process FIFO order to an external
+// HTTP/HTTPS collector using a bounded non-blocking queue and SSRF-hardened
+// transport. Events can still be dropped on queue saturation, exhausted
+// retries, or abrupt process termination before Close drains the queue;
+// cross-process delivery ordering and remote immutability depend on the
+// collector (and audit.jsonl remains the durable local log).
 type WebhookAuditSink struct {
 	endpoint    string
 	secret      []byte

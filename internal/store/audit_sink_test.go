@@ -226,3 +226,86 @@ func TestWebhookAuditSinkSSRFAndRedirectHardening(t *testing.T) {
 		t.Fatalf("expected metadata IP to stay blocked even with AllowPrivate, got %v", err)
 	}
 }
+
+func TestWebhookAuditSinkConcurrentOrdering(t *testing.T) {
+	const (
+		writers         = 32
+		eventsPerWriter = 20
+		totalEvents     = writers * eventsPerWriter
+	)
+
+	var mu sync.Mutex
+	received := make([]model.AuditEvent, 0, totalEvents)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev model.AuditEvent
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		received = append(received, ev)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	sink, err := NewWebhookAuditSink(WebhookSinkConfig{
+		URL:         srv.URL,
+		QueueSize:   totalEvents + 64,
+		BaseBackoff: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewWebhookAuditSink: %v", err)
+	}
+
+	st, err := NewWithOptions(t.TempDir(), Options{AuditSink: sink})
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, totalEvents)
+	for g := 0; g < writers; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for n := 0; n < eventsPerWriter; n++ {
+				if err := st.AppendAudit(model.AuditEvent{
+					Package:    "concurrent-pkg",
+					NewVersion: "1.0.0",
+					Decision:   model.DecisionAllowFastLane,
+					Reason:     "writer burst",
+				}); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent AppendAudit failed: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := sink.Close(ctx); err != nil {
+		t.Fatalf("sink.Close: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != totalEvents {
+		t.Fatalf("got %d delivered events, want %d (stats=%+v)", len(received), totalEvents, st.AuditSinkStats())
+	}
+	if received[0].PrevHash != genesisAuditHash {
+		t.Fatalf("event 0 prev_hash = %s, want genesis", received[0].PrevHash)
+	}
+	for i := 1; i < len(received); i++ {
+		if received[i].PrevHash != received[i-1].EntryHash {
+			t.Fatalf("out-of-order chain delivery at index %d: prev_hash=%s want=%s", i, received[i].PrevHash, received[i-1].EntryHash)
+		}
+	}
+}
