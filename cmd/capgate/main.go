@@ -164,6 +164,9 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
+	if err := validateQuotaLimits(*maxCacheMB, *maxAuditMB, *maxInFlightMB); err != nil {
+		return err
+	}
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 
 	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles, *maxFileTokens, *maxArchiveTokens)
@@ -274,6 +277,9 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	cmdArgs, err := splitFlagsAndCommand(fs, args)
 	if err != nil {
+		return err
+	}
+	if err := validateQuotaLimits(*maxCacheMB, *maxAuditMB, *maxInFlightMB); err != nil {
 		return err
 	}
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
@@ -427,6 +433,18 @@ func setEnvVar(env []string, key, val string) []string {
 	return append(env, prefix+val)
 }
 
+func validateQuotaLimits(cache, audit, inflight int64) error {
+	for _, limit := range []struct {
+		name string
+		mb   int64
+	}{{"max-cache-mb", cache}, {"max-audit-mb", audit}, {"max-inflight-mb", inflight}} {
+		if limit.mb > maxMemoryLimitMB {
+			return fmt.Errorf("--%s exceeds the largest representable MiB limit (%d)", limit.name, int64(maxMemoryLimitMB))
+		}
+	}
+	return nil
+}
+
 func mbToOptionBytes(mb int64) int64 {
 	if mb <= 0 {
 		return -1
@@ -435,20 +453,20 @@ func mbToOptionBytes(mb int64) int64 {
 }
 
 func parseArchiveLimits(maxPackMB, maxTarballMB, maxUncompMB, maxFileMB int64, maxFiles, maxFileTokens int, maxArchiveTokens int64) (int64, tarball.Limits, error) {
-	if maxPackMB <= 0 {
-		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-packument-mb %d (must be > 0)", maxPackMB)
+	if maxPackMB <= 0 || maxPackMB > maxMemoryLimitMB {
+		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-packument-mb %d (must be between 1 and %d)", maxPackMB, int64(maxMemoryLimitMB))
 	}
-	if maxTarballMB <= 0 {
-		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-tarball-mb %d (must be > 0)", maxTarballMB)
+	if maxTarballMB <= 0 || maxTarballMB > maxMemoryLimitMB {
+		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-tarball-mb %d (must be between 1 and %d)", maxTarballMB, int64(maxMemoryLimitMB))
 	}
-	if maxUncompMB <= 0 {
-		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-uncompressed-mb %d (must be > 0)", maxUncompMB)
+	if maxUncompMB <= 0 || maxUncompMB > maxMemoryLimitMB {
+		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-uncompressed-mb %d (must be between 1 and %d)", maxUncompMB, int64(maxMemoryLimitMB))
 	}
 	if maxFiles <= 0 {
 		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-files %d (must be > 0)", maxFiles)
 	}
-	if maxFileMB <= 0 {
-		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-file-mb %d (must be > 0)", maxFileMB)
+	if maxFileMB <= 0 || maxFileMB > maxMemoryLimitMB {
+		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-file-mb %d (must be between 1 and %d)", maxFileMB, int64(maxMemoryLimitMB))
 	}
 	limits, err := withTokenLimits(tarball.Limits{
 		MaxCompressedBytes:   maxTarballMB << 20,
