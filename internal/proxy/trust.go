@@ -910,6 +910,14 @@ func (s *Server) verifyPredecessorTrust(
 		len(anchorDelta.MCPDiffs) > 0 || len(anchorDelta.ScriptsChanged) > 0 {
 		return false, true, fmt.Sprintf("unreviewed capability escalation vs %s (%s)", anchorFP.Version, anchorDelta.Added.String()), nil
 	}
+	// Apply the policy engine (including flowdiff findings, DenyCapabilities,
+	// and QuarantineNewEgressHosts) to the sensitive predecessor as well so a
+	// two-step publish cannot smuggle a new destination past flow_diff enforce.
+	anchorDelta.OSVStatus = osvStatus
+	verdict := s.cfg.Engine.EvaluateWithContext(ctx, anchorDelta, next, anchorFP, nil, []string{})
+	if verdict.Decision != model.DecisionAllowFastLane {
+		return false, verdict.Decision == model.DecisionQuarantine, fmt.Sprintf("predecessor %s would get %s against anchor %s (%s)", fp.Version, verdict.Decision, anchorFP.Version, verdict.Reason), nil
+	}
 	why, err := s.anchorVouches(ctx, w, fp, anchorMeta, anchorFP)
 	if err != nil {
 		return false, false, "", err
