@@ -17,9 +17,11 @@ jobs:
         with:
           go-version: "1.26.x"
           cache: false
-      - name: Extended execution-bounded fuzzing (all 4 targets)
+      - name: Extended execution-bounded fuzzing (all 6 targets)
         run: |
           go test -fuzz=FuzzExtractTokens -fuzztime=500000x -fuzzminimizetime=500x ./internal/lexer
           go test -fuzz=FuzzInspectBytes -fuzztime=500000x -fuzzminimizetime=500x ./internal/tarball
+          go test -run=^$ -fuzz=FuzzSummarize -fuzztime=250000x -fuzzminimizetime=500x ./internal/flowdiff
           go test -fuzz=FuzzDiffArtifacts -fuzztime=500000x -fuzzminimizetime=500x ./internal/mcpdiff
           go test -fuzz=FuzzCapabilityExtraction -fuzztime=250000x -fuzzminimizetime=500x ./internal/capability
+          go test -run=^$ -fuzz=FuzzPackumentRewrite -fuzztime=250000x -fuzzminimizetime=500x ./internal/proxy

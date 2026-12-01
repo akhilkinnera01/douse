@@ -5,14 +5,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/lexer"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/capability"
+	"github.com/akhilkinnera01/capgate/internal/lexer"
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
@@ -257,6 +260,48 @@ func (a *stagedArchive) bytes() ([]byte, error) {
 	return b, err
 }
 
+func cleanupStaleTempFiles(dir string, maxAge time.Duration, logger *slog.Logger) {
+	if dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		isStaged := (strings.HasPrefix(name, ".inspection-") && strings.HasSuffix(name, ".tgz")) ||
+			strings.HasPrefix(name, "capgate-modules-")
+		if !isStaged {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err == nil {
+			removed++
+		}
+	}
+	if removed > 0 && logger != nil {
+		logger.Info("cleaned up stale staged temp files on startup", "count", removed, "dir", dir)
+	}
+}
+
+func (s *Server) minInFlightHintMB(requiredArchiveBytes int64) int64 {
+	total := requiredArchiveBytes
+	if s.metadataBudget != nil && s.metadataBudget.limit > 0 {
+		total += s.metadataBudget.limit
+	}
+	const mib = int64(1 << 20)
+	return (total + mib - 1) / mib
+}
+
 // reserveInspection charges the in-flight budget for inspecting tgz, the
 // downloaded tarball of pkg@version, and returns the release. It first
 // charges for a scan of the archive, which tells what inspection will hold,
@@ -274,7 +319,7 @@ func (s *Server) reserveInspection(ctx context.Context, pkg, version, digest str
 	limits := s.cfg.TarballLimits
 	scanWeight := scanReservation(archive.size, limits)
 	if scanWeight > s.memBudget.limit {
-		err := fmt.Errorf("%w: archive scan requires %d estimated bytes, archive budget %d", tarball.ErrLimitExceeded, scanWeight, s.memBudget.limit)
+		err := fmt.Errorf("%w: archive scan requires %d estimated bytes, archive budget %d (raise --max-inflight-mb to at least %d)", tarball.ErrLimitExceeded, scanWeight, s.memBudget.limit, s.minInFlightHintMB(scanWeight))
 		s.rememberLimit(digest, err)
 		return nil, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}
 	}
@@ -297,7 +342,7 @@ func (s *Server) reserveInspection(ctx context.Context, pkg, version, digest str
 	}
 	weight := inspectionReservation(archive.size, stats)
 	if weight > s.memBudget.limit {
-		err := fmt.Errorf("%w: inspection requires %d estimated bytes, archive budget %d", tarball.ErrLimitExceeded, weight, s.memBudget.limit)
+		err := fmt.Errorf("%w: inspection requires %d estimated bytes, archive budget %d (raise --max-inflight-mb to at least %d)", tarball.ErrLimitExceeded, weight, s.memBudget.limit, s.minInFlightHintMB(weight))
 		s.rememberLimit(digest, err)
 		return nil, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}
 	}
