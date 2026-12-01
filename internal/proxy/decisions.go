@@ -544,7 +544,12 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 	if baselineSource == "" {
 		baselineSource = "none"
 	}
+	flowBaseline := decision.Delta.FlowBaseline
+	if flowBaseline != "partial" && flowBaseline != "unavailable" {
+		flowBaseline = ""
+	}
 	return s.cfg.Store.AppendAudit(model.AuditEvent{
+		FlowBaseline:              flowBaseline,
 		Timestamp:                 time.Now().UTC(),
 		Package:                   decision.Delta.Package,
 		PrevVersion:               decision.Delta.PrevVersion,
@@ -569,6 +574,7 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 		BaselineOSVStatus:         baselineOSV,
 		LatencyMs:                 decision.Delta.LatencyMs,
 		CacheHit:                  cacheHit,
+		FlowFindings:              decision.Delta.FlowAuditStrings(),
 	})
 }
 

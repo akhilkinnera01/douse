@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/osv"
 )
@@ -34,6 +35,9 @@ type Options struct {
 	MaxSlopsquatDistance              int
 	OSVClient                         *osv.Client
 	Now                               func() time.Time
+	// FlowDiff is how flow findings take part in decisions; empty means
+	// flowdiff.ModeShadow.
+	FlowDiff flowdiff.Mode
 }
 
 // DefaultOptions returns recommended production policy defaults.
@@ -42,6 +46,7 @@ func DefaultOptions() Options {
 		Profile:                           ProfileBalanced,
 		QuarantineBrandNewWithInstallHook: true,
 		MaxSlopsquatDistance:              defaultMaxSlopsquatDistance,
+		FlowDiff:                          flowdiff.ModeShadow,
 	}
 }
 
@@ -130,6 +135,7 @@ func (e *Engine) EvaluateWithContext(
 	if len(cves) > 0 && len(delta.CVEList) == 0 {
 		delta.CVEList = append([]string(nil), cves...)
 	}
+	e.enrichFlow(&delta, next, prev)
 
 	now := time.Now
 	if e.opts.Now != nil {
@@ -179,11 +185,15 @@ func (e *Engine) EvaluateWithContext(
 	}
 
 	// 2. Hard QUARANTINE rules (regardless of package age or Sigstore provenance).
-	if reasons := e.quarantineReasons(delta, next, prev); len(reasons) > 0 {
+	flowQ, flowW := e.flowQuarantineFindings(delta), e.flowWarnFindings(delta)
+	if reasons := e.quarantineReasons(delta, next, prev); len(reasons) > 0 || len(flowQ) > 0 {
+		if len(flowQ) > 0 {
+			reasons = append([]string{flowReason(flowQ)}, reasons...)
+		}
 		if unverifiedHistory(delta, prev) {
 			reasons = append(reasons, unverifiedHistoryNote)
 		}
-		lines := buildEvidenceLines(delta, next, true)
+		lines := withFlowEvidence(flowQ, buildEvidenceLines(delta, next, true))
 		lines = append(lines, fmt.Sprintf("capgate approve %s@%s --sha512 %s", next.Package, next.Version, next.SHA512))
 		if e.opts.AuditOnly {
 			return model.PolicyDecision{
@@ -209,10 +219,13 @@ func (e *Engine) EvaluateWithContext(
 		if len(delta.UnverifiedDependencies) > 0 {
 			warnings = append(warnings, "dependency history unavailable: "+strings.Join(delta.UnverifiedDependencies, ", "))
 		}
-		return model.PolicyDecision{Decision: model.DecisionAllowWarn, Reason: strings.Join(warnings, "; "), Delta: delta, ForensicLines: buildEvidenceLines(delta, next, false)}
+		if len(flowW) > 0 {
+			warnings = append(warnings, flowReason(flowW))
+		}
+		return model.PolicyDecision{Decision: model.DecisionAllowWarn, Reason: strings.Join(warnings, "; "), Delta: delta, ForensicLines: withFlowEvidence(flowW, buildEvidenceLines(delta, next, false))}
 	}
 	// 3. Zero-delta Fast Lane (0-minute instant allow).
-	if delta.Added == 0 && !delta.FileCouplingAdded {
+	if delta.Added == 0 && !delta.FileCouplingAdded && len(flowW) == 0 {
 		reason := buildFastLaneReason(prev, delta, cves)
 		return model.PolicyDecision{
 			Decision: model.DecisionAllowFastLane,
@@ -226,13 +239,16 @@ func (e *Engine) EvaluateWithContext(
 	if delta.Added == 0 && delta.FileCouplingAdded {
 		warnReason = fmt.Sprintf("newly coupled file(s) on already-coupled package (%s); allowed with warning in balanced mode", strings.Join(delta.CoupledFilesAdded, ", "))
 	}
+	if len(flowW) > 0 {
+		warnReason = flowWarnReason(flowW, delta, warnReason)
+	}
 	if unverifiedHistory(delta, prev) {
 		warnReason += "; " + unverifiedHistoryNote
 	}
 	return model.PolicyDecision{
 		Decision:      model.DecisionAllowWarn,
 		Reason:        warnReason,
-		ForensicLines: buildEvidenceLines(delta, next, false),
+		ForensicLines: withFlowEvidence(flowW, buildEvidenceLines(delta, next, false)),
 		Delta:         delta,
 	}
 }

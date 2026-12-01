@@ -4,6 +4,10 @@ All notable changes to `capgate` are documented in this file. The project follow
 
 ## [Unreleased]
 
+### Experimental destination comparison
+
+Fingerprints from analyzer 13 include a summary of constant destinations at supported calls. Shadow mode records differences by default. Enforcement is opt-in. A downgrade to analyzer 12 can reject an audit chain after a flow finding has been recorded. Follow the rollback procedure below. [Flow comparison](docs/FLOWDIFF.md)
+
 Analyzer 12 recomputes stored fingerprints on use. Package entry points and literal relative imports can select code with unusual filenames. Binary content signatures and per-path digests expose added or changed executables. The proxy checks newly declared registry dependencies for missing imports and young release histories. [Phase 1 calibration and changed decisions](NEXT_STEPS.md#phase-1-verification)
 
 ### Upgrade and rollback

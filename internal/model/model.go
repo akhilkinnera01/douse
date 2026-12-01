@@ -133,6 +133,7 @@ type Fingerprint struct {
 	FileCount            int                   `json:"file_count"`
 	TotalBytes           int64                 `json:"total_bytes"`
 	AnalyzedAt           time.Time             `json:"analyzed_at"`
+	Flow                 *FlowSummary          `json:"flow,omitempty"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or
@@ -189,8 +190,10 @@ type DeltaReport struct {
 	// package that has an older release public for at least 72h. Such a
 	// package is not brand-new, so the slopsquatting and brand-new rules do
 	// not apply to it; every capability it declares still counts as added.
-	Established bool    `json:"established,omitempty"`
-	LatencyMs   float64 `json:"latency_ms"`
+	Established  bool          `json:"established,omitempty"`
+	LatencyMs    float64       `json:"latency_ms"`
+	FlowBaseline string        `json:"flow_baseline,omitempty"`
+	FlowFindings []FlowFinding `json:"flow_findings,omitempty"`
 }
 
 // CVEStatus classifies the two-sided OSV vulnerability relationship between v_prev and v_new.
@@ -359,6 +362,8 @@ type AuditEvent struct {
 	BaselineOSVStatus OSVStatus    `json:"baseline_osv_status,omitempty"`
 	LatencyMs         float64      `json:"latency_ms"`
 	CacheHit          bool         `json:"cache_hit"`
+	FlowBaseline      string       `json:"flow_baseline,omitempty"`
+	FlowFindings      []string     `json:"flow_findings,omitempty"`
 	PrevHash          string       `json:"prev_hash,omitempty"`
 	EntryHash         string       `json:"entry_hash,omitempty"`
 }

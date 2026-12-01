@@ -21,7 +21,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 12
+const AnalyzerVersion = 13
 
 const (
 	maxSnippetLen      = 160
@@ -655,6 +655,7 @@ func buildFingerprint(
 	}
 	slices.Sort(filenames)
 
+	flow := newFlowSummarizer()
 	// Folding is bounded per file by the file's size and across the package
 	// by the size of everything analyzed, which also bounds what evidence and
 	// artifacts can keep of folded strings.
@@ -680,10 +681,12 @@ func buildFingerprint(
 		if packageBudget != nil {
 			budget = packageBudget.Sub(len(content))
 		}
+		start := time.Now()
 		tokens, err := sourceTokens(name, content, budget)
 		if err != nil {
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
+		lexTime := time.Since(start)
 		if len(fp.RegistryDependencies) > 0 {
 			for _, ref := range extractImports(tokens, collectRequireAliases(tokens)) {
 				mod := ref.module
@@ -703,6 +706,7 @@ func buildFingerprint(
 		if err != nil {
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
+		flow.Add(name, content, tokens, lexTime)
 		fp.Capabilities |= caps
 		if extras.ReachableFiles[name] {
 			fp.NonstandardModules = append(fp.NonstandardModules, name)
@@ -739,6 +743,7 @@ func buildFingerprint(
 	fp.EgressHosts = egressHosts.sorted()
 	fp.SuspiciousEgress = suspiciousEgress.sorted()
 
+	fp.Flow = flow.Finish()
 	return fp, nil
 }
 

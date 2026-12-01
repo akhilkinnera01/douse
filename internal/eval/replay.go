@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/proxy"
@@ -23,53 +24,56 @@ import (
 // ReplayOptions configures a real-proxy incident + benign replay evaluation.
 type ReplayOptions struct {
 	Profile policy.Profile
+	// FlowDiff, when set, applies that flow diff mode and adds the
+	// capability-reuse mirrors of buildFlowReplayScenarios.
+	FlowDiff flowdiff.Mode
 }
 
 // ReplayCaseResult records the end-to-end HTTP outcome of replaying one
 // historical incident or benign control through a real proxy.Server instance.
 type ReplayCaseResult struct {
-	ID                  string             `json:"id"`
-	Incident            string             `json:"incident"`
-	Package             string             `json:"package"`
-	PrevVersion         string             `json:"prev_version"`
-	TargetVersion       string             `json:"target_version"`
-	ExpectedQuarantine  bool               `json:"expected_quarantine"`
-	HTTPStatus          int                `json:"http_status"`
-	Decision            model.DecisionKind `json:"decision"`
-	AddedCaps           string             `json:"added_caps,omitempty"`
-	Reason              string             `json:"reason,omitempty"`
-	LatestDowngraded    bool               `json:"latest_downgraded"`
-	WarmCacheHit        bool               `json:"warm_cache_hit"`
-	ColdMs              float64            `json:"cold_ms"`
-	WarmMs              float64            `json:"warm_ms,omitempty"`
-	Passed              bool               `json:"passed"`
-	Error               string             `json:"error,omitempty"`
+	ID                 string             `json:"id"`
+	Incident           string             `json:"incident"`
+	Package            string             `json:"package"`
+	PrevVersion        string             `json:"prev_version"`
+	TargetVersion      string             `json:"target_version"`
+	ExpectedQuarantine bool               `json:"expected_quarantine"`
+	HTTPStatus         int                `json:"http_status"`
+	Decision           model.DecisionKind `json:"decision"`
+	AddedCaps          string             `json:"added_caps,omitempty"`
+	Reason             string             `json:"reason,omitempty"`
+	LatestDowngraded   bool               `json:"latest_downgraded"`
+	WarmCacheHit       bool               `json:"warm_cache_hit"`
+	ColdMs             float64            `json:"cold_ms"`
+	WarmMs             float64            `json:"warm_ms,omitempty"`
+	Passed             bool               `json:"passed"`
+	Error              string             `json:"error,omitempty"`
 }
 
 // ReplayReport summarizes an end-to-end real-proxy replay evaluation.
 // Any transport, parse, or unexpected HTTP status error is counted as a failure
 // in the denominator rather than dropped.
 type ReplayReport struct {
-	Profile               policy.Profile     `json:"profile"`
-	TotalCases            int                `json:"total_cases"`
-	IncidentTotal         int                `json:"incident_total"`
-	IncidentDetected      int                `json:"incident_detected"`
-	IncidentRecall        float64            `json:"incident_recall"`
-	BenignTotal           int                `json:"benign_total"`
-	BenignAllowed         int                `json:"benign_allowed"`
-	BenignFalsePositives  int                `json:"benign_false_positives"`
-	BenignFalsePosRate    float64            `json:"benign_false_positive_rate"`
-	ErrorCount            int                `json:"error_count"`
-	WarmCacheHits         int                `json:"warm_cache_hits"`
-	WarmCacheExpected     int                `json:"warm_cache_expected"`
-	ColdP50Ms             float64            `json:"cold_p50_ms"`
-	ColdP95Ms             float64            `json:"cold_p95_ms"`
-	WarmP50Ms             float64            `json:"warm_p50_ms"`
-	WarmP95Ms             float64            `json:"warm_p95_ms"`
-	AuditChainValid       bool               `json:"audit_chain_valid"`
-	AuditChainedEvents    int                `json:"audit_chained_events"`
-	AllPassed             bool               `json:"all_passed"`
-	Cases                 []ReplayCaseResult `json:"cases"`
+	Profile              policy.Profile     `json:"profile"`
+	TotalCases           int                `json:"total_cases"`
+	IncidentTotal        int                `json:"incident_total"`
+	IncidentDetected     int                `json:"incident_detected"`
+	IncidentRecall       float64            `json:"incident_recall"`
+	BenignTotal          int                `json:"benign_total"`
+	BenignAllowed        int                `json:"benign_allowed"`
+	BenignFalsePositives int                `json:"benign_false_positives"`
+	BenignFalsePosRate   float64            `json:"benign_false_positive_rate"`
+	ErrorCount           int                `json:"error_count"`
+	WarmCacheHits        int                `json:"warm_cache_hits"`
+	WarmCacheExpected    int                `json:"warm_cache_expected"`
+	ColdP50Ms            float64            `json:"cold_p50_ms"`
+	ColdP95Ms            float64            `json:"cold_p95_ms"`
+	WarmP50Ms            float64            `json:"warm_p50_ms"`
+	WarmP95Ms            float64            `json:"warm_p95_ms"`
+	AuditChainValid      bool               `json:"audit_chain_valid"`
+	AuditChainedEvents   int                `json:"audit_chained_events"`
+	AllPassed            bool               `json:"all_passed"`
+	Cases                []ReplayCaseResult `json:"cases"`
 }
 
 type replayVersionSpec struct {
@@ -80,6 +84,7 @@ type replayVersionSpec struct {
 }
 
 type replayScenario struct {
+	benignControl      bool
 	id                 string
 	incident           string
 	pkg                string
@@ -275,6 +280,7 @@ func buildReplayScenarios() []replayScenario {
 			id:                 "benign-lodash-patch",
 			incident:           "lodash benign utility patch (zero capability delta)",
 			pkg:                "lodash",
+			benignControl:      true,
 			expectedQuarantine: false,
 			versions: []replayVersionSpec{
 				{
@@ -297,6 +303,7 @@ func buildReplayScenarios() []replayScenario {
 			id:                 "benign-react-profiler-symbols",
 			incident:           "react benign patch with Symbol.for('react.profiler') & error strings",
 			pkg:                "react",
+			benignControl:      true,
 			expectedQuarantine: false,
 			versions: []replayVersionSpec{
 				{
@@ -319,6 +326,7 @@ func buildReplayScenarios() []replayScenario {
 			id:                 "benign-axios-aged-continuity",
 			incident:           "axios benign patch with pre-existing ENV+NET verified via aged >=72h anchor",
 			pkg:                "axios",
+			benignControl:      true,
 			expectedQuarantine: false,
 			versions: []replayVersionSpec{
 				{
@@ -348,6 +356,7 @@ func buildReplayScenarios() []replayScenario {
 			id:                 "benign-express-patch",
 			incident:           "express benign framework patch (unchanged capabilities)",
 			pkg:                "express",
+			benignControl:      true,
 			expectedQuarantine: false,
 			versions: []replayVersionSpec{
 				{
@@ -370,6 +379,7 @@ func buildReplayScenarios() []replayScenario {
 			id:                 "benign-sharp-wasm32-semver-filename",
 			incident:           "@img/sharp-wasm32 benign patch with version-stamped coupled loader filename",
 			pkg:                "@img/sharp-wasm32",
+			benignControl:      true,
 			expectedQuarantine: false,
 			versions: []replayVersionSpec{
 				{
@@ -412,6 +422,10 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 		return ReplayReport{}, err
 	}
 	scenarios := buildReplayScenarios()
+	if opts.FlowDiff != "" {
+		polOpts.FlowDiff = opts.FlowDiff
+		scenarios = append(scenarios, buildFlowReplayScenarios(opts.FlowDiff)...)
+	}
 
 	// Build tarballs and upstream mock registry serving real packuments with
 	// RFC3339 publish timestamps and SHA-512 SRI integrity strings.
@@ -552,10 +566,12 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 			TargetVersion:      targetSpec.version,
 			ExpectedQuarantine: sc.expectedQuarantine,
 		}
-		if sc.expectedQuarantine {
-			report.IncidentTotal++
-		} else {
+		if sc.benignControl {
 			report.BenignTotal++
+		} else {
+			report.IncidentTotal++
+		}
+		if !sc.expectedQuarantine {
 			report.WarmCacheExpected++
 		}
 
@@ -641,9 +657,20 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 		}
 
 		// 3. Evaluate pass/fail and run warm-cache CAS verification for benign cases.
+		// Count actual fixture classes independently of the selected mode's
+		// expected action. Shadow can correctly serve a known incident fixture.
+		if sc.benignControl {
+			if res.HTTPStatus == http.StatusOK {
+				report.BenignAllowed++
+			} else if res.Decision == model.DecisionQuarantine {
+				report.BenignFalsePositives++
+			}
+		} else if res.HTTPStatus == http.StatusForbidden && res.Decision == model.DecisionQuarantine {
+			report.IncidentDetected++
+		}
+
 		if sc.expectedQuarantine {
 			if res.HTTPStatus == http.StatusForbidden && res.Decision == model.DecisionQuarantine {
-				report.IncidentDetected++
 				res.Passed = res.LatestDowngraded
 				if !res.Passed {
 					res.Error = "quarantined but dist-tags.latest was not rewritten to safe predecessor"
@@ -656,7 +683,6 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 			}
 		} else {
 			if res.HTTPStatus == http.StatusOK {
-				report.BenignAllowed++
 				hitsBefore := srv.Metrics().CacheHits
 				warmStart := time.Now()
 				wReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, tarballURL, nil)
@@ -681,9 +707,8 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 					}
 				}
 			} else {
-				report.BenignFalsePositives++
 				res.Passed = false
-				res.Error = fmt.Sprintf("false positive quarantine: %s", res.Reason)
+				res.Error = fmt.Sprintf("unexpected quarantine: %s", res.Reason)
 				report.AllPassed = false
 			}
 		}

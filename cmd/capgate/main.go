@@ -23,6 +23,7 @@ import (
 
 	"github.com/akhilkinnera01/capgate/internal/capability"
 	"github.com/akhilkinnera01/capgate/internal/eval"
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/osv"
 	"github.com/akhilkinnera01/capgate/internal/policy"
@@ -112,7 +113,7 @@ Usage:
   capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
   capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
-  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]
+  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
@@ -120,7 +121,7 @@ Usage:
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
-  capgate replay [--profile balanced|strict] [--json]   # end-to-end real-proxy incident & benign replay suite
+  capgate replay [--profile balanced|strict] [--flow-diff off|shadow|warn|enforce] [--json]   # end-to-end real-proxy incident & benign replay suite
   capgate calibrate [--packages "lodash,axios,..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
   capgate version
 `)
@@ -592,13 +593,14 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
+	flowDiff := fs.String("flow-diff", "", "flow diff mode (off|shadow|warn|enforce); overrides the policy file")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 2 {
-		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--json|--sarif]")
+		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]")
 	}
 
 	prevFP, err := inspectTarballFile(pos[0], tarball.DefaultLimits())
@@ -617,6 +619,13 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, nil)
 	if err != nil {
 		return err
+	}
+	if *flowDiff != "" {
+		mode, err := flowdiff.ParseMode(*flowDiff)
+		if err != nil {
+			return err
+		}
+		engine = engine.WithFlowDiff(mode)
 	}
 	decision := engine.Evaluate(delta, nextFP, &prevFP, nil, nil)
 
@@ -639,6 +648,16 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintf(stdout, "MCP Diffs (%d):\n", len(decision.Delta.MCPDiffs))
 		for _, md := range decision.Delta.MCPDiffs {
 			fmt.Fprintf(stdout, "  [%s] %s: %s\n", md.Kind, md.Source, md.Detail)
+		}
+	}
+
+	if decision.Delta.FlowBaseline != "" {
+		fmt.Fprintf(stdout, "Flow Baseline:      %s\n", decision.Delta.FlowBaseline)
+	}
+	if len(decision.Delta.FlowFindings) > 0 {
+		fmt.Fprintf(stdout, "Flow Findings (%d):\n", len(decision.Delta.FlowFindings))
+		for _, f := range decision.Delta.FlowFindings {
+			fmt.Fprintf(stdout, "  T%d %s %s %s:%d\n", f.Tier, f.Rule, f.Key, f.File, f.Line)
 		}
 	}
 
@@ -989,6 +1008,7 @@ func runBench(args []string, stdout, stderr io.Writer) error {
 
 func runReplay(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
+	flowMode := fs.String("flow-diff", "", "include destination-comparison scenarios (off|shadow|warn|enforce)")
 	fs.SetOutput(stderr)
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy profile (balanced|strict)")
 	jsonOut := fs.Bool("json", false, "output JSON")
@@ -997,8 +1017,17 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	mode := flowdiff.Mode("")
+	if *flowMode != "" {
+		var err error
+		mode, err = flowdiff.ParseMode(*flowMode)
+		if err != nil {
+			return err
+		}
+	}
 	report, err := eval.RunProxyReplay(context.Background(), eval.ReplayOptions{
-		Profile: policy.Profile(strings.ToLower(strings.TrimSpace(*profile))),
+		FlowDiff: mode,
+		Profile:  policy.Profile(strings.ToLower(strings.TrimSpace(*profile))),
 	})
 	if err != nil {
 		return err
@@ -1020,6 +1049,7 @@ func runCalibrate(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("calibrate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	registryURL := fs.String("registry", "https://registry.npmjs.org", "npm registry base URL")
+	flowMode := fs.String("flow-diff", "shadow", "destination comparison (off|shadow|warn|enforce)")
 	pkgsCSV := fs.String("packages", "", "comma-separated package list (default: curated adversarial benign set)")
 	pkgsFile := fs.String("packages-file", "", "newline-separated file of npm package names (# comments allowed)")
 	pairs := fs.Int("pairs", 3, "consecutive stable release pairs per package")
@@ -1041,6 +1071,7 @@ func runCalibrate(args []string, stdout, stderr io.Writer) error {
 	}
 
 	report, err := eval.RunCalibration(context.Background(), eval.CalibrateOptions{
+		FlowDiff:    flowdiff.Mode(*flowMode),
 		RegistryURL: *registryURL,
 		Packages:    pkgs,
 		PairsPerPkg: *pairs,
