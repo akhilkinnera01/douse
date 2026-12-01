@@ -94,23 +94,50 @@ func hookTarget(chain []string) string {
 	return ""
 }
 
+// hookChainRoots are the leading names of hookChains.
+var hookChainRoots = func() map[string]bool {
+	m := make(map[string]bool, len(hookChains))
+	for k := range hookChains {
+		root, _, _ := strings.Cut(k, ".")
+		m[root] = true
+	}
+	return m
+}()
+
+// hookAssignLeaves are member or identifier names that can end a hooked LHS
+// assignment chain. Any assignment whose token before "=" is an ident/keyword
+// outside this set cannot match hookTarget.
+var hookAssignLeaves = func() map[string]bool {
+	m := make(map[string]bool, len(hookProps)+len(hookChains))
+	for k := range hookProps {
+		m[k] = true
+	}
+	for k := range hookChains {
+		if idx := strings.LastIndexByte(k, '.'); idx >= 0 {
+			m[k[idx+1:]] = true
+		} else {
+			m[k] = true
+		}
+	}
+	return m
+}()
+
 // hookScanner holds the per-file state of the hook pass.
 type hookScanner struct {
-	b       *builder
-	f       *file
-	toks    []lexer.Token
-	depths  []int32
-	bound   map[string][]int // bindings of shadowed roots and fetch
-	aliases map[string][]int // declarations initialized to nothing but global roots
-	rebound map[string][]int // later bindings of alias names: parameters, reassignments
-	symbols map[string]bool  // names initialized to Symbol(...) or Symbol.for(...)
+	b                *builder
+	f                *file
+	toks             []lexer.Token
+	depths           []int32          // computed lazily on first scope check
+	hasShadowOrFetch bool
+	bound            map[string][]int // bindings of shadowed roots and fetch
+	aliases          map[string][]int // declarations initialized to nothing but global roots
+	rebound          map[string][]int // later bindings of alias names: parameters, reassignments
+	symbols          map[string]bool  // names initialized to Symbol(...) or Symbol.for(...)
 }
 
-func (b *builder) scanHooks(f *file) {
+func (b *builder) scanHooksDetected(f *file, hasShadowOrFetch bool) {
 	h := &hookScanner{
-		b: b, f: f, toks: f.toks, depths: braceDepths(f.toks),
-		bound: map[string][]int{}, aliases: map[string][]int{}, rebound: map[string][]int{},
-		symbols: map[string]bool{},
+		b: b, f: f, toks: f.toks, hasShadowOrFetch: hasShadowOrFetch,
 	}
 	if !h.collect() {
 		return
@@ -131,12 +158,53 @@ func (b *builder) scanHooks(f *file) {
 	}
 }
 
+func (h *hookScanner) braceDepths() []int32 {
+	if h.depths == nil {
+		h.depths = braceDepths(h.toks)
+	}
+	return h.depths
+}
+
+func (h *hookScanner) addBound(name string, at int) {
+	if h.bound == nil {
+		h.bound = make(map[string][]int, 4)
+	}
+	h.bound[name] = append(h.bound[name], at)
+}
+
+func (h *hookScanner) addAlias(name string, at int) {
+	if h.aliases == nil {
+		h.aliases = make(map[string][]int, 4)
+	}
+	h.aliases[name] = append(h.aliases[name], at)
+}
+
+func (h *hookScanner) addRebound(name string, at int) {
+	if h.rebound == nil {
+		h.rebound = make(map[string][]int, 4)
+	}
+	h.rebound[name] = append(h.rebound[name], at)
+}
+
+func (h *hookScanner) addSymbol(name string) {
+	if h.symbols == nil {
+		h.symbols = make(map[string]bool, 4)
+	}
+	h.symbols[name] = true
+}
+
 // collect records the bindings the main pass resolves names through, in two
 // passes: declarations first, then the parameters and reassignments that
 // shadow a root name or an alias declared in the first. It returns false
 // when the time valve stopped it.
 func (h *hookScanner) collect() bool {
-	return h.collectDecls() && h.collectRebinds()
+	if !h.collectDecls() {
+		return false
+	}
+	if len(h.aliases) == 0 && !h.hasShadowOrFetch {
+		return true
+	}
+	return h.collectRebinds()
 }
 
 func (h *hookScanner) collectDecls() bool {
@@ -145,26 +213,29 @@ func (h *hookScanner) collectDecls() bool {
 		if !h.b.tick() {
 			return false
 		}
-		switch {
-		case t.Kind == lexer.TokenKeyword && (t.Value == "var" || t.Value == "let" || t.Value == "const"):
+		if t.Kind != lexer.TokenKeyword {
+			continue
+		}
+		switch t.Value {
+		case "var", "let", "const":
 			if i+1 >= len(toks) || toks[i+1].Kind != lexer.TokenIdent {
 				continue
 			}
 			name := toks[i+1].Value
 			if shadowedRoots[name] || name == "fetch" {
-				h.bound[name] = append(h.bound[name], i+1)
+				h.addBound(name, i+1)
 			}
 			if i+3 < len(toks) && isPunct(toks[i+2], "=") {
 				switch {
 				case isSymbolInit(toks, i+3):
-					h.symbols[name] = true
+					h.addSymbol(name)
 				case h.rootInit(i + 3):
-					h.aliases[name] = append(h.aliases[name], i+1)
+					h.addAlias(name, i+1)
 				}
 			}
-		case t.Kind == lexer.TokenKeyword && t.Value == "function":
+		case "function":
 			if i+1 < len(toks) && toks[i+1].Kind == lexer.TokenIdent && toks[i+1].Value == "fetch" {
-				h.bound["fetch"] = append(h.bound["fetch"], i+1)
+				h.addBound("fetch", i+1)
 			}
 		}
 	}
@@ -180,9 +251,9 @@ func (h *hookScanner) collectRebinds() bool {
 	bind := func(name string, at int) {
 		switch {
 		case shadowedRoots[name] || name == "fetch":
-			h.bound[name] = append(h.bound[name], at)
+			h.addBound(name, at)
 		case len(h.aliases[name]) > 0:
-			h.rebound[name] = append(h.rebound[name], at)
+			h.addRebound(name, at)
 		}
 	}
 	params := func(open, close int) {
@@ -199,32 +270,46 @@ func (h *hookScanner) collectRebinds() bool {
 			}
 		}
 	}
+	// Match "(" with ")" in one linear pass rather than calling matchBrace per "(".
+	var parenStack []int
 	for i, t := range toks {
 		if !h.b.tick() {
 			return false
 		}
-		switch {
-		case t.Kind == lexer.TokenIdent && i+1 < len(toks) && isPunct(toks[i+1], "=") && (i == 0 || !isMemberDot(toks[i-1])):
-			if i > 0 && toks[i-1].Kind == lexer.TokenKeyword && (toks[i-1].Value == "var" || toks[i-1].Value == "let" || toks[i-1].Value == "const") {
-				continue // a declaration, recorded by collectDecls
-			}
-			if t.Value != "fetch" { // a bare fetch = ... is the hook itself
-				bind(t.Value, i)
-			}
-		case isPunct(t, "("):
-			// function f(a) {, method(a) {, catch (e) {; not if (x) {.
-			if i > 0 && toks[i-1].Kind == lexer.TokenKeyword {
-				switch toks[i-1].Value {
-				case "if", "for", "while", "switch", "with":
-					continue
+		switch t.Kind {
+		case lexer.TokenIdent:
+			if i+1 < len(toks) && isPunct(toks[i+1], "=") && (i == 0 || !isMemberDot(toks[i-1])) {
+				if i > 0 && toks[i-1].Kind == lexer.TokenKeyword && (toks[i-1].Value == "var" || toks[i-1].Value == "let" || toks[i-1].Value == "const") {
+					continue // a declaration, recorded by collectDecls
+				}
+				if t.Value != "fetch" { // a bare fetch = ... is the hook itself
+					bind(t.Value, i)
 				}
 			}
-			if close := matchBrace(toks, i); close > 0 {
-				params(i, close)
-			}
-		case isPunct(t, "=>") && i > 0 && i+1 < len(toks) && isPunct(toks[i+1], "{"):
-			if toks[i-1].Kind == lexer.TokenIdent {
-				bind(toks[i-1].Value, i+1)
+		case lexer.TokenPunct:
+			switch t.Value {
+			case "(":
+				// function f(a) {, method(a) {, catch (e) {; not if (x) {.
+				openIdx := i
+				if i > 0 && toks[i-1].Kind == lexer.TokenKeyword {
+					switch toks[i-1].Value {
+					case "if", "for", "while", "switch", "with":
+						openIdx = -1
+					}
+				}
+				parenStack = append(parenStack, openIdx)
+			case ")":
+				if len(parenStack) > 0 {
+					openIdx := parenStack[len(parenStack)-1]
+					parenStack = parenStack[:len(parenStack)-1]
+					if openIdx >= 0 {
+						params(openIdx, i)
+					}
+				}
+			case "=>":
+				if i > 0 && i+1 < len(toks) && isPunct(toks[i+1], "{") && toks[i-1].Kind == lexer.TokenIdent {
+					bind(toks[i-1].Value, i+1)
+				}
 			}
 		}
 	}
@@ -282,9 +367,13 @@ func (h *hookScanner) isRoot(name string, idx int) bool {
 // nearest returns the last of the bindings that precedes idx and is in
 // scope there, or -1.
 func (h *hookScanner) nearest(decls []int, idx int) int {
+	if len(decls) == 0 {
+		return -1
+	}
+	depths := h.braceDepths()
 	best := -1
 	for _, d := range decls {
-		if d > best && inScope(h.depths, d, idx) {
+		if d > best && inScope(depths, d, idx) {
 			best = d
 		}
 	}
@@ -293,8 +382,12 @@ func (h *hookScanner) nearest(decls []int, idx int) int {
 
 // boundAt reports whether any of the declarations is in scope at idx.
 func (h *hookScanner) boundAt(decls []int, idx int) bool {
+	if len(decls) == 0 {
+		return false
+	}
+	depths := h.braceDepths()
 	for _, d := range decls {
-		if inScope(h.depths, d, idx) {
+		if inScope(depths, d, idx) {
 			return true
 		}
 	}
@@ -314,8 +407,20 @@ func (h *hookScanner) record(target string, guarded bool, at lexer.Token, how st
 
 // assignment handles a write whose "=" is at toks[i].
 func (h *hookScanner) assignment(i int) {
+	if i == 0 {
+		return
+	}
 	toks := h.toks
-	chain, first := h.lhsChain(i)
+	prev := toks[i-1]
+	if prev.Kind == lexer.TokenIdent || prev.Kind == lexer.TokenKeyword {
+		if !hookAssignLeaves[prev.Value] {
+			return
+		}
+	} else if !isPunct(prev, "]") {
+		return
+	}
+	var chainBuf [maxChainLen]string
+	chain, first := h.lhsChainBuf(i, &chainBuf)
 	if len(chain) == 0 {
 		return
 	}
@@ -331,7 +436,8 @@ func (h *hookScanner) assignment(i int) {
 				return
 			}
 		}
-		chain = []string{rootMark, "fetch"}
+		chainBuf[0], chainBuf[1] = rootMark, "fetch"
+		chain = chainBuf[:2]
 	}
 	target := hookTarget(chain)
 	if target == "" {
@@ -340,19 +446,20 @@ func (h *hookScanner) assignment(i int) {
 	h.record(target, h.guarded(chain, first, i), toks[first], "assign")
 }
 
-// lhsChain reads the member chain written by the "=" at toks[i] and the
-// index of its first token. A computed key becomes "[symbol]" when it is a
-// Symbol, "[computed-call]" when it calls something and "[computed]"
-// otherwise. A leading global root becomes rootMark.
-func (h *hookScanner) lhsChain(i int) ([]string, int) {
+// lhsChainBuf reads the member chain written by the "=" at toks[i] into buf
+// and returns the slice and the index of its first token.
+func (h *hookScanner) lhsChainBuf(i int, buf *[maxChainLen]string) ([]string, int) {
 	toks := h.toks
-	var rev []string // chain elements, last first
+	pos := len(buf)
+	n := 0
 	first := i
-	for k := i - 1; k >= 0 && len(rev) < maxChainLen; {
+	for k := i - 1; k >= 0 && n < maxChainLen; {
 		t := toks[k]
 		switch {
 		case isIdentLike(t) || (t.Kind == lexer.TokenKeyword && k > 0 && isMemberDot(toks[k-1])):
-			rev = append(rev, t.Value)
+			pos--
+			buf[pos] = t.Value
+			n++
 			first, k = k, k-1
 			if k >= 0 && isMemberDot(toks[k]) {
 				k--
@@ -363,7 +470,9 @@ func (h *hookScanner) lhsChain(i int) ([]string, int) {
 			if open <= 0 {
 				return nil, 0
 			}
-			rev = append(rev, h.computedKey(open, k))
+			pos--
+			buf[pos] = h.computedKey(open, k)
+			n++
 			first, k = open, open-1
 			// obj[key] and a[b][c]: the receiver ends right before "[".
 			if isIdentLike(toks[k]) || isPunct(toks[k], "]") {
@@ -372,13 +481,10 @@ func (h *hookScanner) lhsChain(i int) ([]string, int) {
 		}
 		break
 	}
-	if len(rev) == 0 {
+	if n == 0 {
 		return nil, 0
 	}
-	chain := make([]string, len(rev))
-	for j, v := range rev {
-		chain[len(rev)-1-j] = v
-	}
+	chain := buf[pos:]
 	if len(chain) >= 2 && h.isRoot(chain[0], first) {
 		chain[0] = rootMark
 	}
@@ -511,13 +617,55 @@ func absenceTest(toks []lexer.Token, t, end int) bool {
 // call handles defineProperty, Reflect.set, Object.assign and new Proxy at
 // the "(" at toks[open].
 func (h *hookScanner) call(open int) {
-	c, ok := callAt(h.toks, open)
+	j := open - 1
+	if j >= 0 && isPunct(h.toks[j], "?.") {
+		j--
+	}
+	if j < 0 {
+		return
+	}
+	// Fast pre-filter before calleeChain + splitArgs: only five callees match.
+	prev := h.toks[j]
+	if prev.Kind == lexer.TokenIdent {
+		switch prev.Value {
+		case "defineProperty", "set", "assign", "Proxy":
+		default:
+			return
+		}
+	} else if !isPunct(prev, "]") && !isPunct(prev, ")") {
+		return
+	}
+	var chainBuf [maxChainLen + 1]string
+	c, ok := calleeChainBuf(h.toks, open, &chainBuf)
+	if !ok {
+		return
+	}
+	var kind uint8 // 1=defineProperty/Reflect.set, 2=Object.assign, 3=new Proxy
+	switch len(c.chain) {
+	case 1:
+		if c.isNew && c.chain[0] == "Proxy" {
+			kind = 3
+		}
+	case 2:
+		switch {
+		case (c.chain[0] == "Object" || c.chain[0] == "Reflect") && c.chain[1] == "defineProperty":
+			kind = 1
+		case c.chain[0] == "Reflect" && c.chain[1] == "set":
+			kind = 1
+		case c.chain[0] == "Object" && c.chain[1] == "assign":
+			kind = 2
+		}
+	}
+	if kind == 0 {
+		return
+	}
+	c, ok = completeCall(c, h.toks, open)
 	if !ok || len(c.args) == 0 {
 		return
 	}
 	at := h.toks[c.start]
-	switch js := strings.Join(c.chain, "."); {
-	case js == "Object.defineProperty" || js == "Reflect.defineProperty" || js == "Reflect.set":
+	switch kind {
+	case 1:
 		if len(c.args) < 2 {
 			return
 		}
@@ -532,9 +680,9 @@ func (h *hookScanner) call(open int) {
 			return
 		}
 		if target := hookTarget(chain); target != "" {
-			h.record(target, false, at, js)
+			h.record(target, false, at, c.chain[0]+"."+c.chain[1])
 		}
-	case js == "Object.assign":
+	case 2:
 		if len(c.args) < 2 {
 			return
 		}
@@ -548,11 +696,11 @@ func (h *hookScanner) call(open int) {
 			}
 			for _, e := range objectEntries(a.toks) {
 				if target := hookTarget(append(chain[:len(chain):len(chain)], e.key)); target != "" {
-					h.record(target, false, at, js)
+					h.record(target, false, at, "Object.assign")
 				}
 			}
 		}
-	case c.isNew && js == "Proxy":
+	case 3:
 		if target := hookTarget(h.argChain(c.args[0])); target != "" {
 			h.record(target, false, at, "new Proxy")
 		}
