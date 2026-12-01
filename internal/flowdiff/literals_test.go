@@ -123,3 +123,17 @@ func TestIsHostname(t *testing.T) {
 		}
 	}
 }
+
+// A multilingual release note can contain mixed-case links. Offsets returned
+// by the scheme search must refer to that note's original bytes.
+func TestURLSchemeOffsetsInOriginalText(t *testing.T) {
+	const prefix = "Release notes for \u212Aelvin: "
+	const url = "HtTpS://status.buildservice.org/health"
+	if got := nextURLScheme(prefix+url, 0); got != len(prefix) {
+		t.Fatalf("scheme offset %d, want %d", got, len(prefix))
+	}
+	hosts := appendURLs(nil, prefix+url)
+	if len(hosts) != 1 || hosts[0].value != "status.buildservice.org" {
+		t.Fatalf("unexpected URL classification: %+v", hosts)
+	}
+}
