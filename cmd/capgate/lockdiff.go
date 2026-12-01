@@ -70,7 +70,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	effectiveFlow := flowdiff.ModeShadow
+	effectiveFlow := engine.FlowDiffMode()
 	if *flowDiffFlag != "" {
 		mode, err := flowdiff.ParseMode(*flowDiffFlag)
 		if err != nil {

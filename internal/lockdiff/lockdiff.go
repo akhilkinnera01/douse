@@ -640,8 +640,9 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 	}
 
 	// Online mode: fetch, SRI-verify, manifest-identity-verify, and fingerprint head.
+	skipFlow := opts.Engine.FlowDiffMode() == flowdiff.ModeOff
 	nextTarURL := resolveTarballURL(c.NextResolved, regURL, c.Package, c.NextVersion)
-	nextFP, err := fetchAndFingerprint(ctx, client, budget, nextTarURL, c.Package, c.NextVersion, c.NextSHA512, opts.TarballLimits)
+	nextFP, err := fetchAndFingerprint(ctx, client, budget, nextTarURL, c.Package, c.NextVersion, c.NextSHA512, opts.TarballLimits, skipFlow)
 	if err != nil {
 		return ItemResult{
 			Change:   c,
@@ -656,7 +657,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 
 	if c.PrevVersion != "" && (c.Kind == ChangeUpgrade || c.Kind == ChangeDowngrade) {
 		prevTarURL := resolveTarballURL(c.PrevResolved, regURL, c.Package, c.PrevVersion)
-		fp, err := fetchAndFingerprint(ctx, client, budget, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits)
+		fp, err := fetchAndFingerprint(ctx, client, budget, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits, skipFlow)
 		if err != nil {
 			return ItemResult{
 				Change:   c,
@@ -817,13 +818,14 @@ func fetchAgedPredecessor(
 		cands = cands[:maxAgedCandidates]
 	}
 
+	skipFlow := opts.Engine.FlowDiffMode() == flowdiff.ModeOff
 	for _, cand := range cands {
 		if opts.OSVClient != nil {
 			if _, hasMal, _ := opts.OSVClient.HasMalwareAdvisory(ctx, pkg, cand.version); hasMal {
 				continue
 			}
 		}
-		fp, err := fetchAndFingerprint(ctx, client, budget, cand.tarball, pkg, cand.version, cand.sha512Hex, opts.TarballLimits)
+		fp, err := fetchAndFingerprint(ctx, client, budget, cand.tarball, pkg, cand.version, cand.sha512Hex, opts.TarballLimits, skipFlow)
 		if err != nil {
 			continue
 		}
@@ -842,6 +844,7 @@ func fetchAndFingerprint(
 	budget *proxy.ByteBudget,
 	tarURL, pkg, ver, expectedSHA512 string,
 	limits tarball.Limits,
+	skipFlow bool,
 ) (model.Fingerprint, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tarURL, nil)
 	if err != nil {
@@ -928,6 +931,7 @@ func fetchAndFingerprint(
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		SkipFlow:             skipFlow,
 	})
 }
 

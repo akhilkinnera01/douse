@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/lexer"
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
@@ -686,6 +687,7 @@ type PackageExtras struct {
 	WasmModules          []string
 	Dependencies         map[string]string
 	OptionalDependencies map[string]string
+	SkipFlow             bool
 }
 
 // FingerprintInput bundles all metadata and archive contents needed to build a Fingerprint.
@@ -704,6 +706,7 @@ type FingerprintInput struct {
 	WasmModules          []string
 	Dependencies         map[string]string
 	OptionalDependencies map[string]string
+	SkipFlow             bool
 }
 
 // BuildFingerprintFromInput constructs a static Fingerprint from a structured
@@ -735,6 +738,7 @@ func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 			WasmModules:          in.WasmModules,
 			Dependencies:         in.Dependencies,
 			OptionalDependencies: in.OptionalDependencies,
+			SkipFlow:             in.SkipFlow,
 		},
 		true,
 	)
@@ -885,7 +889,10 @@ func buildFingerprint(
 	}
 	slices.Sort(filenames)
 
-	flow := newFlowSummarizer()
+	var flow *flowdiff.Summarizer
+	if !extras.SkipFlow {
+		flow = newFlowSummarizer()
+	}
 	// Folding is bounded per file by the file's size and across the package
 	// by the size of everything analyzed, which also bounds what evidence and
 	// artifacts can keep of folded strings.
@@ -936,13 +943,11 @@ func buildFingerprint(
 		if packageBudget != nil {
 			budget = packageBudget.Sub(len(content))
 		}
-		start := time.Now()
 		tokens, err := sourceTokensInto(name, content, budget, tokBuf, extras.FileTokenCounts[name], true)
 		if err != nil {
 			clear(tokBuf[:cap(tokBuf)])
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
-		lexTime := time.Since(start)
 		ev, caps, arts, nextPairs, nextGroups, err := analyzeSourceDetailedInto(
 			name, content, tokens, bounded, pairsBuf, groupsBuf, fp.RegistryDependencies, imported, &egressHosts, &suspiciousEgress,
 		)
@@ -952,7 +957,9 @@ func buildFingerprint(
 			tokBuf = tokens[:0]
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
-		flow.Add(name, content, tokens, lexTime)
+		if flow != nil {
+			flow.Add(name, content, tokens, 0)
+		}
 		clear(tokens)
 		tokBuf = tokens[:0]
 		fp.Capabilities |= caps
@@ -991,7 +998,11 @@ func buildFingerprint(
 	fp.EgressHosts = egressHosts.sorted()
 	fp.SuspiciousEgress = suspiciousEgress.sorted()
 
-	fp.Flow = flow.Finish()
+	if flow != nil {
+		fp.Flow = flow.Finish()
+	} else {
+		fp.FlowSkipped = true
+	}
 	return fp, nil
 }
 

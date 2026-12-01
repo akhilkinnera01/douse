@@ -44,3 +44,21 @@ func BenchmarkFullFingerprint(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkFullFingerprintSkipFlow(b *testing.B) {
+	files := makeBenchPackage()
+	in := FingerprintInput{
+		Package:  "realistic-lib",
+		Version:  "2.4.0",
+		SHA512:   strings.Repeat("a", 128),
+		Files:    files,
+		SkipFlow: true,
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := BuildFingerprintFromInput(in); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
