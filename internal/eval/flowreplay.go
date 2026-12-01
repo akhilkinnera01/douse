@@ -150,6 +150,7 @@ exports.send = (body) => fetch("https://api.vendor-cloud.io/v2/events", { method
 			id:                 "flow-benign-docs-link",
 			incident:           "benign SDK patch adding a docs link to an error message (Tier 3 only)",
 			pkg:                "vendor-cloud-sdk-mirror",
+			benignControl:      true,
 			expectedQuarantine: false,
 			versions: versions("3.1.0", "3.1.1", "3.1.2",
 				map[string]string{"index.js": sdkPrev},
