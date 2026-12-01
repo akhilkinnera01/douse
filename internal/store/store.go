@@ -58,6 +58,7 @@ type Options struct {
 	MaxIndexEntries          int
 	MaxAuditBytes            int64
 	MaxAuditBackups          int
+	AuditSink                AuditSink
 }
 
 func (o Options) withDefaults() Options {
@@ -811,6 +812,15 @@ func (s *Store) loadApprovalsLocked() (map[string]model.ApprovalRecord, error) {
 	return approvals, nil
 }
 
+// AuditSinkStats returns delivery statistics for the configured external audit
+// sink, or zero values when no sink is attached.
+func (s *Store) AuditSinkStats() AuditSinkStats {
+	if s.opts.AuditSink == nil {
+		return AuditSinkStats{}
+	}
+	return s.opts.AuditSink.Stats()
+}
+
 // AppendAudit appends a single AuditEvent as a hash-chained JSON line to
 // audit.jsonl, rotating the log file when MaxAuditBytes would be exceeded.
 func (s *Store) AppendAudit(ev model.AuditEvent) error {
@@ -818,13 +828,24 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 		ev.Timestamp = time.Now().UTC()
 	}
 
+	written, err := s.appendAuditLocked(ev)
+	if err != nil {
+		return err
+	}
+	if s.opts.AuditSink != nil {
+		s.opts.AuditSink.Enqueue(written)
+	}
+	return nil
+}
+
+func (s *Store) appendAuditLocked(ev model.AuditEvent) (model.AuditEvent, error) {
 	s.auditMu.Lock()
 	defer s.auditMu.Unlock()
 
 	path := filepath.Join(s.baseDir, auditFile)
 	unlock, err := acquireFileLock(path)
 	if err != nil {
-		return fmt.Errorf("store: lock audit log: %w", err)
+		return model.AuditEvent{}, fmt.Errorf("store: lock audit log: %w", err)
 	}
 	defer unlock()
 
@@ -834,45 +855,45 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	// resetting to genesisAuditHash.
 	headHash, err := s.loadAuditHeadHashLocked()
 	if err != nil {
-		return fmt.Errorf("store: load audit head hash: %w", err)
+		return model.AuditEvent{}, fmt.Errorf("store: load audit head hash: %w", err)
 	}
 
 	ev.PrevHash = headHash
 	entryHash, err := computeAuditEntryHash(ev)
 	if err != nil {
-		return fmt.Errorf("store: hash audit event: %w", err)
+		return model.AuditEvent{}, fmt.Errorf("store: hash audit event: %w", err)
 	}
 	ev.EntryHash = entryHash
 
 	line, err := json.Marshal(ev)
 	if err != nil {
-		return fmt.Errorf("store: marshal audit event: %w", err)
+		return model.AuditEvent{}, fmt.Errorf("store: marshal audit event: %w", err)
 	}
 	line = append(line, '\n')
 
 	if s.opts.MaxAuditBytes > 0 {
 		if info, err := os.Stat(path); err == nil && info.Size()+int64(len(line)) > s.opts.MaxAuditBytes {
 			if err := s.rotateAuditLocked(path); err != nil {
-				return fmt.Errorf("store: rotate audit log: %w", err)
+				return model.AuditEvent{}, fmt.Errorf("store: rotate audit log: %w", err)
 			}
 		}
 	}
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
 	if err != nil {
-		return fmt.Errorf("store: open audit log: %w", err)
+		return model.AuditEvent{}, fmt.Errorf("store: open audit log: %w", err)
 	}
 	defer f.Close()
 
 	if _, err := f.Write(line); err != nil {
-		return fmt.Errorf("store: write audit event: %w", err)
+		return model.AuditEvent{}, fmt.Errorf("store: write audit event: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		return fmt.Errorf("store: sync audit log: %w", err)
+		return model.AuditEvent{}, fmt.Errorf("store: sync audit log: %w", err)
 	}
 	s.auditHeadHash = entryHash
 	s.auditHeadKnown = true
-	return nil
+	return ev, nil
 }
 
 // loadAuditHeadHashLocked reads only the last non-empty JSON line from the
