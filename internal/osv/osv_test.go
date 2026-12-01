@@ -178,7 +178,9 @@ func split(t *testing.T, body string) Advisories {
 	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	return splitAdvisories(parsed)
+	var adv Advisories
+	adv.addPage(parsed, make(map[string]struct{}))
+	return adv
 }
 
 func equalAdvisories(a, b Advisories) bool {
@@ -499,5 +501,83 @@ func TestClient_Lookup_FailureIsReportedAndNotCached(t *testing.T) {
 	adv, err = client.Lookup(context.Background(), "evil-pkg", "1.0.0")
 	if err != nil || !equalStrings(adv.Malware, []string{"MAL-2025-99999"}) {
 		t.Fatalf("expected the failure not to be cached, got %+v err=%v", adv, err)
+	}
+}
+
+func TestLookupCollectsAndCachesCompletePages(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req queryRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Package.Name != "demo" || req.Version != "1.0" || req.Package.Ecosystem != "npm" {
+			t.Errorf("unexpected query %+v", req)
+		}
+		calls.Add(1)
+		switch req.PageToken {
+		case "":
+			fmt.Fprint(w, `{"next_page_token":"A"}`)
+		case "A":
+			fmt.Fprint(w, `{"vulns":[{"id":"CVE-2025-1"}],"next_page_token":"B"}`)
+		case "B":
+			fmt.Fprint(w, `{"vulns":[{"id":"CVE-2025-1"},{"id":"MAL-2025-2"}]}`)
+		default:
+			t.Errorf("unexpected token %q", req.PageToken)
+			w.WriteHeader(400)
+		}
+	}))
+	defer srv.Close()
+	client := NewClient(Options{BaseURL: srv.URL})
+	for range 2 {
+		got, err := client.Lookup(t.Context(), "demo", "1.0")
+		if err != nil || !equalStrings(got.Vulns, []string{"CVE-2025-1"}) || !equalStrings(got.Malware, []string{"MAL-2025-2"}) {
+			t.Fatalf("lookup returned %+v, %v", got, err)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Errorf("expected three page requests, got %d", calls.Load())
+	}
+}
+
+func TestLookupIncompleteQueryIsNeverCached(t *testing.T) {
+	for _, reason := range []string{"failed page", "repeated token", "oversize", "page limit"} {
+		t.Run(reason, func(t *testing.T) {
+			var starts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req queryRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				if req.PageToken == "" {
+					starts.Add(1)
+					fmt.Fprint(w, `{"vulns":[{"id":"MAL-2025-1"}],"next_page_token":"1"}`)
+					return
+				}
+				switch reason {
+				case "failed page":
+					w.WriteHeader(503)
+				case "repeated token":
+					fmt.Fprint(w, `{"next_page_token":"1"}`)
+				case "oversize":
+					fmt.Fprint(w, "{}"+strings.Repeat(" ", maxResponseBytes))
+				case "page limit":
+					fmt.Fprintf(w, `{"next_page_token":"%s1"}`, req.PageToken)
+				}
+			}))
+			defer srv.Close()
+			client := NewClient(Options{BaseURL: srv.URL})
+			for range 2 {
+				id, found, err := client.HasMalwareAdvisory(t.Context(), "demo", "1.0")
+				if err == nil || !found || id != "MAL-2025-1" {
+					t.Fatalf("partial lookup got %q, %t, %v", id, found, err)
+				}
+			}
+			if starts.Load() != 2 {
+				t.Errorf("expected two fresh lookups, got %d", starts.Load())
+			}
+		})
 	}
 }
