@@ -357,6 +357,14 @@ func FuzzSummarize(f *testing.F) {
 		f.Add(src)
 	}
 	f.Fuzz(func(t *testing.T, src []byte) {
+		toks := testFrontend.withDefaults().Tokens("index.js", src)
+		for i, tok := range toks {
+			if isPunct(tok, "(") {
+				if c, ok := callAt(toks, i); ok && !canStartCall(toks, i) {
+					t.Fatalf("token %d: callAt succeeded (chain=%v) but canStartCall returned false", i, c.chain)
+				}
+			}
+		}
 		s := Summarize(map[string][]byte{"index.js": src}, testFrontend, Limits{})
 		if s == nil || s.Version != Version {
 			t.Fatal("no summary")

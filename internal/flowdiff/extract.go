@@ -153,29 +153,36 @@ func (x *extractor) nearScript(at int) bool {
 	return x.lastScript >= 0 && at-x.lastScript <= scriptWindow
 }
 
-// call handles the call whose "(" is at toks[open].
-func (x *extractor) call(open int) {
+// canStartCall is a fast reject for non-call parenthesized expressions
+// (if/for/while/catch, grouping parens, function declarations) before walking
+// calleeChainBuf. Every call recognized by callAt/calleeChainBuf must return
+// true here (verified by TestCouldBeSinkParity and FuzzSummarize).
+func canStartCall(toks []lexer.Token, open int) bool {
 	if open == 0 {
-		return
+		return false
 	}
-	toks := x.f.toks
-	// Fast reject non-call parenthesized expressions (if/for/while/catch,
-	// grouping parens, function declarations) before walking calleeChainBuf.
 	prev := &toks[open-1]
 	switch prev.Kind {
 	case lexer.TokenIdent:
-		if open >= 2 && toks[open-2].Kind == lexer.TokenKeyword && toks[open-2].Value == "function" {
-			return
-		}
+		return !(open >= 2 && toks[open-2].Kind == lexer.TokenKeyword && toks[open-2].Value == "function")
 	case lexer.TokenKeyword:
-		if prev.Value != "import" && prev.Value != "this" {
-			return
+		if prev.Value == "import" || prev.Value == "this" {
+			return true
 		}
+		// Member access on a keyword property name (e.g. axios.delete(url),
+		// got?.delete(url), mod.default(url)).
+		return open >= 2 && isMemberDot(toks[open-2])
 	case lexer.TokenPunct:
-		if prev.Value != ")" && prev.Value != "]" && prev.Value != "?." {
-			return
-		}
+		return prev.Value == ")" || prev.Value == "]" || prev.Value == "?."
 	default:
+		return false
+	}
+}
+
+// call handles the call whose "(" is at toks[open].
+func (x *extractor) call(open int) {
+	toks := x.f.toks
+	if !canStartCall(toks, open) {
 		return
 	}
 	var chainBuf [maxChainLen + 1]string
