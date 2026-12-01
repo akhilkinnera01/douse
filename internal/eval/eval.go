@@ -361,6 +361,10 @@ func evaluateTarball(
 }
 
 func fingerprintFromTarball(pkg, ver string, tgzBytes []byte, limits tarball.Limits) (model.Fingerprint, error) {
+	return fingerprintFromTarballOpts(pkg, ver, tgzBytes, limits, false)
+}
+
+func fingerprintFromTarballOpts(pkg, ver string, tgzBytes []byte, limits tarball.Limits, skipFlow bool) (model.Fingerprint, error) {
 	sha := store.SHA512Hex(tgzBytes)
 	res, err := tarball.InspectBytes(tgzBytes, limits)
 	if err != nil {
@@ -379,6 +383,7 @@ func fingerprintFromTarball(pkg, ver string, tgzBytes []byte, limits tarball.Lim
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,
+		FileTokenCounts:      res.FileTokenCounts,
 		BinaryDigests:        res.BinaryDigests,
 		ReachableFiles:       res.ReachableFiles,
 		ExtraArtifacts:       res.MCPArtifacts,
@@ -386,6 +391,7 @@ func fingerprintFromTarball(pkg, ver string, tgzBytes []byte, limits tarball.Lim
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		SkipFlow:             skipFlow,
 	})
 }
 

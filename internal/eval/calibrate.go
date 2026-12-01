@@ -225,7 +225,7 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 					}
 
 					start := time.Now()
-					fp, err := fingerprintFromTarball(pkg, ver, tgz, limits)
+					fp, err := fingerprintFromTarballOpts(pkg, ver, tgz, limits, profOpts.FlowDiff == flowdiff.ModeOff)
 					ms := elapsedMs(start)
 					if err != nil {
 						return model.Fingerprint{}, 0, 0, err

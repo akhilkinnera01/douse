@@ -184,8 +184,9 @@ func (x *extractor) call(open int) {
 		return
 	}
 	var argBuf [4]span
-	c, ok = completeCallInto(c, toks, open, argBuf[:0])
-	if !ok {
+	var scanned int
+	c, scanned, ok = completeCallInto(c, toks, open, argBuf[:0])
+	if !x.b.spend(scanned) || !ok {
 		return
 	}
 	if c.last() == "then" && x.thenEval(c) {

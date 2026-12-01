@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/capability"
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/store"
 	"github.com/akhilkinnera01/capgate/internal/tarball"
@@ -117,8 +118,9 @@ func (s *Server) tryServeFromCAS(
 	if err != nil {
 		return tarballEvalResult{}, false, err
 	}
-	// Re-analyze if cached fingerprint was produced by an older analyzer revision.
-	if fp.AnalyzerVersion != capability.AnalyzerVersion {
+	// Re-analyze if cached fingerprint was produced by an older analyzer revision
+	// or built with flow_diff off while flow_diff is now active.
+	if !s.fingerprintUsable(fp) {
 		return tarballEvalResult{}, false, nil
 	}
 
@@ -215,7 +217,33 @@ func validateTarballManifestIdentity(pkg, ver string, res *tarball.Result) error
 	return nil
 }
 
+func (s *Server) skipFlowSummary() bool {
+	return s.cfg.Engine != nil && s.cfg.Engine.FlowDiffMode() == flowdiff.ModeOff
+}
+
+// fingerprintUsable reports whether a cached fingerprint is fresh for the
+// current analyzer revision and flow-diff configuration. A fingerprint cached
+// while flow_diff was off (FlowSkipped) is refreshed when flow_diff is later
+// enabled so shadow/warn/enforce never silently drop destination comparisons.
+func (s *Server) fingerprintUsable(fp *model.Fingerprint) bool {
+	if fp == nil || fp.AnalyzerVersion != capability.AnalyzerVersion {
+		return false
+	}
+	if fp.FlowSkipped && !s.skipFlowSummary() {
+		return false
+	}
+	return true
+}
+
+func (s *Server) fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) (model.Fingerprint, error) {
+	return fingerprintFromTarballResultOpts(pkg, ver, sha512Hex, res, s.skipFlowSummary())
+}
+
 func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Result) (model.Fingerprint, error) {
+	return fingerprintFromTarballResultOpts(pkg, ver, sha512Hex, res, false)
+}
+
+func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.Result, skipFlow bool) (model.Fingerprint, error) {
 	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
 		Package:              pkg,
 		Version:              ver,
@@ -231,6 +259,7 @@ func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Resul
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		SkipFlow:             skipFlow,
 	})
 }
 
@@ -356,7 +385,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	fp, err := fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
+	fp, err := s.fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
 	if err != nil {
 		s.rememberLimit(sha512Hex, err)
 		return tarballEvalResult{}, &httpStatusError{
