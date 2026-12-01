@@ -35,7 +35,7 @@ release and changes no decision until you turn it on.
 2. The policy engine diffs the release's summary against its **trusted
    predecessor's** and attaches the findings to the decision's delta. Continuity checks that run the policy engine also apply the configured flow mode.
 
-Analyzer revision 13 rebuilds cached target and predecessor fingerprints from earlier analyzers on use. Enforcement compares an upgrade with its trusted predecessor. A first publish has no comparison. Changing modes does not retrospectively revoke approvals or admissions.
+Analyzer revision 14 rebuilds cached target and predecessor fingerprints from earlier analyzers on use. Enforcement compares an upgrade with its trusted predecessor. A first publish has no comparison. Changing modes does not retrospectively revoke approvals or admissions.
 
 A comparison that exhausts the flow analysis time budget has status `partial`. The other policy checks still run, and the audit event records the incomplete comparison. Under load, the same package can reach the time budget on one run and complete on another.
 
