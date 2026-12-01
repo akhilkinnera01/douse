@@ -94,16 +94,6 @@ func hookTarget(chain []string) string {
 	return ""
 }
 
-// hookChainRoots are the leading names of hookChains.
-var hookChainRoots = func() map[string]bool {
-	m := make(map[string]bool, len(hookChains))
-	for k := range hookChains {
-		root, _, _ := strings.Cut(k, ".")
-		m[root] = true
-	}
-	return m
-}()
-
 // hookAssignLeaves are member or identifier names that can end a hooked LHS
 // assignment chain. Any assignment whose token before "=" is an ident/keyword
 // outside this set cannot match hookTarget.

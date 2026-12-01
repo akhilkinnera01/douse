@@ -47,8 +47,10 @@ var extraSuffixes = map[string]bool{
 // public suffix list; ICANN suffixes are approximated as the TLD, or the last
 // two labels for a two-letter TLD with a common second level (co.uk).
 func regDomain(host string) string {
-	if _, err := netip.ParseAddr(host); err == nil {
-		return host
+	if looksLikeIP(host) {
+		if _, err := netip.ParseAddr(host); err == nil {
+			return host
+		}
 	}
 	n, _ := publicSuffix(host)
 	labels := strings.Count(host, ".") + 1

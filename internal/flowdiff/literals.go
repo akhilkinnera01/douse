@@ -71,6 +71,10 @@ type literal struct {
 // only place a bare host name or IP is taken: elsewhere "a.b" is far more
 // often a file or property name than a destination.
 func classify(s string, hostKey bool) []literal {
+	return classifyInto(s, hostKey, nil)
+}
+
+func classifyInto(s string, hostKey bool, dst []literal) []literal {
 	t := strings.TrimSpace(s)
 	if t == "" {
 		return nil
@@ -96,37 +100,52 @@ func classify(s string, hostKey bool) []literal {
 	if !hasSep {
 		if len(t) >= 14 && len(t) <= 90 {
 			if l, ok := classifyAddress(t); ok {
-				return []literal{l}
+				return append(dst[:0], l)
 			}
 		}
 		if hostKey {
 			if l, ok := bareHost(t); ok {
-				return []literal{l}
+				return append(dst[:0], l)
 			}
 		}
 		return nil // a URL needs a slash and an email an at sign
 	}
-	var out []literal
+	out := dst[:0]
 	if hasSlash && (hasColon || strings.HasPrefix(t, "//")) {
 		out = appendURLs(out, t)
 	}
 	if hasAt {
 		out = appendEmails(out, t)
 	}
+	if len(out) == 0 {
+		return nil
+	}
 	return out
+}
+
+func looksLikeIP(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	c := s[0]
+	return (c >= '0' && c <= '9') || strings.IndexByte(s, ':') >= 0
 }
 
 // bareHost classifies a host slot value such as "api.vendor.com",
 // "api.vendor.com:8443" or "203.0.113.7".
 func bareHost(t string) (literal, bool) {
-	if a, err := netip.ParseAddr(t); err == nil {
-		return ipLiteral(a)
+	if looksLikeIP(t) {
+		if a, err := netip.ParseAddr(t); err == nil {
+			return ipLiteral(a)
+		}
 	}
 	h := strings.ToLower(t)
 	if i := strings.LastIndexByte(h, ':'); i > 0 && allDigits(h[i+1:]) {
 		h = h[:i]
-		if a, err := netip.ParseAddr(h); err == nil {
-			return ipLiteral(a)
+		if looksLikeIP(h) {
+			if a, err := netip.ParseAddr(h); err == nil {
+				return ipLiteral(a)
+			}
 		}
 	}
 	h = strings.TrimSuffix(h, ".")
@@ -195,21 +214,106 @@ func trimURL(raw string) string {
 }
 
 func parseURL(raw string) (literal, bool) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return literal{}, false
+	h, rawPath, ok := fastParseFlowURL(raw)
+	if !ok {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			return literal{}, false
+		}
+		h = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		rawPath = u.Path
 	}
-	h := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if h == "" {
 		return literal{}, false
 	}
-	if a, err := netip.ParseAddr(h); err == nil {
-		return ipLiteral(a)
+	if looksLikeIP(h) {
+		if a, err := netip.ParseAddr(h); err == nil {
+			return ipLiteral(a)
+		}
 	}
 	if !isHostname(h) || isReservedHost(h) {
 		return literal{}, false
 	}
-	return literal{class: classURL, value: h, path: cleanPath(u.Path)}, true
+	return literal{class: classURL, value: h, path: cleanPath(rawPath)}, true
+}
+
+// fastParseFlowURL parses common pure-ASCII http(s)/ws(s) URLs without
+// allocating a net/url.URL, falling back to url.Parse for userinfo, IPv6,
+// percent-encoded paths, control/non-ASCII bytes, or unusual characters.
+func fastParseFlowURL(raw string) (host, urlPath string, ok bool) {
+	sep := strings.Index(raw, "://")
+	if sep < 2 {
+		return "", "", false
+	}
+	authStart := sep + 3
+	if authStart >= len(raw) {
+		return "", "", false
+	}
+	authEnd := authStart
+	colon := -1
+	hasUpper := false
+	for authEnd < len(raw) {
+		c := raw[authEnd]
+		if c == '/' || c == '?' || c == '#' {
+			break
+		}
+		if c == ':' {
+			if colon >= 0 {
+				return "", "", false
+			}
+			colon = authEnd
+		} else if colon >= 0 {
+			if c < '0' || c > '9' {
+				return "", "", false
+			}
+		} else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' {
+			// valid lowercase hostname/IPv4 byte
+		} else if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		} else {
+			return "", "", false
+		}
+		authEnd++
+	}
+	hostEnd := authEnd
+	if colon >= 0 {
+		hostEnd = colon
+	}
+	if hostEnd == authStart {
+		return "", "", false
+	}
+	pathStart := authEnd
+	pathEnd := authEnd
+	inPath := authEnd < len(raw) && raw[authEnd] == '/'
+	for i := authEnd; i < len(raw); i++ {
+		c := raw[i]
+		if c < 0x20 || c == 0x7f {
+			return "", "", false
+		}
+		if inPath {
+			if c == '?' || c == '#' {
+				pathEnd = i
+				inPath = false
+			} else if c == '%' {
+				return "", "", false
+			}
+		}
+	}
+	if inPath {
+		pathEnd = len(raw)
+	}
+	h := raw[authStart:hostEnd]
+	if hasUpper {
+		h = strings.ToLower(h)
+	}
+	h = strings.TrimSuffix(h, ".")
+	if h == "" {
+		return "", "", false
+	}
+	if pathEnd > pathStart {
+		urlPath = raw[pathStart:pathEnd]
+	}
+	return h, urlPath, true
 }
 
 // cleanPath resolves dot segments the way a client would before sending, so
@@ -217,6 +321,12 @@ func parseURL(raw string) (literal, bool) {
 func cleanPath(p string) string {
 	if p == "" {
 		return ""
+	}
+	if p == "/" {
+		return "/"
+	}
+	if p[0] == '/' && p[len(p)-1] != '/' && !strings.Contains(p, "//") && !strings.Contains(p, "/.") {
+		return p
 	}
 	return path.Clean("/" + p)
 }
@@ -327,21 +437,27 @@ var commonSLDs = map[string]bool{
 // isReservedHost reports hosts that can never be a real destination: reserved
 // TLDs, the example.* names and the placeholder domains.
 func isReservedHost(h string) bool {
-	labels := strings.Split(h, ".")
-	n := len(labels)
-	if reservedTLDs[labels[n-1]] || strings.HasSuffix(h, ".home.arpa") {
+	lastDot := strings.LastIndexByte(h, '.')
+	if lastDot < 0 {
+		return reservedTLDs[h]
+	}
+	tld := h[lastDot+1:]
+	if reservedTLDs[tld] || strings.HasSuffix(h, ".home.arpa") {
 		return true
 	}
-	if n >= 2 && labels[n-2] == "example" {
+	prevDot := strings.LastIndexByte(h[:lastDot], '.')
+	sld := h[prevDot+1 : lastDot]
+	if sld == "example" {
 		return true
 	}
-	if n >= 3 && labels[n-3] == "example" && len(labels[n-1]) == 2 && commonSLDs[labels[n-2]] {
-		return true
-	}
-	for i := 0; i+1 < n; i++ {
-		if placeholderDomains[strings.Join(labels[i:], ".")] {
+	if prevDot > 0 {
+		prev2Dot := strings.LastIndexByte(h[:prevDot], '.')
+		if h[prev2Dot+1:prevDot] == "example" && len(tld) == 2 && commonSLDs[sld] {
 			return true
 		}
+	}
+	if tld == "com" && placeholderDomains[h[prevDot+1:]] {
+		return true
 	}
 	return false
 }

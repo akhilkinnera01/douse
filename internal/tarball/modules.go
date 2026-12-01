@@ -185,7 +185,8 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 		if _, err := g.file.ReadAt(data, member.offset); err != nil {
 			return err
 		}
-		if err := r.Stats.addSource(name, data, g.limits, g); err != nil {
+		tokCount, err := r.Stats.addSource(name, data, g.limits, g)
+		if err != nil {
 			return err
 		}
 		if keep {
@@ -194,6 +195,10 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 			}
 			r.ReachableFiles[name] = true
 			r.SourceFiles[name] = data
+			if r.FileTokenCounts == nil {
+				r.FileTokenCounts = make(map[string]int, 16)
+			}
+			r.FileTokenCounts[name] = tokCount
 		}
 	}
 	return g.err

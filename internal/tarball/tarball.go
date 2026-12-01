@@ -181,18 +181,19 @@ func normalizeBinTarget(raw string) string {
 // Result contains all metadata, source files, native/WASM indicators, and
 // agent/MCP artifacts extracted from a streaming .tgz inspection.
 type Result struct {
-	PackageJSON    PackageJSON
-	HasPackage     bool
-	HasBindingGyp  bool
-	BinaryDigests  map[string]string
-	NativeBinaries []string
-	WasmModules    []string
-	ReachableFiles map[string]bool
-	SourceFiles    map[string][]byte
-	MCPArtifacts   []model.MCPArtifact
-	FileCount      int
-	TotalBytes     int64
-	Stats          Stats
+	PackageJSON     PackageJSON
+	HasPackage      bool
+	HasBindingGyp   bool
+	BinaryDigests   map[string]string
+	NativeBinaries  []string
+	WasmModules     []string
+	ReachableFiles  map[string]bool
+	SourceFiles     map[string][]byte
+	FileTokenCounts map[string]int
+	MCPArtifacts    []model.MCPArtifact
+	FileCount       int
+	TotalBytes      int64
+	Stats           Stats
 }
 
 // Stats describes what an archive hands to analysis. Inspect reports it in
@@ -483,11 +484,16 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 		}
 
 		if !isBinary && (isSource || (isExecCandidate && (bytes.HasPrefix(content, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/")))) {
-			if err := res.Stats.addSource(cleanName, content, limits, graph); err != nil {
+			tokCount, err := res.Stats.addSource(cleanName, content, limits, graph)
+			if err != nil {
 				return nil, err
 			}
 			if keep {
 				res.SourceFiles[cleanName] = content
+				if res.FileTokenCounts == nil {
+					res.FileTokenCounts = make(map[string]int, 16)
+				}
+				res.FileTokenCounts[cleanName] = tokCount
 			}
 		} else if !isBinary && ext != ".json" {
 			if err := graph.save(cleanName, content); err != nil {
@@ -552,28 +558,28 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 
 // addSource counts the tokens of a source file kept for analysis and
 // enforces the token limits on it.
-func (st *Stats) addSource(name string, content []byte, limits Limits, graph *moduleGraph) error {
+func (st *Stats) addSource(name string, content []byte, limits Limits, graph *moduleGraph) (int, error) {
 	tokens := lexer.CountModuleTokens(content, func(target string) {
 		if strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
 			graph.want(path.Join(path.Dir(name), target))
 		}
 	})
 	if graph.err != nil {
-		return graph.err
+		return 0, graph.err
 	}
 	if tokens > limits.MaxFileTokens {
-		return fmt.Errorf("%w: file %q has %d tokens, limit %d", ErrLimitExceeded, name, tokens, limits.MaxFileTokens)
+		return 0, fmt.Errorf("%w: file %q has %d tokens, limit %d", ErrLimitExceeded, name, tokens, limits.MaxFileTokens)
 	}
 	st.SourceTokens += int64(tokens)
 	if st.SourceTokens > limits.MaxArchiveTokens {
-		return fmt.Errorf("%w: source files exceed %d tokens", ErrLimitExceeded, limits.MaxArchiveTokens)
+		return 0, fmt.Errorf("%w: source files exceed %d tokens", ErrLimitExceeded, limits.MaxArchiveTokens)
 	}
 	st.SourceFiles++
 	st.SourceBytes += int64(len(content))
 	st.RetainedBytes += int64(len(content))
 	st.MaxFileTokens = max(st.MaxFileTokens, tokens)
 	st.MaxFileBytes = max(st.MaxFileBytes, int64(len(content)))
-	return nil
+	return tokens, nil
 }
 
 // readBoundedEntry reads the current tar entry of the given header size,

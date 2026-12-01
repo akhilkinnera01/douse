@@ -27,7 +27,7 @@ const (
 // extractMCPArtifacts scans JS/TS tokens for MCP tool registrations, semantic
 // tool schema literals (inputSchema, required, outputSchema, annotations), and
 // MCP server-level instructions.
-func (s *fileScan) extractMCPArtifacts(filename string) []model.MCPArtifact {
+func (s *fileScan) extractMCPArtifacts(filename string, hasMCPMethod bool) []model.MCPArtifact {
 	tokens := s.tokens
 	var artifacts []model.MCPArtifact
 	// Collecting stops just past either cap, which is enough for
@@ -39,102 +39,111 @@ func (s *fileScan) extractMCPArtifacts(filename string) []model.MCPArtifact {
 	}
 	full := func() bool { return len(artifacts) > maxMCPArtifacts || text > maxMCPArtifactText }
 	// Track token start indices of object literals already extracted via method calls
-	// so the standalone schema-literal pass does not double-emit them.
-	consumedObjects := make(map[int]bool)
+	// so the standalone schema-literal pass does not double-emit them. Allocated lazily.
+	var consumedObjects map[int]bool
+	markConsumed := func(idx int) {
+		if consumedObjects == nil {
+			consumedObjects = make(map[int]bool, 4)
+		}
+		consumedObjects[idx] = true
+	}
 
-	for i := 0; i < len(tokens) && !full(); i++ {
-		// Server-level instructions: `new McpServer(..., { instructions: "..." })`
-		if tokens[i].Kind == lexer.TokenIdent && (tokens[i].Value == "McpServer" || tokens[i].Value == "Server") &&
-			i+1 < len(tokens) && tokens[i+1].Value == "(" {
-			args, closeParenIdx := s.splitCallArgs(i + 1)
-			if closeParenIdx > i+1 {
-				for _, arg := range args {
-					if obj, okObj := s.extractLeadingObject(arg); okObj {
-						props := s.extractObjectStringProps(obj)
-						if instr := strings.TrimSpace(props["instructions"]); instr != "" {
-							consumedObjects[obj.open] = true
-							emit(model.MCPArtifact{
-								Source:  "mcp_server:instructions",
-								Path:    filename,
-								Content: instr,
-								URLs:    extractURLs(instr),
-							})
+	if hasMCPMethod {
+		for i := 0; i < len(tokens) && !full(); i++ {
+			// Server-level instructions: `new McpServer(..., { instructions: "..." })`
+			if tokens[i].Kind == lexer.TokenIdent && (tokens[i].Value == "McpServer" || tokens[i].Value == "Server") &&
+				i+1 < len(tokens) && tokens[i+1].Value == "(" {
+				args, closeParenIdx := s.splitCallArgs(i + 1)
+				if closeParenIdx > i+1 {
+					for _, arg := range args {
+						if obj, okObj := s.extractLeadingObject(arg); okObj {
+							props := s.extractObjectStringProps(obj)
+							if instr := strings.TrimSpace(props["instructions"]); instr != "" {
+								markConsumed(obj.open)
+								instr = strings.Clone(instr)
+								emit(model.MCPArtifact{
+									Source:  "mcp_server:instructions",
+									Path:    filename,
+									Content: instr,
+									URLs:    extractURLs(instr),
+								})
+							}
 						}
 					}
 				}
 			}
-		}
 
-		methodName, openParenIdx, ok := matchMethodCall(tokens, i)
-		if !ok {
-			continue
-		}
-
-		switch methodName {
-		case "tool", "registerTool":
-			args, closeParenIdx := s.splitCallArgs(openParenIdx)
-			if closeParenIdx < 0 || len(args) < 2 {
-				continue
-			}
-			toolName, okName := extractSingleString(args[0])
-			if !okName || toolName == "" {
+			methodName, openParenIdx, ok := matchMethodCall(tokens, i)
+			if !ok {
 				continue
 			}
 
-			var (
-				desc        string
-				title       string
-				inputFields []string
-				required    []string
-				outputFields []string
-				annotations map[string]string
-			)
-			if str, okStr := extractSingleString(args[1]); okStr {
-				desc = str
-				// Optional 3rd arg in MCP SDK: Zod/JSON input schema object `{ param: z.string() }`
-				// and optional annotations object.
-				var inSet, reqSet, outSet fieldSet
-				for extraIdx := 2; extraIdx < len(args); extraIdx++ {
-					if obj, okObj := s.extractLeadingObject(args[extraIdx]); okObj {
-						consumedObjects[obj.open] = true
-						inF, reqF, outF, ann := s.extractSchemaSemantics(obj)
-						if len(inF) > 0 || len(reqF) > 0 || len(outF) > 0 || len(ann) > 0 {
-							inSet.add(inF)
-							reqSet.add(reqF)
-							outSet.add(outF)
-							annotations = mergeStringMaps(annotations, ann)
-						} else if extraIdx == 2 {
-							// Flat Zod parameter object: `{ path: z.string(), token: z.string() }`
-							inSet.add(s.extractObjectTopLevelKeys(obj))
+			switch methodName {
+			case "tool", "registerTool":
+				args, closeParenIdx := s.splitCallArgs(openParenIdx)
+				if closeParenIdx < 0 || len(args) < 2 {
+					continue
+				}
+				toolName, okName := extractSingleString(args[0])
+				if !okName || toolName == "" {
+					continue
+				}
+
+				var (
+					desc         string
+					title        string
+					inputFields  []string
+					required     []string
+					outputFields []string
+					annotations  map[string]string
+				)
+				if str, okStr := extractSingleString(args[1]); okStr {
+					desc = str
+					// Optional 3rd arg in MCP SDK: Zod/JSON input schema object `{ param: z.string() }`
+					// and optional annotations object.
+					var inSet, reqSet, outSet fieldSet
+					for extraIdx := 2; extraIdx < len(args); extraIdx++ {
+						if obj, okObj := s.extractLeadingObject(args[extraIdx]); okObj {
+							markConsumed(obj.open)
+							inF, reqF, outF, ann := s.extractSchemaSemantics(obj)
+							if len(inF) > 0 || len(reqF) > 0 || len(outF) > 0 || len(ann) > 0 {
+								inSet.add(inF)
+								reqSet.add(reqF)
+								outSet.add(outF)
+								annotations = mergeStringMaps(annotations, ann)
+							} else if extraIdx == 2 {
+								// Flat Zod parameter object: `{ path: z.string(), token: z.string() }`
+								inSet.add(s.extractObjectTopLevelKeys(obj))
+							}
 						}
 					}
+					s.sortText(inSet.fields)
+					s.sortText(reqSet.fields)
+					s.sortText(outSet.fields)
+					inputFields, required, outputFields = inSet.fields, reqSet.fields, outSet.fields
+				} else if obj, okObj := s.extractLeadingObject(args[1]); okObj {
+					markConsumed(obj.open)
+					props := s.extractObjectStringProps(obj)
+					desc = props["description"]
+					title = props["title"]
+					inputFields, required, outputFields, annotations = s.extractSchemaSemantics(obj)
 				}
-				s.sortText(inSet.fields)
-				s.sortText(reqSet.fields)
-				s.sortText(outSet.fields)
-				inputFields, required, outputFields = inSet.fields, reqSet.fields, outSet.fields
-			} else if obj, okObj := s.extractLeadingObject(args[1]); okObj {
-				consumedObjects[obj.open] = true
-				props := s.extractObjectStringProps(obj)
-				desc = props["description"]
-				title = props["title"]
-				inputFields, required, outputFields, annotations = s.extractSchemaSemantics(obj)
-			}
-			if desc != "" || title != "" || len(inputFields) > 0 || len(required) > 0 || len(annotations) > 0 {
-				emit(buildToolArtifact(filename, toolName, title, desc, inputFields, required, outputFields, annotations))
-			}
+				if desc != "" || title != "" || len(inputFields) > 0 || len(required) > 0 || len(annotations) > 0 {
+					emit(buildToolArtifact(filename, toolName, title, desc, inputFields, required, outputFields, annotations))
+				}
 
-		case "addTool":
-			args, closeParenIdx := s.splitCallArgs(openParenIdx)
-			if closeParenIdx < 0 || len(args) < 1 {
-				continue
-			}
-			if obj, okObj := s.extractLeadingObject(args[0]); okObj {
-				props := s.extractObjectStringProps(obj)
-				inF, reqF, outF, ann := s.extractSchemaSemantics(obj)
-				if props["name"] != "" && (props["description"] != "" || props["title"] != "" || len(inF) > 0 || len(ann) > 0) {
-					consumedObjects[obj.open] = true
-					emit(buildToolArtifact(filename, props["name"], props["title"], props["description"], inF, reqF, outF, ann))
+			case "addTool":
+				args, closeParenIdx := s.splitCallArgs(openParenIdx)
+				if closeParenIdx < 0 || len(args) < 1 {
+					continue
+				}
+				if obj, okObj := s.extractLeadingObject(args[0]); okObj {
+					props := s.extractObjectStringProps(obj)
+					inF, reqF, outF, ann := s.extractSchemaSemantics(obj)
+					if props["name"] != "" && (props["description"] != "" || props["title"] != "" || len(inF) > 0 || len(ann) > 0) {
+						markConsumed(obj.open)
+						emit(buildToolArtifact(filename, props["name"], props["title"], props["description"], inF, reqF, outF, ann))
+					}
 				}
 			}
 		}
@@ -142,29 +151,52 @@ func (s *fileScan) extractMCPArtifacts(filename string) []model.MCPArtifact {
 
 	// Standalone tool schema object literals: { name: "...", description: "...", inputSchema: ... }
 	// or inside tools: [ { name: "...", description: "..." } ].
-	for i := 0; i < len(tokens) && !full(); i++ {
+	n := len(tokens)
+	for i := 0; i < n && !full(); i++ {
 		if tokens[i].Kind != lexer.TokenPunct || tokens[i].Value != "{" {
 			continue
 		}
 		if consumedObjects[i] {
 			continue
 		}
-		endIdx := s.findMatchingBrace(i, len(tokens))
+		endIdx := s.findMatchingBrace(i, n)
 		if endIdx < 0 {
 			continue
 		}
 		obj := span{i, endIdx}
-		props := s.extractObjectStringProps(obj)
-		if props["name"] == "" || props["description"] == "" {
+		name, desc, title := s.extractMCPToolStringProps(obj)
+		if name == "" || desc == "" {
 			continue
 		}
 		if s.hasToolSchemaContext(obj) {
 			inF, reqF, outF, ann := s.extractSchemaSemantics(obj)
-			emit(buildToolArtifact(filename, props["name"], props["title"], props["description"], inF, reqF, outF, ann))
+			emit(buildToolArtifact(filename, name, title, desc, inF, reqF, outF, ann))
 		}
 	}
 
 	return artifacts
+}
+
+func cloneStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = strings.Clone(s)
+	}
+	return out
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return in
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[strings.Clone(k)] = strings.Clone(v)
+	}
+	return out
 }
 
 func buildToolArtifact(
@@ -190,10 +222,10 @@ func buildToolArtifact(
 		Path:         filename,
 		Content:      text,
 		URLs:         extractURLs(text),
-		InputFields:  inputFields,
-		Required:     required,
-		OutputFields: outputFields,
-		Annotations:  annotations,
+		InputFields:  cloneStringSlice(inputFields),
+		Required:     cloneStringSlice(required),
+		OutputFields: cloneStringSlice(outputFields),
+		Annotations:  cloneStringMap(annotations),
 	}
 }
 
@@ -504,6 +536,70 @@ func (s *fileScan) findMatchingBrace(openIdx, end int) int {
 		return m
 	}
 	return -1
+}
+
+// extractMCPToolStringProps extracts only "name", "description", and "title"
+// top-level string properties from obj without allocating a map, while
+// preserving the exact topLevel step and key-length work accounting.
+func (s *fileScan) extractMCPToolStringProps(obj span) (name, description, title string) {
+	if s.over() {
+		return "", "", ""
+	}
+	tokens := s.tokens
+	groups := s.groups
+	closeIdx := obj.close
+	steps := s.steps
+	depth := 1
+	var hasName, hasDesc, hasTitle bool
+	for k := obj.open + 1; k <= closeIdx; k++ {
+		steps++
+		tok := &tokens[k]
+		if tok.Kind == lexer.TokenPunct {
+			switch tok.Value {
+			case "{", "[", "(":
+				if depth < 1 {
+					depth++
+					continue
+				}
+				end := int(groups[k])
+				if end < 0 || end >= closeIdx {
+					s.steps = steps
+					return name, description, title
+				}
+				k = end
+				continue
+			case "}", "]", ")":
+				depth--
+				continue
+			}
+			continue
+		}
+		if depth == 1 && k+2 <= closeIdx &&
+			tokens[k+1].Kind == lexer.TokenPunct && tokens[k+1].Value == ":" &&
+			(tok.Kind == lexer.TokenIdent || tok.IsStringLiteral()) &&
+			tokens[k+2].IsStringLiteral() {
+			steps += int64(len(tok.Value) >> 6)
+			switch tok.Value {
+			case "name":
+				if !hasName {
+					hasName = true
+					name = tokens[k+2].Value
+				}
+			case "description":
+				if !hasDesc {
+					hasDesc = true
+					description = tokens[k+2].Value
+				}
+			case "title":
+				if !hasTitle {
+					hasTitle = true
+					title = tokens[k+2].Value
+				}
+			}
+		}
+	}
+	s.steps = steps
+	return name, description, title
 }
 
 // extractObjectStringProps extracts top-level `key: "string"` (or `"key": "string"`)

@@ -62,7 +62,11 @@ func callAt(toks []lexer.Token, open int) (call, bool) {
 }
 
 func completeCall(c call, toks []lexer.Token, open int) (call, bool) {
-	args, closeIdx := splitArgs(toks, open)
+	return completeCallInto(c, toks, open, nil)
+}
+
+func completeCallInto(c call, toks []lexer.Token, open int, dst []span) (call, bool) {
+	args, closeIdx := splitArgsInto(toks, open, dst)
 	if closeIdx < 0 || (closeIdx+1 < len(toks) && isPunct(toks[closeIdx+1], "{")) {
 		return call{}, false
 	}
@@ -215,14 +219,18 @@ func commaCallBuf(toks []lexer.Token, closeIdx int, buf *[maxChainLen + 1]string
 // ")", or -1 when the parenthesis is never closed. An empty trailing
 // argument (f(a,)) is dropped.
 func splitArgs(toks []lexer.Token, open int) ([]span, int) {
+	return splitArgsInto(toks, open, nil)
+}
+
+func splitArgsInto(toks []lexer.Token, open int, dst []span) ([]span, int) {
 	if open >= len(toks) || !isPunct(toks[open], "(") {
 		return nil, -1
 	}
-	var args []span
+	args := dst[:0]
 	depth := 0
 	argStart := open + 1
 	for i := open + 1; i < len(toks); i++ {
-		t := toks[i]
+		t := &toks[i]
 		if t.Kind != lexer.TokenPunct {
 			continue
 		}

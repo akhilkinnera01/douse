@@ -270,6 +270,10 @@ type dxAnalysis struct {
 // Results are in token order and depend only on the tokens.
 func findDownloadExec(tokens []lexer.Token) []downloadExecFinding {
 	net, exec, sink := scanDownloadExecCandidates(tokens)
+	return findDownloadExecWithCandidates(tokens, net, exec, sink)
+}
+
+func findDownloadExecWithCandidates(tokens []lexer.Token, net, exec, sink bool) []downloadExecFinding {
 	runFlow := net && (sink || exec)
 	if !exec && !runFlow {
 		return nil
@@ -1461,7 +1465,7 @@ func (a *dxAnalysis) requireCallAt(i, depth int) (string, int, bool) {
 	// process.getBuiltinModule("m") / module._load("m") / Module._load("m")
 	// and globalThis.process.getBuiltinModule("m").
 	base := i
-	if base+2 < n && t[base].Kind == lexer.TokenIdent && globalObjects[t[base].Value] && t[base+1].Value == "." {
+	if base+2 < n && t[base].Kind == lexer.TokenIdent && isGlobalObject(t[base].Value) && t[base+1].Value == "." {
 		base += 2
 	}
 	if base+5 < n && t[base].Kind == lexer.TokenIdent && t[base+1].Value == "." &&
@@ -1555,7 +1559,7 @@ func (a *dxAnalysis) downloadCall(c *dxCall) bool {
 	if !c.member && c.name == "fetch" {
 		return true
 	}
-	if c.member && c.name == "fetch" && c.recvTo-c.recvFrom == 1 && globalObjects[t[c.recvFrom].Value] && a.resolve(t[c.recvFrom].Value, c.recvFrom) < 0 {
+	if c.member && c.name == "fetch" && c.recvTo-c.recvFrom == 1 && isGlobalObject(t[c.recvFrom].Value) && a.resolve(t[c.recvFrom].Value, c.recvFrom) < 0 {
 		return true
 	}
 	mod, exp, ok := a.moduleExport(c)
@@ -2232,7 +2236,7 @@ func (a *dxAnalysis) codeSink(c *dxCall) (string, bool) {
 	}
 	if c.member && (c.name == "eval" || c.name == "Function") && c.recvTo-c.recvFrom == 1 {
 		r := t[c.recvFrom].Value
-		if globalObjects[r] && a.resolve(r, c.recvFrom) < 0 {
+		if isGlobalObject(r) && a.resolve(r, c.recvFrom) < 0 {
 			return r + "." + c.name + "()", true
 		}
 	}
@@ -2255,7 +2259,7 @@ func (a *dxAnalysis) codeRef(c *dxCall) (string, bool) {
 	case e-s == 1 && t[s].Kind == lexer.TokenIdent && (t[s].Value == "eval" || t[s].Value == "Function") && a.resolve(t[s].Value, s) < 0:
 		return t[s].Value + "()", true
 	case e-s == 3 && t[s].Kind == lexer.TokenIdent && t[s+1].Value == "." && t[s+2].Kind == lexer.TokenIdent:
-		if globalObjects[t[s].Value] && (t[s+2].Value == "eval" || t[s+2].Value == "Function") && a.resolve(t[s].Value, s) < 0 {
+		if isGlobalObject(t[s].Value) && (t[s+2].Value == "eval" || t[s+2].Value == "Function") && a.resolve(t[s].Value, s) < 0 {
 			return t[s].Value + "." + t[s+2].Value + "()", true
 		}
 		if b := a.resolve(t[s].Value, s); b >= 0 && isVMModule(a.binds[b].module) && isModuleObject(a.binds[b].export) && vmCodeExports[t[s+2].Value] {
