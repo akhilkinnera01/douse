@@ -21,7 +21,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 13
+const AnalyzerVersion = 14
 
 const (
 	maxSnippetLen      = 160

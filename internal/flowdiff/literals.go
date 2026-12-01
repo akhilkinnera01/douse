@@ -143,10 +143,9 @@ func appendURLs(out []literal, t string) []literal {
 	if strings.HasPrefix(t, "//") {
 		t = "https:" + t
 	}
-	lower := strings.ToLower(t)
 	found := 0
-	for pos := 0; pos < len(lower) && found < maxLiteralsPerString; {
-		idx := nextURLScheme(lower, pos)
+	for pos := 0; pos < len(t) && found < maxLiteralsPerString; {
+		idx := nextURLScheme(t, pos)
 		if idx < 0 {
 			break
 		}
@@ -205,14 +204,24 @@ func cleanPath(p string) string {
 
 var urlSchemes = [...]string{"https://", "http://", "wss://", "ws://"}
 
-func nextURLScheme(lower string, from int) int {
-	best := -1
-	for _, scheme := range urlSchemes {
-		if idx := strings.Index(lower[from:], scheme); idx >= 0 && (best < 0 || from+idx < best) {
-			best = from + idx
+// Find scheme delimiters in the original bytes. Unicode case conversion can
+// change byte lengths, whereas the returned offset indexes the original text.
+func nextURLScheme(text string, from int) int {
+	for search := from; search < len(text); {
+		offset := strings.Index(text[search:], "://")
+		if offset < 0 {
+			return -1
 		}
+		colon := search + offset
+		for _, scheme := range urlSchemes {
+			start := colon + 3 - len(scheme)
+			if start >= from && strings.EqualFold(text[start:colon+3], scheme) {
+				return start
+			}
+		}
+		search = colon + 3
 	}
-	return best
+	return -1
 }
 
 func isURLStopByte(b byte) bool {

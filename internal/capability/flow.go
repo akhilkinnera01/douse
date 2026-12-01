@@ -24,7 +24,7 @@ func analysisTokens(name string, src []byte) []lexer.Token {
 
 // newFlowSummarizer starts the flow summary stored with a fingerprint. The
 // fingerprint loop feeds it each analyzable file with the tokens it already
-// has, so files are lexed once. Analyzer 13 rebuilds older cached fingerprints. If the walk exceeds its time
+// has, so files are lexed once. The current analyzer rebuilds older cached fingerprints. If the walk exceeds its time
 // valve the summary is marked Partial and a diff against it fails open.
 func newFlowSummarizer() *flowdiff.Summarizer {
 	return flowdiff.NewSummarizer(flowFrontend, flowdiff.DefaultLimits())
