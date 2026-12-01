@@ -192,6 +192,12 @@ func (s *Server) tryServeFromCAS(
 	return tarballEvalResult{decision: decision, data: tgzBytes}, true, nil
 }
 
+// ValidateTarballManifestIdentity verifies that an inspected tarball carries a
+// package.json whose name and version match the expected package and version.
+func ValidateTarballManifestIdentity(pkg, ver string, res *tarball.Result) error {
+	return validateTarballManifestIdentity(pkg, ver, res)
+}
+
 func validateTarballManifestIdentity(pkg, ver string, res *tarball.Result) error {
 	if res == nil || !res.HasPackage {
 		return errors.New("tarball missing required package.json manifest")

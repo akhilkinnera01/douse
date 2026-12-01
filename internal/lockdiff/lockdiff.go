@@ -1,0 +1,1217 @@
+// Package lockdiff diffs two npm package-lock.json files (v1, v2, or v3) across
+// the full transitive dependency graph, flagging integrity mutations,
+// non-registry resolved URLs, newly added install scripts, and (in online mode)
+// full capability-delta, MCP, and flow-diff policy escalations with shared
+// proxy manifest-identity verification, SSRF egress protection, and global
+// in-flight memory budgeting.
+package lockdiff
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/akhilkinnera01/capgate/internal/capability"
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
+	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/osv"
+	"github.com/akhilkinnera01/capgate/internal/policy"
+	"github.com/akhilkinnera01/capgate/internal/proxy"
+	"github.com/akhilkinnera01/capgate/internal/sarif"
+	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/capgate/internal/tarball"
+)
+
+const (
+	defaultRegistryURL       = "https://registry.npmjs.org"
+	defaultConcurrency       = 8
+	defaultFetchTimeout      = 45 * time.Second
+	defaultMaxInFlightBytes  = 256 << 20 // 256 MiB archive inspection budget (matches proxy archive share)
+	defaultMaxPackumentBytes = 64 << 20  // 64 MiB cap on upstream packument JSON
+	maxLockfileEntries       = 100_000
+	defaultMaxTarballCap     = tarball.DefaultMaxCompressedBytes
+	agedPredecessorWindow    = 72 * time.Hour
+	maxAgedCandidates        = 4
+)
+
+// ChangeKind classifies how a package changed between base and head lockfiles.
+type ChangeKind string
+
+const (
+	ChangeAdded             ChangeKind = "ADDED"
+	ChangeUpgrade           ChangeKind = "UPGRADE"
+	ChangeDowngrade         ChangeKind = "DOWNGRADE"
+	ChangeIntegrityMutation ChangeKind = "INTEGRITY_MUTATION"
+)
+
+// Entry represents one resolved dependency record in a lockfile.
+type Entry struct {
+	Path             string `json:"path,omitempty"`
+	Package          string `json:"package"`
+	Version          string `json:"version"`
+	Resolved         string `json:"resolved,omitempty"`
+	Integrity        string `json:"integrity,omitempty"`
+	SHA512           string `json:"sha512,omitempty"`
+	HasInstallScript bool   `json:"has_install_script,omitempty"`
+	Dev              bool   `json:"dev,omitempty"`
+	Optional         bool   `json:"optional,omitempty"`
+}
+
+// Lockfile holds the normalized entries parsed from a package-lock.json file.
+type Lockfile struct {
+	LockfileVersion int
+	Entries         []Entry
+}
+
+// Change describes a single transitive package delta between base and head.
+type Change struct {
+	Kind               ChangeKind `json:"kind"`
+	Package            string     `json:"package"`
+	PrevVersion        string     `json:"prev_version,omitempty"`
+	NextVersion        string     `json:"next_version"`
+	PrevSHA512         string     `json:"prev_sha512,omitempty"`
+	NextSHA512         string     `json:"next_sha512,omitempty"`
+	PrevResolved       string     `json:"prev_resolved,omitempty"`
+	NextResolved       string     `json:"next_resolved,omitempty"`
+	NonRegistry        bool       `json:"non_registry,omitempty"`
+	InstallScriptAdded bool       `json:"install_script_added,omitempty"`
+	MissingIntegrity   bool       `json:"missing_integrity,omitempty"`
+	Dev                bool       `json:"dev,omitempty"`
+	Optional           bool       `json:"optional,omitempty"`
+}
+
+// Options configures lockfile diff evaluation.
+type Options struct {
+	Offline          bool
+	RegistryURL      string
+	AllowPrivate     bool
+	AllowedHosts     []string
+	Concurrency      int
+	MaxInFlightBytes int64
+	FetchTimeout     time.Duration
+	TarballLimits    tarball.Limits
+	Engine           *policy.Engine
+	OSVClient        *osv.Client
+	Profile          policy.Profile
+	FlowDiff         flowdiff.Mode
+	HTTPClient       *http.Client
+	Now              func() time.Time
+	BasePath         string
+	HeadPath         string
+}
+
+// ItemResult records the security verdict for one changed transitive package.
+type ItemResult struct {
+	Change         Change                `json:"change"`
+	BaselineSource string                `json:"baseline_source,omitempty"`
+	Decision       model.DecisionKind    `json:"decision"`
+	Reason         string                `json:"reason,omitempty"`
+	PolicyResult   *model.PolicyDecision `json:"policy_decision,omitempty"`
+	Error          string                `json:"error,omitempty"`
+}
+
+// Report aggregates all findings across a transitive lockfile PR diff.
+type Report struct {
+	BaseLockfile       string         `json:"base_lockfile,omitempty"`
+	HeadLockfile       string         `json:"head_lockfile,omitempty"`
+	Mode               string         `json:"mode"`
+	Profile            policy.Profile `json:"profile"`
+	FlowDiff           flowdiff.Mode  `json:"flow_diff,omitempty"`
+	TotalChanged       int            `json:"total_changed"`
+	Added              int            `json:"added"`
+	Upgraded           int            `json:"upgraded"`
+	Downgraded         int            `json:"downgraded"`
+	Removed            int            `json:"removed"`
+	IntegrityMutations int            `json:"integrity_mutations"`
+	NonRegistryAdded   int            `json:"non_registry_added"`
+	Quarantined        int            `json:"quarantined"`
+	Warned             int            `json:"warned"`
+	Allowed            int            `json:"allowed"`
+	Errors             int            `json:"errors"`
+	Passed             bool           `json:"passed"`
+	Items              []ItemResult   `json:"items"`
+}
+
+type rawLockfile struct {
+	LockfileVersion int                     `json:"lockfileVersion"`
+	Packages        map[string]rawLockPkg   `json:"packages"`
+	Dependencies    map[string]rawLockV1Dep `json:"dependencies"`
+}
+
+type rawLockPkg struct {
+	Name             string `json:"name"`
+	Version          string `json:"version"`
+	Resolved         string `json:"resolved"`
+	Integrity        string `json:"integrity"`
+	HasInstallScript bool   `json:"hasInstallScript"`
+	Dev              bool   `json:"dev"`
+	Optional         bool   `json:"optional"`
+	Link             bool   `json:"link"`
+}
+
+type rawLockV1Dep struct {
+	Version      string                  `json:"version"`
+	Resolved     string                  `json:"resolved"`
+	Integrity    string                  `json:"integrity"`
+	Dev          bool                    `json:"dev"`
+	Optional     bool                    `json:"optional"`
+	Dependencies map[string]rawLockV1Dep `json:"dependencies"`
+}
+
+// ParseLockfile parses and validates an npm package-lock.json (v1, v2, or v3).
+// Non-lockfile JSON documents and unsupported lockfile versions fail closed.
+func ParseLockfile(data []byte) (Lockfile, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return Lockfile{}, errors.New("parse package-lock.json: empty input")
+	}
+	var raw rawLockfile
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return Lockfile{}, fmt.Errorf("parse package-lock.json: %w", err)
+	}
+	if raw.Packages == nil && raw.Dependencies == nil {
+		return Lockfile{}, errors.New("parse package-lock.json: unsupported or unrecognized lockfile schema (missing packages and dependencies)")
+	}
+	if raw.LockfileVersion != 0 && (raw.LockfileVersion < 1 || raw.LockfileVersion > 3) {
+		return Lockfile{}, fmt.Errorf("parse package-lock.json: unsupported lockfileVersion %d (supported: 1, 2, 3)", raw.LockfileVersion)
+	}
+	if raw.LockfileVersion == 0 && len(raw.Packages) == 0 && len(raw.Dependencies) == 0 {
+		return Lockfile{}, errors.New("parse package-lock.json: missing lockfileVersion and entries")
+	}
+
+	lf := Lockfile{LockfileVersion: raw.LockfileVersion}
+
+	if len(raw.Packages) > 0 {
+		if len(raw.Packages) > maxLockfileEntries {
+			return Lockfile{}, fmt.Errorf("lockfile exceeds max %d entries", maxLockfileEntries)
+		}
+		paths := make([]string, 0, len(raw.Packages))
+		for p := range raw.Packages {
+			paths = append(paths, p)
+		}
+		slices.Sort(paths)
+		for _, p := range paths {
+			entry := raw.Packages[p]
+			if p == "" || entry.Link {
+				continue
+			}
+			pkg := strings.TrimSpace(entry.Name)
+			if pkg == "" {
+				pkg = packageNameFromLockPath(p)
+			}
+			ver := strings.TrimSpace(entry.Version)
+			if pkg == "" || (ver == "" && strings.TrimSpace(entry.Resolved) == "") {
+				continue
+			}
+			lf.Entries = append(lf.Entries, Entry{
+				Path:             p,
+				Package:          pkg,
+				Version:          ver,
+				Resolved:         strings.TrimSpace(entry.Resolved),
+				Integrity:        strings.TrimSpace(entry.Integrity),
+				SHA512:           ParseIntegritySHA512(entry.Integrity),
+				HasInstallScript: entry.HasInstallScript,
+				Dev:              entry.Dev,
+				Optional:         entry.Optional,
+			})
+		}
+		return lf, nil
+	}
+
+	if len(raw.Dependencies) > 0 {
+		var walk func(prefix string, deps map[string]rawLockV1Dep) error
+		walk = func(prefix string, deps map[string]rawLockV1Dep) error {
+			names := make([]string, 0, len(deps))
+			for n := range deps {
+				names = append(names, n)
+			}
+			slices.Sort(names)
+			for _, name := range names {
+				if len(lf.Entries) >= maxLockfileEntries {
+					return fmt.Errorf("lockfile exceeds max %d entries", maxLockfileEntries)
+				}
+				dep := deps[name]
+				p := prefix + "node_modules/" + name
+				ver := strings.TrimSpace(dep.Version)
+				resolved := strings.TrimSpace(dep.Resolved)
+				if resolved == "" && isURLSpec(ver) {
+					resolved = ver
+				}
+				lf.Entries = append(lf.Entries, Entry{
+					Path:      p,
+					Package:   strings.TrimSpace(name),
+					Version:   ver,
+					Resolved:  resolved,
+					Integrity: strings.TrimSpace(dep.Integrity),
+					SHA512:    ParseIntegritySHA512(dep.Integrity),
+					Dev:       dep.Dev,
+					Optional:  dep.Optional,
+				})
+				if len(dep.Dependencies) > 0 {
+					if err := walk(p+"/", dep.Dependencies); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		if err := walk("", raw.Dependencies); err != nil {
+			return Lockfile{}, err
+		}
+	}
+	return lf, nil
+}
+
+// ParseIntegritySHA512 extracts a 128-character lowercase hex SHA-512 digest
+// from an SRI string like "sha512-<base64>".
+func ParseIntegritySHA512(integrity string) string {
+	for _, token := range strings.Fields(integrity) {
+		if !strings.HasPrefix(token, "sha512-") {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(token, "sha512-"))
+		if err != nil || len(raw) != sha512.Size {
+			continue
+		}
+		return hex.EncodeToString(raw)
+	}
+	return ""
+}
+
+func packageNameFromLockPath(pathKey string) string {
+	const marker = "node_modules/"
+	idx := strings.LastIndex(pathKey, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.TrimPrefix(pathKey[idx+len(marker):], "/")
+	if rest == "" {
+		return ""
+	}
+	parts := strings.Split(rest, "/")
+	if strings.HasPrefix(parts[0], "@") && len(parts) >= 2 {
+		return parts[0] + "/" + parts[1]
+	}
+	return parts[0]
+}
+
+// ComputeChanges computes transitive package deltas from base to head, along
+// with the number of packages removed in head.
+func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts []string) ([]Change, int) {
+	allowedHosts := buildAllowedHosts(registryURL, extraAllowedHosts)
+
+	baseByPkg := make(map[string][]Entry)
+	for _, e := range base.Entries {
+		baseByPkg[e.Package] = append(baseByPkg[e.Package], e)
+	}
+
+	headPkgs := make(map[string]bool)
+	seenHead := make(map[string]bool)
+	var changes []Change
+
+	for _, he := range head.Entries {
+		headPkgs[he.Package] = true
+		dedupKey := he.Package + "\x00" + he.Version + "\x00" + he.SHA512 + "\x00" + he.Resolved
+		if seenHead[dedupKey] {
+			continue
+		}
+		seenHead[dedupKey] = true
+
+		baseList := baseByPkg[he.Package]
+		nonReg := isNonRegistryResolved(he.Resolved, allowedHosts)
+		missingInt := he.SHA512 == "" && !nonReg
+
+		// Exact (version, sha512, resolved) match in base means unchanged.
+		exactMatch := false
+		var sameVerMismatch *Entry
+		for i := range baseList {
+			be := &baseList[i]
+			if be.Version == he.Version {
+				if be.SHA512 == he.SHA512 && be.Integrity == he.Integrity && be.Resolved == he.Resolved {
+					exactMatch = true
+					break
+				}
+				sameVerMismatch = be
+			}
+		}
+		if exactMatch {
+			continue
+		}
+
+		if sameVerMismatch != nil {
+			changes = append(changes, Change{
+				Kind:               ChangeIntegrityMutation,
+				Package:            he.Package,
+				PrevVersion:        sameVerMismatch.Version,
+				NextVersion:        he.Version,
+				PrevSHA512:         sameVerMismatch.SHA512,
+				NextSHA512:         he.SHA512,
+				PrevResolved:       sameVerMismatch.Resolved,
+				NextResolved:       he.Resolved,
+				NonRegistry:        nonReg,
+				InstallScriptAdded: he.HasInstallScript && !sameVerMismatch.HasInstallScript,
+				MissingIntegrity:   missingInt,
+				Dev:                he.Dev,
+				Optional:           he.Optional,
+			})
+			continue
+		}
+
+		if len(baseList) == 0 {
+			changes = append(changes, Change{
+				Kind:               ChangeAdded,
+				Package:            he.Package,
+				NextVersion:        he.Version,
+				NextSHA512:         he.SHA512,
+				NextResolved:       he.Resolved,
+				NonRegistry:        nonReg,
+				InstallScriptAdded: he.HasInstallScript,
+				MissingIntegrity:   missingInt,
+				Dev:                he.Dev,
+				Optional:           he.Optional,
+			})
+			continue
+		}
+
+		prev := pickClosestBaseline(baseList, he.Version)
+		kind := ChangeUpgrade
+		if cmpSemver(he.Version, prev.Version) < 0 {
+			kind = ChangeDowngrade
+		}
+		changes = append(changes, Change{
+			Kind:               kind,
+			Package:            he.Package,
+			PrevVersion:        prev.Version,
+			NextVersion:        he.Version,
+			PrevSHA512:         prev.SHA512,
+			NextSHA512:         he.SHA512,
+			PrevResolved:       prev.Resolved,
+			NextResolved:       he.Resolved,
+			NonRegistry:        nonReg,
+			InstallScriptAdded: he.HasInstallScript && !prev.HasInstallScript,
+			MissingIntegrity:   missingInt,
+			Dev:                he.Dev,
+			Optional:           he.Optional,
+		})
+	}
+
+	removed := 0
+	for pkg := range baseByPkg {
+		if !headPkgs[pkg] {
+			removed++
+		}
+	}
+
+	slices.SortFunc(changes, func(a, b Change) int {
+		if a.Package != b.Package {
+			return strings.Compare(a.Package, b.Package)
+		}
+		if a.NextVersion != b.NextVersion {
+			return strings.Compare(a.NextVersion, b.NextVersion)
+		}
+		return strings.Compare(string(a.Kind), string(b.Kind))
+	})
+	return changes, removed
+}
+
+func pickClosestBaseline(baseList []Entry, targetVer string) Entry {
+	var bestOlder *Entry
+	bestAny := baseList[0]
+	for i := range baseList {
+		cand := baseList[i]
+		if cmpSemver(cand.Version, bestAny.Version) > 0 {
+			bestAny = cand
+		}
+		if cmpSemver(cand.Version, targetVer) < 0 {
+			if bestOlder == nil || cmpSemver(cand.Version, bestOlder.Version) > 0 {
+				c := cand
+				bestOlder = &c
+			}
+		}
+	}
+	if bestOlder != nil {
+		return *bestOlder
+	}
+	return bestAny
+}
+
+// Evaluate checks all transitive lockfile changes in offline or online mode.
+// In online mode, archive inspection shares proxy's byte-weighted memory
+// budget, SSRF egress client, and package.json manifest-identity verification.
+func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, error) {
+	if opts.RegistryURL == "" {
+		opts.RegistryURL = defaultRegistryURL
+	}
+	if opts.Concurrency <= 0 {
+		opts.Concurrency = defaultConcurrency
+	}
+	if opts.MaxInFlightBytes == 0 {
+		opts.MaxInFlightBytes = defaultMaxInFlightBytes
+	}
+	if opts.FetchTimeout <= 0 {
+		opts.FetchTimeout = defaultFetchTimeout
+	}
+	if opts.TarballLimits.MaxCompressedBytes == 0 {
+		opts.TarballLimits = tarball.DefaultLimits()
+	}
+	if opts.Profile == "" {
+		opts.Profile = policy.ProfileBalanced
+	}
+	if opts.FlowDiff == "" {
+		opts.FlowDiff = flowdiff.ModeShadow
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Engine == nil {
+		polOpts, err := policy.OptionsForProfile(opts.Profile)
+		if err != nil {
+			return nil, err
+		}
+		polOpts.FlowDiff = opts.FlowDiff
+		polOpts.OSVClient = opts.OSVClient
+		opts.Engine = policy.NewEngine(polOpts)
+	}
+
+	changes, removed := ComputeChanges(base, head, opts.RegistryURL, opts.AllowedHosts)
+
+	mode := "online"
+	if opts.Offline {
+		mode = "offline"
+	}
+	rep := &Report{
+		BaseLockfile: opts.BasePath,
+		HeadLockfile: opts.HeadPath,
+		Mode:         mode,
+		Profile:      opts.Profile,
+		FlowDiff:     opts.FlowDiff,
+		TotalChanged: len(changes),
+		Removed:      removed,
+		Items:        make([]ItemResult, len(changes)),
+	}
+
+	var client *http.Client
+	var regURL *url.URL
+	var budget *proxy.ByteBudget
+	if !opts.Offline && len(changes) > 0 {
+		var err error
+		regURL, err = url.Parse(opts.RegistryURL)
+		if err != nil || regURL.Host == "" {
+			return nil, fmt.Errorf("invalid registry URL %q", opts.RegistryURL)
+		}
+		if opts.HTTPClient != nil {
+			client = opts.HTTPClient
+		} else {
+			client = proxy.NewEgressHTTPClient(regURL, opts.AllowPrivate, opts.AllowedHosts, opts.FetchTimeout)
+		}
+		budget = proxy.NewByteBudget(opts.MaxInFlightBytes)
+	}
+
+	sem := make(chan struct{}, opts.Concurrency)
+	var wg sync.WaitGroup
+	for i, ch := range changes {
+		wg.Add(1)
+		go func(idx int, c Change) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				rep.Items[idx] = ItemResult{
+					Change:   c,
+					Decision: model.DecisionQuarantine,
+					Error:    ctx.Err().Error(),
+				}
+				return
+			}
+			rep.Items[idx] = evaluateOne(ctx, c, opts, client, regURL, budget)
+		}(i, ch)
+	}
+	wg.Wait()
+
+	for _, it := range rep.Items {
+		switch it.Change.Kind {
+		case ChangeAdded:
+			rep.Added++
+		case ChangeUpgrade:
+			rep.Upgraded++
+		case ChangeDowngrade:
+			rep.Downgraded++
+		case ChangeIntegrityMutation:
+			rep.IntegrityMutations++
+		}
+		if it.Change.NonRegistry {
+			rep.NonRegistryAdded++
+		}
+		if it.Error != "" {
+			rep.Errors++
+		}
+		switch it.Decision {
+		case model.DecisionQuarantine:
+			rep.Quarantined++
+		case model.DecisionAllowWarn:
+			rep.Warned++
+		default:
+			rep.Allowed++
+		}
+	}
+	rep.Passed = rep.Quarantined == 0 && rep.Errors == 0
+
+	slices.SortFunc(rep.Items, func(a, b ItemResult) int {
+		if sa, sb := decisionRank(a.Decision), decisionRank(b.Decision); sa != sb {
+			return sb - sa
+		}
+		if a.Change.Package != b.Change.Package {
+			return strings.Compare(a.Change.Package, b.Change.Package)
+		}
+		return strings.Compare(a.Change.NextVersion, b.Change.NextVersion)
+	})
+	return rep, nil
+}
+
+func decisionRank(d model.DecisionKind) int {
+	switch d {
+	case model.DecisionQuarantine:
+		return 3
+	case model.DecisionAllowWarn:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Client, regURL *url.URL, budget *proxy.ByteBudget) ItemResult {
+	var lockReasons []string
+	lockQuarantine := false
+	lockWarn := false
+
+	if c.Kind == ChangeIntegrityMutation {
+		lockQuarantine = true
+		lockReasons = append(lockReasons, fmt.Sprintf("integrity digest or resolved URL changed for existing version %s@%s", c.Package, c.NextVersion))
+	}
+	if c.NonRegistry {
+		lockQuarantine = true
+		lockReasons = append(lockReasons, fmt.Sprintf("non-registry resolved URL introduced: %s", c.NextResolved))
+	}
+	if c.InstallScriptAdded {
+		if opts.Profile == policy.ProfileStrict || c.Kind == ChangeAdded {
+			lockQuarantine = true
+		} else {
+			lockWarn = true
+		}
+		lockReasons = append(lockReasons, "lockfile metadata indicates newly introduced install script (hasInstallScript=true)")
+	}
+	if c.MissingIntegrity {
+		if opts.Profile == policy.ProfileStrict {
+			lockQuarantine = true
+		} else {
+			lockWarn = true
+		}
+		lockReasons = append(lockReasons, "missing sha512 integrity hash in head lockfile")
+	}
+
+	if opts.Offline || c.NonRegistry {
+		dec := model.DecisionAllowFastLane
+		reason := "offline metadata check: no lockfile-level violations"
+		if lockQuarantine {
+			dec = model.DecisionQuarantine
+			reason = strings.Join(lockReasons, "; ")
+		} else if lockWarn {
+			dec = model.DecisionAllowWarn
+			reason = strings.Join(lockReasons, "; ")
+		}
+		return ItemResult{
+			Change:   c,
+			Decision: dec,
+			Reason:   reason,
+		}
+	}
+
+	// Online mode: fetch, SRI-verify, manifest-identity-verify, and fingerprint head.
+	nextTarURL := resolveTarballURL(c.NextResolved, regURL, c.Package, c.NextVersion)
+	nextFP, err := fetchAndFingerprint(ctx, client, budget, nextTarURL, c.Package, c.NextVersion, c.NextSHA512, opts.TarballLimits)
+	if err != nil {
+		return ItemResult{
+			Change:   c,
+			Decision: model.DecisionQuarantine,
+			Reason:   "failed to fetch or verify head tarball",
+			Error:    err.Error(),
+		}
+	}
+
+	var prevFP *model.Fingerprint
+	baselineSource := "none"
+
+	if c.PrevVersion != "" && (c.Kind == ChangeUpgrade || c.Kind == ChangeDowngrade) {
+		prevTarURL := resolveTarballURL(c.PrevResolved, regURL, c.Package, c.PrevVersion)
+		fp, err := fetchAndFingerprint(ctx, client, budget, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits)
+		if err != nil {
+			return ItemResult{
+				Change:   c,
+				Decision: model.DecisionQuarantine,
+				Reason:   "failed to fetch or verify base tarball",
+				Error:    err.Error(),
+			}
+		}
+		prevFP = &fp
+		baselineSource = "lockfile_base"
+	} else if c.Kind == ChangeAdded {
+		// For newly added packages, look up an aged (>=72h) strictly older
+		// release from the registry packument (excluding OSV MAL-* releases)
+		// so adding established libraries such as axios is diffed against prior
+		// history instead of being falsely quarantined as brand-new.
+		if agedFP, agedVer, ok := fetchAgedPredecessor(ctx, client, budget, regURL, c.Package, c.NextVersion, opts); ok {
+			prevFP = &agedFP
+			c.PrevVersion = agedVer
+			baselineSource = "registry_aged_predecessor"
+			// If the aged predecessor already had install scripts, clear the
+			// lockfile-level "newly added install script" flag so delta policy
+			// governs consistently.
+			if len(agedFP.Scripts) > 0 && c.InstallScriptAdded {
+				c.InstallScriptAdded = false
+				lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(c, opts.Profile)
+			}
+		}
+	}
+
+	delta := proxy.ComputeFullDelta(prevFP, &nextFP)
+	polDec := opts.Engine.EvaluateWithContext(ctx, delta, nextFP, prevFP, nil, nil)
+
+	finalDec := polDec.Decision
+	reason := polDec.Reason
+	if lockQuarantine && finalDec != model.DecisionQuarantine {
+		finalDec = model.DecisionQuarantine
+		reason = strings.Join(append(lockReasons, polDec.Reason), "; ")
+	} else if lockWarn && finalDec == model.DecisionAllowFastLane {
+		finalDec = model.DecisionAllowWarn
+		reason = strings.Join(append(lockReasons, polDec.Reason), "; ")
+	}
+
+	return ItemResult{
+		Change:         c,
+		BaselineSource: baselineSource,
+		Decision:       finalDec,
+		Reason:         reason,
+		PolicyResult:   &polDec,
+	}
+}
+
+func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bool, reasons []string) {
+	if c.Kind == ChangeIntegrityMutation {
+		quarantine = true
+		reasons = append(reasons, fmt.Sprintf("integrity digest or resolved URL changed for existing version %s@%s", c.Package, c.NextVersion))
+	}
+	if c.NonRegistry {
+		quarantine = true
+		reasons = append(reasons, fmt.Sprintf("non-registry resolved URL introduced: %s", c.NextResolved))
+	}
+	if c.InstallScriptAdded {
+		if prof == policy.ProfileStrict || c.Kind == ChangeAdded {
+			quarantine = true
+		} else {
+			warn = true
+		}
+		reasons = append(reasons, "lockfile metadata indicates newly introduced install script (hasInstallScript=true)")
+	}
+	if c.MissingIntegrity {
+		if prof == policy.ProfileStrict {
+			quarantine = true
+		} else {
+			warn = true
+		}
+		reasons = append(reasons, "missing sha512 integrity hash in head lockfile")
+	}
+	return quarantine, warn, reasons
+}
+
+type packumentDoc struct {
+	Time     map[string]string `json:"time"`
+	Versions map[string]struct {
+		Dist struct {
+			Tarball   string `json:"tarball"`
+			Integrity string `json:"integrity"`
+		} `json:"dist"`
+	} `json:"versions"`
+}
+
+// fetchAgedPredecessor checks the registry packument for an established
+// (published >= 72h ago) strictly older release of pkg to serve as a
+// continuity baseline for ChangeAdded. Candidates flagged with an OSV MAL-*
+// advisory are skipped.
+func fetchAgedPredecessor(
+	ctx context.Context,
+	client *http.Client,
+	budget *proxy.ByteBudget,
+	regURL *url.URL,
+	pkg, targetVer string,
+	opts Options,
+) (model.Fingerprint, string, bool) {
+	packURL := strings.TrimRight(regURL.String(), "/") + "/" + escapePackageName(pkg)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, packURL, nil)
+	if err != nil {
+		return model.Fingerprint{}, "", false
+	}
+	// Force full packument so registry includes the time map.
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return model.Fingerprint{}, "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return model.Fingerprint{}, "", false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxPackumentBytes+1))
+	if err != nil || int64(len(raw)) > defaultMaxPackumentBytes {
+		return model.Fingerprint{}, "", false
+	}
+	var doc packumentDoc
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Time) == 0 {
+		return model.Fingerprint{}, "", false
+	}
+
+	now := opts.Now().UTC()
+	type candidate struct {
+		version   string
+		tarball   string
+		sha512Hex string
+	}
+	var cands []candidate
+	for ver, meta := range doc.Versions {
+		if ver == targetVer || cmpSemver(ver, targetVer) >= 0 {
+			continue
+		}
+		tsRaw, ok := doc.Time[ver]
+		if !ok {
+			continue
+		}
+		pubAt, err := time.Parse(time.RFC3339, tsRaw)
+		if err != nil || now.Sub(pubAt) < agedPredecessorWindow {
+			continue
+		}
+		tarURL := strings.TrimSpace(meta.Dist.Tarball)
+		shaHex := ParseIntegritySHA512(meta.Dist.Integrity)
+		if tarURL == "" {
+			continue
+		}
+		cands = append(cands, candidate{version: ver, tarball: tarURL, sha512Hex: shaHex})
+	}
+	if len(cands) == 0 {
+		return model.Fingerprint{}, "", false
+	}
+	// Try newest strictly-older aged candidates first.
+	slices.SortFunc(cands, func(a, b candidate) int { return cmpSemver(b.version, a.version) })
+	if len(cands) > maxAgedCandidates {
+		cands = cands[:maxAgedCandidates]
+	}
+
+	for _, cand := range cands {
+		if opts.OSVClient != nil {
+			if _, hasMal, _ := opts.OSVClient.HasMalwareAdvisory(ctx, pkg, cand.version); hasMal {
+				continue
+			}
+		}
+		fp, err := fetchAndFingerprint(ctx, client, budget, cand.tarball, pkg, cand.version, cand.sha512Hex, opts.TarballLimits)
+		if err != nil {
+			continue
+		}
+		return fp, cand.version, true
+	}
+	return model.Fingerprint{}, "", false
+}
+
+func escapePackageName(pkg string) string {
+	return strings.ReplaceAll(pkg, "/", "%2f")
+}
+
+func fetchAndFingerprint(
+	ctx context.Context,
+	client *http.Client,
+	budget *proxy.ByteBudget,
+	tarURL, pkg, ver, expectedSHA512 string,
+	limits tarball.Limits,
+) (model.Fingerprint, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tarURL, nil)
+	if err != nil {
+		return model.Fingerprint{}, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return model.Fingerprint{}, fmt.Errorf("fetch %s@%s: %w", pkg, ver, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return model.Fingerprint{}, fmt.Errorf("fetch %s@%s: HTTP %d", pkg, ver, resp.StatusCode)
+	}
+
+	maxBytes := limits.MaxCompressedBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxTarballCap
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return model.Fingerprint{}, fmt.Errorf("read %s@%s: %w", pkg, ver, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return model.Fingerprint{}, fmt.Errorf("%s@%s exceeds max tarball size (%d bytes)", pkg, ver, maxBytes)
+	}
+
+	gotSHA := store.SHA512Hex(data)
+	if expectedSHA512 != "" && !strings.EqualFold(gotSHA, expectedSHA512) {
+		return model.Fingerprint{}, fmt.Errorf("SRI mismatch for %s@%s: lockfile=%s got=%s", pkg, ver, expectedSHA512[:16], gotSHA[:16])
+	}
+
+	// Charge global in-flight memory budget using the proxy's two-phase scan +
+	// inspection estimator so concurrent lockdiff workers cannot exhaust RAM.
+	if budget != nil && budget.Limit() > 0 {
+		scanWeight := proxy.ScanReservation(len(data), limits)
+		if scanWeight > budget.Limit() {
+			return model.Fingerprint{}, fmt.Errorf("%w: %s@%s scan requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, scanWeight, budget.Limit())
+		}
+		releaseScan, err := budget.Acquire(ctx, scanWeight)
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("memory budget wait for %s@%s: %w", pkg, ver, err)
+		}
+		stats, err := func() (tarball.Stats, error) {
+			defer releaseScan()
+			return tarball.Scan(bytes.NewReader(data), limits)
+		}()
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("scan %s@%s: %w", pkg, ver, err)
+		}
+		inspectWeight := proxy.InspectionReservation(len(data), stats)
+		if inspectWeight > budget.Limit() {
+			return model.Fingerprint{}, fmt.Errorf("%w: %s@%s inspection requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, inspectWeight, budget.Limit())
+		}
+		releaseInspect, err := budget.Acquire(ctx, inspectWeight)
+		if err != nil {
+			return model.Fingerprint{}, fmt.Errorf("memory budget wait for %s@%s: %w", pkg, ver, err)
+		}
+		defer releaseInspect()
+	}
+
+	res, err := tarball.InspectBytes(data, limits)
+	if err != nil {
+		return model.Fingerprint{}, fmt.Errorf("inspect %s@%s: %w", pkg, ver, err)
+	}
+	// Fail-closed package.json manifest identity verification: prevents a
+	// lockfile entry from labeling a different package or version's tarball
+	// with a clean name/version.
+	if err := proxy.ValidateTarballManifestIdentity(pkg, ver, res); err != nil {
+		return model.Fingerprint{}, fmt.Errorf("manifest identity check failed for %s@%s: %w", pkg, ver, err)
+	}
+
+	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
+		Package:              pkg,
+		Version:              ver,
+		SHA512:               gotSHA,
+		Scripts:              res.PackageJSON.Scripts,
+		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
+		Files:                res.SourceFiles,
+		BinaryDigests:        res.BinaryDigests,
+		ReachableFiles:       res.ReachableFiles,
+		ExtraArtifacts:       res.MCPArtifacts,
+		NativeBinaries:       res.NativeBinaries,
+		WasmModules:          res.WasmModules,
+		Dependencies:         res.PackageJSON.Dependencies,
+		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+	})
+}
+
+func resolveTarballURL(resolved string, regURL *url.URL, pkg, ver string) string {
+	if resolved != "" && (strings.HasPrefix(resolved, "https://") || strings.HasPrefix(resolved, "http://")) {
+		return resolved
+	}
+	base := strings.TrimRight(regURL.String(), "/")
+	shortName := pkg
+	if idx := strings.LastIndex(pkg, "/"); idx >= 0 {
+		shortName = pkg[idx+1:]
+	}
+	return fmt.Sprintf("%s/%s/-/%s-%s.tgz", base, pkg, shortName, ver)
+}
+
+func buildAllowedHosts(registryURL string, extra []string) []string {
+	var hosts []string
+	seen := make(map[string]bool)
+	add := func(h string) {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h != "" && !seen[h] {
+			seen[h] = true
+			hosts = append(hosts, h)
+		}
+	}
+	if u, err := url.Parse(registryURL); err == nil && u.Hostname() != "" {
+		h := strings.ToLower(u.Hostname())
+		add(h)
+		if h == "registry.npmjs.org" || strings.HasSuffix(h, ".npmjs.org") {
+			add("*.npmjs.org")
+			add("*.npmjs.com")
+		}
+	} else {
+		add("registry.npmjs.org")
+		add("*.npmjs.org")
+		add("*.npmjs.com")
+	}
+	for _, h := range extra {
+		add(h)
+	}
+	return hosts
+}
+
+func isURLSpec(s string) bool {
+	ls := strings.ToLower(strings.TrimSpace(s))
+	for _, pfx := range []string{"http://", "https://", "git+", "git://", "ssh://", "github:", "file:"} {
+		if strings.HasPrefix(ls, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonRegistryResolved(resolved string, allowedHosts []string) bool {
+	r := strings.TrimSpace(resolved)
+	if r == "" {
+		return false
+	}
+	lr := strings.ToLower(r)
+	for _, pfx := range []string{"git+", "git://", "ssh://", "github:", "file:"} {
+		if strings.HasPrefix(lr, pfx) {
+			return true
+		}
+	}
+	u, err := url.Parse(r)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return true
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, pattern := range allowedHosts {
+		if hostMatchesPattern(host, pattern) {
+			return false
+		}
+	}
+	return true
+}
+
+func hostMatchesPattern(host, pattern string) bool {
+	if strings.HasPrefix(pattern, "*.") {
+		suffix := pattern[1:]
+		return strings.HasSuffix(host, suffix) && len(host) > len(suffix)
+	}
+	return host == pattern
+}
+
+// ToSARIF converts a lockdiff Report into a single OASIS SARIF 2.1.0 Log.
+func ToSARIF(toolVersion string, rep *Report) sarif.Log {
+	rulesMap := make(map[string]sarif.Rule)
+	var results []sarif.Result
+
+	addRule := func(id, name, desc string) {
+		if _, ok := rulesMap[id]; !ok {
+			rulesMap[id] = sarif.Rule{
+				ID:               id,
+				Name:             name,
+				ShortDescription: sarif.Message{Text: desc},
+				Properties:       sarif.RuleProp{Tags: []string{"security", "supply-chain", "npm", "lockfile"}},
+			}
+		}
+	}
+
+	lockURI := rep.HeadLockfile
+	if lockURI == "" {
+		lockURI = "package-lock.json"
+	}
+
+	for _, it := range rep.Items {
+		level := "note"
+		if it.Decision == model.DecisionQuarantine {
+			level = "error"
+		} else if it.Decision == model.DecisionAllowWarn {
+			level = "warning"
+		}
+
+		if it.PolicyResult != nil && (it.Decision == model.DecisionQuarantine || it.Decision == model.DecisionAllowWarn) {
+			sub := sarif.FromDecision(toolVersion, *it.PolicyResult)
+			for _, run := range sub.Runs {
+				for _, r := range run.Tool.Driver.Rules {
+					if _, ok := rulesMap[r.ID]; !ok {
+						rulesMap[r.ID] = r
+					}
+				}
+				results = append(results, run.Results...)
+			}
+		}
+
+		if it.Change.Kind == ChangeIntegrityMutation {
+			addRule("CAPGATE017", "LockfileIntegrityMutation", "Resolved SHA-512 integrity digest changed for an existing package version")
+			results = append(results, sarif.Result{
+				RuleID:  "CAPGATE017",
+				Level:   "error",
+				Message: sarif.Message{Text: fmt.Sprintf("Lockfile integrity mutation for %s@%s: %s", it.Change.Package, it.Change.NextVersion, it.Reason)},
+				Locations: []sarif.Location{{
+					PhysicalLocation: sarif.PhysicalLocation{
+						ArtifactLocation: sarif.ArtifactLocation{URI: lockURI},
+					},
+				}},
+			})
+		}
+		if it.Change.NonRegistry {
+			addRule("CAPGATE018", "LockfileNonRegistryDependency", "Non-registry URL or git dependency introduced in lockfile")
+			results = append(results, sarif.Result{
+				RuleID:  "CAPGATE018",
+				Level:   "error",
+				Message: sarif.Message{Text: fmt.Sprintf("Non-registry resolved URL for %s@%s: %s", it.Change.Package, it.Change.NextVersion, it.Change.NextResolved)},
+				Locations: []sarif.Location{{
+					PhysicalLocation: sarif.PhysicalLocation{
+						ArtifactLocation: sarif.ArtifactLocation{URI: lockURI},
+					},
+				}},
+			})
+		}
+		if it.Error != "" {
+			addRule("CAPGATE019", "LockfileInspectionError", "Failed to fetch, verify, or inspect package referenced by lockfile")
+			results = append(results, sarif.Result{
+				RuleID:  "CAPGATE019",
+				Level:   "error",
+				Message: sarif.Message{Text: fmt.Sprintf("Lockfile inspection error for %s@%s: %s", it.Change.Package, it.Change.NextVersion, it.Error)},
+				Locations: []sarif.Location{{
+					PhysicalLocation: sarif.PhysicalLocation{
+						ArtifactLocation: sarif.ArtifactLocation{URI: lockURI},
+					},
+				}},
+			})
+		}
+		if it.Change.InstallScriptAdded && (it.Decision == model.DecisionQuarantine || it.Decision == model.DecisionAllowWarn) {
+			addRule("CAPGATE020", "LockfileInstallScriptAdded", "Lockfile metadata indicates a newly introduced install script (hasInstallScript=true)")
+			results = append(results, sarif.Result{
+				RuleID:  "CAPGATE020",
+				Level:   level,
+				Message: sarif.Message{Text: fmt.Sprintf("Install script added in lockfile metadata for %s@%s", it.Change.Package, it.Change.NextVersion)},
+				Locations: []sarif.Location{{
+					PhysicalLocation: sarif.PhysicalLocation{
+						ArtifactLocation: sarif.ArtifactLocation{URI: lockURI},
+					},
+				}},
+			})
+		}
+		if it.Change.MissingIntegrity && (it.Decision == model.DecisionQuarantine || it.Decision == model.DecisionAllowWarn) {
+			addRule("CAPGATE021", "LockfileMissingIntegrity", "Head lockfile entry is missing a sha512 integrity digest")
+			results = append(results, sarif.Result{
+				RuleID:  "CAPGATE021",
+				Level:   level,
+				Message: sarif.Message{Text: fmt.Sprintf("Missing sha512 integrity digest in head lockfile for %s@%s", it.Change.Package, it.Change.NextVersion)},
+				Locations: []sarif.Location{{
+					PhysicalLocation: sarif.PhysicalLocation{
+						ArtifactLocation: sarif.ArtifactLocation{URI: lockURI},
+					},
+				}},
+			})
+		}
+	}
+
+	rules := make([]sarif.Rule, 0, len(rulesMap))
+	for _, r := range rulesMap {
+		rules = append(rules, r)
+	}
+	slices.SortFunc(rules, func(a, b sarif.Rule) int { return strings.Compare(a.ID, b.ID) })
+
+	return sarif.Log{
+		Schema:  sarif.SchemaURI,
+		Version: sarif.Version,
+		Runs: []sarif.Run{{
+			Tool: sarif.Tool{
+				Driver: sarif.Driver{
+					Name:           "capgate",
+					Version:        toolVersion,
+					InformationURI: "https://github.com/akhilkinnera01/capgate",
+					Rules:          rules,
+				},
+			},
+			Results: results,
+		}},
+	}
+}
+
+// cmpSemver compares two semantic versions according to SemVer 2.0.0 core +
+// prerelease precedence (1.0.0-alpha.1 < 1.0.0-alpha.2 < 1.0.0-beta < 1.0.0).
+func cmpSemver(a, b string) int {
+	pa, preA := parseSemver(a)
+	pb, preB := parseSemver(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] != pb[i] {
+			if pa[i] < pb[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if preA == "" && preB == "" {
+		return 0
+	}
+	if preA == "" {
+		return 1 // release > prerelease
+	}
+	if preB == "" {
+		return -1
+	}
+	partsA := strings.Split(preA, ".")
+	partsB := strings.Split(preB, ".")
+	for i := 0; i < len(partsA) && i < len(partsB); i++ {
+		if partsA[i] == partsB[i] {
+			continue
+		}
+		na, errA := strconv.Atoi(partsA[i])
+		nb, errB := strconv.Atoi(partsB[i])
+		switch {
+		case errA == nil && errB == nil:
+			if na < nb {
+				return -1
+			}
+			return 1
+		case errA == nil:
+			return -1 // numeric identifiers always have lower precedence than non-numeric
+		case errB == nil:
+			return 1
+		default:
+			return strings.Compare(partsA[i], partsB[i])
+		}
+	}
+	if len(partsA) != len(partsB) {
+		if len(partsA) < len(partsB) {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func parseSemver(v string) ([3]int, string) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if idx := strings.IndexByte(v, '+'); idx >= 0 {
+		v = v[:idx] // build metadata does not affect precedence
+	}
+	var pre string
+	if idx := strings.IndexByte(v, '-'); idx >= 0 {
+		pre = v[idx+1:]
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	var core [3]int
+	for i := 0; i < len(parts) && i < 3; i++ {
+		if n, err := strconv.Atoi(parts[i]); err == nil {
+			core[i] = n
+		}
+	}
+	return core, pre
+}

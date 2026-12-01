@@ -37,6 +37,35 @@ type budgetWaiter struct {
 	ready chan struct{}
 }
 
+// ByteBudget enforces a global byte-weighted in-flight memory budget across
+// concurrent tarball downloads and archive inspections.
+type ByteBudget = byteBudget
+
+// NewByteBudget constructs a ByteBudget with limit bytes (<= 0 disables).
+func NewByteBudget(limit int64) *ByteBudget {
+	return newByteBudget(limit)
+}
+
+// Limit returns the configured budget ceiling in bytes.
+func (b *byteBudget) Limit() int64 {
+	if b == nil {
+		return 0
+	}
+	return b.limit
+}
+
+// ScanReservation estimates the memory budget weight required to scan a
+// compressed archive of size compressed bytes under limits.
+func ScanReservation(compressed int, limits tarball.Limits) int64 {
+	return scanReservation(compressed, limits)
+}
+
+// InspectionReservation estimates the memory budget weight required to inspect
+// and fingerprint a compressed archive whose scan returned st.
+func InspectionReservation(compressed int, st tarball.Stats) int64 {
+	return inspectionReservation(compressed, st)
+}
+
 func newByteBudget(limit int64) *byteBudget {
 	if limit <= 0 {
 		return nil
