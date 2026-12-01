@@ -324,7 +324,8 @@ var sinkLeafCandidates = func() map[string]bool {
 }()
 
 // couldBeSink is a cheap pre-filter run before splitArgs so non-sink calls
-// never scan or allocate argument spans.
+// never scan or allocate argument spans. Every sink matched by sinkOf or
+// thenEval must return true here (verified by TestCouldBeSinkParity).
 func (x *extractor) couldBeSink(c call, open int) bool {
 	last := c.last()
 	if last == "then" {
@@ -335,7 +336,9 @@ func (x *extractor) couldBeSink(c call, open int) bool {
 		case "WebSocket", "EventSource", "Worker", "SharedWorker", "Function", "Script":
 			return true
 		}
-		return false
+		// Named imports/destructured requires can alias vm.Script (e.g.
+		// const { Script: S } = require("vm"); new S(...)).
+		return x.aliases.resolveMod(c) == "vm"
 	}
 	if mod := x.aliases.resolveMod(c); mod != "" {
 		if clientModules[mod] != "" || httpModules[mod] || mod == "child_process" || mod == "vm" || mod == "@sendgrid/mail" {
