@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -44,6 +45,34 @@ func computeAuditEntryHash(ev model.AuditEvent) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// computeRawAuditEntryHash verifies an audit line directly from its raw JSON
+// bytes by stripping the trailing ,"entry_hash":"<entryHash>" field. Because
+// EntryHash is always emitted last by json.Marshal on model.AuditEvent, this
+// allows this binary to cryptographically verify entries written by newer
+// capgate versions that add fields before entry_hash (forward-compatible
+// rollback) while still detecting any single-byte modification anywhere on the
+// line.
+func computeRawAuditEntryHash(raw []byte, prevHash, entryHash string) (string, bool) {
+	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' || entryHash == "" {
+		return "", false
+	}
+	suffix := `,"entry_hash":"` + entryHash + `"}`
+	if !bytes.HasSuffix(raw, []byte(suffix)) {
+		return "", false
+	}
+	stripped := make([]byte, 0, len(raw)-len(suffix)+1)
+	stripped = append(stripped, raw[:len(raw)-len(suffix)]...)
+	stripped = append(stripped, '}')
+	if !json.Valid(stripped) || bytes.Contains(stripped, []byte(`"entry_hash"`)) {
+		return "", false
+	}
+	h := sha256.New()
+	h.Write([]byte(prevHash))
+	h.Write([]byte{'|'})
+	h.Write(stripped)
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
 // VerifyAuditChain validates the SHA-256 hash chain across all retained audit
 // files (rotated backups in oldest-to-newest order followed by audit.jsonl).
 // When no rotated backups exist, the first chained entry MUST anchor to
@@ -52,8 +81,14 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 	s.auditMu.RLock()
 	defer s.auditMu.RUnlock()
 
-	events, err := s.queryAuditLocked(0)
-	if err != nil {
+	type rawEntry struct {
+		ev  model.AuditEvent
+		raw []byte
+	}
+	var entries []rawEntry
+	if err := s.walkAuditRawLocked(func(ev model.AuditEvent, raw []byte) {
+		entries = append(entries, rawEntry{ev: ev, raw: bytes.Clone(raw)})
+	}); err != nil {
 		return AuditVerifyResult{}, err
 	}
 
@@ -61,13 +96,14 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 
 	res := AuditVerifyResult{
 		Valid:       true,
-		TotalEvents: len(events),
+		TotalEvents: len(entries),
 	}
 
 	var prevHash string
 	chainStarted := false
 
-	for idx, ev := range events {
+	for idx, entry := range entries {
+		ev := entry.ev
 		if ev.EntryHash == "" {
 			if chainStarted {
 				res.Valid = false
@@ -99,8 +135,12 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 			return res, fmt.Errorf("store: hash audit entry %d: %w", idx, err)
 		}
 		if !strings.EqualFold(ev.EntryHash, wantHash) {
-			res.Valid = false
-			return res, fmt.Errorf("%w: entry %d entry_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.EntryHash, wantHash)
+			if rawHash, ok := computeRawAuditEntryHash(entry.raw, ev.PrevHash, ev.EntryHash); ok && strings.EqualFold(ev.EntryHash, rawHash) {
+				wantHash = rawHash
+			} else {
+				res.Valid = false
+				return res, fmt.Errorf("%w: entry %d entry_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.EntryHash, wantHash)
+			}
 		}
 
 		chainStarted = true

@@ -451,3 +451,58 @@ func TestSharedPredecessorFingerprintStaysUnchanged(t *testing.T) {
 		t.Fatalf("checking 1.0.1 changed its shared fingerprint: capabilities %s, want %s", fp.Capabilities, caps)
 	}
 }
+
+func TestAgedBinaryAnchorCannotLaunderFirstNativeBinary(t *testing.T) {
+	now := time.Now()
+	elf1 := "\x7fELF" + strings.Repeat("A", 64)
+	elf2 := "\x7fELF" + strings.Repeat("B", 64)
+
+	t.Run("sameelf3_clean_to_aged_elf_quarantines", func(t *testing.T) {
+		const pkg = "sameelf3-pkg"
+		reg := newTimedRegistry(t, pkg, "1.0.2", map[string]timedVersion{
+			"0.9.0": {tgz: buildTestTarball(t, pkg, "0.9.0", nil, map[string]string{"index.js": "module.exports = 1;\n"}), publishedAt: now.Add(-90 * 24 * time.Hour)},
+			"1.0.0": {tgz: buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": "module.exports = 1;\n", "bin/helper": elf1}), publishedAt: now.Add(-10 * 24 * time.Hour)},
+			"1.0.1": {tgz: buildTestTarball(t, pkg, "1.0.1", nil, map[string]string{"index.js": "module.exports = 1;\n", "bin/helper": elf1}), publishedAt: now.Add(-2 * time.Hour)},
+			"1.0.2": {tgz: buildTestTarball(t, pkg, "1.0.2", nil, map[string]string{"index.js": "module.exports = 1;\n", "bin/helper": elf1}), publishedAt: now.Add(-1 * time.Hour)},
+		})
+		_, _, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, nil, nil)
+		out := getTarball(t, ts, pkg, "1.0.2")
+		if out.status != http.StatusForbidden {
+			t.Fatalf("sameelf3 got HTTP %d %q, want 403 QUARANTINE", out.status, out.decision)
+		}
+	})
+
+	t.Run("continuous_native_package_recompiled_aged_anchor_fast_lanes", func(t *testing.T) {
+		const pkg = "sharp-style-pkg"
+		reg := newTimedRegistry(t, pkg, "1.0.2", map[string]timedVersion{
+			"0.9.0": {tgz: buildTestTarball(t, pkg, "0.9.0", nil, map[string]string{"index.js": "module.exports = 1;\n", "prebuilds/lib.node": elf1}), publishedAt: now.Add(-90 * 24 * time.Hour)},
+			"1.0.0": {tgz: buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": "module.exports = 1;\n", "prebuilds/lib.node": elf2}), publishedAt: now.Add(-10 * 24 * time.Hour)},
+			"1.0.1": {tgz: buildTestTarball(t, pkg, "1.0.1", nil, map[string]string{"index.js": "module.exports = 1;\n", "prebuilds/lib.node": elf2}), publishedAt: now.Add(-2 * time.Hour)},
+			"1.0.2": {tgz: buildTestTarball(t, pkg, "1.0.2", nil, map[string]string{"index.js": "module.exports = 1;\n", "prebuilds/lib.node": elf2}), publishedAt: now.Add(-1 * time.Hour)},
+		})
+		_, _, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, nil, nil)
+		out := getTarball(t, ts, pkg, "1.0.2")
+		if out.status != http.StatusOK || out.decision != string(model.DecisionAllowFastLane) {
+			t.Fatalf("continuous native package got HTTP %d %q, want 200 ALLOW_FAST_LANE", out.status, out.decision)
+		}
+	})
+
+	t.Run("approved_binary_introduction_fast_lanes", func(t *testing.T) {
+		const pkg = "approved-elf-pkg"
+		v1 := buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": "module.exports = 1;\n", "bin/helper": elf1})
+		reg := newTimedRegistry(t, pkg, "1.0.2", map[string]timedVersion{
+			"0.9.0": {tgz: buildTestTarball(t, pkg, "0.9.0", nil, map[string]string{"index.js": "module.exports = 1;\n"}), publishedAt: now.Add(-90 * 24 * time.Hour)},
+			"1.0.0": {tgz: v1, publishedAt: now.Add(-10 * 24 * time.Hour)},
+			"1.0.1": {tgz: buildTestTarball(t, pkg, "1.0.1", nil, map[string]string{"index.js": "module.exports = 1;\n", "bin/helper": elf1}), publishedAt: now.Add(-2 * time.Hour)},
+			"1.0.2": {tgz: buildTestTarball(t, pkg, "1.0.2", nil, map[string]string{"index.js": "module.exports = 1;\n", "bin/helper": elf1}), publishedAt: now.Add(-1 * time.Hour)},
+		})
+		_, st, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, nil, nil)
+		if err := st.PutApproval(model.ApprovalRecord{Package: pkg, Version: "1.0.0", SHA512: store.SHA512Hex(v1), ApprovedBy: "reviewer"}); err != nil {
+			t.Fatal(err)
+		}
+		out := getTarball(t, ts, pkg, "1.0.2")
+		if out.status != http.StatusOK || out.decision != string(model.DecisionAllowFastLane) {
+			t.Fatalf("after approved 1.0.0, 1.0.2 got HTTP %d %q, want 200 ALLOW_FAST_LANE", out.status, out.decision)
+		}
+	})
+}

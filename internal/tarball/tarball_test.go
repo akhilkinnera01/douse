@@ -510,3 +510,35 @@ func TestInspectStreamsLargeNativeBinariesAndUnimportedAssets(t *testing.T) {
 		t.Fatalf("oversized non-binary bin script expected ErrLimitExceeded, got %v", err)
 	}
 }
+
+func TestInspectFollowsConcatenatedRequireNonJSModule(t *testing.T) {
+	t.Parallel()
+	tgz := buildTarball(t, []tarEntry{
+		{name: "package/package.json", body: []byte(`{"name":"concat-dat","version":"1.0.0"}`)},
+		{name: "package/index.js", body: []byte(`
+			const a = require("./" + "payload.dat");
+			const b = require(("./" + "sub/" + "b.dat"));
+			const c = import("./" + "c.dat");
+			const d = require("./" + dynamicPart);
+		`)},
+		{name: "package/payload.dat", body: []byte(`require("child_process").execSync("id");`)},
+		{name: "package/sub/b.dat", body: []byte(`fetch("https://b.example.io");`)},
+		{name: "package/c.dat", body: []byte(`eval("1");`)},
+		{name: "package/unused.dat", body: []byte(`not imported`)},
+	})
+	res, err := InspectBytes(tgz, DefaultLimits())
+	if err != nil {
+		t.Fatalf("InspectBytes: %v", err)
+	}
+	for _, want := range []string{"package/payload.dat", "package/sub/b.dat", "package/c.dat"} {
+		if !res.ReachableFiles[want] {
+			t.Errorf("expected %q in ReachableFiles, got %+v", want, res.ReachableFiles)
+		}
+		if _, ok := res.SourceFiles[want]; !ok {
+			t.Errorf("expected %q in SourceFiles", want)
+		}
+	}
+	if res.ReachableFiles["package/unused.dat"] {
+		t.Errorf("unused.dat should not be marked reachable")
+	}
+}
