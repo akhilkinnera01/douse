@@ -60,23 +60,36 @@ func scriptExt(name string, _ []byte) bool {
 	return false
 }
 
-// Limits is the time valve. The walk over the tokens may take at most
-// max(Floor, WalkToLex times the lexing time); past that, the summary stops
-// and is marked Partial. A zero Limits disables the valve.
+// Limits bounds the work a summary may do. Past the budget, the walk stops and
+// the summary is marked Partial.
+//
+// BaseSteps and StepsPerToken set a deterministic step budget of
+// BaseSteps + StepsPerToken * tokens across all files added so far, so Partial
+// depends only on the package input and never on wall-clock load.
+// Floor and WalkToLex retain an optional wall-clock time valve (max(Floor,
+// WalkToLex * lexTime)) when explicitly configured; DefaultLimits sets only the
+// deterministic step budget and reads no clock. A zero Limits disables both
+// valves.
 type Limits struct {
-	Floor     time.Duration
-	WalkToLex float64
+	BaseSteps     int64
+	StepsPerToken int64
+	Floor         time.Duration
+	WalkToLex     float64
 }
 
-// DefaultLimits returns the valve the fingerprint pipeline uses.
-func DefaultLimits() Limits { return Limits{Floor: 100 * time.Millisecond, WalkToLex: 1.5} }
+// DefaultLimits returns the deterministic step valve the fingerprint pipeline
+// uses: 65,536 base steps plus 32 steps per token. Because no wall-clock fields
+// are set, summary completeness is independent of CPU load and never calls the
+// system clock.
+func DefaultLimits() Limits { return Limits{BaseSteps: 1 << 16, StepsPerToken: 32} }
 
-// valveEvery is how many loop iterations pass between clock reads.
+// valveEvery is how many loop iterations pass between clock reads when a
+// wall-clock valve is explicitly configured.
 const valveEvery = 4096
 
 // Summarize builds the flow summary of a package from its files, keyed by
 // path. Files are visited in sorted order and each key keeps its first site,
-// so the result depends only on the input (unless the valve trips).
+// so the result depends only on the input (unless a wall-clock valve trips).
 func Summarize(files map[string][]byte, fe Frontend, lim Limits) *model.FlowSummary {
 	names := make([]string, 0, len(files))
 	for n := range files {
@@ -93,9 +106,16 @@ func Summarize(files map[string][]byte, fe Frontend, lim Limits) *model.FlowSumm
 		if !s.b.fe.Analyzable(name, src) {
 			continue
 		}
-		t0 := time.Now()
+		var lexTime time.Duration
+		var t0 time.Time
+		if s.b.hasClock {
+			t0 = time.Now()
+		}
 		toks := s.b.fe.Tokens(name, src)
-		s.Add(name, src, toks, time.Since(t0))
+		if s.b.hasClock {
+			lexTime = time.Since(t0)
+		}
+		s.Add(name, src, toks, lexTime)
 	}
 	return s.Finish()
 }
@@ -115,23 +135,30 @@ func NewSummarizer(fe Frontend, lim Limits) *Summarizer {
 
 // Add scans one file. Files must come in sorted path order and only if the
 // frontend's Analyzable accepts them; toks are the frontend's tokens for
-// src, and lexTime is what producing them took, which sets the valve's
-// budget.
+// src, and lexTime is what producing them took (used only when a wall-clock
+// valve is explicitly configured in Limits).
 func (s *Summarizer) Add(name string, src []byte, toks []lexer.Token, lexTime time.Duration) {
 	b := s.b
 	if b.partial {
 		return
 	}
-	b.lexTime += lexTime
-	if b.over() {
-		b.partial = true
-		return
+	if b.hasSteps {
+		b.stepBudget += b.lim.StepsPerToken * int64(len(toks))
 	}
-	b.scanStart, b.scanning = time.Now(), true
+	if b.hasClock {
+		b.lexTime += lexTime
+		if b.overClock() {
+			b.partial = true
+			return
+		}
+		b.scanStart, b.scanning = time.Now(), true
+	}
 	f := file{name: name, src: src, toks: toks, fixture: fixturePath(name)}
 	b.scanFile(&f)
-	b.walk += time.Since(b.scanStart)
-	b.scanning = false
+	if b.hasClock {
+		b.walk += time.Since(b.scanStart)
+		b.scanning = false
+	}
 }
 
 // Finish returns the summary of the files added so far.
@@ -156,14 +183,17 @@ type file struct {
 }
 
 type builder struct {
-	fe        Frontend
-	lim       Limits
-	lexTime   time.Duration
-	walk      time.Duration // spent scanning files already added
-	scanStart time.Time     // start of the scan in progress
-	scanning  bool
-	ticks     int
-	partial   bool
+	fe         Frontend
+	lim        Limits
+	hasSteps   bool
+	hasClock   bool
+	steps      int64
+	stepBudget int64
+	lexTime    time.Duration
+	walk       time.Duration // spent scanning files already added
+	scanStart  time.Time     // start of the scan in progress
+	scanning   bool
+	partial    bool
 
 	sinks      factSet
 	recipients factSet
@@ -177,6 +207,9 @@ func newBuilder(fe Frontend, lim Limits) *builder {
 	return &builder{
 		fe:         fe,
 		lim:        lim,
+		hasSteps:   lim.BaseSteps > 0 || lim.StepsPerToken > 0,
+		hasClock:   lim.Floor > 0 || lim.WalkToLex > 0,
+		stepBudget: lim.BaseSteps,
 		sinks:      newFactSet(maxSinkFacts),
 		recipients: newFactSet(maxRecipientFacts),
 		sinkProv:   make(map[string]uint16),
@@ -185,9 +218,10 @@ func newBuilder(fe Frontend, lim Limits) *builder {
 	}
 }
 
-// over reports whether the walk has used up its time budget.
-func (b *builder) over() bool {
-	if b.lim.Floor <= 0 && b.lim.WalkToLex <= 0 {
+// overClock reports whether the walk has used up an explicitly configured
+// wall-clock time budget.
+func (b *builder) overClock() bool {
+	if !b.hasClock {
 		return false
 	}
 	budget := time.Duration(b.lim.WalkToLex * float64(b.lexTime))
@@ -201,14 +235,40 @@ func (b *builder) over() bool {
 	return walk > budget
 }
 
-// tick is called once per loop iteration and checks the clock every
-// valveEvery calls. It returns false once the walk must stop.
+// tick is called once per loop iteration and checks the deterministic step
+// budget (and any optional wall-clock valve every valveEvery steps). It
+// returns false once the walk must stop.
 func (b *builder) tick() bool {
 	if b.partial {
 		return false
 	}
-	b.ticks++
-	if b.ticks&(valveEvery-1) == 0 && b.over() {
+	b.steps++
+	if b.hasSteps && b.steps > b.stepBudget {
+		b.partial = true
+		return false
+	}
+	if b.hasClock && b.steps&(valveEvery-1) == 0 && b.overClock() {
+		b.partial = true
+		return false
+	}
+	return true
+}
+
+// spend charges n inner-scan token steps against the deterministic budget.
+// It returns false once the walk must stop.
+func (b *builder) spend(n int) bool {
+	if b.partial {
+		return false
+	}
+	if n <= 0 {
+		return true
+	}
+	b.steps += int64(n)
+	if b.hasSteps && b.steps > b.stepBudget {
+		b.partial = true
+		return false
+	}
+	if b.hasClock && b.overClock() {
 		b.partial = true
 		return false
 	}

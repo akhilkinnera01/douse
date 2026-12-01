@@ -20,6 +20,15 @@ func (e *Engine) WithFlowDiff(m flowdiff.Mode) *Engine {
 	return &Engine{opts: opts}
 }
 
+// FlowDiffMode returns the configured flow diff mode; an unset mode defaults
+// to flowdiff.ModeShadow.
+func (e *Engine) FlowDiffMode() flowdiff.Mode {
+	if e == nil {
+		return flowdiff.ModeShadow
+	}
+	return e.flowMode()
+}
+
 // flowMode returns the configured mode; an unset mode is the default,
 // shadow.
 func (e *Engine) flowMode() flowdiff.Mode {

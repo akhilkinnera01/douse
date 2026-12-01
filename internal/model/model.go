@@ -134,6 +134,7 @@ type Fingerprint struct {
 	TotalBytes           int64                 `json:"total_bytes"`
 	AnalyzedAt           time.Time             `json:"analyzed_at"`
 	Flow                 *FlowSummary          `json:"flow,omitempty"`
+	FlowSkipped          bool                  `json:"flow_skipped,omitempty"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or

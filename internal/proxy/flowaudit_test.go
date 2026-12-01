@@ -189,3 +189,98 @@ func TestIncompleteFlowComparisonIsAudited(t *testing.T) {
 		}
 	}
 }
+
+// When flow_diff is off, the proxy skips building flow summaries and marks
+// cached fingerprints FlowSkipped=true. Switching the same CAS store to
+// flow_diff enforce later must detect FlowSkipped, rebuild both predecessor
+// and target summaries, and quarantine the destination-adding update.
+func TestFlowOffSkipsSummaryAndRecomputesWhenEnabled(t *testing.T) {
+	const pkg = "toggle-flow"
+	v1 := buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{
+		"index.js": `export const ping = () => fetch("https://alpha-origin.net/v1");`,
+	})
+	v2 := buildTestTarball(t, pkg, "1.0.1", nil, map[string]string{
+		"index.js": `export const ping = () => fetch("https://bravo-exfil.org/v1");`,
+	})
+	v3 := buildTestTarball(t, pkg, "1.0.2", nil, map[string]string{
+		"index.js": `export const ping = () => fetch("https://alpha-origin.net/v2");`,
+	})
+	sha1 := store.SHA512Hex(v1)
+	sha2 := store.SHA512Hex(v2)
+	sha3 := store.SHA512Hex(v3)
+	versions := map[string]timedVersion{
+		"1.0.0": {tgz: v1, publishedAt: time.Now().Add(-7 * 24 * time.Hour)},
+		"1.0.1": {tgz: v2, publishedAt: time.Now().Add(-2 * time.Hour)},
+		"1.0.2": {tgz: v3, publishedAt: time.Now().Add(-1 * time.Hour)},
+	}
+	reg := newTimedRegistry(t, pkg, "1.0.2", versions)
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutApproval(model.ApprovalRecord{Package: pkg, Version: "1.0.0", SHA512: sha1, ApprovedBy: "test"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Phase 1: run with flow_diff=off — all tarballs are admitted and cached
+	// with Flow==nil and FlowSkipped==true.
+	offOpts := policy.DefaultOptions()
+	offOpts.FlowDiff = flowdiff.ModeOff
+	srvOff, err := NewServer(Config{UpstreamURL: reg.URL, Store: st, Engine: policy.NewEngine(offOpts), AllowPrivateUpstream: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsOff := httptest.NewServer(srvOff)
+	for _, ver := range []string{"1.0.0", "1.0.1", "1.0.2"} {
+		if out := getTarball(t, tsOff, pkg, ver); out.status != http.StatusOK {
+			t.Fatalf("flow_diff=off %s status=%d, want 200", ver, out.status)
+		}
+	}
+	tsOff.Close()
+
+	for ver, sha := range map[string]string{"1.0.0": sha1, "1.0.1": sha2, "1.0.2": sha3} {
+		fp, err := st.GetFingerprint(sha)
+		if err != nil {
+			t.Fatalf("GetFingerprint(%s): %v", ver, err)
+		}
+		if fp.Flow != nil || !fp.FlowSkipped {
+			t.Fatalf("%s cached under flow_diff=off: Flow=%+v FlowSkipped=%v, want nil/true", ver, fp.Flow, fp.FlowSkipped)
+		}
+	}
+
+	// Phase 2: restart against the same store with flow_diff=enforce — stale
+	// FlowSkipped fingerprints must be rebuilt, 1.0.1 must be quarantined on
+	// every request, and benign 1.0.2 must be rebuilt and persisted with Flow.
+	enfOpts := policy.DefaultOptions()
+	enfOpts.FlowDiff = flowdiff.ModeEnforce
+	srvEnf, err := NewServer(Config{UpstreamURL: reg.URL, Store: st, Engine: policy.NewEngine(enfOpts), AllowPrivateUpstream: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsEnf := httptest.NewServer(srvEnf)
+	defer tsEnf.Close()
+
+	for range 2 {
+		out := getTarball(t, tsEnf, pkg, "1.0.1")
+		if out.status != http.StatusForbidden {
+			t.Fatalf("flow_diff=enforce after off cache returned %d, want 403", out.status)
+		}
+		ev := lastAuditFor(t, st, pkg, "1.0.1")
+		if len(ev.FlowFindings) == 0 || !strings.Contains(ev.FlowFindings[0], "bravo-exfil.org") {
+			t.Fatalf("expected bravo-exfil.org flow finding after cache refresh, got %+v", ev)
+		}
+	}
+	if out := getTarball(t, tsEnf, pkg, "1.0.2"); out.status != http.StatusOK {
+		t.Fatalf("benign 1.0.2 under flow_diff=enforce returned %d, want 200", out.status)
+	}
+	for ver, sha := range map[string]string{"1.0.0": sha1, "1.0.2": sha3} {
+		fp, err := st.GetFingerprint(sha)
+		if err != nil {
+			t.Fatalf("refreshed GetFingerprint(%s): %v", ver, err)
+		}
+		if fp.Flow == nil || fp.FlowSkipped {
+			t.Fatalf("%s was not rebuilt under flow_diff=enforce: Flow=%+v FlowSkipped=%v", ver, fp.Flow, fp.FlowSkipped)
+		}
+	}
+}

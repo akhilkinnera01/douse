@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/lexer"
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
@@ -269,6 +270,54 @@ func TestValve(t *testing.T) {
 	}
 	if s := Summarize(files, Frontend{}, DefaultLimits()); s.Partial {
 		t.Fatal("default valve tripped on a tiny package")
+	}
+}
+
+func TestStepValveIsDeterministic(t *testing.T) {
+	files := map[string][]byte{
+		"a.js": []byte(`x = "https://a.io"; y = "https://a2.io";`),
+		"b.js": []byte(`z = "https://b.io"; w = "https://b2.io";`),
+	}
+
+	// Explicit step budget trips identically regardless of wall-clock stalls.
+	lim := Limits{BaseSteps: 6}
+	slowFE := Frontend{
+		Tokens: func(name string, src []byte) []lexer.Token {
+			time.Sleep(5 * time.Millisecond)
+			return lexer.ExtractTokens(name, src)
+		},
+	}
+	fast := Summarize(files, Frontend{}, lim)
+	slow := Summarize(files, slowFE, lim)
+	if !fast.Partial || !slow.Partial {
+		t.Fatalf("expected deterministic step valve to trip: fast=%v slow=%v", fast.Partial, slow.Partial)
+	}
+	fb, _ := json.Marshal(fast)
+	sb, _ := json.Marshal(slow)
+	if !bytes.Equal(fb, sb) {
+		t.Fatalf("step valve output varied with timing:\nfast=%s\nslow=%s", fb, sb)
+	}
+
+	// DefaultLimits uses only the deterministic step budget (no clock reads), so
+	// an artificial pause during lexing never trips Partial on benign input.
+	if def := Summarize(files, slowFE, DefaultLimits()); def.Partial || len(def.Inventory) != 4 {
+		t.Fatalf("DefaultLimits tripped or dropped facts under slow lex: partial=%v inv=%d", def.Partial, len(def.Inventory))
+	}
+
+	// Adversarial deeply nested sink calls (O(n^2) splitArgs scans) deterministically
+	// trip DefaultLimits and produce identical partial summaries across runs.
+	const depth = 2500
+	nested := strings.Repeat("fetch(", depth) + `"https://nested.io"` + strings.Repeat(")", depth)
+	advFiles := map[string][]byte{"evil.js": []byte(nested)}
+	adv1 := Summarize(advFiles, Frontend{}, DefaultLimits())
+	adv2 := Summarize(advFiles, Frontend{}, DefaultLimits())
+	if !adv1.Partial {
+		t.Fatal("DefaultLimits did not trip on quadratic nested sink calls")
+	}
+	b1, _ := json.Marshal(adv1)
+	b2, _ := json.Marshal(adv2)
+	if !bytes.Equal(b1, b2) {
+		t.Fatalf("adversarial partial summaries differ across runs:\n%s\n%s", b1, b2)
 	}
 }
 

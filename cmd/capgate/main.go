@@ -678,19 +678,6 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]")
 	}
 
-	prevFP, err := inspectTarballFile(pos[0], tarball.DefaultLimits())
-	if err != nil {
-		return fmt.Errorf("inspect prev: %w", err)
-	}
-	nextFP, err := inspectTarballFile(pos[1], tarball.DefaultLimits())
-	if err != nil {
-		return fmt.Errorf("inspect new: %w", err)
-	}
-
-	start := time.Now()
-	delta := proxy.ComputeFullDelta(&prevFP, &nextFP)
-	delta.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
-
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, nil)
 	if err != nil {
 		return err
@@ -702,6 +689,21 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		}
 		engine = engine.WithFlowDiff(mode)
 	}
+	skipFlow := engine.FlowDiffMode() == flowdiff.ModeOff
+
+	prevFP, err := inspectTarballFileOpts(pos[0], tarball.DefaultLimits(), skipFlow)
+	if err != nil {
+		return fmt.Errorf("inspect prev: %w", err)
+	}
+	nextFP, err := inspectTarballFileOpts(pos[1], tarball.DefaultLimits(), skipFlow)
+	if err != nil {
+		return fmt.Errorf("inspect new: %w", err)
+	}
+
+	start := time.Now()
+	delta := proxy.ComputeFullDelta(&prevFP, &nextFP)
+	delta.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
+
 	decision := engine.Evaluate(delta, nextFP, &prevFP, nil, nil)
 
 	if *sarifOut {
@@ -1188,6 +1190,10 @@ func loadPackagesFile(path string) ([]string, error) {
 }
 
 func inspectTarballFile(path string, limits tarball.Limits) (model.Fingerprint, error) {
+	return inspectTarballFileOpts(path, limits, false)
+}
+
+func inspectTarballFileOpts(path string, limits tarball.Limits, skipFlow bool) (model.Fingerprint, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return model.Fingerprint{}, err
@@ -1223,6 +1229,7 @@ func inspectTarballFile(path string, limits tarball.Limits) (model.Fingerprint, 
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,
+		FileTokenCounts:      res.FileTokenCounts,
 		BinaryDigests:        res.BinaryDigests,
 		ReachableFiles:       res.ReachableFiles,
 		ExtraArtifacts:       res.MCPArtifacts,
@@ -1230,6 +1237,7 @@ func inspectTarballFile(path string, limits tarball.Limits) (model.Fingerprint, 
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		SkipFlow:             skipFlow,
 	})
 }
 

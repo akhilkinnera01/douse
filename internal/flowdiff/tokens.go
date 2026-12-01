@@ -58,20 +58,25 @@ func callAt(toks []lexer.Token, open int) (call, bool) {
 	if !ok {
 		return call{}, false
 	}
-	return completeCall(c, toks, open)
+	c, _, ok = completeCall(c, toks, open)
+	return c, ok
 }
 
-func completeCall(c call, toks []lexer.Token, open int) (call, bool) {
+func completeCall(c call, toks []lexer.Token, open int) (call, int, bool) {
 	return completeCallInto(c, toks, open, nil)
 }
 
-func completeCallInto(c call, toks []lexer.Token, open int, dst []span) (call, bool) {
+func completeCallInto(c call, toks []lexer.Token, open int, dst []span) (call, int, bool) {
 	args, closeIdx := splitArgsInto(toks, open, dst)
+	scanned := len(toks) - open
+	if closeIdx >= 0 {
+		scanned = closeIdx - open
+	}
 	if closeIdx < 0 || (closeIdx+1 < len(toks) && isPunct(toks[closeIdx+1], "{")) {
-		return call{}, false
+		return call{}, scanned, false
 	}
 	c.open, c.close, c.args = open, closeIdx, args
-	return c, true
+	return c, scanned, true
 }
 
 // calleeChain walks back from the "(" at toks[open] over the callee. It
