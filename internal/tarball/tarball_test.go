@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"reflect"
 	"strings"
@@ -415,5 +417,96 @@ func TestInspectSkipsDeclarationFilesFromMemoryBuffer(t *testing.T) {
 	}
 	if res.FileCount != 6 {
 		t.Fatalf("FileCount = %d, want 6 (declaration files still counted toward limits)", res.FileCount)
+	}
+}
+
+func TestInspectStreamsLargeNativeBinariesAndUnimportedAssets(t *testing.T) {
+	t.Parallel()
+
+	// Use a tight MaxSingleFileBytes (4 KiB) with 64 KiB MaxUncompressedBytes
+	// so we exercise the streaming path cleanly without huge test allocations.
+	limits := Limits{
+		MaxCompressedBytes:   1 << 20,
+		MaxUncompressedBytes: 256 << 10,
+		MaxFiles:             64,
+		MaxSingleFileBytes:   4 << 10,
+	}
+
+	// Build a 16 KiB ELF binary (> MaxSingleFileBytes) plus an unimported 16 KiB
+	// .js.map source map and a 16 KiB ELF in bin/ (like TypeScript 7's tsgo).
+	elfA := append([]byte{0x7f, 'E', 'L', 'F'}, bytes.Repeat([]byte{0x11}, 16<<10)...)
+	elfB := append([]byte{0x7f, 'E', 'L', 'F'}, bytes.Repeat([]byte{0x11}, 16<<10)...)
+	elfB[len(elfB)-1] = 0x22 // mutate 1 byte past MaxSingleFileBytes
+	binELF := append([]byte{0x7f, 'E', 'L', 'F'}, bytes.Repeat([]byte{0x33}, 12<<10)...)
+	bigMap := append([]byte(`{"version":3,"mappings":"`), append(bytes.Repeat([]byte("A"), 12<<10), []byte(`"}`)...)...)
+
+	wantSumA := sha256.Sum256(elfA)
+	wantSumB := sha256.Sum256(elfB)
+	wantSumBin := sha256.Sum256(binELF)
+
+	tgzA := buildTarball(t, []tarEntry{
+		{name: "package/package.json", body: []byte(`{"name":"@next/swc-test","version":"1.0.0","bin":{"tsgo":"./bin/tsgo"},"exports":{"./*":"./dist/*"}}`)},
+		{name: "package/index.js", body: []byte("module.exports = 1;\n")},
+		{name: "package/swc.linux-x64-gnu.node", body: elfA},
+		{name: "package/bin/tsgo", body: binELF},
+		{name: "package/dist/bundle.js.map", body: bigMap},
+	})
+	resA, err := InspectBytes(tgzA, limits)
+	if err != nil {
+		t.Fatalf("InspectBytes(tgzA) failed: %v", err)
+	}
+	statsA, err := ScanBytes(tgzA, limits)
+	if err != nil {
+		t.Fatalf("ScanBytes(tgzA) failed: %v", err)
+	}
+	if statsA != resA.Stats {
+		t.Fatalf("Scan stats %+v != Inspect stats %+v", statsA, resA.Stats)
+	}
+	if resA.BinaryDigests["package/swc.linux-x64-gnu.node"] != hex.EncodeToString(wantSumA[:]) {
+		t.Fatalf("streaming SHA-256 mismatch for swc.node: got %q", resA.BinaryDigests["package/swc.linux-x64-gnu.node"])
+	}
+	if resA.BinaryDigests["package/bin/tsgo"] != hex.EncodeToString(wantSumBin[:]) {
+		t.Fatalf("streaming SHA-256 mismatch for bin/tsgo: got %q", resA.BinaryDigests["package/bin/tsgo"])
+	}
+	if len(resA.NativeBinaries) != 2 {
+		t.Fatalf("NativeBinaries = %v, want 2", resA.NativeBinaries)
+	}
+
+	// Mutating a single trailing byte past MaxSingleFileBytes must change the digest.
+	tgzB := buildTarball(t, []tarEntry{
+		{name: "package/package.json", body: []byte(`{"name":"@next/swc-test","version":"1.0.1"}`)},
+		{name: "package/swc.linux-x64-gnu.node", body: elfB},
+	})
+	resB, err := InspectBytes(tgzB, limits)
+	if err != nil {
+		t.Fatalf("InspectBytes(tgzB) failed: %v", err)
+	}
+	if resB.BinaryDigests["package/swc.linux-x64-gnu.node"] != hex.EncodeToString(wantSumB[:]) ||
+		resB.BinaryDigests["package/swc.linux-x64-gnu.node"] == resA.BinaryDigests["package/swc.linux-x64-gnu.node"] {
+		t.Fatalf("mutated trailing byte not reflected in streaming SHA-256")
+	}
+
+	// Oversized non-binary file that IS imported via require() must still fail closed.
+	bigPayload := bytes.Repeat([]byte("a"), 12<<10)
+	tgzImported := buildTarball(t, []tarEntry{
+		{name: "package/package.json", body: []byte(`{"name":"evil-dat","version":"1.0.0"}`)},
+		{name: "package/index.js", body: []byte(`require("./payload.dat");`)},
+		{name: "package/payload.dat", body: bigPayload},
+	})
+	if _, err := InspectBytes(tgzImported, limits); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("imported oversized .dat expected ErrLimitExceeded, got %v", err)
+	}
+	if _, err := ScanBytes(tgzImported, limits); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("ScanBytes on imported oversized .dat expected ErrLimitExceeded, got %v", err)
+	}
+
+	// Oversized plain-text shebang script in bin/ must still fail closed.
+	bigScript := append([]byte("#!/usr/bin/env node\n"), bytes.Repeat([]byte("a"), 12<<10)...)
+	tgzScript := buildTarball(t, []tarEntry{
+		{name: "package/package.json", body: []byte(`{"name":"evil-bin","version":"1.0.0"}`)},
+		{name: "package/bin/cli", body: bigScript},
+	})
+	if _, err := InspectBytes(tgzScript, limits); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("oversized non-binary bin script expected ErrLimitExceeded, got %v", err)
 	}
 }

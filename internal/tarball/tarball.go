@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"path"
 	"regexp"
@@ -332,6 +333,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 		manifestDir      string
 		seenPaths        = make(map[string]bool)
 		scratch          []byte
+		streamBuf        []byte
 	)
 
 	for {
@@ -402,8 +404,8 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			return nil, fmt.Errorf("%w: %q has type %q", ErrUnsupportedEntry, hdr.Name, hdr.Typeflag)
 		}
 
-		if hdr.Size < 0 || hdr.Size > limits.MaxSingleFileBytes {
-			return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxSingleFileBytes)
+		if hdr.Size < 0 || hdr.Size > limits.MaxUncompressedBytes {
+			return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxUncompressedBytes)
 		}
 
 		res.FileCount++
@@ -419,6 +421,78 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 
 		if isBindingGyp {
 			res.HasBindingGyp = true
+		}
+
+		if hdr.Size > limits.MaxSingleFileBytes {
+			// Source files, manifests, and MCP artifacts must fit within the
+			// single-file memory ceiling because analysis inspects their full text.
+			if isSource || isExactPkg || isTopLevelPkg || isArtifact {
+				return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxSingleFileBytes)
+			}
+			// Large native/WASM binaries (e.g. @next/swc, rolldown, sharp, tsgo)
+			// and unimported assets (e.g. >16 MiB .js.map files) are classified
+			// from their first 512 bytes and streamed in 32 KiB chunks without
+			// buffering the file in memory.
+			var headBuf [512]byte
+			headLen := min(hdr.Size, int64(len(headBuf)))
+			if _, err := io.ReadFull(tr, headBuf[:headLen]); err != nil {
+				if compLR.N <= 0 {
+					return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
+				}
+				if uncompLR.N <= 0 {
+					return nil, fmt.Errorf("%w: uncompressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxUncompressedBytes)
+				}
+				return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
+			}
+			head := headBuf[:headLen]
+			format := binaryFormatSize(head, hdr.Size)
+			isWasm := ext == ".wasm" || format == "wasm"
+			isBinary := isWasm || ext == ".node" || format != ""
+			if !isBinary && (bytes.HasPrefix(head, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/")) {
+				return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxSingleFileBytes)
+			}
+			if streamBuf == nil {
+				streamBuf = make([]byte, 32<<10)
+			}
+			var dst io.Writer = io.Discard
+			var hasher hash.Hash
+			if isBinary && keep {
+				hasher = sha256.New()
+				_, _ = hasher.Write(head)
+				dst = hasher
+			}
+			copied, err := io.CopyBuffer(dst, tr, streamBuf)
+			if compLR.N <= 0 {
+				return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
+			}
+			if uncompLR.N <= 0 {
+				return nil, fmt.Errorf("%w: uncompressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxUncompressedBytes)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
+			}
+			n := headLen + copied
+			res.Stats.ScratchBytes = max(res.Stats.ScratchBytes, min(n, int64(len(streamBuf))))
+			res.TotalBytes += n
+			if res.TotalBytes > limits.MaxUncompressedBytes {
+				return nil, fmt.Errorf("%w: total file bytes %d exceeds limit %d", ErrLimitExceeded, res.TotalBytes, limits.MaxUncompressedBytes)
+			}
+			if isBinary && keep {
+				if res.BinaryDigests == nil {
+					res.BinaryDigests = make(map[string]string)
+				}
+				res.BinaryDigests[cleanName] = hex.EncodeToString(hasher.Sum(nil))
+				if isWasm {
+					res.WasmModules = append(res.WasmModules, cleanName)
+				} else {
+					res.NativeBinaries = append(res.NativeBinaries, cleanName)
+				}
+			} else if !isBinary && ext != ".json" {
+				// Record oversized non-binary files so moduleGraph fails closed
+				// if package.json or any script actually imports them.
+				graph.markOversized(cleanName, hdr.Size)
+			}
+			continue
 		}
 		reuse := !keep || !(isSource || isExecCandidate || isArtifact || isExactPkg || isTopLevelPkg)
 		var buf []byte
@@ -731,6 +805,10 @@ func extractURLs(content string) []string {
 }
 
 func binaryFormat(data []byte) string {
+	return binaryFormatSize(data, int64(len(data)))
+}
+
+func binaryFormatSize(data []byte, totalSize int64) string {
 	if bytes.HasPrefix(data, []byte("MZ")) {
 		return "pe"
 	}
@@ -747,19 +825,19 @@ func binaryFormat(data []byte) string {
 	case 0xcafebabe, 0xcafebabf, 0xbebafeca, 0xbfbafeca:
 		// Java class files share the big-endian fat header magic. Check the
 		// architecture table fits before classifying that format.
-		if len(data) < 8 {
+		if len(data) < 8 || totalSize < 8 {
 			return ""
 		}
 		var order binary.ByteOrder = binary.BigEndian
 		if data[0] != 0xca {
 			order = binary.LittleEndian
 		}
-		entrySize := 20
+		entrySize := int64(20)
 		if order.Uint32(data) == 0xcafebabf {
 			entrySize = 32
 		}
 		n := order.Uint32(data[4:8])
-		if n != 0 && uint64(n) <= uint64((len(data)-8)/entrySize) {
+		if n != 0 && uint64(n) <= uint64((totalSize-8)/entrySize) {
 			return "mach-o"
 		}
 	}
