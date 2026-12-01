@@ -78,9 +78,26 @@ func classify(s string, hostKey bool) []literal {
 	if len(t) > maxScanLen {
 		t = t[:maxScanLen]
 	}
-	if !strings.ContainsAny(t, " \t\r\n/@") {
-		if l, ok := classifyAddress(t); ok {
-			return []literal{l}
+	var hasSep, hasSlash, hasAt, hasColon bool
+	for i := 0; i < len(t); i++ {
+		switch t[i] {
+		case ' ', '\t', '\r', '\n':
+			hasSep = true
+		case '/':
+			hasSep = true
+			hasSlash = true
+		case '@':
+			hasSep = true
+			hasAt = true
+		case ':':
+			hasColon = true
+		}
+	}
+	if !hasSep {
+		if len(t) >= 14 && len(t) <= 90 {
+			if l, ok := classifyAddress(t); ok {
+				return []literal{l}
+			}
 		}
 		if hostKey {
 			if l, ok := bareHost(t); ok {
@@ -90,8 +107,10 @@ func classify(s string, hostKey bool) []literal {
 		return nil // a URL needs a slash and an email an at sign
 	}
 	var out []literal
-	out = appendURLs(out, t)
-	if strings.Contains(t, "@") {
+	if hasSlash && (hasColon || strings.HasPrefix(t, "//")) {
+		out = appendURLs(out, t)
+	}
+	if hasAt {
 		out = appendEmails(out, t)
 	}
 	return out
