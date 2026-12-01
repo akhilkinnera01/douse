@@ -15,7 +15,7 @@ import (
 // fast lane without the flow diff, quarantined under enforce, and the
 // benign control is served either way.
 func TestFlowReplayMirrors(t *testing.T) {
-	for _, mode := range []flowdiff.Mode{flowdiff.ModeOff, flowdiff.ModeShadow, flowdiff.ModeEnforce} {
+	for _, mode := range []flowdiff.Mode{flowdiff.ModeOff, flowdiff.ModeShadow, flowdiff.ModeWarn, flowdiff.ModeEnforce} {
 		t.Run(string(mode), func(t *testing.T) {
 			rep, err := RunProxyReplay(context.Background(), ReplayOptions{Profile: policy.ProfileBalanced, FlowDiff: mode})
 			if err != nil {
@@ -23,6 +23,13 @@ func TestFlowReplayMirrors(t *testing.T) {
 			}
 			if !rep.AllPassed || rep.ErrorCount != 0 {
 				t.Fatalf("replay failed:\n%s", FormatReplayMarkdown(rep))
+			}
+			wantDetected := 7
+			if mode == flowdiff.ModeEnforce {
+				wantDetected = 10
+			}
+			if rep.IncidentTotal != 10 || rep.BenignTotal != 6 || rep.IncidentDetected != wantDetected || rep.BenignAllowed != 6 {
+				t.Fatalf("incident %d/%d, benign %d/%d", rep.IncidentDetected, rep.IncidentTotal, rep.BenignAllowed, rep.BenignTotal)
 			}
 			seen := 0
 			for _, c := range rep.Cases {
@@ -37,6 +44,10 @@ func TestFlowReplayMirrors(t *testing.T) {
 				if wantQuarantine {
 					if c.HTTPStatus != http.StatusForbidden || !strings.HasPrefix(c.Reason, "flowdiff: ") {
 						t.Fatalf("%s: status %d reason %q", c.ID, c.HTTPStatus, c.Reason)
+					}
+				} else if mode == flowdiff.ModeWarn && c.ID != "flow-benign-docs-link" {
+					if c.Decision != model.DecisionAllowWarn {
+						t.Fatalf("%s: expected warning, got %s", c.ID, c.Decision)
 					}
 				} else if c.Decision != model.DecisionAllowFastLane {
 					t.Fatalf("%s: want fast lane, got %s (%s)", c.ID, c.Decision, c.Reason)
