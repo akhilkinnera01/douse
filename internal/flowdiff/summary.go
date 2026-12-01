@@ -200,7 +200,7 @@ func (b *builder) tick() bool {
 		return false
 	}
 	b.ticks++
-	if b.ticks%valveEvery == 0 && b.over() {
+	if b.ticks&(valveEvery-1) == 0 && b.over() {
 		b.partial = true
 		return false
 	}
@@ -208,9 +208,11 @@ func (b *builder) tick() bool {
 }
 
 func (b *builder) scanFile(f *file) {
-	b.scanSinks(f)
-	b.scanInventory(f)
-	b.scanHooks(f)
+	x, hasHookCandidate, hasShadowOrFetch := newExtractorAndScan(b, f)
+	b.scanSinksAndInventory(f, x)
+	if hasHookCandidate {
+		b.scanHooksDetected(f, hasShadowOrFetch)
+	}
 }
 
 func (b *builder) finish() *model.FlowSummary {
@@ -291,13 +293,23 @@ func isStringish(t lexer.Token) bool {
 	return false
 }
 
-// hostKeys are object keys whose string value is a host even without a
-// scheme.
-var hostKeys = map[string]bool{"host": true, "hostname": true, "server": true}
+// isHostKey reports whether s is an object key whose string value is a host
+// even without a scheme.
+func isHostKey(s string) bool {
+	switch len(s) {
+	case 4:
+		return strings.EqualFold(s, "host")
+	case 6:
+		return strings.EqualFold(s, "server")
+	case 8:
+		return strings.EqualFold(s, "hostname")
+	}
+	return false
+}
 
 // atHostKey reports whether the string at toks[i] is the value of a host key.
 func atHostKey(toks []lexer.Token, i int) bool {
-	return i >= 2 && isPunct(toks[i-1], ":") && hostKeys[strings.ToLower(toks[i-2].Value)]
+	return i >= 2 && isPunct(toks[i-1], ":") && isHostKey(toks[i-2].Value)
 }
 
 // standardsDomains name specifications rather than services: XML namespaces,
@@ -314,29 +326,21 @@ func standardsHost(host string) bool {
 	return standardsDomains[regDomain(host)] || standardsDomains[host]
 }
 
-// scanInventory records every host, email and wallet literal in the file,
-// wherever it sits. It is the recall net under the sink rules: Diff reports
-// what it adds only at Tier 3.
-func (b *builder) scanInventory(f *file) {
-	toks := f.toks
-	for i, t := range toks {
-		if !b.tick() {
-			return
+// scanInventoryToken records host, email and wallet literals at toks[i].
+func (b *builder) scanInventoryToken(f *file, toks []lexer.Token, i int, t lexer.Token) {
+	var lits []literal
+	switch {
+	case isStringish(t):
+		lits = classify(t.Value, atHostKey(toks, i))
+	case t.Kind == lexer.TokenIdent && (t.Value == "atob" || t.Value == "Buffer"):
+		if d, _, ok := staticDecode(toks, i, b.fe.Decode); ok {
+			lits = classify(d, false)
 		}
-		var lits []literal
-		switch {
-		case isStringish(t):
-			lits = classify(t.Value, atHostKey(toks, i))
-		case t.Kind == lexer.TokenIdent && (t.Value == "atob" || t.Value == "Buffer"):
-			if d, _, ok := staticDecode(toks, i, b.fe.Decode); ok {
-				lits = classify(d, false)
-			}
-		default:
-			continue
-		}
-		for _, l := range lits {
-			b.addInventory(f, t.Line, l)
-		}
+	default:
+		return
+	}
+	for _, l := range lits {
+		b.addInventory(f, t.Line, l)
 	}
 }
 

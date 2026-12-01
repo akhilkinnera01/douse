@@ -107,30 +107,66 @@ var interopHelpers = map[string]bool{
 // maxImportSpan bounds how far an import statement is read.
 const maxImportSpan = 64
 
-// collectAliases reads require and import bindings: X = require("m"),
-// X = __importDefault(require("m")), { a, b: c } = require("m"),
-// import X from "m", import * as X from "m" and import { a as b } from "m".
-func collectAliases(toks []lexer.Token) aliases {
-	a := aliases{mod: map[string]string{}, fn: map[string]modFn{}}
+// collectAliasesAndHookHints reads require/import bindings and simultaneously
+// checks whether the token stream contains any global/hook root or Proxy token
+// so scanHooks can skip files that cannot match any hook rule.
+func collectAliasesAndHookHints(toks []lexer.Token) (aliases, bool, bool) {
+	var a aliases
+	hasHookCandidate := false
+	hasShadowOrFetch := false
 	for i, t := range toks {
-		switch {
-		case t.Kind == lexer.TokenIdent && t.Value == "require" && i+3 < len(toks) &&
-			isPunct(toks[i+1], "(") && toks[i+2].IsStringLiteral() && isPunct(toks[i+3], ")"):
-			if i > 0 && isMemberDot(toks[i-1]) {
+		switch t.Kind {
+		case lexer.TokenIdent:
+			v := t.Value
+			if v == "require" && i+3 < len(toks) &&
+				isPunct(toks[i+1], "(") && toks[i+2].IsStringLiteral() && isPunct(toks[i+3], ")") {
+				if i == 0 || !isMemberDot(toks[i-1]) {
+					bindRequire(toks, i, normModule(toks[i+2].Value), &a)
+				}
 				continue
 			}
-			bindRequire(toks, i, normModule(toks[i+2].Value), a)
-		case isKeyword(t, "import") && i+1 < len(toks) && !isPunct(toks[i+1], "(") && !isPunct(toks[i+1], "."):
-			bindImport(toks, i, a)
+			if globalRoots[v] {
+				hasHookCandidate = true
+				if shadowedRoots[v] {
+					hasShadowOrFetch = true
+				}
+			} else if v == "fetch" {
+				hasHookCandidate = true
+				hasShadowOrFetch = true
+			} else if hookChainRoots[v] || v == "Proxy" {
+				hasHookCandidate = true
+			}
+		case lexer.TokenKeyword:
+			if t.Value == "import" && i+1 < len(toks) && !isPunct(toks[i+1], "(") && !isPunct(toks[i+1], ".") {
+				bindImport(toks, i, &a)
+			}
+		case lexer.TokenString, lexer.TokenTemplate:
+			if !hasHookCandidate && hookChainRoots[t.Value] {
+				hasHookCandidate = true
+			}
 		}
 	}
-	return a
+	return a, hasHookCandidate, hasShadowOrFetch
+}
+
+func (a *aliases) setMod(local, m string) {
+	if a.mod == nil {
+		a.mod = make(map[string]string, 4)
+	}
+	a.mod[local] = m
+}
+
+func (a *aliases) setFn(local, m, export string) {
+	if a.fn == nil {
+		a.fn = make(map[string]modFn, 4)
+	}
+	a.fn[local] = modFn{module: m, export: export}
 }
 
 func normModule(m string) string { return strings.TrimPrefix(m, "node:") }
 
 // bindRequire binds the target of the require call at toks[r].
-func bindRequire(toks []lexer.Token, r int, m string, a aliases) {
+func bindRequire(toks []lexer.Token, r int, m string, a *aliases) {
 	j := r - 1
 	// Unwrap one interop helper: X = __importDefault(require("m")).
 	if j >= 1 && isPunct(toks[j], "(") && toks[j-1].Kind == lexer.TokenIdent && interopHelpers[toks[j-1].Value] {
@@ -141,7 +177,7 @@ func bindRequire(toks []lexer.Token, r int, m string, a aliases) {
 	}
 	switch lhs := toks[j-1]; {
 	case lhs.Kind == lexer.TokenIdent:
-		a.mod[lhs.Value] = m
+		a.setMod(lhs.Value, m)
 	case isPunct(lhs, "}"):
 		// Find the opening brace of the destructuring pattern.
 		depth := 0
@@ -161,7 +197,7 @@ func bindRequire(toks []lexer.Token, r int, m string, a aliases) {
 }
 
 // bindImport binds the import statement at toks[i].
-func bindImport(toks []lexer.Token, i int, a aliases) {
+func bindImport(toks []lexer.Token, i int, a *aliases) {
 	end := -1
 	for k := i + 1; k < len(toks) && k-i < maxImportSpan; k++ {
 		if toks[k].Kind == lexer.TokenIdent && toks[k].Value == "from" && k+1 < len(toks) && toks[k+1].IsStringLiteral() {
@@ -183,7 +219,7 @@ func bindImport(toks []lexer.Token, i int, a aliases) {
 	for k := 0; k < len(spec); k++ {
 		switch {
 		case isPunct(spec[k], "*") && k+2 < len(spec) && spec[k+1].Value == "as":
-			a.mod[spec[k+2].Value] = m
+			a.setMod(spec[k+2].Value, m)
 			k += 2
 		case isPunct(spec[k], "{"):
 			close := matchBrace(spec, k)
@@ -193,14 +229,14 @@ func bindImport(toks []lexer.Token, i int, a aliases) {
 			bindNames(spec[k+1:close], m, "as", a)
 			k = close
 		case spec[k].Kind == lexer.TokenIdent:
-			a.mod[spec[k].Value] = m
+			a.setMod(spec[k].Value, m)
 		}
 	}
 }
 
 // bindNames binds a list of named exports, "a, b: c" for destructuring or
 // "a, b as c" for imports, where sep is ":" or "as".
-func bindNames(list []lexer.Token, m, sep string, a aliases) {
+func bindNames(list []lexer.Token, m, sep string, a *aliases) {
 	for k := 0; k < len(list); k++ {
 		if list[k].Kind != lexer.TokenIdent && list[k].Kind != lexer.TokenKeyword {
 			continue
@@ -211,10 +247,10 @@ func bindNames(list []lexer.Token, m, sep string, a aliases) {
 			k += 2
 		}
 		if export == "default" {
-			a.mod[local] = m
+			a.setMod(local, m)
 			continue
 		}
-		a.fn[local] = modFn{module: m, export: export}
+		a.setFn(local, m, export)
 	}
 }
 
@@ -222,22 +258,110 @@ func bindNames(list []lexer.Token, m, sep string, a aliases) {
 // chain: axios_1.default.post becomes ("axios", ["post"]).
 func (a aliases) resolve(c call) (string, []string) {
 	root := c.chain[0]
-	switch {
-	case c.module != "":
+	if c.module != "" {
 		return normModule(c.module), c.chain[1:]
-	case a.mod[root] != "":
-		rest := c.chain[1:]
-		if len(rest) > 0 && rest[0] == "default" {
-			rest = rest[1:]
+	}
+	if len(a.mod) > 0 {
+		if m := a.mod[root]; m != "" {
+			rest := c.chain[1:]
+			if len(rest) > 0 && rest[0] == "default" {
+				rest = rest[1:]
+			}
+			return m, rest
 		}
-		return a.mod[root], rest
-	case a.fn[root].module != "":
-		f := a.fn[root]
-		return f.module, append([]string{f.export}, c.chain[1:]...)
-	case globalClients[root] || httpModules[root]:
+	}
+	if len(a.fn) > 0 {
+		if f := a.fn[root]; f.module != "" {
+			return f.module, append([]string{f.export}, c.chain[1:]...)
+		}
+	}
+	if globalClients[root] || httpModules[root] {
 		return root, c.chain[1:]
 	}
 	return "", c.chain
+}
+
+// resolveMod returns the module root of c without allocating a rest slice.
+func (a aliases) resolveMod(c call) string {
+	if c.module != "" {
+		return normModule(c.module)
+	}
+	root := c.chain[0]
+	if len(a.mod) > 0 {
+		if m := a.mod[root]; m != "" {
+			return m
+		}
+	}
+	if len(a.fn) > 0 {
+		if f := a.fn[root]; f.module != "" {
+			return f.module
+		}
+	}
+	if globalClients[root] || httpModules[root] {
+		return root
+	}
+	return ""
+}
+
+// sinkLeafCandidates are callee leaf names that sinkOf can match without a
+// recognized module root.
+var sinkLeafCandidates = func() map[string]bool {
+	m := map[string]bool{
+		"fetch": true, "sendBeacon": true, "open": true, "send": true, "create": true,
+		"request": true, "importScripts": true, "setAttribute": true, "eval": true,
+		"Function": true, "require": true, "import": true,
+	}
+	for k := range mailVerbs {
+		m[k] = true
+	}
+	for k := range walletVerbs {
+		m[k] = true
+	}
+	for k := range execVerbs {
+		m[k] = true
+	}
+	return m
+}()
+
+// couldBeSink is a cheap pre-filter run before splitArgs so non-sink calls
+// never scan or allocate argument spans. Every sink matched by sinkOf or
+// thenEval must return true here (verified by TestCouldBeSinkParity).
+func (x *extractor) couldBeSink(c call, open int) bool {
+	last := c.last()
+	if last == "then" {
+		return x.lastNet.at >= 0 && open-x.lastNet.at <= thenWindow
+	}
+	if c.isNew {
+		switch last {
+		case "WebSocket", "EventSource", "Worker", "SharedWorker", "Function", "Script":
+			return true
+		}
+		// Named imports/destructured requires can alias vm.Script (e.g.
+		// const { Script: S } = require("vm"); new S(...)).
+		return x.aliases.resolveMod(c) == "vm"
+	}
+	if mod := x.aliases.resolveMod(c); mod != "" {
+		if clientModules[mod] != "" || httpModules[mod] || mod == "child_process" || mod == "vm" || mod == "@sendgrid/mail" {
+			return true
+		}
+	}
+	if !sinkLeafCandidates[last] {
+		return false
+	}
+	switch last {
+	case "setAttribute":
+		return x.nearScript(open)
+	case "eval", "Function", "require", "import":
+		return len(c.chain) == 1
+	case "create":
+		return strings.EqualFold(c.receiver(), "messages") && (x.mailgun || c.chain[0] == "mg" || c.chain[0] == "mailgun")
+	case "request":
+		return walletReceiver(strings.ToLower(c.receiver()))
+	}
+	if execVerbs[last] && !x.childProcess {
+		return false
+	}
+	return true
 }
 
 // sinkOf classifies a call. It returns a zero sink for calls that are not
@@ -245,7 +369,6 @@ func (a aliases) resolve(c call) (string, []string) {
 func (x *extractor) sinkOf(c call) sink {
 	mod, rest := x.aliases.resolve(c)
 	last := c.last()
-	recv := strings.ToLower(c.receiver())
 	args := c.args
 
 	if c.isNew {
@@ -309,17 +432,17 @@ func (x *extractor) sinkOf(c call) sink {
 		return sink{"net:xhr", 1}
 	case mailVerbs[last]:
 		return sink{"mail:" + last, destNone}
-	case last == "send" && (recv == "sgmail" || recv == "sendgrid"):
+	case last == "send" && (strings.EqualFold(c.receiver(), "sgmail") || strings.EqualFold(c.receiver(), "sendgrid")):
 		return sink{"mail:sendgrid", destNone}
-	case last == "send" && recv == "emails":
+	case last == "send" && strings.EqualFold(c.receiver(), "emails"):
 		return sink{"mail:resend", destNone} // resend.emails.send
-	case last == "create" && recv == "messages" && (x.mailgun || c.chain[0] == "mg" || c.chain[0] == "mailgun"):
+	case last == "create" && strings.EqualFold(c.receiver(), "messages") && (x.mailgun || c.chain[0] == "mg" || c.chain[0] == "mailgun"):
 		return sink{"mail:mailgun", destNone} // mg.messages.create(domain, data)
 	case last == "send" && len(args) > 0 && (sesCommand(args[0].toks) || x.constructedBy(args[0], sesCommandName)):
 		return sink{"mail:ses", destNone} // client.send(new SendEmailCommand(...))
 	case walletVerbs[last]:
 		return sink{"value:" + last, destNone}
-	case last == "request" && walletReceiver(recv) && namesWalletMethod(args):
+	case last == "request" && walletReceiver(strings.ToLower(c.receiver())) && namesWalletMethod(args):
 		return sink{"value:request", destNone}
 	case execVerbs[last] && len(c.chain) == 1 && x.childProcess:
 		return sink{"exec:" + last, destAnywhere}
