@@ -31,9 +31,7 @@ func (e *Engine) flowMode() flowdiff.Mode {
 
 // enrichFlow diffs the flow summaries of prev and next into the delta,
 // unless the mode is off or a caller already did. It runs inside the policy
-// engine, not in delta computation, so predecessor trust checks, which
-// compute deltas without evaluating policy, never see flow findings and a
-// flow finding can never disqualify a baseline.
+// engine. Continuity checks that evaluate policy also apply the configured mode.
 func (e *Engine) enrichFlow(delta *model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint) {
 	if e.flowMode() == flowdiff.ModeOff || delta.FlowBaseline != "" {
 		return

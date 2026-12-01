@@ -80,6 +80,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runApprove(rest, stdout, stderr)
 	case "revoke":
 		return runRevoke(rest, stdout, stderr)
+	case "clear-malware-mark":
+		return runClearMalwareMark(rest, stdout, stderr)
 	case "allowlist":
 		return runAllowlist(rest, stdout, stderr)
 	case "seed":
@@ -108,17 +110,18 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 256] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--ignore-scripts=true] -- <cmd> [args...]
-  capgate inspect <tarball.tgz> [--json|--sarif]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
   capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
+  capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]   # after checking an OSV malware advisory; restart capgate afterwards
   capgate allowlist [--json] [--data-dir ~/.capgate]
   capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
   capgate bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
-  capgate replay [--profile balanced|strict] [--json]   # end-to-end real-proxy incident & benign replay suite
+  capgate replay [--profile balanced|strict] [--flow-diff off|shadow|warn|enforce] [--json]   # end-to-end real-proxy incident & benign replay suite
   capgate calibrate [--packages "lodash,axios,..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
   capgate version
 `)
@@ -135,20 +138,24 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	addr := fs.String("addr", "127.0.0.1:4873", "listen address")
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
-	enableOSV := fs.Bool("osv", true, "enable OSV emergency CVE lookup")
+	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
+	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
-	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive memory budget in MiB")
+	maxInFlightMB := fs.Int64("max-inflight-mb", 320, "global in-flight archive memory budget in MiB")
+	maxMemoryMB := fs.Int64("max-memory-mb", defaultStartMemoryMB, "soft Go heap limit in MiB (0 disables; GOMEMLIMIT is honored when this flag is unset)")
 	maxPackumentMB := fs.Int64("max-packument-mb", 64, "maximum upstream packument JSON payload size in MiB")
 	maxTarballMB := fs.Int64("max-tarball-mb", 48, "maximum compressed tarball size in MiB")
 	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 256, "maximum decompressed tarball size in MiB")
 	maxFiles := fs.Int("max-files", tarball.DefaultMaxFiles, "maximum file entries allowed inside a tarball")
 	maxFileMB := fs.Int64("max-file-mb", 16, "maximum single extracted file size in MiB")
+	maxFileTokens := fs.Int("max-file-tokens", tarball.DefaultMaxFileTokens, "maximum lexer tokens in one source file of a tarball (inspection memory follows tokens, not bytes)")
+	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
@@ -157,8 +164,9 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
+	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 
-	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles)
+	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles, *maxFileTokens, *maxArchiveTokens)
 	if err != nil {
 		return err
 	}
@@ -185,28 +193,32 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	effectiveFailMode := normalizeFailMode(*failMode, proxy.FailClosed)
+	effectiveOSVFailMode := normalizeFailMode(*osvFailMode, proxy.FailOpen)
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:              *upstream,
-		ListenAddr:               *addr,
-		Store:                    st,
-		Engine:                   engine,
-		OSVClient:                osvClient,
-		FailMode:                 proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		RequirePublishTimestamps: *requireTimestamps,
-		MaxConcurrentFetches:     *maxConcFetches,
-		MaxInFlightBytes:         mbToOptionBytes(*maxInFlightMB),
-		MaxPackumentBytes:        maxPackBytes,
-		TarballLimits:            tarballLimits,
-		AllowPrivateUpstream:     *allowPrivate,
-		AllowedTarballHosts:      splitCSV(*allowedHosts),
-		TrustProxyHeaders:        *trustProxy,
-		Logger:                   logger,
+		UpstreamURL:                   *upstream,
+		ListenAddr:                    *addr,
+		Store:                         st,
+		Engine:                        engine,
+		OSVClient:                     osvClient,
+		FailMode:                      effectiveFailMode,
+		OSVFailMode:                   effectiveOSVFailMode,
+		AllowMissingPublishTimestamps: !*requireTimestamps,
+		MaxConcurrentFetches:          *maxConcFetches,
+		MaxInFlightBytes:              mbToOptionBytes(*maxInFlightMB),
+		MaxPackumentBytes:             maxPackBytes,
+		TarballLimits:                 tarballLimits,
+		AllowPrivateUpstream:          *allowPrivate,
+		AllowedTarballHosts:           splitCSV(*allowedHosts),
+		TrustProxyHeaders:             *trustProxy,
+		Logger:                        logger,
 	})
 	if err != nil {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "capgate listening on %s -> %s (data-dir: %s, osv: %v, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, *failMode)
+	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
+	fmt.Fprintf(stdout, "capgate listening on %s -> %s (data-dir: %s, osv: %v, osv-fail-mode: %s, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, effectiveOSVFailMode, effectiveFailMode)
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -237,21 +249,25 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
-	enableOSV := fs.Bool("osv", true, "enable OSV emergency CVE lookup")
+	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
-	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors")
+	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
+	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
-	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive memory budget in MiB")
+	maxInFlightMB := fs.Int64("max-inflight-mb", 320, "global in-flight archive memory budget in MiB")
+	maxMemoryMB := fs.Int64("max-memory-mb", defaultRunMemoryMB, "soft Go heap limit in MiB (0 disables; GOMEMLIMIT is honored when this flag is unset)")
 	maxPackumentMB := fs.Int64("max-packument-mb", 64, "maximum upstream packument JSON payload size in MiB")
 	maxTarballMB := fs.Int64("max-tarball-mb", 48, "maximum compressed tarball size in MiB")
 	maxUncompressedMB := fs.Int64("max-uncompressed-mb", 256, "maximum decompressed tarball size in MiB")
 	maxFiles := fs.Int("max-files", tarball.DefaultMaxFiles, "maximum file entries allowed inside a tarball")
 	maxFileMB := fs.Int64("max-file-mb", 16, "maximum single extracted file size in MiB")
+	maxFileTokens := fs.Int("max-file-tokens", tarball.DefaultMaxFileTokens, "maximum lexer tokens in one source file of a tarball (inspection memory follows tokens, not bytes)")
+	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
@@ -260,11 +276,12 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 	if len(cmdArgs) == 0 {
 		return errors.New("usage: capgate run [flags] -- <cmd> [args...]")
 	}
 
-	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles)
+	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles, *maxFileTokens, *maxArchiveTokens)
 	if err != nil {
 		return err
 	}
@@ -297,27 +314,31 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	proxyURL := "http://" + ln.Addr().String()
 
+	effectiveFailMode := normalizeFailMode(*failMode, proxy.FailClosed)
+	effectiveOSVFailMode := normalizeFailMode(*osvFailMode, proxy.FailOpen)
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:              *upstream,
-		ListenAddr:               ln.Addr().String(),
-		PublicBaseURL:            proxyURL,
-		Store:                    st,
-		Engine:                   engine,
-		OSVClient:                osvClient,
-		FailMode:                 proxy.FailMode(strings.ToLower(strings.TrimSpace(*failMode))),
-		RequirePublishTimestamps: *requireTimestamps,
-		MaxConcurrentFetches:     *maxConcFetches,
-		MaxInFlightBytes:         mbToOptionBytes(*maxInFlightMB),
-		MaxPackumentBytes:        maxPackBytes,
-		TarballLimits:            tarballLimits,
-		AllowPrivateUpstream:     *allowPrivate,
-		AllowedTarballHosts:      splitCSV(*allowedHosts),
-		Logger:                   logger,
+		UpstreamURL:                   *upstream,
+		ListenAddr:                    ln.Addr().String(),
+		PublicBaseURL:                 proxyURL,
+		Store:                         st,
+		Engine:                        engine,
+		OSVClient:                     osvClient,
+		FailMode:                      effectiveFailMode,
+		OSVFailMode:                   effectiveOSVFailMode,
+		AllowMissingPublishTimestamps: !*requireTimestamps,
+		MaxConcurrentFetches:          *maxConcFetches,
+		MaxInFlightBytes:              mbToOptionBytes(*maxInFlightMB),
+		MaxPackumentBytes:             maxPackBytes,
+		TarballLimits:                 tarballLimits,
+		AllowPrivateUpstream:          *allowPrivate,
+		AllowedTarballHosts:           splitCSV(*allowedHosts),
+		Logger:                        logger,
 	})
 	if err != nil {
 		_ = ln.Close()
 		return err
 	}
+	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
 
 	srvErrCh := make(chan error, 1)
 	go func() {
@@ -413,7 +434,7 @@ func mbToOptionBytes(mb int64) int64 {
 	return mb * (1 << 20)
 }
 
-func parseArchiveLimits(maxPackMB, maxTarballMB, maxUncompMB, maxFileMB int64, maxFiles int) (int64, tarball.Limits, error) {
+func parseArchiveLimits(maxPackMB, maxTarballMB, maxUncompMB, maxFileMB int64, maxFiles, maxFileTokens int, maxArchiveTokens int64) (int64, tarball.Limits, error) {
 	if maxPackMB <= 0 {
 		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-packument-mb %d (must be > 0)", maxPackMB)
 	}
@@ -429,12 +450,30 @@ func parseArchiveLimits(maxPackMB, maxTarballMB, maxUncompMB, maxFileMB int64, m
 	if maxFileMB <= 0 {
 		return 0, tarball.Limits{}, fmt.Errorf("invalid --max-file-mb %d (must be > 0)", maxFileMB)
 	}
-	return maxPackMB << 20, tarball.Limits{
+	limits, err := withTokenLimits(tarball.Limits{
 		MaxCompressedBytes:   maxTarballMB << 20,
 		MaxUncompressedBytes: maxUncompMB << 20,
 		MaxFiles:             maxFiles,
 		MaxSingleFileBytes:   maxFileMB << 20,
-	}, nil
+	}, maxFileTokens, maxArchiveTokens)
+	if err != nil {
+		return 0, tarball.Limits{}, err
+	}
+	return maxPackMB << 20, limits, nil
+}
+
+// withTokenLimits returns limits with the per-file and per-archive token
+// limits of --max-file-tokens and --max-archive-tokens.
+func withTokenLimits(limits tarball.Limits, maxFileTokens int, maxArchiveTokens int64) (tarball.Limits, error) {
+	if maxFileTokens <= 0 {
+		return tarball.Limits{}, fmt.Errorf("invalid --max-file-tokens %d (must be > 0)", maxFileTokens)
+	}
+	if maxArchiveTokens <= 0 {
+		return tarball.Limits{}, fmt.Errorf("invalid --max-archive-tokens %d (must be > 0)", maxArchiveTokens)
+	}
+	limits.MaxFileTokens = maxFileTokens
+	limits.MaxArchiveTokens = maxArchiveTokens
+	return limits, nil
 }
 
 func splitCSV(raw string) []string {
@@ -445,6 +484,27 @@ func splitCSV(raw string) []string {
 		}
 	}
 	return out
+}
+
+// normalizeFailMode reads a --fail-mode or --osv-fail-mode value as the
+// proxy does: case and surrounding space are ignored, and an empty value
+// means def. proxy.NewServer rejects a result that is neither closed nor
+// open, so once it accepts one, that is the mode in effect.
+func normalizeFailMode(raw string, def proxy.FailMode) proxy.FailMode {
+	if mode := proxy.FailMode(strings.ToLower(strings.TrimSpace(raw))); mode != "" {
+		return mode
+	}
+	return def
+}
+
+// warnOSVFailModeWithoutOSV warns that --osv-fail-mode closed does nothing
+// when --osv=false turns the lookups off: with no lookup to fail, no install
+// is refused for lack of an OSV answer, and every install goes ahead without
+// an OSV check.
+func warnOSVFailModeWithoutOSV(logger *slog.Logger, enableOSV bool, osvFailMode proxy.FailMode) {
+	if !enableOSV && osvFailMode == proxy.FailClosed {
+		logger.Warn("--osv-fail-mode closed has no effect with --osv=false; installs go ahead without an OSV advisory check")
+	}
 }
 
 func buildLogger(w io.Writer, format string) (*slog.Logger, error) {
@@ -464,16 +524,22 @@ func runInspect(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "output JSON")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
+	maxFileTokens := fs.Int("max-file-tokens", tarball.DefaultMaxFileTokens, "maximum lexer tokens in one source file of the tarball")
+	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of the tarball")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: capgate inspect <tarball.tgz> [--json|--sarif]")
+		return errors.New("usage: capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]")
+	}
+	limits, err := withTokenLimits(tarball.DefaultLimits(), *maxFileTokens, *maxArchiveTokens)
+	if err != nil {
+		return err
 	}
 
-	fp, err := inspectTarballFile(pos[0])
+	fp, err := inspectTarballFile(pos[0], limits)
 	if err != nil {
 		return err
 	}
@@ -537,11 +603,11 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]")
 	}
 
-	prevFP, err := inspectTarballFile(pos[0])
+	prevFP, err := inspectTarballFile(pos[0], tarball.DefaultLimits())
 	if err != nil {
 		return fmt.Errorf("inspect prev: %w", err)
 	}
-	nextFP, err := inspectTarballFile(pos[1])
+	nextFP, err := inspectTarballFile(pos[1], tarball.DefaultLimits())
 	if err != nil {
 		return fmt.Errorf("inspect new: %w", err)
 	}
@@ -700,6 +766,65 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "Revoked approval for %s@%s\n", pkg, ver)
+	return nil
+}
+
+// runClearMalwareMark clears the OSV malware advisories on record for a
+// version, which keep it quarantined while OSV gives no answer for it, after
+// an operator has checked them: for an advisory that OSV withdrew while it
+// could not be reached, or with OSV turned off. It writes an audit event
+// naming the advisories before it clears them. A running capgate holds the
+// mark in memory and keeps refusing the version until it restarts, and an
+// answer from OSV that still lists an advisory records it again.
+func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
+	defaultDataDir, err := store.DefaultDir()
+	if err != nil {
+		defaultDataDir = ".capgate"
+	}
+
+	fs := flag.NewFlagSet("clear-malware-mark", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	by := fs.String("by", currentUser(), "operator clearing the mark")
+	reason := fs.String("reason", "", "why the advisory no longer applies (required)")
+	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || strings.TrimSpace(*reason) == "" {
+		return errors.New("usage: capgate clear-malware-mark <pkg>@<ver> --reason \"...\" [--by user] [--data-dir ~/.capgate]")
+	}
+	pkg, ver, err := parsePkgVersion(pos[0])
+	if err != nil {
+		return err
+	}
+	st, err := store.New(*dataDir)
+	if err != nil {
+		return err
+	}
+	was := ""
+	_, err = st.ClearMalwareAdvisories(pkg, ver, func(rec model.DecisionRecord) model.AuditEvent {
+		was = "OSV malware advisory " + policy.FormatAdvisoryIDs(rec.MalwareAdvisories, rec.MalwareOmitted)
+		return model.AuditEvent{
+			Timestamp:       time.Now().UTC(),
+			Package:         pkg,
+			NewVersion:      ver,
+			SHA512:          rec.SHA512,
+			Decision:        model.DecisionMalwareMarkCleared,
+			Reason:          fmt.Sprintf("malware mark cleared via CLI by %s: %s (was %s)", *by, strings.TrimSpace(*reason), was),
+			MalwareOnRecord: rec.MalwareAdvisories,
+			OnRecordOmitted: rec.MalwareOmitted,
+		}
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("no OSV malware advisory is on record for %s@%s", pkg, ver)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Cleared the malware mark of %s@%s (was %s) and recorded it in the audit log.\n", pkg, ver, was)
+	fmt.Fprintln(stdout, "Restart capgate: a running proxy keeps refusing the version until then. An OSV answer that still lists an advisory marks it again.")
 	return nil
 }
 
@@ -883,6 +1008,7 @@ func runBench(args []string, stdout, stderr io.Writer) error {
 
 func runReplay(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
+	flowMode := fs.String("flow-diff", "", "include destination-comparison scenarios (off|shadow|warn|enforce)")
 	fs.SetOutput(stderr)
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy profile (balanced|strict)")
 	jsonOut := fs.Bool("json", false, "output JSON")
@@ -891,8 +1017,17 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	mode := flowdiff.Mode("")
+	if *flowMode != "" {
+		var err error
+		mode, err = flowdiff.ParseMode(*flowMode)
+		if err != nil {
+			return err
+		}
+	}
 	report, err := eval.RunProxyReplay(context.Background(), eval.ReplayOptions{
-		Profile: policy.Profile(strings.ToLower(strings.TrimSpace(*profile))),
+		FlowDiff: mode,
+		Profile:  policy.Profile(strings.ToLower(strings.TrimSpace(*profile))),
 	})
 	if err != nil {
 		return err
@@ -914,6 +1049,7 @@ func runCalibrate(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("calibrate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	registryURL := fs.String("registry", "https://registry.npmjs.org", "npm registry base URL")
+	flowMode := fs.String("flow-diff", "shadow", "destination comparison (off|shadow|warn|enforce)")
 	pkgsCSV := fs.String("packages", "", "comma-separated package list (default: curated adversarial benign set)")
 	pkgsFile := fs.String("packages-file", "", "newline-separated file of npm package names (# comments allowed)")
 	pairs := fs.Int("pairs", 3, "consecutive stable release pairs per package")
@@ -935,6 +1071,7 @@ func runCalibrate(args []string, stdout, stderr io.Writer) error {
 	}
 
 	report, err := eval.RunCalibration(context.Background(), eval.CalibrateOptions{
+		FlowDiff:    flowdiff.Mode(*flowMode),
 		RegistryURL: *registryURL,
 		Packages:    pkgs,
 		PairsPerPkg: *pairs,
@@ -975,14 +1112,13 @@ func loadPackagesFile(path string) ([]string, error) {
 	return out, nil
 }
 
-func inspectTarballFile(path string) (model.Fingerprint, error) {
+func inspectTarballFile(path string, limits tarball.Limits) (model.Fingerprint, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return model.Fingerprint{}, err
 	}
 	defer f.Close()
 
-	limits := tarball.DefaultLimits()
 	data, err := io.ReadAll(io.LimitReader(f, limits.MaxCompressedBytes+1))
 	if err != nil {
 		return model.Fingerprint{}, fmt.Errorf("read %s: %w", path, err)
@@ -1012,12 +1148,14 @@ func inspectTarballFile(path string) (model.Fingerprint, error) {
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,
+		BinaryDigests:        res.BinaryDigests,
+		ReachableFiles:       res.ReachableFiles,
 		ExtraArtifacts:       res.MCPArtifacts,
 		NativeBinaries:       res.NativeBinaries,
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
-	}), nil
+	})
 }
 
 func parsePkgVersion(spec string) (string, string, error) {

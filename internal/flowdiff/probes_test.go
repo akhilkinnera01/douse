@@ -180,8 +180,9 @@ func TestProbeOutcomes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v (run with -update-probes to create it)", err)
 	}
-	if got != string(want) {
-		gl, wl := strings.Split(got, "\n"), strings.Split(string(want), "\n")
+	expected := strings.ReplaceAll(string(want), "\r\n", "\n")
+	if got != expected {
+		gl, wl := strings.Split(got, "\n"), strings.Split(expected, "\n")
 		for i := 0; i < max(len(gl), len(wl)); i++ {
 			var g, w string
 			if i < len(gl) {

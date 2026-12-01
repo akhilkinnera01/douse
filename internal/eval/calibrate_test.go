@@ -76,6 +76,9 @@ func TestRunCalibrationOfflineMockRegistry(t *testing.T) {
 	if rep.TotalPairs != 1 || rep.FastLaneCount != 1 || rep.QuarantineCount != 0 {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
+	if rep.FlowDiff != "shadow" || rep.Pairs[0].FlowBaseline != "ok" {
+		t.Fatalf("flow mode %q, baseline %q", rep.FlowDiff, rep.Pairs[0].FlowBaseline)
+	}
 	if rep.Pairs[0].Decision != model.DecisionAllowFastLane {
 		t.Fatalf("decision = %s, want ALLOW_FAST_LANE", rep.Pairs[0].Decision)
 	}

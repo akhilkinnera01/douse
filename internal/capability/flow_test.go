@@ -34,8 +34,8 @@ fetch(atob("` + enc + `"));
 		"package/README.md": []byte("https://readme-host.io"),
 	}
 	fp := BuildFingerprint("pkg", "1.0.0", "sha", nil, false, files, nil)
-	if fp.AnalyzerVersion != 7 {
-		t.Fatalf("AnalyzerVersion = %d; adding flow summaries must not change it", fp.AnalyzerVersion)
+	if fp.AnalyzerVersion != AnalyzerVersion {
+		t.Fatalf("AnalyzerVersion = %d; expected current analyzer revision", fp.AnalyzerVersion)
 	}
 	if fp.Flow == nil || fp.Flow.Version != flowdiff.Version || fp.Flow.Partial {
 		t.Fatalf("Flow = %+v", fp.Flow)
@@ -65,10 +65,10 @@ func TestFingerprintWithoutScriptsHasEmptyFlow(t *testing.T) {
 	}
 }
 
-// Fingerprints stored before flow summaries existed carry the same
+// Fingerprints stored before flow summaries existed carry an older
 // AnalyzerVersion and no "flow" key. They must keep decoding and keep being
-// usable as a predecessor; the flow diff then reports no baseline.
-func TestFingerprintWithoutFlowStillDecodes(t *testing.T) {
+// readable for offline comparison. The proxy rebuilds them on use.
+func TestLegacyFingerprintWithoutFlowStillDecodes(t *testing.T) {
 	old := `{"analyzer_version":7,"package":"pkg","version":"1.0.0","sha512":"x",
 		"capabilities":2,"has_binding_gyp":false,"file_count":1,"total_bytes":10,
 		"analyzed_at":"2026-01-01T00:00:00Z"}`
@@ -76,7 +76,7 @@ func TestFingerprintWithoutFlowStillDecodes(t *testing.T) {
 	if err := json.Unmarshal([]byte(old), &prev); err != nil {
 		t.Fatal(err)
 	}
-	if prev.Flow != nil || prev.AnalyzerVersion != AnalyzerVersion {
+	if prev.Flow != nil || prev.AnalyzerVersion >= AnalyzerVersion {
 		t.Fatalf("decoded %+v", prev)
 	}
 	next := BuildFingerprint("pkg", "1.0.1", "y", nil, false, map[string][]byte{"package/i.js": []byte(`fetch("https://next-host.io")`)}, nil)
@@ -107,7 +107,7 @@ func goldenPackages(t testing.TB) map[string]map[string][]byte {
 		}
 		var side, file string
 		for _, line := range strings.SplitAfter(string(data), "\n") {
-			l := strings.TrimRight(line, "\n")
+			l := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(l, "-- ") && strings.HasSuffix(l, " --") {
 				side, file, _ = strings.Cut(strings.TrimSuffix(strings.TrimPrefix(l, "-- "), " --"), "/")
 				continue

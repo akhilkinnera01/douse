@@ -265,7 +265,7 @@ func TestB1_PackumentRespectsMemBudget(t *testing.T) {
 	}
 
 	// Exhaust the entire global byteBudget.
-	release, err := srv.memBudget.Acquire(context.Background(), 2<<20)
+	release, err := srv.metadataBudget.Acquire(context.Background(), 2<<20)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}

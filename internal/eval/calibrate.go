@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/proxy"
@@ -47,6 +48,7 @@ var DefaultAdversarialBenignPackages = []string{
 
 // CalibrateOptions configures a zero-execution live npm calibration run.
 type CalibrateOptions struct {
+	FlowDiff       flowdiff.Mode
 	RegistryURL    string
 	Packages       []string
 	PairsPerPkg    int
@@ -58,21 +60,24 @@ type CalibrateOptions struct {
 // CalibratePairResult records the outcome of evaluating one real consecutive
 // release pair (prev -> next) without executing any JavaScript.
 type CalibratePairResult struct {
-	Package     string             `json:"package"`
-	PrevVersion string             `json:"prev_version"`
-	NewVersion  string             `json:"new_version"`
-	Decision    model.DecisionKind `json:"decision"`
-	AddedCaps   string             `json:"added_caps"`
-	Reason      string             `json:"reason"`
-	Forensics   []string           `json:"forensics,omitempty"`
-	InspectMs   float64            `json:"inspect_ms"`
-	TarballKB   float64            `json:"tarball_kb"`
+	FlowBaseline string              `json:"flow_baseline,omitempty"`
+	FlowFindings []model.FlowFinding `json:"flow_findings,omitempty"`
+	Package      string              `json:"package"`
+	PrevVersion  string              `json:"prev_version"`
+	NewVersion   string              `json:"new_version"`
+	Decision     model.DecisionKind  `json:"decision"`
+	AddedCaps    string              `json:"added_caps"`
+	Reason       string              `json:"reason"`
+	Forensics    []string            `json:"forensics,omitempty"`
+	InspectMs    float64             `json:"inspect_ms"`
+	TarballKB    float64             `json:"tarball_kb"`
 }
 
 // CalibrateReport summarizes a real-world zero-execution calibration run.
 // Errors are tracked explicitly in AttemptedPackages, FailedPackages, ErrorCount,
 // and EffectiveFailureRate so drop-outs are never hidden from headline metrics.
 type CalibrateReport struct {
+	FlowDiff             flowdiff.Mode         `json:"flow_diff"`
 	RegistryURL          string                `json:"registry_url"`
 	Profile              policy.Profile        `json:"profile"`
 	AttemptedPackages    int                   `json:"attempted_packages"`
@@ -141,6 +146,13 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 	profOpts, err := policy.OptionsForProfile(opts.Profile)
 	if err != nil {
 		return CalibrateReport{}, err
+	}
+	if opts.FlowDiff != "" {
+		mode, err := flowdiff.ParseMode(string(opts.FlowDiff))
+		if err != nil {
+			return CalibrateReport{}, err
+		}
+		profOpts.FlowDiff = mode
 	}
 	engine := policy.NewEngine(profOpts)
 	limits := tarball.DefaultLimits()
@@ -246,6 +258,7 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 					totalMs := nextMs + elapsedMs(deltaStart)
 
 					out.pairs = append(out.pairs, CalibratePairResult{
+						FlowBaseline: dec.Delta.FlowBaseline, FlowFindings: dec.Delta.FlowFindings,
 						Package:     pkg,
 						PrevVersion: prevVer,
 						NewVersion:  nextVer,
@@ -264,6 +277,7 @@ func RunCalibration(ctx context.Context, opts CalibrateOptions) (CalibrateReport
 	wg.Wait()
 
 	report := CalibrateReport{
+		FlowDiff:          profOpts.FlowDiff,
 		RegistryURL:       regURL,
 		Profile:           profOpts.Profile,
 		AttemptedPackages: len(pkgs),

@@ -33,13 +33,11 @@ release and changes no decision until you turn it on.
    inventory identities among the 873 benign versions measured. Extraction runs
    under a time valve; a summary that hit it is marked `Partial`.
 2. The policy engine diffs the release's summary against its **trusted
-   predecessor's** and attaches the findings to the decision's delta. The
-   proxy's predecessor trust checks compute deltas without the policy
-   engine, so a flow finding can never disqualify a baseline.
+   predecessor's** and attaches the findings to the decision's delta. Continuity checks that run the policy engine also apply the configured flow mode.
 
-`AnalyzerVersion` did not change, so cached fingerprints stay valid. A
-predecessor fingerprinted before this release has no summary; its baseline
-status is `none` and the check fails open for that pair.
+Analyzer revision 13 rebuilds cached target and predecessor fingerprints from earlier analyzers on use. Enforcement compares an upgrade with its trusted predecessor. A first publish has no comparison. Changing modes does not retrospectively revoke approvals or admissions.
+
+A comparison that exhausts the flow analysis time budget has status `partial`. The other policy checks still run, and the audit event records the incomplete comparison. Under load, the same package can reach the time budget on one run and complete on another.
 
 ## Modes
 
@@ -79,9 +77,9 @@ different summary format) and `partial` (one summary hit the time valve).
 
 - `capgate diff`: a `Flow Baseline` line and a `Flow Findings` list;
   `--json` carries `delta.flow_findings` and `delta.flow_baseline`.
-- SARIF: Tier 1 and Tier 2 findings as rule `CAPGATE015`.
+- SARIF: Tier 1 and Tier 2 findings as rule `CAPGATE016`.
 - The audit log: an optional `flow_findings` list per event, in every mode
-  including shadow. Events without findings are unchanged.
+  including shadow. Incomplete comparisons record `flow_baseline` as `partial` or `unavailable`. Ordinary events without either condition or findings retain the earlier audit format.
 
 ## Evidence in the repository
 
@@ -111,6 +109,21 @@ different summary format) and `partial` (one summary hit the time valve).
   of the 38 benign pairs gets a Tier 1 or Tier 2 finding, and no decision
   on the new-capability pairs changes. Tarballs are not committed.
 
+## Phase 2 integration results
+
+Local Docker calibration compared analyzer 13 with the [phase 1 snapshot](../NEXT_STEPS.md#phase-1-verification) of 1,110 archives from 185 packages. Each run evaluated the same 925 successive release pairs with zero errors. A partial comparison can report findings from a partially scanned target. A partial predecessor cannot establish which destinations are new.
+
+| Profile | Mode | Decisions changed from phase 1 | Pairs with Tier 1 or 2 | Pairs with Tier 3 | Partial comparisons |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Balanced | Shadow | 0 | 0 | 18 | 5 |
+| Balanced | Enforce | 0 | 0 | 18 | 0 |
+| Strict | Shadow | 0 | 0 | 18 | 0 |
+| Strict | Enforce | 0 | 0 | 18 | 1 |
+
+Reproduce with `capgate calibrate --registry <snapshot-url> --packages-file bench/calibration/packages.txt --pairs 5 --concurrency 3 --profile balanced --flow-diff shadow --json`. The time budget makes partial counts load-dependent. These counts describe observed policy decisions. They do not measure overall detection recall. To run the offline proxy scenarios, use `capgate replay --flow-diff shadow` or `capgate replay --flow-diff enforce`.
+
+**Rollback.** The phase 1 binary verified a log containing ordinary events. After analyzer 13 wrote a flow finding, analyzer 13 verified the chain and the phase 1 binary refused fail-closed startup against that directory. Preserve the original snapshot and follow the [rollback procedure](../CHANGELOG.md#upgrade-and-rollback).
+
 ## Gates before `enforce` becomes a default
 
 From the design review, all of these must hold first:
@@ -124,8 +137,7 @@ From the design review, all of these must hold first:
 - `NEW_GLOBAL_HOOK` is raised above Tier 3 only after its alias and guard
   handling passes the `axios` and `postmark-mcp` controls on real releases.
 
-Known gaps from the evaluation: `capgate calibrate` records no flow
-findings, so the 905-pair gates cannot yet be measured with the tool; the
+Use `capgate calibrate --flow-diff shadow --json` to record per-pair coverage and findings. The
 email classifier accepts made-up top-level domains (Tier 3 noise only);
 fingerprint overhead, with shared tokens, is 39% at p90, inside its gate.
 

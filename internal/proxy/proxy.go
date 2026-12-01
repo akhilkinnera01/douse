@@ -40,7 +40,10 @@ const (
 	defaultAbbreviatedAccept  = "application/vnd.npm.install-v1+json, application/json;q=0.9"
 )
 
-// FailMode controls proxy behavior when fetching a predecessor version's baseline fails.
+// FailMode controls proxy behavior when a check it depends on cannot complete:
+// FailClosed refuses the request, FailOpen carries on without the check.
+// Config.FailMode applies it to predecessor baselines, integrity metadata and
+// audit writes; Config.OSVFailMode applies it to the OSV advisory lookup.
 type FailMode string
 
 const (
@@ -50,25 +53,52 @@ const (
 
 // Config configures a capgate npm registry proxy Server.
 type Config struct {
-	UpstreamURL              string
-	ListenAddr               string
-	PublicBaseURL            string
-	Store                    *store.Store
-	Engine                   *policy.Engine
-	OSVClient                *osv.Client
-	UpstreamTimeout          time.Duration
-	PackumentTTL             time.Duration
-	MaxPackumentBytes        int64
-	MaxPackCacheBytes        int64
-	MaxInFlightBytes         int64
-	MaxConcurrentFetches     int
-	TarballLimits            tarball.Limits
-	FailMode                 FailMode
-	RequirePublishTimestamps bool
-	TrustProxyHeaders        bool
-	AllowPrivateUpstream     bool
-	AllowedTarballHosts      []string
-	Logger                   *slog.Logger
+	UpstreamURL          string
+	ListenAddr           string
+	PublicBaseURL        string
+	Store                *store.Store
+	Engine               *policy.Engine
+	OSVClient            *osv.Client
+	UpstreamTimeout      time.Duration
+	PackumentTTL         time.Duration
+	MaxPackumentBytes    int64
+	MaxPackCacheBytes    int64
+	MaxInFlightBytes     int64
+	MaxConcurrentFetches int
+	TarballLimits        tarball.Limits
+	FailMode             FailMode
+	// OSVFailMode decides what happens when an OSV advisory lookup that a
+	// verdict depends on fails: the one for the requested version, or the
+	// malware check on an older release, which is a baseline candidate, the
+	// continuity anchor that an unseen candidate is verified against, or the
+	// aged release that keeps a package without a baseline from being judged
+	// brand-new. The zero value is FailOpen: the version is evaluated without
+	// OSV's answer, an older release is used as it would be without OSV, and
+	// the status "unavailable" is recorded in the audit log (osv_status for
+	// the version, baseline_osv_status for the baseline). A version with a
+	// recorded malware quarantine stays refused, as it does with OSV turned
+	// off, until OSV answers for it without the advisory. FailClosed refuses
+	// the request with 503 instead, for CI runs that must not install anything
+	// OSV has not checked. It is separate from FailMode, whose default is
+	// closed.
+	OSVFailMode FailMode
+	// AllowMissingPublishTimestamps lets cold-cache continuity checks run
+	// without registry publish times, for private registries that omit the
+	// packument time map. The zero value is the safe one: without timestamps
+	// the 72h anchor cannot be verified, so unseen predecessors are not trusted.
+	// When set, a version with no publish time is checked against the next
+	// older release instead. That release vouches for it only if it is a
+	// trusted baseline itself (approved, seeded from a lockfile, or admitted,
+	// possibly through a chain of such releases that the predecessor walk
+	// follows) or its own publish time shows that it is 72h old, so copies of
+	// a payload cannot vouch for one another however many there are. On a
+	// cold cache with nothing trusted, a package from such a registry is then
+	// judged without a baseline.
+	AllowMissingPublishTimestamps bool
+	TrustProxyHeaders             bool
+	AllowPrivateUpstream          bool
+	AllowedTarballHosts           []string
+	Logger                        *slog.Logger
 }
 
 // MetricsSnapshot holds atomic counters exposed via GET /metrics.
@@ -82,6 +112,7 @@ type MetricsSnapshot struct {
 	UpstreamFetches    int64 `json:"upstream_fetches"`
 	SingleflightShared int64 `json:"singleflight_shared"`
 	PrevFetchErrors    int64 `json:"prev_fetch_errors"`
+	OSVLookupErrors    int64 `json:"osv_lookup_errors"`
 }
 
 // QuarantineResponse is the structured 403 JSON payload returned when a
@@ -108,6 +139,7 @@ type metricsCounters struct {
 	upstreamFetches    atomic.Int64
 	singleflightShared atomic.Int64
 	prevFetchErrors    atomic.Int64
+	osvLookupErrors    atomic.Int64
 }
 
 type cachedPackument struct {
@@ -155,9 +187,18 @@ type Server struct {
 	httpClient     *http.Client
 	fetchSem       chan struct{}
 	memBudget      *byteBudget
+	metadataBudget *byteBudget
+	refusalMu      sync.Mutex
+	refusedUntil   map[string]time.Time
+	targetStages   chan struct{}
+	prevStages     chan struct{}
 	sf             singleflight.Group
 	metrics        metricsCounters
 	logger         *slog.Logger
+
+	// inspectTarball is tarball.InspectBytes. Tests replace it to make
+	// inspection fail in ways no real archive can.
+	inspectTarball func([]byte, tarball.Limits) (*tarball.Result, error)
 
 	srvMu   sync.Mutex
 	httpSrv *http.Server
@@ -173,7 +214,16 @@ type Server struct {
 	decisionEpoch  atomic.Uint64
 
 	quarMu      sync.RWMutex
-	quarantined map[string]string // pkg@version -> sha512
+	quarantined map[string]quarantineEntry // keyed by pkg@version
+
+	// versionLocks order the commit of a verdict and the writes of the
+	// predecessor walk for one version; see lockVersion.
+	versionLocks [versionLockStripes]sync.Mutex
+
+	// hooks run at fixed points of a commit so that tests can replay an
+	// interleaving of two evaluations deterministically. They are nil
+	// outside tests.
+	hooks commitHooks
 }
 
 // NewServer constructs a proxy Server from cfg, applying sensible defaults for
@@ -182,6 +232,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("proxy: Store is required")
 	}
+	cfg.TarballLimits.ScratchDir = cfg.Store.BaseDir()
 	cfg.UpstreamURL = strings.TrimRight(strings.TrimSpace(cfg.UpstreamURL), "/")
 	if cfg.UpstreamURL == "" {
 		cfg.UpstreamURL = defaultUpstreamURL
@@ -207,7 +258,7 @@ func NewServer(cfg Config) (*Server, error) {
 		cfg.MaxPackCacheBytes = 64 << 20 // 64 MiB default packument cache ceiling (CG-14)
 	}
 	if cfg.MaxInFlightBytes <= 0 {
-		cfg.MaxInFlightBytes = 256 << 20 // 256 MiB default in-flight archive memory budget (CG-13)
+		cfg.MaxInFlightBytes = 320 << 20 // 320 MiB default in-flight archive memory budget (CG-13)
 	}
 	if cfg.MaxConcurrentFetches <= 0 {
 		cfg.MaxConcurrentFetches = defaultMaxConcurrentFetch
@@ -218,6 +269,13 @@ func NewServer(cfg Config) (*Server, error) {
 	case FailClosed, FailOpen:
 	default:
 		return nil, fmt.Errorf("proxy: invalid FailMode %q (want closed or open)", cfg.FailMode)
+	}
+	switch cfg.OSVFailMode {
+	case "":
+		cfg.OSVFailMode = FailOpen
+	case FailClosed, FailOpen:
+	default:
+		return nil, fmt.Errorf("proxy: invalid OSVFailMode %q (want open or closed)", cfg.OSVFailMode)
 	}
 	defLimits := tarball.DefaultLimits()
 	if cfg.TarballLimits.MaxCompressedBytes <= 0 {
@@ -244,18 +302,26 @@ func NewServer(cfg Config) (*Server, error) {
 
 	guard := newEgressGuard(parsedUpstream, cfg.AllowPrivateUpstream, cfg.AllowedTarballHosts)
 
+	// Keep metadata responsive when an inspection fills its budget. Both pools
+	// draw from the configured total.
+	metadataBytes := max(1, min(cfg.MaxPackumentBytes, cfg.MaxInFlightBytes/4))
 	s := &Server{
 		cfg:            cfg,
 		upstreamOrigin: strings.ToLower(parsedUpstream.Scheme) + "://" + strings.ToLower(parsedUpstream.Host),
 		egress:         guard,
 		httpClient:     guard.newHTTPClient(cfg.UpstreamTimeout),
 		fetchSem:       make(chan struct{}, cfg.MaxConcurrentFetches),
-		memBudget:      newByteBudget(cfg.MaxInFlightBytes),
+		memBudget:      newByteBudget(max(1, cfg.MaxInFlightBytes-metadataBytes)),
+		metadataBudget: newByteBudget(metadataBytes),
+		refusedUntil:   make(map[string]time.Time),
+		targetStages:   make(chan struct{}, cfg.MaxConcurrentFetches),
+		prevStages:     make(chan struct{}, cfg.MaxConcurrentFetches),
 		logger:         logger,
+		inspectTarball: tarball.InspectBytes,
 		stopCh:         make(chan struct{}),
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),
-		quarantined:    make(map[string]string),
+		quarantined:    make(map[string]quarantineEntry),
 	}
 
 	// CG-05 / CG-15: Verify existing audit chain integrity on fail-closed startup
@@ -270,8 +336,15 @@ func NewServer(cfg Config) (*Server, error) {
 	} else if purged > 0 {
 		s.logger.Info("migrated legacy bootstrap-rejected decision records to OBSERVED", "count", purged)
 	}
-	if err := s.seedQuarantineState(); err != nil && cfg.FailMode == FailClosed {
-		return nil, fmt.Errorf("proxy: load durable decision state: %w", err)
+	if err := s.seedQuarantineState(); err != nil {
+		if cfg.FailMode == FailClosed {
+			return nil, fmt.Errorf("proxy: load durable decision state: %w", err)
+		}
+		// The process keeps any quarantines loaded before the error. A malware
+		// mark is still rebuilt from decisions.json, once it can be read,
+		// before its version is served while OSV gives no answer and before
+		// a packument rewrite (markFromRecord, rebuildRecordedMarks).
+		s.logger.Error("failed to load durable decision state; starting with the quarantine state available (fail-open)", "error", err)
 	}
 	return s, nil
 }
@@ -343,6 +416,7 @@ func (s *Server) Metrics() MetricsSnapshot {
 		UpstreamFetches:    s.metrics.upstreamFetches.Load(),
 		SingleflightShared: s.metrics.singleflightShared.Load(),
 		PrevFetchErrors:    s.metrics.prevFetchErrors.Load(),
+		OSVLookupErrors:    s.metrics.osvLookupErrors.Load(),
 	}
 }
 
@@ -583,11 +657,30 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		}
 	}
 
+	// Another capgate on the same data directory may have recorded malware
+	// advisories that this process holds no mark for. Rebuild those marks
+	// before the rewrite, so dist-tags.latest never names a version with an
+	// advisory on record. A rebuilt mark moves decisionEpoch, and a rewrite
+	// cached under an earlier epoch is neither revalidated nor served again.
+	// A rewrite still fresh in the cache is served without this check until
+	// its TTL runs out; the tarball itself is refused either way.
+	if err := s.rebuildRecordedMarks(pkg); err != nil {
+		s.logger.Error("failed to read the malware advisories on record for a packument", "pkg", pkg, "fail_mode", s.cfg.FailMode, "error", err)
+		if s.cfg.FailMode == FailClosed {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("durable decisions for %s could not be read (fail-closed)", pkg))
+			return
+		}
+	}
+	if epoch := s.decisionEpoch.Load(); epoch != curEpoch {
+		curEpoch = epoch
+		staleETag, staleEntry = "", cachedPackResp{}
+	}
+
 	// Charge in-flight packument memory against global byteBudget (bounded at
 	// min(MaxPackumentBytes, MaxInFlightBytes/2)) so concurrent large packuments
 	// (e.g. next/vite) backpressure cleanly instead of OOMing the container.
 	packReserve := s.packumentBudgetReservation()
-	releaseMem, err := s.memBudget.Acquire(r.Context(), packReserve)
+	releaseMem, err := s.metadataBudget.Acquire(r.Context(), packReserve)
 	if err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("proxy memory budget saturated for packument %s: %v", pkg, err))
 		return
@@ -761,6 +854,9 @@ func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) 
 	b.WriteString("# HELP capgate_prev_fetch_errors_total Predecessor baseline fetch failures.\n")
 	b.WriteString("# TYPE capgate_prev_fetch_errors_total counter\n")
 	fmt.Fprintf(&b, "capgate_prev_fetch_errors_total %d\n", m.PrevFetchErrors)
+	b.WriteString("# HELP capgate_osv_lookup_errors_total OSV advisory lookups that got no answer, for requested versions and for the baseline candidates, continuity anchors and aged releases their verdicts depend on.\n")
+	b.WriteString("# TYPE capgate_osv_lookup_errors_total counter\n")
+	fmt.Fprintf(&b, "capgate_osv_lookup_errors_total %d\n", m.OSVLookupErrors)
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
