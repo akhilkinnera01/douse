@@ -21,7 +21,7 @@ import (
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 14
+const AnalyzerVersion = 15
 
 const (
 	maxSnippetLen      = 160
@@ -958,6 +958,29 @@ type importRef struct {
 	isDynamic bool
 }
 
+func findBoundedMatchingParen(tokens []lexer.Token, openIdx, maxSpan int) int {
+	if openIdx < 0 || openIdx >= len(tokens) || tokens[openIdx].Value != "(" {
+		return -1
+	}
+	depth := 0
+	limit := min(len(tokens), openIdx+maxSpan)
+	for i := openIdx; i < limit; i++ {
+		if tokens[i].Kind != lexer.TokenPunct {
+			continue
+		}
+		switch tokens[i].Value {
+		case "(":
+			depth++
+		case ")":
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []importRef {
 	var refs []importRef
 	for i := 0; i < len(tokens); i++ {
@@ -966,12 +989,22 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 		// Builtin module loading APIs accept the module name as their first argument.
 		if i >= 2 && i+1 < len(tokens) && tokens[i-1].Value == "." && tokens[i+1].Value == "(" &&
 			((tokens[i-2].Value == "process" && (tok.Value == "getBuiltinModule" || tok.Value == "binding")) ||
-				(tokens[i-2].Value == "module" && tok.Value == "_load")) {
+				((tokens[i-2].Value == "module" || tokens[i-2].Value == "Module") && tok.Value == "_load")) {
 			if mod, ok := extractFirstStringArg(tokens, i+1); ok {
 				if tok.Value == "binding" && mod == "spawn_sync" {
 					mod = "child_process"
 				}
 				refs = append(refs, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+			}
+		}
+		// Direct inline createRequire(import.meta.url)("mod") without assigning an alias.
+		if tok.Kind == lexer.TokenIdent && tok.Value == "createRequire" && i+1 < len(tokens) && tokens[i+1].Value == "(" {
+			if closeIdx := findBoundedMatchingParen(tokens, i+1, 64); closeIdx > 0 && closeIdx+1 < len(tokens) && tokens[closeIdx+1].Value == "(" {
+				if mod, ok := extractFirstStringArg(tokens, closeIdx+1); ok {
+					refs = append(refs, importRef{module: mod, line: tok.Line})
+				} else if isNonEmptyCall(tokens, closeIdx+1) {
+					refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+				}
 			}
 		}
 		// CommonJS require(...), createRequire aliases, obj.require(...), or obj["require"](...)

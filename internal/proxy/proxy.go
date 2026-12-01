@@ -349,6 +349,7 @@ func NewServer(cfg Config) (*Server, error) {
 		// a packument rewrite (markFromRecord, rebuildRecordedMarks).
 		s.logger.Error("failed to load durable decision state; starting with the quarantine state available (fail-open)", "error", err)
 	}
+	cleanupStaleTempFiles(cfg.Store.BaseDir(), time.Hour, logger)
 	return s, nil
 }
 
@@ -914,6 +915,15 @@ func (s *Server) writeUpstreamError(w http.ResponseWriter, err error) {
 	var se *httpStatusError
 	if errors.As(err, &se) {
 		writeJSONError(w, se.code, se.msg)
+		return
+	}
+	var pe *singleflight.PanicError
+	if errors.As(err, &pe) {
+		s.logger.Error("recovered panic during upstream request",
+			"panic", pe.Value,
+			"stack", string(pe.Stack),
+		)
+		writeJSONError(w, http.StatusBadGateway, "internal proxy error while processing package")
 		return
 	}
 	writeJSONError(w, http.StatusBadGateway, err.Error())
