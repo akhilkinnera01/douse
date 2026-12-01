@@ -86,6 +86,35 @@ type TarballStats struct {
 	TotalBytes int64 `json:"total_bytes"`
 }
 
+// fileStatStamp tracks the on-disk identity of a small JSON ledger file
+// (inode via os.SameFile, byte length, and modification time) so in-memory
+// caches stay consistent across processes sharing the same data directory.
+type fileStatStamp struct {
+	valid  bool
+	exists bool
+	info   os.FileInfo
+}
+
+func (st fileStatStamp) matches(fi os.FileInfo, err error) bool {
+	if !st.valid {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return !st.exists
+	}
+	if err != nil || !st.exists {
+		return false
+	}
+	return os.SameFile(fi, st.info) &&
+		fi.Size() == st.info.Size() &&
+		fi.ModTime().Equal(st.info.ModTime())
+}
+
+type versionSHA struct {
+	version string
+	sha512  string
+}
+
 // Store is a filesystem-backed Content-Addressed Store rooted at baseDir.
 // All exported methods are safe for concurrent use with per-subsystem locking.
 type Store struct {
@@ -99,6 +128,23 @@ type Store struct {
 	cacheBytes     int64
 	auditHeadKnown bool
 	auditHeadHash  string
+
+	// Stat-validated in-memory cache for latest_index.json (guarded by indexMu).
+	latestStamp fileStatStamp
+	latestCache map[string]string
+	latestByPkg map[string][]versionSHA
+
+	// Stat-validated in-memory cache for approvals.json (guarded by approvalMu).
+	approvalsStamp fileStatStamp
+	approvalsCache map[string]model.ApprovalRecord
+
+	// Stat-validated in-memory cache + per-key encoded JSON cache for
+	// decisions.json (guarded by decisionMu).
+	decisionsStamp        fileStatStamp
+	decisionsCache        map[string]model.DecisionRecord
+	decisionsEncoded      map[string][]byte
+	decisionsEncodedBytes int
+	decisionsMalwareByPkg map[string][]string
 
 	baseDir string
 	opts    Options
@@ -369,7 +415,7 @@ func (s *Store) PutFingerprint(fp model.Fingerprint) error {
 	if err != nil {
 		return err
 	}
-	encoded, err := json.MarshalIndent(fp, "", "  ")
+	encoded, err := json.Marshal(fp)
 	if err != nil {
 		return fmt.Errorf("store: marshal fingerprint: %w", err)
 	}
@@ -513,22 +559,130 @@ func (s *Store) setLatestLocked(pkg, version, sha512Hex string) error {
 	}
 	defer unlock()
 
-	idx, err := s.loadLatestIndexLocked()
+	idx, err := s.ensureLatestIndexLoadedLocked(targetPath)
 	if err != nil {
 		return err
 	}
 	keepKey := pkgVersionKey(pkg, version)
+	if existing, ok := idx[keepKey]; ok && existing == sha512Hex && (s.opts.MaxIndexEntries <= 0 || len(idx) <= s.opts.MaxIndexEntries) {
+		return nil
+	}
 	idx[keepKey] = sha512Hex
+	pruned := false
 	if s.opts.MaxIndexEntries > 0 && len(idx) > s.opts.MaxIndexEntries {
 		pruneIndexEntries(idx, s.opts.MaxIndexEntries, keepKey)
+		pruned = true
 	}
-	encoded, err := json.MarshalIndent(idx, "", "  ")
+	encoded, err := json.Marshal(idx)
 	if err != nil {
+		s.invalidateLatestCacheLocked()
 		return fmt.Errorf("store: marshal latest index: %w", err)
 	}
 	if err := writeFileAtomic(targetPath, encoded, filePerm); err != nil {
+		s.invalidateLatestCacheLocked()
 		return fmt.Errorf("store: write latest index: %w", err)
 	}
+	if pruned {
+		s.latestByPkg = buildLatestByPkg(idx)
+	} else {
+		s.updateLatestByPkgLocked(pkg, version, sha512Hex)
+	}
+	if fi, statErr := os.Stat(targetPath); statErr == nil {
+		s.latestStamp = fileStatStamp{valid: true, exists: true, info: fi}
+	} else {
+		s.latestStamp = fileStatStamp{}
+	}
+	return nil
+}
+
+func (s *Store) invalidateLatestCacheLocked() {
+	s.latestStamp = fileStatStamp{}
+	s.latestCache = nil
+	s.latestByPkg = nil
+}
+
+func splitPkgVersionKey(k string) (pkg, ver string, ok bool) {
+	at := strings.LastIndexByte(k, '@')
+	if at <= 0 || at+1 >= len(k) {
+		return "", "", false
+	}
+	return k[:at], k[at+1:], true
+}
+
+func buildLatestByPkg(idx map[string]string) map[string][]versionSHA {
+	byPkg := make(map[string][]versionSHA, len(idx))
+	for k, sha := range idx {
+		if pkg, ver, ok := splitPkgVersionKey(k); ok {
+			byPkg[pkg] = append(byPkg[pkg], versionSHA{version: ver, sha512: sha})
+		}
+	}
+	return byPkg
+}
+
+func (s *Store) updateLatestByPkgLocked(pkg, version, sha512Hex string) {
+	if s.latestByPkg == nil {
+		s.latestByPkg = make(map[string][]versionSHA, 8)
+	}
+	list := s.latestByPkg[pkg]
+	for i := range list {
+		if list[i].version == version {
+			list[i].sha512 = sha512Hex
+			return
+		}
+	}
+	s.latestByPkg[pkg] = append(list, versionSHA{version: version, sha512: sha512Hex})
+}
+
+func (s *Store) ensureLatestIndexLoadedLocked(path string) (map[string]string, error) {
+	fi, statErr := os.Stat(path)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("store: stat latest index: %w", statErr)
+	}
+	if s.latestStamp.matches(fi, statErr) {
+		if s.latestCache == nil {
+			s.latestCache = make(map[string]string)
+			s.latestByPkg = make(map[string][]versionSHA)
+		}
+		return s.latestCache, nil
+	}
+	if errors.Is(statErr, os.ErrNotExist) {
+		s.latestCache = make(map[string]string)
+		s.latestByPkg = make(map[string][]versionSHA)
+		s.latestStamp = fileStatStamp{valid: true, exists: false}
+		return s.latestCache, nil
+	}
+	idx, err := s.readLatestIndexFromDisk(path)
+	if err != nil {
+		return nil, err
+	}
+	s.latestCache = idx
+	s.latestByPkg = buildLatestByPkg(idx)
+	s.latestStamp = fileStatStamp{valid: true, exists: true, info: fi}
+	return idx, nil
+}
+
+func (s *Store) withLatestIndexRead(fn func(idx map[string]string, byPkg map[string][]versionSHA)) error {
+	path := filepath.Join(s.baseDir, latestIndexFile)
+	s.indexMu.RLock()
+	fi, statErr := os.Stat(path)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		s.indexMu.RUnlock()
+		return fmt.Errorf("store: stat latest index: %w", statErr)
+	}
+	if s.latestStamp.matches(fi, statErr) {
+		fn(s.latestCache, s.latestByPkg)
+		s.indexMu.RUnlock()
+		return nil
+	}
+	s.indexMu.RUnlock()
+
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
+	idx, err := s.ensureLatestIndexLoadedLocked(path)
+	if err != nil {
+		return err
+	}
+	fn(idx, s.latestByPkg)
 	return nil
 }
 
@@ -552,14 +706,14 @@ func pruneIndexEntries(idx map[string]string, maxEntries int, keepKey string) {
 
 // GetVersionSHA512 looks up the SHA-512 hex digest for pkg@version in latest_index.json.
 func (s *Store) GetVersionSHA512(pkg, version string) (string, error) {
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-
-	idx, err := s.loadLatestIndexLocked()
+	var hash string
+	var ok bool
+	err := s.withLatestIndexRead(func(idx map[string]string, _ map[string][]versionSHA) {
+		hash, ok = idx[pkgVersionKey(pkg, version)]
+	})
 	if err != nil {
 		return "", err
 	}
-	hash, ok := idx[pkgVersionKey(pkg, version)]
 	if !ok {
 		return "", ErrNotFound
 	}
@@ -583,18 +737,17 @@ func (s *Store) GetTrustedPrevFingerprint(pkg, currentVersion string, accept fun
 }
 
 func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bool, accept func(model.DecisionRecord, *model.Fingerprint) bool) (*model.Fingerprint, error) {
-	s.indexMu.RLock()
-	idx, err := s.loadLatestIndexLocked()
-	s.indexMu.RUnlock()
-	if err != nil {
+	var pkgVersions []versionSHA
+	if err := s.withLatestIndexRead(func(_ map[string]string, byPkg map[string][]versionSHA) {
+		if list := byPkg[pkg]; len(list) > 0 {
+			pkgVersions = make([]versionSHA, len(list))
+			copy(pkgVersions, list)
+		}
+	}); err != nil {
 		return nil, err
 	}
-
-	s.decisionMu.RLock()
-	decisions, decErr := s.loadDecisionsLocked()
-	s.decisionMu.RUnlock()
-	if decErr != nil {
-		return nil, decErr
+	if len(pkgVersions) == 0 {
+		return nil, ErrNotFound
 	}
 
 	type candidate struct {
@@ -603,33 +756,34 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 		rec     model.DecisionRecord
 	}
 	var matches []candidate
-	prefix := pkg + "@"
-	for k, hash := range idx {
-		if !strings.HasPrefix(k, prefix) {
-			continue
-		}
-		ver := strings.TrimPrefix(k, prefix)
-		if ver == "" || ver == currentVersion {
-			continue
-		}
-		// CG-02: Predecessor must be strictly older than currentVersion.
-		if currentVersion != "" && compareSemver(ver, currentVersion) >= 0 {
-			continue
-		}
-		rec, ok := decisions[k]
-		if ok {
-			// A version with an OSV malware advisory on record never serves
-			// as a baseline, whatever its state says.
-			if rec.State.IsDisallowedBaseline() || rec.HasMalwareAdvisory() {
+	if err := s.withDecisionsRead(func(decisions map[string]model.DecisionRecord, _ map[string][]string) {
+		for _, item := range pkgVersions {
+			if item.version == "" || item.version == currentVersion {
 				continue
 			}
-			if requireTrusted && !rec.State.IsTrustedBaseline() {
+			// CG-02: Predecessor must be strictly older than currentVersion.
+			if currentVersion != "" && compareSemver(item.version, currentVersion) >= 0 {
 				continue
 			}
-		} else if requireTrusted {
-			continue
+			k := pkgVersionKey(pkg, item.version)
+			rec, ok := decisions[k]
+			if ok {
+				// A version with an OSV malware advisory on record never serves
+				// as a baseline, whatever its state says.
+				if rec.State.IsDisallowedBaseline() || rec.HasMalwareAdvisory() {
+					continue
+				}
+				if requireTrusted && !rec.State.IsTrustedBaseline() {
+					continue
+				}
+				rec = cloneDecisionRecord(rec)
+			} else if requireTrusted {
+				continue
+			}
+			matches = append(matches, candidate{version: item.version, sha512: item.sha512, rec: rec})
 		}
-		matches = append(matches, candidate{version: ver, sha512: hash, rec: rec})
+	}); err != nil {
+		return nil, err
 	}
 	if len(matches) == 0 {
 		return nil, ErrNotFound
@@ -659,7 +813,10 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 }
 
 func (s *Store) loadLatestIndexLocked() (map[string]string, error) {
-	path := filepath.Join(s.baseDir, latestIndexFile)
+	return s.readLatestIndexFromDisk(filepath.Join(s.baseDir, latestIndexFile))
+}
+
+func (s *Store) readLatestIndexFromDisk(path string) (map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return make(map[string]string), nil
@@ -704,32 +861,39 @@ func (s *Store) PutApproval(rec model.ApprovalRecord) error {
 	}
 	defer unlock()
 
-	approvals, err := s.loadApprovalsLocked()
+	approvals, err := s.ensureApprovalsLoadedLocked(targetPath)
 	if err != nil {
 		return err
 	}
 	approvals[pkgVersionKey(rec.Package, rec.Version)] = rec
 
-	encoded, err := json.MarshalIndent(approvals, "", "  ")
+	encoded, err := json.Marshal(approvals)
 	if err != nil {
+		s.invalidateApprovalsCacheLocked()
 		return fmt.Errorf("store: marshal approvals: %w", err)
 	}
 	if err := writeFileAtomic(targetPath, encoded, filePerm); err != nil {
+		s.invalidateApprovalsCacheLocked()
 		return fmt.Errorf("store: write approvals: %w", err)
+	}
+	if fi, statErr := os.Stat(targetPath); statErr == nil {
+		s.approvalsStamp = fileStatStamp{valid: true, exists: true, info: fi}
+	} else {
+		s.approvalsStamp = fileStatStamp{}
 	}
 	return nil
 }
 
 // GetApproval returns the stored ApprovalRecord for pkg@version, or ErrNotFound.
 func (s *Store) GetApproval(pkg, version string) (*model.ApprovalRecord, error) {
-	s.approvalMu.RLock()
-	defer s.approvalMu.RUnlock()
-
-	approvals, err := s.loadApprovalsLocked()
+	var rec model.ApprovalRecord
+	var ok bool
+	err := s.withApprovalsRead(func(approvals map[string]model.ApprovalRecord) {
+		rec, ok = approvals[pkgVersionKey(pkg, version)]
+	})
 	if err != nil {
 		return nil, err
 	}
-	rec, ok := approvals[pkgVersionKey(pkg, version)]
 	if !ok {
 		return nil, ErrNotFound
 	}
@@ -748,7 +912,7 @@ func (s *Store) DeleteApproval(pkg, version string) error {
 	}
 	defer unlock()
 
-	approvals, err := s.loadApprovalsLocked()
+	approvals, err := s.ensureApprovalsLoadedLocked(targetPath)
 	if err != nil {
 		return err
 	}
@@ -758,28 +922,34 @@ func (s *Store) DeleteApproval(pkg, version string) error {
 	}
 	delete(approvals, key)
 
-	encoded, err := json.MarshalIndent(approvals, "", "  ")
+	encoded, err := json.Marshal(approvals)
 	if err != nil {
+		s.invalidateApprovalsCacheLocked()
 		return fmt.Errorf("store: marshal approvals: %w", err)
 	}
 	if err := writeFileAtomic(targetPath, encoded, filePerm); err != nil {
+		s.invalidateApprovalsCacheLocked()
 		return fmt.Errorf("store: write approvals: %w", err)
+	}
+	if fi, statErr := os.Stat(targetPath); statErr == nil {
+		s.approvalsStamp = fileStatStamp{valid: true, exists: true, info: fi}
+	} else {
+		s.approvalsStamp = fileStatStamp{}
 	}
 	return nil
 }
 
 // ListApprovals returns all stored approval records sorted by package and version.
 func (s *Store) ListApprovals() ([]model.ApprovalRecord, error) {
-	s.approvalMu.RLock()
-	defer s.approvalMu.RUnlock()
-
-	approvals, err := s.loadApprovalsLocked()
+	var out []model.ApprovalRecord
+	err := s.withApprovalsRead(func(approvals map[string]model.ApprovalRecord) {
+		out = make([]model.ApprovalRecord, 0, len(approvals))
+		for _, rec := range approvals {
+			out = append(out, rec)
+		}
+	})
 	if err != nil {
 		return nil, err
-	}
-	out := make([]model.ApprovalRecord, 0, len(approvals))
-	for _, rec := range approvals {
-		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Package != out[j].Package {
@@ -790,8 +960,62 @@ func (s *Store) ListApprovals() ([]model.ApprovalRecord, error) {
 	return out, nil
 }
 
-func (s *Store) loadApprovalsLocked() (map[string]model.ApprovalRecord, error) {
+func (s *Store) invalidateApprovalsCacheLocked() {
+	s.approvalsStamp = fileStatStamp{}
+	s.approvalsCache = nil
+}
+
+func (s *Store) ensureApprovalsLoadedLocked(path string) (map[string]model.ApprovalRecord, error) {
+	fi, statErr := os.Stat(path)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("store: stat approvals: %w", statErr)
+	}
+	if s.approvalsStamp.matches(fi, statErr) {
+		if s.approvalsCache == nil {
+			s.approvalsCache = make(map[string]model.ApprovalRecord)
+		}
+		return s.approvalsCache, nil
+	}
+	if errors.Is(statErr, os.ErrNotExist) {
+		s.approvalsCache = make(map[string]model.ApprovalRecord)
+		s.approvalsStamp = fileStatStamp{valid: true, exists: false}
+		return s.approvalsCache, nil
+	}
+	approvals, err := s.readApprovalsFromDisk(path)
+	if err != nil {
+		return nil, err
+	}
+	s.approvalsCache = approvals
+	s.approvalsStamp = fileStatStamp{valid: true, exists: true, info: fi}
+	return approvals, nil
+}
+
+func (s *Store) withApprovalsRead(fn func(approvals map[string]model.ApprovalRecord)) error {
 	path := filepath.Join(s.baseDir, approvalsFile)
+	s.approvalMu.RLock()
+	fi, statErr := os.Stat(path)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		s.approvalMu.RUnlock()
+		return fmt.Errorf("store: stat approvals: %w", statErr)
+	}
+	if s.approvalsStamp.matches(fi, statErr) {
+		fn(s.approvalsCache)
+		s.approvalMu.RUnlock()
+		return nil
+	}
+	s.approvalMu.RUnlock()
+
+	s.approvalMu.Lock()
+	defer s.approvalMu.Unlock()
+	approvals, err := s.ensureApprovalsLoadedLocked(path)
+	if err != nil {
+		return err
+	}
+	fn(approvals)
+	return nil
+}
+
+func (s *Store) readApprovalsFromDisk(path string) (map[string]model.ApprovalRecord, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return make(map[string]model.ApprovalRecord), nil

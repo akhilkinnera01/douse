@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,7 +94,7 @@ func (s *Store) ClearMalwareAdvisories(pkg, version string, event func(rec model
 	}
 	defer unlock()
 
-	decisions, err := s.loadDecisionsLocked()
+	decisions, err := s.ensureDecisionsLoadedLocked(path)
 	if err != nil {
 		return model.DecisionRecord{}, err
 	}
@@ -102,7 +103,8 @@ func (s *Store) ClearMalwareAdvisories(pkg, version string, event func(rec model
 	if !found || !rec.HasMalwareAdvisory() {
 		return model.DecisionRecord{}, ErrNotFound
 	}
-	ev := event(rec)
+	recCopy := cloneDecisionRecord(rec)
+	ev := event(recCopy)
 	// A reason that reads as a legacy malware reason would bring the
 	// advisories back on the next load (see loadDecisionsLocked).
 	if _, _, legacy := legacyMalwareAdvisories(ev.Reason); legacy {
@@ -111,19 +113,15 @@ func (s *Store) ClearMalwareAdvisories(pkg, version string, event func(rec model
 	if err := s.AppendAudit(ev); err != nil {
 		return model.DecisionRecord{}, err
 	}
-	cleared := rec
+	cleared := recCopy
 	cleared.MalwareAdvisories, cleared.MalwareOmitted = nil, 0
 	cleared.Reason = ev.Reason
 	cleared.UpdatedAt = time.Now().UTC()
 	decisions[key] = cleared
-	data, err := json.MarshalIndent(decisions, "", "  ")
-	if err == nil {
-		err = writeFileAtomic(path, data, filePerm)
-	}
-	if err != nil {
+	if err := s.persistDecisionsLocked(path, []string{key}, []string{pkg}); err != nil {
 		return model.DecisionRecord{}, fmt.Errorf("store: the audit log records the clearance, but decisions.json was not written: %w", err)
 	}
-	return rec, nil
+	return recCopy, nil
 }
 
 func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error {
@@ -137,6 +135,7 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 	if rec.UpdatedAt.IsZero() {
 		rec.UpdatedAt = time.Now().UTC()
 	}
+	rec.MalwareAdvisories = slices.Clone(rec.MalwareAdvisories)
 
 	s.decisionMu.Lock()
 	defer s.decisionMu.Unlock()
@@ -148,7 +147,7 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 	}
 	defer unlock()
 
-	decisions, err := s.loadDecisionsLocked()
+	decisions, err := s.ensureDecisionsLoadedLocked(path)
 	if err != nil {
 		return err
 	}
@@ -156,7 +155,7 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 	existing, found := decisions[key]
 	switch mode {
 	case keepAdvisories:
-		rec.MalwareAdvisories = existing.MalwareAdvisories
+		rec.MalwareAdvisories = slices.Clone(existing.MalwareAdvisories)
 		rec.MalwareOmitted = existing.MalwareOmitted
 	case refuseAdvisories:
 		if existing.HasMalwareAdvisory() {
@@ -176,11 +175,7 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 	}
 	decisions[key] = rec
 
-	data, err := json.MarshalIndent(decisions, "", "  ")
-	if err != nil {
-		return fmt.Errorf("store: marshal decisions: %w", err)
-	}
-	return writeFileAtomic(path, data, filePerm)
+	return s.persistDecisionsLocked(path, []string{key}, []string{rec.Package})
 }
 
 // RestoreMissingMalwareDecisions inserts the marks reconstructed from the audit
@@ -198,48 +193,51 @@ func (s *Store) RestoreMissingMalwareDecisions(rebuilt map[string]model.Decision
 		return nil, fmt.Errorf("store: lock decisions: %w", err)
 	}
 	defer unlock()
-	decisions, err := s.loadDecisionsLocked()
+	decisions, err := s.ensureDecisionsLoadedLocked(path)
 	if err != nil {
 		return nil, err
 	}
 	var current []model.DecisionRecord
+	var modifiedKeys []string
+	var modifiedPkgs []string
 	now := time.Now().UTC()
 	for _, rec := range rebuilt {
 		key := pkgVersionKey(rec.Package, rec.Version)
 		if existing, ok := decisions[key]; ok {
-			current = append(current, existing)
+			current = append(current, cloneDecisionRecord(existing))
 			continue
 		}
 		if rec.Package == "" || rec.Version == "" || rec.State != model.TrustQuarantined || !rec.Quarantined || !rec.HasMalwareAdvisory() {
 			return nil, errors.New("store: expected a quarantined version with a malware advisory")
 		}
+		rec = cloneDecisionRecord(rec)
 		rec.UpdatedAt = now
 		decisions[key] = rec
+		modifiedKeys = append(modifiedKeys, key)
+		modifiedPkgs = append(modifiedPkgs, rec.Package)
 	}
 	if len(current) == len(rebuilt) {
 		return current, nil
 	}
-	data, err := json.MarshalIndent(decisions, "", "  ")
-	if err != nil {
-		return current, err
-	}
-	return current, writeFileAtomic(path, data, filePerm)
+	return current, s.persistDecisionsLocked(path, modifiedKeys, modifiedPkgs)
 }
 
 // GetDecision returns the durable decision record for pkg@version, or ErrNotFound.
 func (s *Store) GetDecision(pkg, version string) (*model.DecisionRecord, error) {
-	s.decisionMu.RLock()
-	defer s.decisionMu.RUnlock()
-
-	decisions, err := s.loadDecisionsLocked()
+	var cp model.DecisionRecord
+	var ok bool
+	err := s.withDecisionsRead(func(decisions map[string]model.DecisionRecord, _ map[string][]string) {
+		if rec, found := decisions[pkgVersionKey(pkg, version)]; found {
+			cp = cloneDecisionRecord(rec)
+			ok = true
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
-	rec, ok := decisions[pkgVersionKey(pkg, version)]
 	if !ok {
 		return nil, ErrNotFound
 	}
-	cp := rec
 	return &cp, nil
 }
 
@@ -247,68 +245,49 @@ func (s *Store) GetDecision(pkg, version string) (*model.DecisionRecord, error) 
 // for the given versions of pkg, keyed by version, from one read of the file.
 // A version without a record is left out.
 func (s *Store) GetDecisions(pkg string, versions ...string) (map[string]model.DecisionRecord, error) {
-	s.decisionMu.RLock()
-	defer s.decisionMu.RUnlock()
-
-	decisions, err := s.loadDecisionsLocked()
+	out := make(map[string]model.DecisionRecord, len(versions))
+	err := s.withDecisionsRead(func(decisions map[string]model.DecisionRecord, _ map[string][]string) {
+		for _, version := range versions {
+			if rec, ok := decisions[pkgVersionKey(pkg, version)]; ok {
+				out[version] = cloneDecisionRecord(rec)
+			}
+		}
+	})
 	if err != nil {
 		return nil, err
-	}
-	out := make(map[string]model.DecisionRecord, len(versions))
-	for _, version := range versions {
-		if rec, ok := decisions[pkgVersionKey(pkg, version)]; ok {
-			out[version] = rec
-		}
 	}
 	return out, nil
 }
 
 // MalwareAdvisoryVersions returns, in semver order, the versions of pkg that
 // decisions.json lists with an OSV malware advisory, legacy reasons included.
-// It reads the file as it is now, so it sees advisories that another capgate
-// sharing the data directory recorded. A file that mentions no malware
-// advisory at all is not decoded, so the check costs one read while no
-// version on record has one.
+// It checks the on-disk file metadata so it sees advisories that another
+// capgate sharing the data directory recorded, while serving repeated lookups
+// from the stat-validated in-memory index in O(1).
 func (s *Store) MalwareAdvisoryVersions(pkg string) ([]string, error) {
-	s.decisionMu.RLock()
-	defer s.decisionMu.RUnlock()
-
-	data, err := s.readDecisionsLocked()
-	if err != nil {
-		return nil, err
-	}
-	// capgate writes every record with an advisory with a malware_advisories
-	// field or, before those fields existed, with a reason that holds
-	// legacyMalwarePrefix, and escapes neither.
-	if !bytes.Contains(data, []byte(`"malware_advisories`)) && !bytes.Contains(data, []byte(legacyMalwarePrefix)) {
-		return nil, nil
-	}
-	decisions, err := decodeDecisions(data)
-	if err != nil {
-		return nil, err
-	}
 	var versions []string
-	for _, rec := range decisions {
-		if rec.Package == pkg && rec.HasMalwareAdvisory() {
-			versions = append(versions, rec.Version)
+	err := s.withDecisionsRead(func(_ map[string]model.DecisionRecord, malwareByPkg map[string][]string) {
+		if list := malwareByPkg[pkg]; len(list) > 0 {
+			versions = slices.Clone(list)
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(versions, func(i, j int) bool { return compareSemver(versions[i], versions[j]) < 0 })
 	return versions, nil
 }
 
 // ListDecisions returns all durable decision records sorted by package and version.
 func (s *Store) ListDecisions() ([]model.DecisionRecord, error) {
-	s.decisionMu.RLock()
-	defer s.decisionMu.RUnlock()
-
-	decisions, err := s.loadDecisionsLocked()
+	var out []model.DecisionRecord
+	err := s.withDecisionsRead(func(decisions map[string]model.DecisionRecord, _ map[string][]string) {
+		out = make([]model.DecisionRecord, 0, len(decisions))
+		for _, rec := range decisions {
+			out = append(out, cloneDecisionRecord(rec))
+		}
+	})
 	if err != nil {
 		return nil, err
-	}
-	out := make([]model.DecisionRecord, 0, len(decisions))
-	for _, rec := range decisions {
-		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Package != out[j].Package {
@@ -359,11 +338,12 @@ func (s *Store) PurgeBootstrapQuarantines() (int, error) {
 	}
 	defer unlock()
 
-	decisions, err := s.loadDecisionsLocked()
+	decisions, err := s.ensureDecisionsLoadedLocked(path)
 	if err != nil {
 		return 0, err
 	}
-	purged := 0
+	var modifiedKeys []string
+	var modifiedPkgs []string
 	for k, rec := range decisions {
 		if rec.State == model.TrustQuarantined && strings.HasPrefix(rec.Reason, "predecessor baseline rejected:") {
 			// Preserve genuine escalation, blocklist and malware quarantines;
@@ -381,41 +361,246 @@ func (s *Store) PurgeBootstrapQuarantines() (int, error) {
 			rec.Reason = "migrated from legacy bootstrap rejection; awaiting re-verification"
 			rec.UpdatedAt = time.Now().UTC()
 			decisions[k] = rec
-			purged++
+			modifiedKeys = append(modifiedKeys, k)
+			modifiedPkgs = append(modifiedPkgs, rec.Package)
 		}
 	}
-	if purged == 0 {
+	if len(modifiedKeys) == 0 {
 		return 0, nil
 	}
-	data, err := json.MarshalIndent(decisions, "", "  ")
-	if err != nil {
-		return 0, fmt.Errorf("store: marshal migrated decisions: %w", err)
-	}
-	if err := writeFileAtomic(path, data, filePerm); err != nil {
+	if err := s.persistDecisionsLocked(path, modifiedKeys, modifiedPkgs); err != nil {
 		return 0, err
 	}
-	return purged, nil
+	return len(modifiedKeys), nil
 }
 
-func (s *Store) loadDecisionsLocked() (map[string]model.DecisionRecord, error) {
-	data, err := s.readDecisionsLocked()
+func cloneDecisionRecord(rec model.DecisionRecord) model.DecisionRecord {
+	if len(rec.MalwareAdvisories) > 0 {
+		rec.MalwareAdvisories = slices.Clone(rec.MalwareAdvisories)
+	}
+	return rec
+}
+
+func (s *Store) invalidateDecisionsCacheLocked() {
+	s.decisionsStamp = fileStatStamp{}
+	s.decisionsCache = nil
+	s.decisionsEncoded = nil
+	s.decisionsEncodedBytes = 0
+	s.decisionsMalwareByPkg = nil
+}
+
+func buildMalwareByPkg(decisions map[string]model.DecisionRecord) map[string][]string {
+	var byPkg map[string][]string
+	for _, rec := range decisions {
+		if rec.HasMalwareAdvisory() {
+			if byPkg == nil {
+				byPkg = make(map[string][]string, 4)
+			}
+			byPkg[rec.Package] = append(byPkg[rec.Package], rec.Version)
+		}
+	}
+	for _, vers := range byPkg {
+		sort.Slice(vers, func(i, j int) bool { return compareSemver(vers[i], vers[j]) < 0 })
+	}
+	return byPkg
+}
+
+func (s *Store) refreshMalwarePackagesLocked(modifiedKeys, pkgs []string) {
+	if len(pkgs) == 0 {
+		return
+	}
+	// Fast path: if none of the modified records carry a malware advisory and
+	// none of the touched packages previously had one, no index scan is needed.
+	anyAffected := false
+	for _, k := range modifiedKeys {
+		if rec, ok := s.decisionsCache[k]; ok && rec.HasMalwareAdvisory() {
+			anyAffected = true
+			break
+		}
+	}
+	if !anyAffected {
+		for _, p := range pkgs {
+			if len(s.decisionsMalwareByPkg[p]) > 0 {
+				anyAffected = true
+				break
+			}
+		}
+	}
+	if !anyAffected {
+		return
+	}
+	need := make(map[string]struct{}, len(pkgs))
+	for _, p := range pkgs {
+		need[p] = struct{}{}
+		delete(s.decisionsMalwareByPkg, p)
+	}
+	for _, rec := range s.decisionsCache {
+		if _, ok := need[rec.Package]; ok && rec.HasMalwareAdvisory() {
+			if s.decisionsMalwareByPkg == nil {
+				s.decisionsMalwareByPkg = make(map[string][]string, 4)
+			}
+			s.decisionsMalwareByPkg[rec.Package] = append(s.decisionsMalwareByPkg[rec.Package], rec.Version)
+		}
+	}
+	for p := range need {
+		if vers := s.decisionsMalwareByPkg[p]; len(vers) > 1 {
+			sort.Slice(vers, func(i, j int) bool { return compareSemver(vers[i], vers[j]) < 0 })
+		}
+	}
+}
+
+func encodeDecisionEntry(key string, rec model.DecisionRecord) ([]byte, error) {
+	kb, err := json.Marshal(key)
 	if err != nil {
 		return nil, err
 	}
-	return decodeDecisions(data)
+	vb, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	entry := make([]byte, len(kb)+1+len(vb))
+	copy(entry, kb)
+	entry[len(kb)] = ':'
+	copy(entry[len(kb)+1:], vb)
+	return entry, nil
 }
 
-// readDecisionsLocked returns the contents of decisions.json, or nil when
-// there is none.
-func (s *Store) readDecisionsLocked() ([]byte, error) {
-	data, err := os.ReadFile(filepath.Join(s.baseDir, decisionsFile))
+// persistDecisionsLocked updates the per-key encoded JSON cache for
+// modifiedKeys, assembles compact JSON without re-marshaling untouched records,
+// writes decisions.json atomically, and refreshes the stat stamp and malware index.
+func (s *Store) persistDecisionsLocked(path string, modifiedKeys, modifiedPkgs []string) error {
+	if s.decisionsEncoded == nil {
+		s.decisionsEncoded = make(map[string][]byte, len(s.decisionsCache))
+		s.decisionsEncodedBytes = 0
+		for k, rec := range s.decisionsCache {
+			entry, err := encodeDecisionEntry(k, rec)
+			if err != nil {
+				s.invalidateDecisionsCacheLocked()
+				return fmt.Errorf("store: marshal decisions: %w", err)
+			}
+			s.decisionsEncoded[k] = entry
+			s.decisionsEncodedBytes += len(entry)
+		}
+	} else {
+		for _, k := range modifiedKeys {
+			rec, ok := s.decisionsCache[k]
+			if !ok {
+				if prev, existed := s.decisionsEncoded[k]; existed {
+					s.decisionsEncodedBytes -= len(prev)
+					delete(s.decisionsEncoded, k)
+				}
+				continue
+			}
+			entry, err := encodeDecisionEntry(k, rec)
+			if err != nil {
+				s.invalidateDecisionsCacheLocked()
+				return fmt.Errorf("store: marshal decisions: %w", err)
+			}
+			if prev, existed := s.decisionsEncoded[k]; existed {
+				s.decisionsEncodedBytes -= len(prev)
+			}
+			s.decisionsEncoded[k] = entry
+			s.decisionsEncodedBytes += len(entry)
+		}
+	}
+
+	var data []byte
+	if len(s.decisionsEncoded) == 0 {
+		data = []byte("{}")
+	} else {
+		total := 2 + s.decisionsEncodedBytes + (len(s.decisionsEncoded) - 1)
+		data = make([]byte, 0, total)
+		data = append(data, '{')
+		first := true
+		for _, entry := range s.decisionsEncoded {
+			if !first {
+				data = append(data, ',')
+			}
+			first = false
+			data = append(data, entry...)
+		}
+		data = append(data, '}')
+	}
+
+	if err := writeFileAtomic(path, data, filePerm); err != nil {
+		s.invalidateDecisionsCacheLocked()
+		return err
+	}
+	s.refreshMalwarePackagesLocked(modifiedKeys, modifiedPkgs)
+	if fi, statErr := os.Stat(path); statErr == nil {
+		s.decisionsStamp = fileStatStamp{valid: true, exists: true, info: fi}
+	} else {
+		s.decisionsStamp = fileStatStamp{}
+	}
+	return nil
+}
+
+func (s *Store) ensureDecisionsLoadedLocked(path string) (map[string]model.DecisionRecord, error) {
+	fi, statErr := os.Stat(path)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("store: stat decisions: %w", statErr)
+	}
+	if s.decisionsStamp.matches(fi, statErr) {
+		if s.decisionsCache == nil {
+			s.decisionsCache = make(map[string]model.DecisionRecord)
+		}
+		return s.decisionsCache, nil
+	}
+	if errors.Is(statErr, os.ErrNotExist) {
+		s.decisionsCache = make(map[string]model.DecisionRecord)
+		s.decisionsEncoded = nil
+		s.decisionsEncodedBytes = 0
+		s.decisionsMalwareByPkg = nil
+		s.decisionsStamp = fileStatStamp{valid: true, exists: false}
+		return s.decisionsCache, nil
+	}
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		s.decisionsCache = make(map[string]model.DecisionRecord)
+		s.decisionsEncoded = nil
+		s.decisionsEncodedBytes = 0
+		s.decisionsMalwareByPkg = nil
+		s.decisionsStamp = fileStatStamp{valid: true, exists: false}
+		return s.decisionsCache, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("store: read decisions: %w", err)
 	}
-	return data, nil
+	decisions, err := decodeDecisions(data)
+	if err != nil {
+		return nil, err
+	}
+	s.decisionsCache = decisions
+	s.decisionsEncoded = nil
+	s.decisionsEncodedBytes = 0
+	s.decisionsMalwareByPkg = buildMalwareByPkg(decisions)
+	s.decisionsStamp = fileStatStamp{valid: true, exists: true, info: fi}
+	return decisions, nil
+}
+
+func (s *Store) withDecisionsRead(fn func(decisions map[string]model.DecisionRecord, malwareByPkg map[string][]string)) error {
+	path := filepath.Join(s.baseDir, decisionsFile)
+	s.decisionMu.RLock()
+	fi, statErr := os.Stat(path)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		s.decisionMu.RUnlock()
+		return fmt.Errorf("store: stat decisions: %w", statErr)
+	}
+	if s.decisionsStamp.matches(fi, statErr) {
+		fn(s.decisionsCache, s.decisionsMalwareByPkg)
+		s.decisionMu.RUnlock()
+		return nil
+	}
+	s.decisionMu.RUnlock()
+
+	s.decisionMu.Lock()
+	defer s.decisionMu.Unlock()
+	decisions, err := s.ensureDecisionsLoadedLocked(path)
+	if err != nil {
+		return err
+	}
+	fn(decisions, s.decisionsMalwareByPkg)
+	return nil
 }
 
 // decodeDecisions decodes the contents of decisions.json and reads the
