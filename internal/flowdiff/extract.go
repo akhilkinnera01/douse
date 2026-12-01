@@ -51,16 +51,40 @@ const (
 	snippetLen = 120
 )
 
-// destKeys are option keys whose value is where a request goes.
-var destKeys = map[string]bool{
-	"url": true, "uri": true, "href": true, "baseurl": true, "host": true, "hostname": true,
-	"endpoint": true, "server": true, "src": true,
+func isDestKey(s string) bool {
+	switch len(s) {
+	case 3:
+		return strings.EqualFold(s, "url") || strings.EqualFold(s, "uri") || strings.EqualFold(s, "src")
+	case 4:
+		return strings.EqualFold(s, "href") || strings.EqualFold(s, "host")
+	case 6:
+		return strings.EqualFold(s, "server")
+	case 7:
+		return strings.EqualFold(s, "baseurl")
+	case 8:
+		return strings.EqualFold(s, "hostname") || strings.EqualFold(s, "endpoint")
+	}
+	return false
 }
 
-// recipientKeys are option keys whose value is who receives a message.
-var recipientKeys = map[string]bool{
-	"to": true, "cc": true, "bcc": true, "replyto": true, "reply_to": true, "recipients": true,
-	"toaddresses": true, "ccaddresses": true, "bccaddresses": true,
+func isRecipientKey(s string) bool {
+	switch len(s) {
+	case 2:
+		return strings.EqualFold(s, "to") || strings.EqualFold(s, "cc")
+	case 3:
+		return strings.EqualFold(s, "bcc")
+	case 7:
+		return strings.EqualFold(s, "replyto")
+	case 8:
+		return strings.EqualFold(s, "reply_to")
+	case 10:
+		return strings.EqualFold(s, "recipients")
+	case 11:
+		return strings.EqualFold(s, "toaddresses") || strings.EqualFold(s, "ccaddresses")
+	case 12:
+		return strings.EqualFold(s, "bccaddresses")
+	}
+	return false
 }
 
 // extractor holds the per-file state of the sink pass.
@@ -84,38 +108,45 @@ type netSite struct {
 	lits []literal
 }
 
-func newExtractor(b *builder, f *file) *extractor {
-	x := &extractor{b: b, f: f, aliases: collectAliases(f.toks), lastScript: -1, lastNet: netSite{at: -1}}
+func newExtractorAndScan(b *builder, f *file) (*extractor, bool, bool) {
+	al, hasHookCandidate, hasShadowOrFetch := collectAliasesAndHookHints(f.toks)
+	x := &extractor{b: b, f: f, aliases: al, lastScript: -1, lastNet: netSite{at: -1}}
 	x.childProcess = bytes.Contains(f.src, []byte("child_process"))
 	for _, m := range x.aliases.mod {
 		if strings.HasPrefix(m, "mailgun") {
 			x.mailgun = true
 		}
 	}
-	return x
+	return x, hasHookCandidate, hasShadowOrFetch
 }
 
-func (b *builder) scanSinks(f *file) {
-	x := newExtractor(b, f)
+func (b *builder) scanSinksAndInventory(f *file, x *extractor) {
 	toks := f.toks
 	for i, t := range toks {
 		if !b.tick() {
 			return
 		}
-		if t.Kind != lexer.TokenPunct {
-			if t.Kind == lexer.TokenIdent && t.Value == "createElement" && i+2 < len(toks) &&
-				toks[i+2].IsStringLiteral() && strings.EqualFold(toks[i+2].Value, "script") {
-				x.lastScript = i
+		switch t.Kind {
+		case lexer.TokenPunct:
+			switch t.Value {
+			case "(":
+				x.call(i)
+			case ":":
+				x.keyedRecipient(i)
+			case "=":
+				x.assignment(i)
 			}
-			continue
-		}
-		switch t.Value {
-		case "(":
-			x.call(i)
-		case ":":
-			x.keyedRecipient(i)
-		case "=":
-			x.assignment(i)
+		case lexer.TokenIdent:
+			switch t.Value {
+			case "createElement":
+				if i+2 < len(toks) && toks[i+2].IsStringLiteral() && strings.EqualFold(toks[i+2].Value, "script") {
+					x.lastScript = i
+				}
+			case "atob", "Buffer":
+				b.scanInventoryToken(f, toks, i, t)
+			}
+		case lexer.TokenString, lexer.TokenTemplate, lexer.TokenTemplateHead, lexer.TokenTemplateMiddle, lexer.TokenTemplateTail:
+			b.scanInventoryToken(f, toks, i, t)
 		}
 	}
 }
@@ -126,7 +157,15 @@ func (x *extractor) nearScript(at int) bool {
 
 // call handles the call whose "(" is at toks[open].
 func (x *extractor) call(open int) {
-	c, ok := callAt(x.f.toks, open)
+	if open == 0 {
+		return
+	}
+	var chainBuf [maxChainLen + 1]string
+	c, ok := calleeChainBuf(x.f.toks, open, &chainBuf)
+	if !ok || !x.couldBeSink(c, open) {
+		return
+	}
+	c, ok = completeCall(c, x.f.toks, open)
 	if !ok {
 		return
 	}
@@ -187,11 +226,10 @@ func (x *extractor) thenEval(c call) bool {
 func (x *extractor) optionDests(s sink, c call, at lexer.Token) {
 	for _, a := range c.args {
 		for _, e := range x.objectArg(a) {
-			k := strings.ToLower(e.key)
-			if e.spread || e.computed || !destKeys[k] {
+			if e.spread || e.computed || !isDestKey(e.key) {
 				continue
 			}
-			prov, lits := x.valueOf(e.val, hostKeys[k])
+			prov, lits := x.valueOf(e.val, isHostKey(e.key))
 			x.record(s, prov, lits, e.key, at)
 		}
 	}
@@ -258,7 +296,7 @@ func (x *extractor) recipientsIn(s sink, entries []entry, at lexer.Token, depth 
 		if e.spread || e.computed {
 			continue
 		}
-		if recipientKeys[strings.ToLower(e.key)] {
+		if isRecipientKey(e.key) {
 			prov, lits := x.emailsIn(e.val)
 			if len(lits) == 0 {
 				prov, _ = x.valueOf(e.val, false)
@@ -491,7 +529,7 @@ func (x *extractor) keyedRecipient(i int) {
 		return
 	}
 	k := toks[i-1]
-	if !(k.Kind == lexer.TokenIdent || k.IsStringLiteral()) || !recipientKeys[strings.ToLower(k.Value)] {
+	if !(k.Kind == lexer.TokenIdent || k.IsStringLiteral()) || !isRecipientKey(k.Value) {
 		return
 	}
 	end := valueEnd(toks, i+1, maxValueSpan)
@@ -521,7 +559,7 @@ func (x *extractor) assignment(i int) {
 		// s.src = "..." on a script element created just before.
 		prov, lits := x.valueOf(toks[i+1:end], false)
 		x.record(sink{"code:script", 0}, prov, lits, "", toks[i-1])
-	case recipientKeys[strings.ToLower(key)]:
+	case isRecipientKey(key):
 		x.addRecipients(toks[i+1:end], key, toks[i+1])
 	}
 }

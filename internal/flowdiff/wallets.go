@@ -11,10 +11,10 @@ import (
 // fixtures that merely look like addresses. Solana keys have no checksum and
 // stay the one fuzzy class.
 func classifyAddress(s string) (literal, bool) {
-	if len(s) == 42 && strings.HasPrefix(s, "0x") {
+	if len(s) == 42 && s[0] == '0' && s[1] == 'x' {
 		return ethAddress(s)
 	}
-	if len(s) >= 14 && len(s) <= 90 && strings.HasPrefix(strings.ToLower(s), "bc1") {
+	if len(s) >= 14 && len(s) <= 90 && (s[0] == 'b' || s[0] == 'B') && (s[1] == 'c' || s[1] == 'C') && s[2] == '1' {
 		if l, ok := bech32Address(s); ok {
 			return l, true
 		}
@@ -172,6 +172,9 @@ func xrpAddress(s string) (literal, bool) {
 // base58 of exactly 32 bytes.
 func base58Address(s string) (literal, bool) {
 	if len(s) < 25 || len(s) > 44 {
+		return literal{}, false
+	}
+	if s[0] != '1' && s[0] != '3' && s[0] != 'T' && (len(s) < 32 || identifierLike(s)) {
 		return literal{}, false
 	}
 	b, ok := base58Decode(s, &bitcoinDigits, bitcoinAlphabet[0])

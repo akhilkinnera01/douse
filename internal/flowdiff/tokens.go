@@ -58,6 +58,10 @@ func callAt(toks []lexer.Token, open int) (call, bool) {
 	if !ok {
 		return call{}, false
 	}
+	return completeCall(c, toks, open)
+}
+
+func completeCall(c call, toks []lexer.Token, open int) (call, bool) {
 	args, closeIdx := splitArgs(toks, open)
 	if closeIdx < 0 || (closeIdx+1 < len(toks) && isPunct(toks[closeIdx+1], "{")) {
 		return call{}, false
@@ -71,6 +75,20 @@ func callAt(toks []lexer.Token, open int) (call, bool) {
 // (window["fetch"]), optional calls (f?.()), "new", import(), require("m")
 // roots and the TypeScript CommonJS form (0, mod_1.fn)(...).
 func calleeChain(toks []lexer.Token, open int) (call, bool) {
+	var buf [maxChainLen + 1]string
+	c, ok := calleeChainBuf(toks, open, &buf)
+	if !ok {
+		return call{}, false
+	}
+	owned := make([]string, len(c.chain))
+	copy(owned, c.chain)
+	c.chain = owned
+	return c, true
+}
+
+// calleeChainBuf is like calleeChain, storing the chain in buf to avoid heap
+// allocations on non-sink calls.
+func calleeChainBuf(toks []lexer.Token, open int, buf *[maxChainLen + 1]string) (call, bool) {
 	j := open - 1
 	if j >= 0 && isPunct(toks[j], "?.") {
 		j--
@@ -79,31 +97,38 @@ func calleeChain(toks []lexer.Token, open int) (call, bool) {
 		return call{}, false
 	}
 	if isKeyword(toks[j], "import") {
-		return call{chain: []string{"import"}, start: j}, true
+		buf[0] = "import"
+		return call{chain: buf[:1], start: j}, true
 	}
 	if isPunct(toks[j], ")") {
 		if m, rs, ok := requireRoot(toks, j); ok {
-			return finishChain(toks, []string{m}, rs, m), true
+			buf[0] = m
+			return finishChainSlice(toks, buf[:1], rs, m), true
 		}
-		return commaCall(toks, j)
+		return commaCallBuf(toks, j, buf)
 	}
-	var rev []string // chain elements, last first
-	first := j       // first token of the outermost element read so far
+	pos := len(buf)
+	n := 0
+	first := j // first token of the outermost element read so far
 	for k := j; ; {
 		name, f, ok := chainElement(toks, k)
 		if !ok {
-			if len(rev) == 0 {
+			if n == 0 {
 				return call{}, false
 			}
 			// The receiver is a call result or another expression.
-			rev = append(rev, "")
+			pos--
+			buf[pos] = ""
 			break
 		}
-		rev = append(rev, name)
+		pos--
+		buf[pos] = name
+		n++
 		first = f
-		if len(rev) == maxChainLen {
+		if n == maxChainLen {
 			if first > 0 && (isMemberDot(toks[first-1]) || isPunct(toks[first], "[")) {
-				rev = append(rev, "")
+				pos--
+				buf[pos] = ""
 			}
 			break
 		}
@@ -119,14 +144,15 @@ func calleeChain(toks []lexer.Token, open int) (call, bool) {
 			break
 		}
 		if m, rs, ok := requireRoot(toks, k); ok {
-			rev = append(rev, m)
-			return finishChain(toks, rev, rs, m), true
+			pos--
+			buf[pos] = m
+			return finishChainSlice(toks, buf[pos:], rs, m), true
 		}
 	}
 	if first > 0 && isKeyword(toks[first-1], "function") {
 		return call{}, false
 	}
-	return finishChain(toks, rev, first, ""), true
+	return finishChainSlice(toks, buf[pos:], first, ""), true
 }
 
 // chainElement reads one member name ending at toks[k]: an identifier, a
@@ -154,35 +180,34 @@ func requireRoot(toks []lexer.Token, k int) (string, int, bool) {
 	return "", 0, false
 }
 
-func finishChain(toks []lexer.Token, rev []string, start int, module string) call {
-	chain := make([]string, len(rev))
-	for i, v := range rev {
-		chain[len(rev)-1-i] = v
-	}
+func finishChainSlice(toks []lexer.Token, chain []string, start int, module string) call {
 	isNew := start > 0 && isKeyword(toks[start-1], "new")
 	return call{chain: chain, module: module, isNew: isNew, start: start}
 }
 
-// commaCall recognizes (0, a.b)(...) and (0, b)(...), which TypeScript emits
+// commaCallBuf recognizes (0, a.b)(...) and (0, b)(...), which TypeScript emits
 // for calls to imported functions in CommonJS output.
-func commaCall(toks []lexer.Token, closeIdx int) (call, bool) {
+func commaCallBuf(toks []lexer.Token, closeIdx int, buf *[maxChainLen + 1]string) (call, bool) {
 	k := closeIdx - 1
-	var rev []string
-	for k >= 0 && len(rev) < maxChainLen {
+	pos := len(buf)
+	n := 0
+	for k >= 0 && n < maxChainLen {
 		if !isIdentLike(toks[k]) && !(toks[k].Kind == lexer.TokenKeyword && k > 0 && isMemberDot(toks[k-1])) {
 			break
 		}
-		rev = append(rev, toks[k].Value)
+		pos--
+		buf[pos] = toks[k].Value
+		n++
 		if k-2 < 0 || !isMemberDot(toks[k-1]) {
 			k--
 			break
 		}
 		k -= 2
 	}
-	if len(rev) == 0 || k < 2 || !isPunct(toks[k], ",") || toks[k-1].Kind != lexer.TokenNumber || !isPunct(toks[k-2], "(") {
+	if n == 0 || k < 2 || !isPunct(toks[k], ",") || toks[k-1].Kind != lexer.TokenNumber || !isPunct(toks[k-2], "(") {
 		return call{}, false
 	}
-	return finishChain(toks, rev, k-2, ""), true
+	return finishChainSlice(toks, buf[pos:], k-2, ""), true
 }
 
 // splitArgs splits the arguments of the call whose "(" is at toks[open] at
