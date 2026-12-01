@@ -100,7 +100,7 @@ type secretPathEntry struct {
 }
 
 const (
-	dotBitA uint32 = 1 << ('a' - 'a')
+	dotBitA uint32 = 1 << 0
 	dotBitB uint32 = 1 << ('b' - 'a')
 	dotBitC uint32 = 1 << ('c' - 'a')
 	dotBitD uint32 = 1 << ('d' - 'a')

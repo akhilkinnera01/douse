@@ -325,7 +325,7 @@ func cleanPath(p string) string {
 	if p == "/" {
 		return "/"
 	}
-	if p[0] == '/' && p[len(p)-1] != '/' && strings.Index(p, "//") < 0 && strings.Index(p, "/.") < 0 {
+	if p[0] == '/' && p[len(p)-1] != '/' && !strings.Contains(p, "//") && !strings.Contains(p, "/.") {
 		return p
 	}
 	return path.Clean("/" + p)

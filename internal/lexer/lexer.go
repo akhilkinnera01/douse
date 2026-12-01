@@ -128,7 +128,7 @@ func init() {
 // jsKeywordFirstMask is a bitmask of lowercase ASCII letters ('a'..'z') that
 // can start a JavaScript keyword, letting scanIdent reject non-matching first
 // letters in a single shift+mask before entering lookupJSKeyword.
-const jsKeywordFirstMask uint32 = (1 << ('a' - 'a')) |
+const jsKeywordFirstMask uint32 = (1 << 0) |
 	(1 << ('b' - 'a')) |
 	(1 << ('c' - 'a')) |
 	(1 << ('d' - 'a')) |

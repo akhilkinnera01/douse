@@ -48,12 +48,6 @@ var clientVerbs = map[string]bool{
 	"options": true, "request": true, "ajax": true, "getJSON": true, "fetch": true, "stream": true,
 }
 
-// globalClients are client names commonly used without an import in the
-// same file (a browser global, or an instance passed around under its
-// library's name). Modules such as "request" are matched only by import,
-// since a local variable of that name is common.
-var globalClients = map[string]bool{"axios": true, "got": true, "ky": true, "superagent": true, "needle": true, "$": true, "jQuery": true}
-
 var httpModules = map[string]bool{"http": true, "https": true, "http2": true, "undici": true}
 
 var httpVerbs = map[string]bool{"request": true, "get": true, "connect": true, "stream": true, "fetch": true, "pipeline": true}
