@@ -58,6 +58,7 @@ type Options struct {
 	MaxIndexEntries          int
 	MaxAuditBytes            int64
 	MaxAuditBackups          int
+	AuditSink                AuditSink
 }
 
 func (o Options) withDefaults() Options {
@@ -811,6 +812,15 @@ func (s *Store) loadApprovalsLocked() (map[string]model.ApprovalRecord, error) {
 	return approvals, nil
 }
 
+// AuditSinkStats returns delivery statistics for the configured external audit
+// sink, or zero values when no sink is attached.
+func (s *Store) AuditSinkStats() AuditSinkStats {
+	if s.opts.AuditSink == nil {
+		return AuditSinkStats{}
+	}
+	return s.opts.AuditSink.Stats()
+}
+
 // AppendAudit appends a single AuditEvent as a hash-chained JSON line to
 // audit.jsonl, rotating the log file when MaxAuditBytes would be exceeded.
 func (s *Store) AppendAudit(ev model.AuditEvent) error {
@@ -872,6 +882,13 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	}
 	s.auditHeadHash = entryHash
 	s.auditHeadKnown = true
+	// Enqueue while auditMu is still held so concurrent in-process writers
+	// preserve exact prev_hash -> entry_hash FIFO order. AuditSink.Enqueue is
+	// strictly non-blocking (bounded channel drop-on-full), so lock hold time
+	// is unaffected by remote collector latency.
+	if s.opts.AuditSink != nil {
+		s.opts.AuditSink.Enqueue(ev)
+	}
 	return nil
 }
 
