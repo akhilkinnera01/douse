@@ -364,7 +364,8 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 		TrustRules:     rules,
 	}
 	var err error
-	if answered {
+	if answered || len(decision.Delta.MalwareAdvisories) > 0 || decision.Delta.MalwareOmitted > 0 {
+		// A completed page can establish a malware mark even if a later page fails.
 		// OSV's answer for this exact version sets the malware advisories on
 		// record, or clears them when it lists none. That holds whatever the
 		// verdict names: the blocklist, checked before malware, still leaves

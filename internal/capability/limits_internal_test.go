@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"unicode/utf8"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
@@ -20,6 +21,11 @@ import (
 // including those of files whose evidence no longer fits.
 func TestFingerprintKeepsAtMostMaxEvidence(t *testing.T) {
 	t.Parallel()
+	// Keep the flow walk on the same clock for both builds.
+	synctest.Test(t, checkFingerprintEvidence)
+}
+
+func checkFingerprintEvidence(t *testing.T) {
 	perFile := []byte(strings.Repeat(`require("http");`, maxEvidencePerFile))
 	files := make(map[string][]byte)
 	nFiles := maxEvidence/maxEvidencePerFile + 20
@@ -48,9 +54,11 @@ func TestFingerprintKeepsAtMostMaxEvidence(t *testing.T) {
 		t.Fatalf("last kept evidence is from %s, want the last file that fits", last)
 	}
 	again := build()
-	again.AnalyzedAt = fp.AnalyzedAt
-	if !reflect.DeepEqual(fp, again) {
-		t.Fatal("fingerprints of the same files differ")
+	first, second := reflect.ValueOf(fp), reflect.ValueOf(again)
+	for i := 0; i < first.NumField(); i++ {
+		if !reflect.DeepEqual(first.Field(i).Interface(), second.Field(i).Interface()) {
+			t.Errorf("fingerprint field %s differs between builds", first.Type().Field(i).Name)
+		}
 	}
 }
 

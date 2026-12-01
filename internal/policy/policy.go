@@ -260,13 +260,13 @@ func (e *Engine) EvaluateWithContext(
 func (e *Engine) lookupTarget(ctx context.Context, delta *model.DeltaReport, next model.Fingerprint) bool {
 	if delta.OSVStatus == "" {
 		adv, err := e.opts.OSVClient.Lookup(ctx, next.Package, next.Version)
+		delta.MalwareAdvisories = adv.Malware
+		delta.MalwareOmitted = adv.MalwareOmitted
 		if err != nil {
 			delta.OSVStatus = model.OSVUnavailable
 			return false
 		}
 		delta.OSVStatus = model.OSVAnswered
-		delta.MalwareAdvisories = adv.Malware
-		delta.MalwareOmitted = adv.MalwareOmitted
 		delta.NewVersionCVEs = adv.Vulns
 		delta.NewCVEsOmitted = adv.VulnsOmitted
 	}
