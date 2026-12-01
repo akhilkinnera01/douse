@@ -678,3 +678,26 @@ func TestCLIStartPrintsEffectiveFailModes(t *testing.T) {
 		})
 	}
 }
+
+func TestMiBLimitsFitInBytes(t *testing.T) {
+	const largest = int64(maxMemoryLimitMB)
+	pack, limits, err := parseArchiveLimits(largest, largest, largest, largest, 1, 1, 1)
+	if err != nil || pack != largest<<20 || limits.MaxCompressedBytes != pack || limits.MaxUncompressedBytes != pack || limits.MaxSingleFileBytes != pack {
+		t.Fatalf("largest archive limit: %v, %+v, %v", pack, limits, err)
+	}
+	if err := validateQuotaLimits(largest, largest, largest); err != nil || mbToOptionBytes(largest) != pack {
+		t.Fatalf("largest quota: %v", err)
+	}
+	for _, cmd := range []string{"start", "run"} {
+		for _, flag := range []string{"max-packument-mb", "max-tarball-mb", "max-uncompressed-mb", "max-file-mb", "max-cache-mb", "max-audit-mb", "max-inflight-mb"} {
+			args := []string{cmd, "--" + flag, strconv.FormatInt(largest+1, 10), "--data-dir", t.TempDir()}
+			if cmd == "run" {
+				args = append(args, "--", "true")
+			}
+			var out bytes.Buffer
+			if err := run(args, &out, &out); err == nil || !strings.Contains(err.Error(), "--"+flag) {
+				t.Errorf("%s --%s: %v", cmd, flag, err)
+			}
+		}
+	}
+}

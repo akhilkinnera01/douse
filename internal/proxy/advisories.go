@@ -34,7 +34,7 @@ func (s *Server) startTargetLookup(ctx context.Context, pkg, version string) <-c
 	go func() {
 		adv, err := s.cfg.OSVClient.Lookup(ctx, pkg, version)
 		if err != nil {
-			ch <- targetAdvisories{status: model.OSVUnavailable, err: err}
+			ch <- targetAdvisories{status: model.OSVUnavailable, adv: adv, err: err}
 			return
 		}
 		ch <- targetAdvisories{status: model.OSVAnswered, adv: adv}
@@ -75,6 +75,9 @@ func (s *Server) baselineMalware(ctx context.Context, pkg, version string) (stri
 	if err != nil {
 		s.metrics.osvLookupErrors.Add(1)
 		s.logger.Warn("OSV advisory lookup failed for an older release", "pkg", pkg, "release", version, "osv_fail_mode", s.cfg.OSVFailMode, "error", err)
+		if malID != "" {
+			return malID, model.OSVUnavailable, nil
+		}
 		if s.hasMalwareMark(pkg, version) {
 			return s.recordedMalwareID(pkg, version), model.OSVUnavailable, nil
 		}
@@ -145,6 +148,11 @@ func (s *Server) applyTargetAdvisories(pkg, version string, res targetAdvisories
 	case model.OSVUnavailable:
 		s.metrics.osvLookupErrors.Add(1)
 		s.logger.Warn("OSV advisory lookup failed", "pkg", pkg, "version", version, "osv_fail_mode", s.cfg.OSVFailMode, "error", res.err)
+		if len(res.adv.Malware) > 0 || res.adv.MalwareOmitted > 0 {
+			delta.MalwareAdvisories = res.adv.Malware
+			delta.MalwareOmitted = res.adv.MalwareOmitted
+			return nil
+		}
 		if s.cfg.OSVFailMode == FailClosed {
 			return &httpStatusError{
 				code: http.StatusServiceUnavailable,

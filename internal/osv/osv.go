@@ -33,6 +33,7 @@ const (
 	InvalidIDLabel = "(invalid ID)"
 
 	maxResponseBytes = 2 << 20 // 2 MiB bounded read
+	maxQueryPages    = 16
 	maxCacheEntries  = 4096
 	maxIDLength      = 64
 )
@@ -89,8 +90,9 @@ type Client struct {
 }
 
 type queryRequest struct {
-	Package queryPackage `json:"package"`
-	Version string       `json:"version"`
+	PageToken string       `json:"page_token,omitempty"`
+	Package   queryPackage `json:"package"`
+	Version   string       `json:"version"`
 }
 
 type queryPackage struct {
@@ -99,7 +101,8 @@ type queryPackage struct {
 }
 
 type queryResponse struct {
-	Vulns []struct {
+	NextPageToken string `json:"next_page_token"`
+	Vulns         []struct {
 		ID      string   `json:"id"`
 		Aliases []string `json:"aliases"`
 	} `json:"vulns"`
@@ -143,8 +146,8 @@ func NewClient(opts Options) *Client {
 // response cannot put control characters or unbounded text into a reason, a
 // 403 body or the audit log. Answers, including empty ones, are cached for
 // the TTL. On timeout, offline errors, non-200 responses or an undecodable
-// body it returns empty Advisories and the error, caching nothing, so the
-// caller decides whether to fail open or closed.
+// body it returns an error and any records from completed pages. Only a
+// complete answer can establish absence or enter the cache.
 func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, error) {
 	if c == nil {
 		return Advisories{}, errors.New("osv: nil client")
@@ -166,45 +169,68 @@ func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, e
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	payload, err := json.Marshal(queryRequest{
-		Package: queryPackage{Name: pkg, Ecosystem: "npm"},
-		Version: version,
-	})
+	query := queryRequest{Package: queryPackage{Name: pkg, Ecosystem: "npm"}, Version: version}
+	var adv Advisories
+	seenIDs := make(map[string]struct{})
+	seenTokens := make(map[string]bool)
+	for range maxQueryPages {
+		page, err := c.queryPage(reqCtx, query)
+		if err != nil {
+			return adv, err
+		}
+		adv.addPage(page, seenIDs)
+		if page.NextPageToken == "" {
+			c.putCached(key, adv)
+			return adv.clone(), nil
+		}
+		if seenTokens[page.NextPageToken] {
+			return adv, errors.New("osv: repeated continuation token")
+		}
+		seenTokens[page.NextPageToken] = true
+		query.PageToken = page.NextPageToken
+	}
+	return adv, errors.New("osv: page limit exceeded")
+}
+
+func (c *Client) queryPage(ctx context.Context, query queryRequest) (queryResponse, error) {
+	payload, err := json.Marshal(query)
 	if err != nil {
-		return Advisories{}, fmt.Errorf("osv: marshal query: %w", err)
+		return queryResponse{}, fmt.Errorf("osv: marshal query: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+"/v1/query", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/query", bytes.NewReader(payload))
 	if err != nil {
-		return Advisories{}, fmt.Errorf("osv: build request: %w", err)
+		return queryResponse{}, fmt.Errorf("osv: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return Advisories{}, fmt.Errorf("osv: request failed: %w", err)
+		return queryResponse{}, fmt.Errorf("osv: request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return Advisories{}, fmt.Errorf("osv: unexpected HTTP status %d", resp.StatusCode)
+		return queryResponse{}, fmt.Errorf("osv: unexpected HTTP status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return Advisories{}, fmt.Errorf("osv: read response: %w", err)
+		return queryResponse{}, fmt.Errorf("osv: read response: %w", err)
+	}
+
+	if len(body) > maxResponseBytes {
+		return queryResponse{}, errors.New("osv: response exceeds size limit")
 	}
 
 	var parsed queryResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return Advisories{}, fmt.Errorf("osv: decode response: %w", err)
+		return queryResponse{}, fmt.Errorf("osv: decode response: %w", err)
 	}
 
-	adv := splitAdvisories(parsed)
-	c.putCached(key, adv)
-	return adv.clone(), nil
+	return parsed, nil
 }
 
 // QueryNPM returns the vulnerability advisories (CVE IDs where available)
@@ -224,32 +250,28 @@ func (c *Client) QueryNPM(ctx context.Context, pkg, version string) ([]string, e
 // OpenSSF Malicious Packages advisories (MAL-*) affecting pkg@version on npm.
 // Returns the first listed MAL-* identifier when found, InvalidIDLabel when
 // every malware advisory OSV gave has an ID that is not a valid OSV ID, or
-// ("", false, err) otherwise.
+// ("", false, err) otherwise. A positive result can accompany an error if
+// a later page failed; the confirmed advisory still applies.
 func (c *Client) HasMalwareAdvisory(ctx context.Context, pkg, version string) (string, bool, error) {
 	if c == nil {
 		return "", false, nil
 	}
 	adv, err := c.Lookup(ctx, pkg, version)
-	if err != nil {
-		return "", false, err
-	}
 	switch {
 	case len(adv.Malware) > 0:
-		return adv.Malware[0], true, nil
+		return adv.Malware[0], true, err
 	case adv.MalwareOmitted > 0:
-		return InvalidIDLabel, true, nil
+		return InvalidIDLabel, true, err
 	}
-	return "", false, nil
+	return "", false, err
 }
 
-// splitAdvisories sorts each record (see recordID) into the malware or
+// addPage sorts each record (see recordID) into the malware or
 // vulnerability list, in response order with duplicate IDs dropped, so the
 // same response always yields the same lists. Each list holds at most
 // MaxListedIDs; records past that, and records with no valid ID to list, are
 // counted instead.
-func splitAdvisories(resp queryResponse) Advisories {
-	var adv Advisories
-	seen := make(map[string]struct{}, len(resp.Vulns))
+func (adv *Advisories) addPage(resp queryResponse, seen map[string]struct{}) {
 	for _, v := range resp.Vulns {
 		id, malware, ok := recordID(v.ID, v.Aliases)
 		if !ok {
@@ -271,7 +293,6 @@ func splitAdvisories(resp queryResponse) Advisories {
 		}
 		*list = append(*list, id)
 	}
-	return adv
 }
 
 // recordID picks the identifier that represents one OSV record and reports
