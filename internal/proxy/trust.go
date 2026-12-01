@@ -1040,6 +1040,47 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 				return "", nil
 			}
 		}
+	} else if anchor.Capabilities.Has(model.CapNativeBinary) && !s.anchorNeedsTrust(fp, anchorMeta) {
+		// Prevent an unapproved aged release from introducing a native binary
+		// into a previously binary-free package and vouching for later copies
+		// on age alone, while still allowing packages that have continuously
+		// shipped native binaries (e.g. sharp, esbuild) to recompile binaries
+		// across releases.
+		if w == nil || len(w.versions) == 0 {
+			return "", nil
+		}
+		if _, _, ok := s.loadTrustedCachedFingerprint(w.pkg, anchorMeta.version, anchorMeta.publishedAt); ok {
+			return "", nil
+		}
+		if approval, appErr := s.cfg.Store.GetApproval(w.pkg, anchorMeta.version); appErr == nil && approval != nil &&
+			!approval.IsExpired(time.Now()) && approval.SHA512 == anchor.SHA512 &&
+			(approval.Version == "" || approval.Version == anchorMeta.version) {
+			return "", nil
+		}
+		var prevOfAnchor *versionMeta
+		for _, vm := range w.versions {
+			if compareSemver(vm.version, anchorMeta.version) < 0 {
+				if prevOfAnchor == nil || compareSemver(vm.version, prevOfAnchor.version) > 0 {
+					cp := vm
+					prevOfAnchor = &cp
+				}
+			}
+		}
+		if prevOfAnchor == nil {
+			// Aged first release of a native-binary package can anchor on age alone.
+			return "", nil
+		}
+		prevFP, err := s.fetchPredecessorFingerprint(ctx, w.pkg, *prevOfAnchor, w.authHeaders, w.authScope)
+		if err != nil {
+			if isOSVRefusal(err) {
+				return "", err
+			}
+			return fmt.Sprintf("continuity anchor %s holds native binary and prior release %s could not be verified", anchorMeta.version, prevOfAnchor.version), nil
+		}
+		if prevFP.Capabilities.Has(model.CapNativeBinary) {
+			return "", nil
+		}
+		return fmt.Sprintf("continuity anchor %s introduced native binary over binary-free release %s and is not a trusted baseline", anchorMeta.version, prevOfAnchor.version), nil
 	} else if !s.anchorNeedsTrust(fp, anchorMeta) {
 		return "", nil
 	}

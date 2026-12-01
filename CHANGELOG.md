@@ -2,7 +2,15 @@
 
 All notable changes to `capgate` are documented in this file. The project follows [Semantic Versioning](https://semver.org/) and preserves its complete, un-squashed commit history.
 
-## [Unreleased]
+## [v1.1.0] - 2026-12-01
+
+### Highlights
+- **Transitive Lockfile PR Diff (`capgate lockdiff`):** Offline and online diffing of npm `package-lock.json` (v1/v2/v3) across the transitive dependency graph with shared fail-closed manifest identity validation, SSRF egress protection, byte-weighted memory budgeting, aged-predecessor continuity baselines for added packages, and OASIS SARIF 2.1.0 output.
+- **Tamper-Evident External Audit Webhook Exporter:** Optional `--audit-webhook-url` / `--audit-webhook-secret` (HMAC-SHA256 signed) streaming audit events in lock-ordered sequence (best-effort queue with exponential backoff; documented delivery stats).
+- **Performance & Memory Overhaul:** Zero-copy internal lexing with exact `FileTokenCounts` pre-sizing, pooled per-file scratch buffers, fused prescan, stack-backed scanners, and stat-validated in-memory caches with incremental compact JSON writes for `decisions.json`, `latest_index.json`, and `approvals.json` (~4.6x–6.2x faster fingerprinting with >99.9% fewer allocations, ~9,300x faster warm decision lookups).
+- **Deterministic `flowdiff` Step Budget & Skip-When-Off:** Replaced the wall-clock default valve with a deterministic step budget (`65,536 + 32/token`), skipped flow summarization when `flow_diff: off` (with automatic `FlowSkipped` CAS rebuild when re-enabled), enforced `flowdiff` on sensitive-capability predecessors, and bumped `AnalyzerVersion` to `16`.
+- **Large Native Binary Streaming (`>16 MiB`) & Asset Compatibility:** Native/WASM binaries (`@next/swc`, `@rolldown/binding`, `@img/sharp-libvips`, `@typescript/native-preview`) and oversized unimported assets (`@tensorflow/tfjs` `.js.map`) now stream in 32 KiB chunks with full SHA-256 hashing while keeping oversized imported/executable files fail-closed; new-dependency history lookup cap raised from 32 to 128.
+- **Forward-Compatible Audit Verification:** `VerifyAuditChain` now verifies entries containing unknown future fields from raw JSON bytes without sacrificing single-byte tamper detection, ensuring smooth rollbacks from future `v1.2+` releases back to `v1.1.0` (note: rolling back from `v1.1.0` to the previously built `v1.0.0` binary still requires following the snapshot procedure below).
 
 ### Experimental destination comparison
 

@@ -1,7 +1,10 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -345,5 +348,77 @@ func TestApprovalCacheDoesNotShareMutableExpiresAt(t *testing.T) {
 	}
 	if got3.ExpiresAt == nil || !got3.ExpiresAt.Equal(origExp) {
 		t.Fatalf("ListApprovals shared mutable ExpiresAt pointer: got %v want %v", got3.ExpiresAt, origExp)
+	}
+}
+
+func TestVerifyAuditChainAcceptsFutureFieldsAndDetectsTampering(t *testing.T) {
+	dir := t.TempDir()
+	st, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an entry written by a future capgate binary that added an unknown
+	// field ("future_v12_signal") before "entry_hash".
+	if err := st.AppendAudit(model.AuditEvent{
+		Package:    "pkg-a",
+		NewVersion: "1.0.0",
+		SHA512:     strings.Repeat("a", 128),
+		Decision:   model.DecisionAllowFastLane,
+		Reason:     "clean",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res1, err := st.VerifyAuditChain()
+	if err != nil || !res1.Valid {
+		t.Fatalf("baseline verify failed: %+v %v", res1, err)
+	}
+
+	// Construct a valid future-schema JSON line chained to res1.HeadHash.
+	canonicalFuture := fmt.Sprintf(
+		`{"timestamp":"2026-12-01T12:00:00Z","package":"pkg-b","new_version":"2.0.0","sha512":"%s","decision":"ALLOW_FAST_LANE","reason":"future","cache_hit":false,"latency_ms":1.5,"future_v12_signal":"enabled","prev_hash":"%s"}`,
+		strings.Repeat("b", 128), res1.HeadHash,
+	)
+	sum := sha256.Sum256([]byte(res1.HeadHash + "|" + canonicalFuture))
+	futureHash := hex.EncodeToString(sum[:])
+	futureLine := canonicalFuture[:len(canonicalFuture)-1] + `,"entry_hash":"` + futureHash + `"}` + "\n"
+
+	auditPath := filepath.Join(dir, auditFile)
+	f, err := os.OpenFile(auditPath, os.O_WRONLY|os.O_APPEND, filePerm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(futureLine); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	// Append a third event using the current binary chained to the future entry.
+	if err := st.AppendAudit(model.AuditEvent{
+		Package:    "pkg-c",
+		NewVersion: "3.0.0",
+		SHA512:     strings.Repeat("c", 128),
+		Decision:   model.DecisionAllowFastLane,
+		Reason:     "after-rollback",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := st.VerifyAuditChain()
+	if err != nil || !res2.Valid || res2.ChainedEvents != 3 {
+		t.Fatalf("VerifyAuditChain rejected valid future-field chain: %+v err=%v", res2, err)
+	}
+
+	// Tampering a single character inside the unknown future field must still fail.
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(raw), `"future_v12_signal":"enabled"`, `"future_v12_signal":"disable"`, 1)
+	if err := os.WriteFile(auditPath, []byte(tampered), filePerm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.VerifyAuditChain(); !errors.Is(err, ErrAuditTampered) {
+		t.Fatalf("tampering unknown future field did not trigger ErrAuditTampered: got %v", err)
 	}
 }

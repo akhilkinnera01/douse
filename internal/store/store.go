@@ -1206,6 +1206,12 @@ func (s *Store) WalkAudit(visit func(model.AuditEvent)) error {
 }
 
 func (s *Store) walkAuditLocked(visit func(model.AuditEvent)) error {
+	return s.walkAuditRawLocked(func(ev model.AuditEvent, _ []byte) {
+		visit(ev)
+	})
+}
+
+func (s *Store) walkAuditRawLocked(visit func(model.AuditEvent, []byte)) error {
 	activePath := filepath.Join(s.baseDir, auditFile)
 	var files []string
 	if s.opts.MaxAuditBackups > 0 {
@@ -1216,14 +1222,14 @@ func (s *Store) walkAuditLocked(visit func(model.AuditEvent)) error {
 	files = append(files, activePath)
 
 	for _, path := range files {
-		if err := walkAuditFile(path, visit); err != nil {
+		if err := walkAuditFileRaw(path, visit); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func walkAuditFile(path string, visit func(model.AuditEvent)) error {
+func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte)) error {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -1245,7 +1251,7 @@ func walkAuditFile(path string, visit func(model.AuditEvent)) error {
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return fmt.Errorf("store: decode audit line: %w", err)
 		}
-		visit(ev)
+		visit(ev, raw)
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("store: scan audit log %s: %w", path, err)

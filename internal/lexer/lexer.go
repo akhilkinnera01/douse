@@ -910,6 +910,9 @@ type scanner struct {
 	visitModule        func(string)
 	previousModuleWord string
 	expectModule       bool
+	moduleBuf          string
+	modulePending      bool
+	moduleWantNext     bool
 	tokenStart         int
 	prevControlKw      bool // last emitted token was if, while, for or with
 	// braces holds a bit per open brace, set when it opened a template
@@ -1001,6 +1004,7 @@ func CountModuleTokens(src []byte, visit func(string)) int {
 	s := initScanner(src, true)
 	s.visitModule = visit
 	s.run()
+	s.flushModule()
 	return s.count
 }
 
@@ -1329,24 +1333,68 @@ func (s *scanner) skipBlockComment() {
 	}
 }
 
-func (s *scanner) emitModule(tok Token) {
-	if s.expectModule && tok.IsStringLiteral() {
-		// Decode escaped paths with the same scanner as normal analysis.
-		raw := s.src[s.tokenStart:s.pos]
-		if len(raw) >= 2 {
-			value := string(raw[1 : len(raw)-1])
-			if bytes.IndexByte(raw, '\\') >= 0 {
-				d := initScanner(raw, false)
-				if raw[0] == 96 {
-					d.scanTemplate(true)
-					if len(d.tokens) == 1 {
-						value = d.tokens[0].Value
-					}
-				} else {
-					value = d.scanString(raw[0]).Value
-				}
+func decodeRawStringLiteral(raw []byte) (string, bool) {
+	if len(raw) < 2 {
+		return "", false
+	}
+	value := string(raw[1 : len(raw)-1])
+	if bytes.IndexByte(raw, '\\') >= 0 {
+		d := initScanner(raw, false)
+		if raw[0] == '`' {
+			d.scanTemplate(true)
+			if len(d.tokens) == 1 {
+				value = d.tokens[0].Value
 			}
-			s.visitModule(value)
+		} else {
+			value = d.scanString(raw[0]).Value
+		}
+	}
+	return value, true
+}
+
+func (s *scanner) flushModule() {
+	if s.modulePending && !s.moduleWantNext && s.moduleBuf != "" {
+		s.visitModule(s.moduleBuf)
+	}
+	s.modulePending = false
+	s.moduleWantNext = false
+	s.moduleBuf = ""
+}
+
+func (s *scanner) emitModule(tok Token) {
+	const maxModuleLiteralBytes = 2048
+	if s.modulePending {
+		if !s.moduleWantNext && tok.Kind == TokenPunct && tok.Value == "+" {
+			s.moduleWantNext = true
+			s.expectModule = false
+			s.previousModuleWord = "+"
+			return
+		}
+		if s.moduleWantNext && tok.IsStringLiteral() {
+			if part, ok := decodeRawStringLiteral(s.src[s.tokenStart:s.pos]); ok && len(s.moduleBuf)+len(part) <= maxModuleLiteralBytes {
+				s.moduleBuf += part
+				s.moduleWantNext = false
+				s.expectModule = false
+				s.previousModuleWord = ""
+				return
+			}
+		}
+		s.flushModule()
+	}
+	if s.expectModule {
+		if tok.Kind == TokenPunct && tok.Value == "(" {
+			s.previousModuleWord = "("
+			return
+		}
+		if tok.IsStringLiteral() {
+			if val, ok := decodeRawStringLiteral(s.src[s.tokenStart:s.pos]); ok && len(val) <= maxModuleLiteralBytes {
+				s.moduleBuf = val
+				s.modulePending = true
+				s.moduleWantNext = false
+				s.expectModule = false
+				s.previousModuleWord = ""
+				return
+			}
 		}
 	}
 	word := tok.Value
