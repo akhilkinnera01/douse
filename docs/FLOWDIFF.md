@@ -139,7 +139,8 @@ From the design review, all of these must hold first:
 
 Use `capgate calibrate --flow-diff shadow --json` to record per-pair coverage and findings. The
 email classifier accepts made-up top-level domains (Tier 3 noise only);
-fingerprint overhead, with shared tokens, is 39% at p90, inside its gate.
+the original fingerprint benchmark measured 39% overhead at p90 with shared tokens.
+On the phase 3 sample, two runs measured 52.7% and 49.5% at p90. Shadow remains the default while performance varies around the 50% gate. [Phase 3 results and measurements](../bench/phase3/README.md)
 
 ## What flow diff does not claim
 
