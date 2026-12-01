@@ -1,0 +1,292 @@
+package store
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/akhilkinnera01/capgate/internal/model"
+)
+
+// TestStatValidatedCachesSeeCrossProcessWrites verifies that two Store
+// instances sharing the same data directory immediately observe each other's
+// atomic updates across decisions.json, latest_index.json, and approvals.json,
+// and that mutating returned slices never corrupts cached state.
+func TestStatValidatedCachesSeeCrossProcessWrites(t *testing.T) {
+	dir := t.TempDir()
+	stA, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stB, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Prime negative (ErrNotExist) caches on stB.
+	if _, err := stB.GetDecision("foo", "1.0.0"); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+	if _, err := stB.GetApproval("foo", "1.0.0"); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+	if _, err := stB.GetVersionSHA512("foo", "1.0.0"); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	sha1 := strings.Repeat("a", 128)
+	sha2 := strings.Repeat("b", 128)
+
+	// Writer A populates all three ledgers.
+	if err := stA.PutDecisionAfterOSVAnswer(model.DecisionRecord{
+		Package:           "foo",
+		Version:           "1.0.0",
+		SHA512:            sha1,
+		State:             model.TrustQuarantined,
+		Reason:            "OSV malware advisory MAL-2025-1 flags this exact version as malicious",
+		MalwareAdvisories: []string{"MAL-2025-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stA.PutApproval(model.ApprovalRecord{
+		Package:    "bar",
+		Version:    "2.0.0",
+		SHA512:     sha2,
+		ApprovedBy: "sec",
+		Reason:     "ok",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stA.PutFingerprint(model.Fingerprint{
+		Package: "foo",
+		Version: "1.0.0",
+		SHA512:  sha1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reader B must observe every write immediately.
+	rec, err := stB.GetDecision("foo", "1.0.0")
+	if err != nil || rec.State != model.TrustQuarantined || !slices.Equal(rec.MalwareAdvisories, []string{"MAL-2025-1"}) {
+		t.Fatalf("stB.GetDecision = %+v, %v", rec, err)
+	}
+	// Mutating returned slice must not corrupt stB's cache.
+	rec.MalwareAdvisories[0] = "MUTATED"
+	rec2, err := stB.GetDecision("foo", "1.0.0")
+	if err != nil || !slices.Equal(rec2.MalwareAdvisories, []string{"MAL-2025-1"}) {
+		t.Fatalf("cache mutated through returned DecisionRecord: %+v", rec2)
+	}
+
+	malVers, err := stB.MalwareAdvisoryVersions("foo")
+	if err != nil || !slices.Equal(malVers, []string{"1.0.0"}) {
+		t.Fatalf("stB.MalwareAdvisoryVersions = %v, %v", malVers, err)
+	}
+	malVers[0] = "9.9.9"
+	malVers2, err := stB.MalwareAdvisoryVersions("foo")
+	if err != nil || !slices.Equal(malVers2, []string{"1.0.0"}) {
+		t.Fatalf("cache mutated through MalwareAdvisoryVersions: %v", malVers2)
+	}
+
+	app, err := stB.GetApproval("bar", "2.0.0")
+	if err != nil || app.SHA512 != sha2 {
+		t.Fatalf("stB.GetApproval = %+v, %v", app, err)
+	}
+	gotSHA, err := stB.GetVersionSHA512("foo", "1.0.0")
+	if err != nil || gotSHA != sha1 {
+		t.Fatalf("stB.GetVersionSHA512 = %q, %v", gotSHA, err)
+	}
+
+	// Second update from stA (atomic rename changes inode even for same-sized updates).
+	if err := stA.PutDecisionAfterOSVAnswer(model.DecisionRecord{
+		Package: "foo",
+		Version: "1.0.0",
+		SHA512:  sha1,
+		State:   model.TrustAdmitted,
+		Reason:  "advisory withdrawn",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec3, err := stB.GetDecision("foo", "1.0.0")
+	if err != nil || rec3.State != model.TrustAdmitted || rec3.HasMalwareAdvisory() {
+		t.Fatalf("stB missed atomic update from stA: %+v, %v", rec3, err)
+	}
+	if vers, err := stB.MalwareAdvisoryVersions("foo"); err != nil || len(vers) != 0 {
+		t.Fatalf("stB stale malware index after clearance: %v, %v", vers, err)
+	}
+
+	// DeleteApproval from stA is observed by stB.
+	if err := stA.DeleteApproval("bar", "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stB.GetApproval("bar", "2.0.0"); err != ErrNotFound {
+		t.Fatalf("stB missed DeleteApproval: %v", err)
+	}
+}
+
+func TestStatValidatedCachesConcurrentAccess(t *testing.T) {
+	st, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("c", 128)
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 10; i++ {
+				pkg := fmt.Sprintf("pkg-%d", id)
+				ver := fmt.Sprintf("1.0.%d", i)
+				if err := st.PutDecision(model.DecisionRecord{
+					Package: pkg,
+					Version: ver,
+					SHA512:  sha,
+					State:   model.TrustAdmitted,
+					Reason:  "ok",
+				}); err != nil {
+					t.Errorf("PutDecision: %v", err)
+					return
+				}
+				if _, err := st.GetDecision(pkg, ver); err != nil {
+					t.Errorf("GetDecision: %v", err)
+					return
+				}
+				if _, err := st.MalwareAdvisoryVersions(pkg); err != nil {
+					t.Errorf("MalwareAdvisoryVersions: %v", err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+}
+
+func seedStore3K(b *testing.B) *Store {
+	b.Helper()
+	st, err := New(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	sha := strings.Repeat("a", 128)
+	decs := make(map[string]model.DecisionRecord, 3000)
+	idx := make(map[string]string, 3000)
+	now := time.Now().UTC()
+	for i := 0; i < 3000; i++ {
+		pkg := fmt.Sprintf("pkg-%04d", i/3)
+		ver := fmt.Sprintf("1.0.%d", i%3)
+		k := pkgVersionKey(pkg, ver)
+		rec := model.DecisionRecord{
+			Package:        pkg,
+			Version:        ver,
+			SHA512:         sha,
+			State:          model.TrustAdmitted,
+			Reason:         "fast lane admitted via aged continuity baseline",
+			BaselineSource: "aged_anchor_verified",
+			TrustRules:     2,
+			UpdatedAt:      now,
+		}
+		if i == 1500 {
+			rec.State = model.TrustQuarantined
+			rec.Quarantined = true
+			rec.MalwareAdvisories = []string{"MAL-2025-9999"}
+		}
+		decs[k] = rec
+		idx[k] = sha
+	}
+	d, err := json.Marshal(decs)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.baseDir, decisionsFile), d, filePerm); err != nil {
+		b.Fatal(err)
+	}
+	x, err := json.Marshal(idx)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.baseDir, latestIndexFile), x, filePerm); err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		if err := st.PutApproval(model.ApprovalRecord{
+			Package:    fmt.Sprintf("approved-%02d", i),
+			Version:    "1.0.0",
+			SHA512:     sha,
+			ApprovedBy: "sec-team",
+			Reason:     "reviewed",
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	return st
+}
+
+func BenchmarkStore3K_GetDecision(b *testing.B) {
+	st := seedStore3K(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := st.GetDecision("pkg-0500", "1.0.1"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkStore3K_MalwareAdvisoryVersions(b *testing.B) {
+	st := seedStore3K(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := st.MalwareAdvisoryVersions("pkg-0500"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkStore3K_GetVersionSHA512(b *testing.B) {
+	st := seedStore3K(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := st.GetVersionSHA512("pkg-0500", "1.0.1"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkStore3K_GetApproval(b *testing.B) {
+	st := seedStore3K(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := st.GetApproval("approved-25", "1.0.0"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkStore3K_PutDecision(b *testing.B) {
+	st := seedStore3K(b)
+	rec := model.DecisionRecord{
+		Package:        "pkg-0501",
+		Version:        "1.0.2",
+		SHA512:         strings.Repeat("b", 128),
+		State:          model.TrustAdmitted,
+		Reason:         "fast lane admitted",
+		BaselineSource: "aged_anchor_verified",
+		TrustRules:     2,
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := st.PutDecision(rec); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
