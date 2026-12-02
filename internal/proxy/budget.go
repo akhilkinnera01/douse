@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/lexer"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 // byteBudget enforces a global byte-weighted in-flight memory budget across

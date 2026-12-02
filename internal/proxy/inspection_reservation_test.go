@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 // liveHeap reads the heap the last garbage collection found live.

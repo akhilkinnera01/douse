@@ -1,7 +1,7 @@
 package capability
 
 import (
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 	"slices"
 	"testing"
 )

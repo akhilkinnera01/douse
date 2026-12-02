@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
 // tokenLimits keeps the byte and file limits out of the way so that only the

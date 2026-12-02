@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // MarkdownCommentMarker is embedded at the top of ToMarkdown output so GitHub

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/store"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 func TestProxyBlocksComputedAndAliasedRequireBypassShapes(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 func TestAnalyzeSource_IgnoresComments(t *testing.T) {

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 type npmLockfile struct {

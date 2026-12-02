@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 func TestProxyExposesAuditSinkMetrics(t *testing.T) {

@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/lockdiff"
-	"github.com/akhilkinnera01/capgate/internal/osv"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
+	"github.com/akhilkinnera01/douse/internal/osv"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 func runLockdiff(args []string, stdout, stderr io.Writer) error {

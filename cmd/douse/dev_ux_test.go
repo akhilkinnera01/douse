@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/lockdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 func runGitOrFail(t *testing.T, dir string, args ...string) {

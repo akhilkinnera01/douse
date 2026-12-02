@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
 // scanMatchingBrace is findMatchingBrace as it was before the bracket

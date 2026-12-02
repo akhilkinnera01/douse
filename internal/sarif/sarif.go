@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 const (
@@ -256,7 +256,7 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 				Driver: Driver{
 					Name:           "capgate",
 					Version:        toolVersion,
-					InformationURI: "https://github.com/akhilkinnera01/capgate",
+					InformationURI: "https://github.com/akhilkinnera01/douse",
 					Rules:          rules,
 				},
 			},

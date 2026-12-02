@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/lockdiff"
-	"github.com/akhilkinnera01/capgate/internal/sarif"
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
+	"github.com/akhilkinnera01/douse/internal/sarif"
 )
 
 func buildTestTarball(t *testing.T, pkg, ver string, files map[string][]byte, extraPkgFields map[string]any) ([]byte, string) {

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/store"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 func TestB1_StreamingRewriterPreservesFieldsAndHandlesEdgeCases(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 func TestCG09_KernelFileLockMutualExclusion(t *testing.T) {

@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/proxy"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/proxy"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 func buildLargeIncompressibleTarball(t *testing.T, pkg, ver string, binBytes int, seed uint64) ([]byte, string) {

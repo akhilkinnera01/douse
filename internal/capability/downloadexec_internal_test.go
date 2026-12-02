@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
 // scanExprEnd is exprEnd without the remembered results: one scan from from.

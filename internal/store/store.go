@@ -22,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // ErrNotFound is returned when a requested tarball, fingerprint, approval, or

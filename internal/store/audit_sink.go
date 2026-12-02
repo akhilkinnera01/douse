@@ -22,7 +22,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 const (

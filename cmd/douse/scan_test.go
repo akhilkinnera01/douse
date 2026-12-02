@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/lockdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/sarif"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/sarif"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 func TestCLIScan_MalwareLocalQuarantineCVEAndOutputs(t *testing.T) {

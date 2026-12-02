@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
 func lex(src string) []lexer.Token { return lexer.ExtractTokens("t.js", []byte(src)) }

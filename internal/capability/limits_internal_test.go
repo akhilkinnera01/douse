@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"unicode/utf8"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // TestFingerprintKeepsAtMostMaxEvidence checks that a fingerprint stops
