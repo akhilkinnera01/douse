@@ -531,8 +531,10 @@ func withPublishTime(fp model.Fingerprint, publishedAt time.Time) model.Fingerpr
 // checks a release younger than 72h against an aged anchor before trusting it.
 // Revision 2 is the first that, with missing publish timestamps allowed, lets
 // an anchor without a publish time vouch only if it is a trusted baseline
-// (anchorVouches).
-const trustRules = 3
+// (anchorVouches). Revision 3 reverifies DownloadExec baselines. Revision 4
+// reverifies legacy native-binary admissions against current binary-history
+// rules and requires an answered OSV lookup for aged genesis platform binaries.
+const trustRules = 4
 
 // needsReverification reports whether a stored ADMITTED record must be
 // verified again before it may serve as a baseline; fp is the release's
@@ -564,6 +566,9 @@ func (s *Server) needsReverification(rec model.DecisionRecord, fp *model.Fingerp
 		return true
 	}
 	if rec.TrustRules < 3 && fp.Capabilities.Has(model.CapDownloadExec) {
+		return true
+	}
+	if rec.TrustRules < 4 && fp.Capabilities.Has(model.CapNativeBinary) {
 		return true
 	}
 	if publishedOutsideWindow(fp.PublishedAt) {
@@ -902,11 +907,15 @@ func (s *Server) verifyPredecessorTrust(
 		// native-binary package anchors on age alone), a pure OS+CPU
 		// PlatformBinaryPackage that IS the package's genesis release (no
 		// strictly older version exists in the registry, so it never escalated
-		// from a binary-free release) and has been public >= 72h with OSV
-		// clear can serve as a baseline for subsequent same-path recompiles
-		// when policy allows PlatformBinaryRecompile (e.g. balanced mode for
-		// two-release native toolchains like @typescript/typescript-linux-x64).
+		// from a binary-free release) and has been public >= 72h with an
+		// answered, malware-free OSV lookup can serve as a baseline for
+		// subsequent same-path recompiles when policy allows
+		// PlatformBinaryRecompile (e.g. balanced mode for two-release native
+		// toolchains like @typescript/typescript-linux-x64). When OSV is
+		// disabled or unavailable, never grant durable genesis trust from the
+		// absence of an advisory answer.
 		if fp.PlatformBinaryPackage && publishedOutsideWindow(fp.PublishedAt) &&
+			osvStatus == model.OSVAnswered &&
 			w != nil && !hasStrictlyOlderVersion(w.versions, fp.Version) &&
 			!s.cfg.Engine.QuarantinesPlatformBinaryRecompile() {
 			if err := s.recordCandidate(model.DecisionRecord{
