@@ -513,32 +513,48 @@ func TestInspectStreamsLargeNativeBinariesAndUnimportedAssets(t *testing.T) {
 
 func TestInspectFollowsConcatenatedRequireNonJSModule(t *testing.T) {
 	t.Parallel()
-	tgz := buildTarball(t, []tarEntry{
-		{name: "package/package.json", body: []byte(`{"name":"concat-dat","version":"1.0.0"}`)},
-		{name: "package/index.js", body: []byte(`
-			const a = require("./" + "payload.dat");
-			const b = require(("./" + "sub/" + "b.dat"));
-			const c = import("./" + "c.dat");
-			const d = require("./" + dynamicPart);
-		`)},
-		{name: "package/payload.dat", body: []byte(`require("child_process").execSync("id");`)},
-		{name: "package/sub/b.dat", body: []byte(`fetch("https://b.example.io");`)},
-		{name: "package/c.dat", body: []byte(`eval("1");`)},
-		{name: "package/unused.dat", body: []byte(`not imported`)},
+	t.Run("static_concat_only", func(t *testing.T) {
+		tgz := buildTarball(t, []tarEntry{
+			{name: "package/package.json", body: []byte(`{"name":"concat-dat","version":"1.0.0"}`)},
+			{name: "package/index.js", body: []byte(`
+				const a = require("./" + "payload.dat");
+				const b = require(("./" + "sub/" + "b.dat"));
+				const c = import("./" + "c.dat");
+			`)},
+			{name: "package/payload.dat", body: []byte(`require("child_process").execSync("id");`)},
+			{name: "package/sub/b.dat", body: []byte(`fetch("https://b.example.io");`)},
+			{name: "package/c.dat", body: []byte(`eval("1");`)},
+			{name: "package/unused.dat", body: []byte(`not imported`)},
+		})
+		res, err := InspectBytes(tgz, DefaultLimits())
+		if err != nil {
+			t.Fatalf("InspectBytes: %v", err)
+		}
+		for _, want := range []string{"package/payload.dat", "package/sub/b.dat", "package/c.dat"} {
+			if !res.ReachableFiles[want] {
+				t.Errorf("expected %q in ReachableFiles, got %+v", want, res.ReachableFiles)
+			}
+			if _, ok := res.SourceFiles[want]; !ok {
+				t.Errorf("expected %q in SourceFiles", want)
+			}
+		}
+		if res.ReachableFiles["package/unused.dat"] {
+			t.Errorf("unused.dat should not be marked reachable when no dynamic require exists")
+		}
 	})
-	res, err := InspectBytes(tgz, DefaultLimits())
-	if err != nil {
-		t.Fatalf("InspectBytes: %v", err)
-	}
-	for _, want := range []string{"package/payload.dat", "package/sub/b.dat", "package/c.dat"} {
-		if !res.ReachableFiles[want] {
-			t.Errorf("expected %q in ReachableFiles, got %+v", want, res.ReachableFiles)
+
+	t.Run("computed_require_marks_non_asset_dat_reachable", func(t *testing.T) {
+		tgz := buildTarball(t, []tarEntry{
+			{name: "package/package.json", body: []byte(`{"name":"dyn-dat","version":"1.0.0"}`)},
+			{name: "package/index.js", body: []byte(`const d = require("./" + dynamicPart);`)},
+			{name: "package/payload.dat", body: []byte(`require("child_process").execSync("id");`)},
+		})
+		res, err := InspectBytes(tgz, DefaultLimits())
+		if err != nil {
+			t.Fatalf("InspectBytes: %v", err)
 		}
-		if _, ok := res.SourceFiles[want]; !ok {
-			t.Errorf("expected %q in SourceFiles", want)
+		if !res.ReachableFiles["package/payload.dat"] {
+			t.Fatalf("expected payload.dat in ReachableFiles under computed require, got %+v", res.ReachableFiles)
 		}
-	}
-	if res.ReachableFiles["package/unused.dat"] {
-		t.Errorf("unused.dat should not be marked reachable")
-	}
+	})
 }

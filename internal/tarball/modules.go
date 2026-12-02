@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Unclassified members can precede their importers. Keep their bytes in one
@@ -18,15 +20,172 @@ type moduleLocation struct {
 	size   int
 }
 type moduleGraph struct {
-	limits         Limits
-	file           *os.File
-	size           int64
-	referenceBytes int64
-	locations      map[string]moduleLocation
-	oversized      map[string]int64
-	wanted         map[string]bool
-	queue          []string
-	err            error
+	limits            Limits
+	file              *os.File
+	size              int64
+	referenceBytes    int64
+	locations         map[string]moduleLocation
+	oversized         map[string]int64
+	wanted            map[string]bool
+	queue             []string
+	hasDynamicRequire bool
+	dynamicExpanded   bool
+	err               error
+}
+
+// oversizedSafeAssetExts lists non-executable asset extensions that may exceed
+// MaxSingleFileBytes without buffering (e.g. >16 MiB source maps in
+// @tensorflow/tfjs). Unknown extensions such as .dat or extensionless payloads
+// are refused fail-closed when they exceed MaxSingleFileBytes.
+var oversizedSafeAssetExts = map[string]bool{
+	".map":         true,
+	".tsbuildinfo": true,
+	".css":         true,
+	".scss":        true,
+	".sass":        true,
+	".less":        true,
+	".svg":         true,
+	".png":         true,
+	".jpg":         true,
+	".jpeg":        true,
+	".gif":         true,
+	".webp":        true,
+	".ico":         true,
+	".bmp":         true,
+	".avif":        true,
+	".woff":        true,
+	".woff2":       true,
+	".ttf":         true,
+	".eot":         true,
+	".otf":         true,
+	".mp3":         true,
+	".mp4":         true,
+	".wav":         true,
+	".ogg":         true,
+	".webm":        true,
+	".pdf":         true,
+	".md":          true,
+	".markdown":    true,
+	".txt":         true,
+	".csv":         true,
+	".xml":         true,
+	".html":        true,
+	".htm":         true,
+	".yml":         true,
+	".yaml":        true,
+	".toml":        true,
+}
+
+func isOversizedSafeAsset(cleanName, ext string) bool {
+	if isTypeScriptDeclarationFile(cleanName) {
+		return true
+	}
+	return oversizedSafeAssetExts[ext]
+}
+
+var nonCodeAssetExts = map[string]bool{
+	".map":         true,
+	".tsbuildinfo": true,
+	".css":         true,
+	".scss":        true,
+	".sass":        true,
+	".less":        true,
+	".svg":         true,
+	".png":         true,
+	".jpg":         true,
+	".jpeg":        true,
+	".gif":         true,
+	".webp":        true,
+	".ico":         true,
+	".bmp":         true,
+	".avif":        true,
+	".woff":        true,
+	".woff2":       true,
+	".ttf":         true,
+	".eot":         true,
+	".otf":         true,
+	".mp3":         true,
+	".mp4":         true,
+	".wav":         true,
+	".ogg":         true,
+	".webm":        true,
+	".pdf":         true,
+	".md":          true,
+	".markdown":    true,
+	".txt":         true,
+	".rst":         true,
+	".csv":         true,
+	".tsv":         true,
+	".xml":         true,
+	".html":        true,
+	".htm":         true,
+	".yml":         true,
+	".yaml":        true,
+	".toml":        true,
+	".ini":         true,
+	".cfg":         true,
+	".conf":        true,
+	".proto":       true,
+	".graphql":     true,
+	".gql":         true,
+	".sql":         true,
+	".flow":        true,
+	".lock":        true,
+	".license":     true,
+	".pem":         true,
+	".crt":         true,
+	".cer":         true,
+}
+
+var nonCodeBasenames = map[string]bool{
+	"license":      true,
+	"licence":      true,
+	"notice":       true,
+	"copying":      true,
+	"authors":      true,
+	"contributors": true,
+	"readme":       true,
+	"changelog":    true,
+	"changes":      true,
+	"history":      true,
+	"security":     true,
+	"makefile":     true,
+	"dockerfile":   true,
+	"procfile":     true,
+}
+
+func isNonCodeAsset(cleanName string) bool {
+	if isTypeScriptDeclarationFile(cleanName) {
+		return true
+	}
+	base := strings.ToLower(path.Base(cleanName))
+	if strings.HasPrefix(base, ".") {
+		return true
+	}
+	if nonCodeBasenames[base] {
+		return true
+	}
+	ext := strings.ToLower(path.Ext(base))
+	if ext != "" && nonCodeAssetExts[ext] {
+		return true
+	}
+	return false
+}
+
+// isLikelyUTF8Text reports whether data is valid UTF-8 text without a high
+// ratio of non-whitespace control bytes (distinguishing JS payloads stored in
+// custom extensions like .dat from opaque binary lookup tables).
+func isLikelyUTF8Text(data []byte) bool {
+	if len(data) == 0 || !utf8.Valid(data) {
+		return false
+	}
+	ctrl := 0
+	for _, b := range data {
+		if b < 0x20 && b != '\t' && b != '\n' && b != '\r' && b != '\f' {
+			ctrl++
+		}
+	}
+	return ctrl*100 <= len(data)
 }
 
 func newModuleGraph(limits Limits) *moduleGraph {
@@ -179,6 +338,46 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 		}
 	}
 	var scratch []byte
+	expandDynamic := func() error {
+		if !g.hasDynamicRequire || g.dynamicExpanded {
+			return nil
+		}
+		g.dynamicExpanded = true
+		if len(g.oversized) > 0 {
+			for name, size := range g.oversized {
+				if !isOversizedSafeAsset(name, strings.ToLower(path.Ext(name))) {
+					return fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, name, size, g.limits.MaxSingleFileBytes)
+				}
+			}
+		}
+		if len(g.locations) == 0 || g.file == nil {
+			return nil
+		}
+		names := make([]string, 0, len(g.locations))
+		for name := range g.locations {
+			if !g.wanted[name] && !isNonCodeAsset(name) {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			member := g.locations[name]
+			if cap(scratch) < member.size {
+				scratch = make([]byte, member.size)
+			}
+			data := scratch[:member.size]
+			if _, err := g.file.ReadAt(data, member.offset); err != nil {
+				return err
+			}
+			if isLikelyUTF8Text(data) {
+				g.want(name)
+			}
+		}
+		return nil
+	}
+	if err := expandDynamic(); err != nil {
+		return err
+	}
 	for i := 0; i < len(g.queue); i++ {
 		if g.err != nil {
 			return g.err
@@ -220,6 +419,11 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 				r.FileTokenCounts = make(map[string]int, 16)
 			}
 			r.FileTokenCounts[name] = tokCount
+		}
+		if g.hasDynamicRequire && !g.dynamicExpanded {
+			if err := expandDynamic(); err != nil {
+				return err
+			}
 		}
 	}
 	return g.err

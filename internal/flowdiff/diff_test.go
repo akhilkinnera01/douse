@@ -154,8 +154,18 @@ func TestBaselineStatus(t *testing.T) {
 	}
 	partialNext := *next
 	partialNext.Partial = true
-	if fs, st := Diff(empty, &partialNext, Context{}); len(fs) != 1 || st != BaselinePartial {
+	fs, st := Diff(empty, &partialNext, Context{})
+	if len(fs) != 2 || st != BaselinePartial {
 		t.Fatalf("partial next: %v %s", fs, st)
+	}
+	hasIncomplete := false
+	for _, f := range fs {
+		if f.Rule == RuleFlowSummaryIncomplete && f.Tier == 1 {
+			hasIncomplete = true
+		}
+	}
+	if !hasIncomplete {
+		t.Fatalf("partial next missing Tier 1 %s: %v", RuleFlowSummaryIncomplete, fs)
 	}
 	if fs, st := Diff(empty, next, Context{}); len(fs) != 1 || fs[0].Tier != 1 || st != BaselineOK {
 		t.Fatalf("ok: %v %s", fs, st)

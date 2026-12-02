@@ -191,6 +191,7 @@ func (s *Server) tryServeFromCAS(
 	fpCopy.Version = vm.version
 	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
+	s.enrichWarnedFlowBaseline(&delta, fpCopy, prevFP, meta)
 	if err := s.checkDependencyHistory(ctx, &delta, &fpCopy, authHeaders); err != nil {
 		return tarballEvalResult{}, false, err
 	}
@@ -589,6 +590,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		baselineOSV = ""
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
+	s.enrichWarnedFlowBaseline(&delta, fp, prevFP, meta)
 	if err := s.checkDependencyHistory(ctx, &delta, &fp, authHeaders); err != nil {
 		return tarballEvalResult{}, err
 	}

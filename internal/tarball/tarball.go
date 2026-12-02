@@ -448,7 +448,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			format := binaryFormatSize(head, hdr.Size)
 			isWasm := ext == ".wasm" || format == "wasm"
 			isBinary := isWasm || ext == ".node" || format != ""
-			if !isBinary && (bytes.HasPrefix(head, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/")) {
+			if !isBinary && (bytes.HasPrefix(head, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/") || !isOversizedSafeAsset(cleanName, ext)) {
 				return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxSingleFileBytes)
 			}
 			if streamBuf == nil {
@@ -633,10 +633,12 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 // addSource counts the tokens of a source file kept for analysis and
 // enforces the token limits on it.
 func (st *Stats) addSource(name string, content []byte, limits Limits, graph *moduleGraph) (int, error) {
-	tokens := lexer.CountModuleTokens(content, func(target string) {
+	tokens := lexer.CountModuleTokensWithDynamic(content, func(target string) {
 		if strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
 			graph.want(path.Join(path.Dir(name), target))
 		}
+	}, func() {
+		graph.hasDynamicRequire = true
 	})
 	if graph.err != nil {
 		return 0, graph.err
