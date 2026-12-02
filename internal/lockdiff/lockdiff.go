@@ -120,17 +120,18 @@ type Options struct {
 
 // ItemResult records the security verdict for one changed transitive package.
 type ItemResult struct {
-	ReviewID        string                `json:"review_id,omitempty"`
-	Change          Change                `json:"change"`
-	DependencyPaths []string              `json:"dependency_paths,omitempty"`
-	Workspaces      []string              `json:"workspaces,omitempty"`
-	BaselineSource  string                `json:"baseline_source,omitempty"`
-	Decision        model.DecisionKind    `json:"decision"`
-	Reason          string                `json:"reason,omitempty"`
-	CompareDecision model.DecisionKind    `json:"compare_decision,omitempty"`
-	CompareReason   string                `json:"compare_reason,omitempty"`
-	PolicyResult    *model.PolicyDecision `json:"policy_decision,omitempty"`
-	Error           string                `json:"error,omitempty"`
+	ReviewID         string                `json:"review_id,omitempty"`
+	Change           Change                `json:"change"`
+	DependencyPaths  []string              `json:"dependency_paths,omitempty"`
+	Workspaces       []string              `json:"workspaces,omitempty"`
+	BaselineSource   string                `json:"baseline_source,omitempty"`
+	Decision         model.DecisionKind    `json:"decision"`
+	Reason           string                `json:"reason,omitempty"`
+	CompareDecision  model.DecisionKind    `json:"compare_decision,omitempty"`
+	CompareReason    string                `json:"compare_reason,omitempty"`
+	PolicyResult     *model.PolicyDecision `json:"policy_decision,omitempty"`
+	Error            string                `json:"error,omitempty"`
+	OperationalError bool                  `json:"operational_error,omitempty"`
 }
 
 // PolicyDelta describes one package whose verdict changes between BaseProfile
@@ -175,9 +176,35 @@ type Report struct {
 	Warned             int               `json:"warned"`
 	Allowed            int               `json:"allowed"`
 	Errors             int               `json:"errors"`
+	OperationalErrors  int               `json:"operational_errors,omitempty"`
 	Passed             bool              `json:"passed"`
 	PolicyComparison   *PolicyComparison `json:"policy_comparison,omitempty"`
 	Items              []ItemResult      `json:"items"`
+}
+
+// HasSecurityBlockingFindings reports whether any item was quarantined due to
+// a confirmed security finding (policy quarantine, lockfile violation, SRI
+// mismatch, or manifest-identity failure) rather than an operational error
+// (such as a registry outage, network timeout, or memory-budget refusal).
+func (r Report) HasSecurityBlockingFindings() bool {
+	for _, it := range r.Items {
+		if it.Decision == model.DecisionQuarantine && !it.OperationalError {
+			return true
+		}
+	}
+	return false
+}
+
+type operationalError struct {
+	err error
+}
+
+func (e operationalError) Error() string { return e.err.Error() }
+func (e operationalError) Unwrap() error { return e.err }
+
+func isOperationalError(err error) bool {
+	var op operationalError
+	return errors.As(err, &op)
 }
 
 type rawLockfile struct {
@@ -585,9 +612,10 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 				defer func() { <-sem }()
 			case <-ctx.Done():
 				rep.Items[idx] = ItemResult{
-					Change:   c,
-					Decision: model.DecisionQuarantine,
-					Error:    ctx.Err().Error(),
+					Change:           c,
+					Decision:         model.DecisionQuarantine,
+					Error:            ctx.Err().Error(),
+					OperationalError: true,
 				}
 				return
 			}
@@ -631,6 +659,9 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		}
 		if it.Error != "" {
 			rep.Errors++
+		}
+		if it.OperationalError {
+			rep.OperationalErrors++
 		}
 		switch it.Decision {
 		case model.DecisionQuarantine:
@@ -761,11 +792,16 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 	nextTarURL := resolveTarballURL(c.NextResolved, regURL, c.Package, c.NextVersion)
 	nextFP, err := fetchAndFingerprint(ctx, client, budget, nextTarURL, c.Package, c.NextVersion, c.NextSHA512, opts.TarballLimits, skipFlow)
 	if err != nil {
+		reason := "failed to fetch or verify head tarball"
+		if lockQuarantine {
+			reason = strings.Join(append(lockReasons, reason), "; ")
+		}
 		return ItemResult{
-			Change:   c,
-			Decision: model.DecisionQuarantine,
-			Reason:   "failed to fetch or verify head tarball",
-			Error:    err.Error(),
+			Change:           c,
+			Decision:         model.DecisionQuarantine,
+			Reason:           reason,
+			Error:            err.Error(),
+			OperationalError: !lockQuarantine && isOperationalError(err),
 		}
 	}
 
@@ -776,11 +812,16 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 		prevTarURL := resolveTarballURL(c.PrevResolved, regURL, c.Package, c.PrevVersion)
 		fp, err := fetchAndFingerprint(ctx, client, budget, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits, skipFlow)
 		if err != nil {
+			reason := "failed to fetch or verify base tarball"
+			if lockQuarantine {
+				reason = strings.Join(append(lockReasons, reason), "; ")
+			}
 			return ItemResult{
-				Change:   c,
-				Decision: model.DecisionQuarantine,
-				Reason:   "failed to fetch or verify base tarball",
-				Error:    err.Error(),
+				Change:           c,
+				Decision:         model.DecisionQuarantine,
+				Reason:           reason,
+				Error:            err.Error(),
+				OperationalError: !lockQuarantine && isOperationalError(err),
 			}
 		}
 		prevFP = &fp
@@ -983,15 +1024,15 @@ func fetchAndFingerprint(
 ) (model.Fingerprint, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tarURL, nil)
 	if err != nil {
-		return model.Fingerprint{}, err
+		return model.Fingerprint{}, operationalError{err: err}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return model.Fingerprint{}, fmt.Errorf("fetch %s@%s: %w", pkg, ver, err)
+		return model.Fingerprint{}, operationalError{err: fmt.Errorf("fetch %s@%s: %w", pkg, ver, err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return model.Fingerprint{}, fmt.Errorf("fetch %s@%s: HTTP %d", pkg, ver, resp.StatusCode)
+		return model.Fingerprint{}, operationalError{err: fmt.Errorf("fetch %s@%s: HTTP %d", pkg, ver, resp.StatusCode)}
 	}
 
 	maxBytes := limits.MaxCompressedBytes
@@ -1000,10 +1041,10 @@ func fetchAndFingerprint(
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return model.Fingerprint{}, fmt.Errorf("read %s@%s: %w", pkg, ver, err)
+		return model.Fingerprint{}, operationalError{err: fmt.Errorf("read %s@%s: %w", pkg, ver, err)}
 	}
 	if int64(len(data)) > maxBytes {
-		return model.Fingerprint{}, fmt.Errorf("%s@%s exceeds max tarball size (%d bytes)", pkg, ver, maxBytes)
+		return model.Fingerprint{}, operationalError{err: fmt.Errorf("%s@%s exceeds max tarball size (%d bytes)", pkg, ver, maxBytes)}
 	}
 
 	gotSHA := store.SHA512Hex(data)
@@ -1016,32 +1057,38 @@ func fetchAndFingerprint(
 	if budget != nil && budget.Limit() > 0 {
 		scanWeight := proxy.ScanReservation(len(data), limits)
 		if scanWeight > budget.Limit() {
-			return model.Fingerprint{}, fmt.Errorf("%w: %s@%s scan requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, scanWeight, budget.Limit())
+			return model.Fingerprint{}, operationalError{err: fmt.Errorf("%w: %s@%s scan requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, scanWeight, budget.Limit())}
 		}
 		releaseScan, err := budget.Acquire(ctx, scanWeight)
 		if err != nil {
-			return model.Fingerprint{}, fmt.Errorf("memory budget wait for %s@%s: %w", pkg, ver, err)
+			return model.Fingerprint{}, operationalError{err: fmt.Errorf("memory budget wait for %s@%s: %w", pkg, ver, err)}
 		}
 		stats, err := func() (tarball.Stats, error) {
 			defer releaseScan()
 			return tarball.Scan(bytes.NewReader(data), limits)
 		}()
 		if err != nil {
+			if errors.Is(err, tarball.ErrLimitExceeded) {
+				return model.Fingerprint{}, operationalError{err: fmt.Errorf("scan %s@%s: %w", pkg, ver, err)}
+			}
 			return model.Fingerprint{}, fmt.Errorf("scan %s@%s: %w", pkg, ver, err)
 		}
 		inspectWeight := proxy.InspectionReservation(len(data), stats)
 		if inspectWeight > budget.Limit() {
-			return model.Fingerprint{}, fmt.Errorf("%w: %s@%s inspection requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, inspectWeight, budget.Limit())
+			return model.Fingerprint{}, operationalError{err: fmt.Errorf("%w: %s@%s inspection requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, inspectWeight, budget.Limit())}
 		}
 		releaseInspect, err := budget.Acquire(ctx, inspectWeight)
 		if err != nil {
-			return model.Fingerprint{}, fmt.Errorf("memory budget wait for %s@%s: %w", pkg, ver, err)
+			return model.Fingerprint{}, operationalError{err: fmt.Errorf("memory budget wait for %s@%s: %w", pkg, ver, err)}
 		}
 		defer releaseInspect()
 	}
 
 	res, err := tarball.InspectBytes(data, limits)
 	if err != nil {
+		if errors.Is(err, tarball.ErrLimitExceeded) {
+			return model.Fingerprint{}, operationalError{err: fmt.Errorf("inspect %s@%s: %w", pkg, ver, err)}
+		}
 		return model.Fingerprint{}, fmt.Errorf("inspect %s@%s: %w", pkg, ver, err)
 	}
 	// Fail-closed package.json manifest identity verification: prevents a

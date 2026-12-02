@@ -329,8 +329,8 @@ func TestEvaluateOnlineCapabilityAndFlowDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Evaluate esc+sri: %v", err)
 	}
-	if repEsc.Passed || repEsc.Quarantined != 2 || repEsc.Errors != 1 {
-		t.Fatalf("expected 2 quarantines and 1 SRI error, got %+v", repEsc)
+	if repEsc.Passed || repEsc.Quarantined != 2 || repEsc.Errors != 1 || repEsc.OperationalErrors != 0 || !repEsc.HasSecurityBlockingFindings() {
+		t.Fatalf("expected 2 security quarantines and 0 operational errors, got %+v", repEsc)
 	}
 	var sawSRI bool
 	for _, it := range repEsc.Items {
@@ -540,8 +540,8 @@ func TestStrictLockfileParsingAndSemverAndSARIFAndBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repBudget.Passed || repBudget.Errors != 1 || !strings.Contains(repBudget.Items[0].Error, "--max-inflight-mb") {
-		t.Fatalf("expected memory budget refusal with --max-inflight-mb hint, got %+v", repBudget)
+	if repBudget.Passed || repBudget.Errors != 1 || repBudget.OperationalErrors != 1 || repBudget.HasSecurityBlockingFindings() || !strings.Contains(repBudget.Items[0].Error, "--max-inflight-mb") {
+		t.Fatalf("expected operational memory budget refusal with --max-inflight-mb hint, got %+v", repBudget)
 	}
 }
 
