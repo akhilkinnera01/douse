@@ -1,8 +1,10 @@
+/douse
 /capgate
 bin/
 *.test
 *.out
 coverage.out
+.douse/
 .capgate/
 .worktrees/
 .DS_Store

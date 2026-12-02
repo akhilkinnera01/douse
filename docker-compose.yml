@@ -1,10 +1,10 @@
 services:
-  capgate:
+  douse:
     build:
       context: .
       dockerfile: Dockerfile
-    image: capgate:local
-    container_name: capgate-proxy
+    image: douse:local
+    container_name: douse-proxy
     user: "65532:65532"
     read_only: true
     cap_drop:
@@ -18,8 +18,8 @@ services:
     ports:
       - "127.0.0.1:4873:4873"
     volumes:
-      - capgate-data:/var/lib/capgate
-      - ./policy/capgate.strict.json:/etc/capgate/policy.json:ro
+      - douse-data:/var/lib/douse
+      - ./policy/douse.strict.json:/etc/douse/policy.json:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=32m
     command:
@@ -27,9 +27,9 @@ services:
       - "--addr"
       - "0.0.0.0:4873"
       - "--data-dir"
-      - "/var/lib/capgate"
+      - "/var/lib/douse"
       - "--policy"
-      - "/etc/capgate/policy.json"
+      - "/etc/douse/policy.json"
       - "--fail-mode"
       - "closed"
       - "--max-cache-mb"
@@ -44,4 +44,4 @@ services:
       - "json"
 
 volumes:
-  capgate-data:
+  douse-data:

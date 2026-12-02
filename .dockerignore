@@ -1,5 +1,6 @@
 .git
 .worktrees
+.douse
 .capgate
 bin
 *.test

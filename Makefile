@@ -1,12 +1,12 @@
 .PHONY: all build test vet bench bench-datadog calibrate-large docker clean
 
-BINARY := bin/capgate
+BINARY := bin/douse
 
 all: vet test build
 
 build:
 	@mkdir -p bin
-	go build -trimpath -ldflags="-s -w" -o $(BINARY) ./cmd/capgate
+	go build -trimpath -ldflags="-s -w" -o $(BINARY) ./cmd/douse
 
 test:
 	go test -race -count=1 ./...
@@ -24,7 +24,7 @@ calibrate-large: build
 	./$(BINARY) calibrate --packages-file bench/calibration/packages.txt --pairs 5 --concurrency 8 --profile balanced
 
 docker:
-	docker build -t capgate:local .
+	docker build -t douse:local .
 
 clean:
-	rm -rf bin coverage.out .capgate
+	rm -rf bin coverage.out .douse

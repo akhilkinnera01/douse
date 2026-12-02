@@ -34,7 +34,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
-const version = "v1.1.1"
+const version = "v1.2.0"
 
 // runSlowCheckAfter controls how long a single package check in `douse run`
 // may take before printing a single-line progress message on stderr.
