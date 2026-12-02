@@ -501,9 +501,16 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			}
 			head := headBuf[:headLen]
 			format := binaryFormatSize(head, hdr.Size)
+			if format == "pe" && !hasFatalJSSyntaxPrefix(head) {
+				// Reject plain-text/JS polyglots starting with ASCII "MZ"
+				// (e.g. `MZ: module.exports = 42;`) when oversized rather than
+				// treating them as Windows PE binaries.
+				format = ""
+			}
 			isWasm := ext == ".wasm" || format == "wasm"
 			isBinary := isWasm || ext == ".node" || format != ""
-			if !isBinary && (bytes.HasPrefix(head, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/") || !isOversizedSafeAsset(cleanName, ext, head)) {
+			safeAsset := !isBinary && !bytes.HasPrefix(head, []byte("#!")) && !strings.Contains(strings.ToLower(cleanName), "/bin/") && isOversizedSafeAsset(cleanName, ext, head, hdr.Size)
+			if !isBinary && !safeAsset {
 				return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxSingleFileBytes)
 			}
 			if streamBuf == nil {
@@ -544,8 +551,9 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 				}
 			} else if !isBinary && ext != ".json" {
 				// Record oversized non-binary files so moduleGraph fails closed
-				// if package.json or any script actually imports them.
-				graph.markOversized(cleanName, hdr.Size)
+				// if package.json or any script imports them (or on dynamic
+				// require if not provably V8-unparseable).
+				graph.markOversized(cleanName, hdr.Size, safeAsset)
 			}
 			continue
 		}

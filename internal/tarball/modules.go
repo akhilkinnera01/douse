@@ -2,12 +2,14 @@ package tarball
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/akhilkinnera01/capgate/internal/lexer"
 )
@@ -27,6 +29,7 @@ type moduleGraph struct {
 	referenceBytes    int64
 	locations         map[string]moduleLocation
 	oversized         map[string]int64
+	oversizedSafe     map[string]bool
 	wanted            map[string]bool
 	queue             []string
 	hasDynamicRequire bool
@@ -35,62 +38,234 @@ type moduleGraph struct {
 }
 
 // isOversizedSafeAsset reports whether an oversized (>MaxSingleFileBytes)
-// non-binary file may be skipped without buffering. Only verified JSON source
-// maps / tsbuildinfo (starting with '{', which V8 cannot execute as a CommonJS
-// statement) and binary media/font/PDF assets matching their real magic bytes
-// are accepted. Text/markdown/unknown extensions (.txt, .md, .dat, etc.) and
-// spoofed headers fail closed with ErrLimitExceeded.
-func isOversizedSafeAsset(_ string, ext string, head []byte) bool {
+// non-binary file may be skipped without buffering. Every accepted file MUST be
+// provably unparseable by V8/Node.js CommonJS and ESM at its prefix so neither
+// direct nor dynamic require() can execute a >MaxSingleFileBytes polyglot:
+//   - .map / .tsbuildinfo must begin with a strict JSON object key/colon prefix
+//     (`{"<key>":<val>}`), which unconditionally throws SyntaxError (`Unexpected
+//     token ':'`) in V8 statement/module position.
+//   - Binary media, font, and PDF formats must match real container/header
+//     fields AND hit a V8-fatal syntax byte before any comment, string,
+//     template, shebang, or line terminator can open.
+func isOversizedSafeAsset(_ string, ext string, head []byte, totalSize int64) bool {
 	switch ext {
 	case ".map", ".tsbuildinfo":
-		trimmed := bytes.TrimSpace(head)
-		return len(trimmed) > 0 && trimmed[0] == '{'
+		return isStrictJSONObjectPrefix(head)
 	case ".png":
-		return bytes.HasPrefix(head, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+		return bytes.HasPrefix(head, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) && hasFatalJSSyntaxPrefix(head)
 	case ".jpg", ".jpeg":
-		return len(head) >= 3 && head[0] == 0xff && head[1] == 0xd8 && head[2] == 0xff
+		return len(head) >= 3 && head[0] == 0xff && head[1] == 0xd8 && head[2] == 0xff && hasFatalJSSyntaxPrefix(head)
 	case ".gif":
-		return bytes.HasPrefix(head, []byte("GIF87a")) || bytes.HasPrefix(head, []byte("GIF89a"))
+		return len(head) >= 13 &&
+			(bytes.HasPrefix(head, []byte("GIF87a")) || bytes.HasPrefix(head, []byte("GIF89a"))) &&
+			hasFatalJSSyntaxPrefix(head)
 	case ".webp":
-		return len(head) >= 12 && bytes.HasPrefix(head, []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WEBP"))
+		return len(head) >= 12 &&
+			bytes.HasPrefix(head, []byte("RIFF")) &&
+			bytes.Equal(head[8:12], []byte("WEBP")) &&
+			uint64(binary.LittleEndian.Uint32(head[4:8]))+8 == uint64(totalSize) &&
+			hasFatalJSSyntaxPrefix(head)
 	case ".wav":
-		return len(head) >= 12 && bytes.HasPrefix(head, []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WAVE"))
+		return len(head) >= 12 &&
+			bytes.HasPrefix(head, []byte("RIFF")) &&
+			bytes.Equal(head[8:12], []byte("WAVE")) &&
+			uint64(binary.LittleEndian.Uint32(head[4:8]))+8 == uint64(totalSize) &&
+			hasFatalJSSyntaxPrefix(head)
 	case ".pdf":
-		return bytes.HasPrefix(head, []byte("%PDF-"))
+		return len(head) >= 8 &&
+			bytes.HasPrefix(head, []byte("%PDF-")) &&
+			(head[5] == '1' || head[5] == '2') && head[6] == '.' &&
+			hasFatalJSSyntaxPrefix(head)
 	case ".woff":
-		return bytes.HasPrefix(head, []byte("wOFF"))
+		return len(head) >= 44 &&
+			bytes.HasPrefix(head, []byte("wOFF")) &&
+			isValidSFNTFlavor(head[4:8]) &&
+			hasFatalJSSyntaxPrefix(head)
 	case ".woff2":
-		return bytes.HasPrefix(head, []byte("wOF2"))
+		return len(head) >= 48 &&
+			bytes.HasPrefix(head, []byte("wOF2")) &&
+			isValidSFNTFlavor(head[4:8]) &&
+			hasFatalJSSyntaxPrefix(head)
 	case ".ttf":
-		return bytes.HasPrefix(head, []byte{0x00, 0x01, 0x00, 0x00})
+		return bytes.HasPrefix(head, []byte{0x00, 0x01, 0x00, 0x00}) && hasFatalJSSyntaxPrefix(head)
 	case ".otf":
-		return bytes.HasPrefix(head, []byte("OTTO"))
+		return len(head) >= 12 && bytes.HasPrefix(head, []byte("OTTO")) && hasFatalJSSyntaxPrefix(head)
 	case ".mp4", ".avif":
-		return len(head) >= 8 && bytes.Equal(head[4:8], []byte("ftyp"))
+		return len(head) >= 12 && bytes.Equal(head[4:8], []byte("ftyp")) && hasFatalJSSyntaxPrefix(head)
 	case ".webm":
-		return bytes.HasPrefix(head, []byte{0x1a, 0x45, 0xdf, 0xa3})
+		return bytes.HasPrefix(head, []byte{0x1a, 0x45, 0xdf, 0xa3}) && hasFatalJSSyntaxPrefix(head)
 	case ".ogg":
-		return bytes.HasPrefix(head, []byte("OggS"))
+		return len(head) >= 5 && bytes.HasPrefix(head, []byte("OggS")) && head[4] == 0x00 && hasFatalJSSyntaxPrefix(head)
 	case ".mp3":
-		return bytes.HasPrefix(head, []byte("ID3")) || (len(head) >= 2 && head[0] == 0xff && (head[1]&0xe0) == 0xe0)
+		if len(head) >= 2 && head[0] == 0xff && (head[1]&0xe0) == 0xe0 {
+			return hasFatalJSSyntaxPrefix(head)
+		}
+		return len(head) >= 10 &&
+			bytes.HasPrefix(head, []byte("ID3")) &&
+			(head[3] == 0x02 || head[3] == 0x03 || head[3] == 0x04) &&
+			head[4] == 0x00 &&
+			hasFatalJSSyntaxPrefix(head)
 	case ".bmp":
-		return len(head) >= 14 && head[0] == 'B' && head[1] == 'M' && head[6] == 0 && head[7] == 0 && head[8] == 0 && head[9] == 0
+		return len(head) >= 14 &&
+			head[0] == 'B' && head[1] == 'M' &&
+			uint64(binary.LittleEndian.Uint32(head[2:6])) == uint64(totalSize) &&
+			head[6] == 0 && head[7] == 0 && head[8] == 0 && head[9] == 0 &&
+			hasFatalJSSyntaxPrefix(head)
 	case ".ico":
-		return bytes.HasPrefix(head, []byte{0x00, 0x00, 0x01, 0x00})
+		return bytes.HasPrefix(head, []byte{0x00, 0x00, 0x01, 0x00}) && hasFatalJSSyntaxPrefix(head)
 	default:
 		return false
 	}
+}
+
+func isValidSFNTFlavor(b []byte) bool {
+	return len(b) == 4 && (bytes.Equal(b, []byte{0x00, 0x01, 0x00, 0x00}) ||
+		bytes.Equal(b, []byte("OTTO")) ||
+		bytes.Equal(b, []byte("true")))
+}
+
+// isStrictJSONObjectPrefix verifies that head begins (after optional UTF-8 BOM
+// and strict RFC 8259 whitespace) with `{"<valid-json-string>":<value-start>`.
+// In ECMAScript/V8 CommonJS and ESM top-level statement position, leading `{`
+// opens a BlockStatement and a string literal followed by `:` is unconditionally
+// a SyntaxError (`Unexpected token ':'`), preventing execution of the file.
+func isStrictJSONObjectPrefix(head []byte) bool {
+	i := 0
+	if len(head) >= 3 && head[0] == 0xef && head[1] == 0xbb && head[2] == 0xbf {
+		i = 3
+	}
+	skipWS := func() {
+		for i < len(head) {
+			switch head[i] {
+			case ' ', '\t', '\r', '\n':
+				i++
+			default:
+				return
+			}
+		}
+	}
+	skipWS()
+	if i >= len(head) || head[i] != '{' {
+		return false
+	}
+	i++
+	skipWS()
+	if i >= len(head) || head[i] != '"' {
+		return false
+	}
+	i++
+	closed := false
+	for i < len(head) {
+		b := head[i]
+		if b == '"' {
+			i++
+			closed = true
+			break
+		}
+		if b < 0x20 {
+			return false
+		}
+		if b == '\\' {
+			i++
+			if i >= len(head) {
+				return false
+			}
+			switch head[i] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				i++
+			case 'u':
+				if i+4 >= len(head) {
+					return false
+				}
+				for j := 1; j <= 4; j++ {
+					c := head[i+j]
+					if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+						return false
+					}
+				}
+				i += 5
+			default:
+				return false
+			}
+			continue
+		}
+		i++
+	}
+	if !closed {
+		return false
+	}
+	skipWS()
+	if i >= len(head) || head[i] != ':' {
+		return false
+	}
+	i++
+	skipWS()
+	if i >= len(head) {
+		return false
+	}
+	switch head[i] {
+	case '"', '{', '[', '-', 't', 'f', 'n':
+		return true
+	default:
+		return head[i] >= '0' && head[i] <= '9'
+	}
+}
+
+// hasFatalJSSyntaxPrefix reports whether head reaches a byte that V8/ECMAScript
+// unconditionally rejects as a SyntaxError before any JS comment, string,
+// template literal, regex, shebang, HTML comment, escape, or line terminator
+// can open.
+func hasFatalJSSyntaxPrefix(head []byte) bool {
+	if len(head) == 0 {
+		return false
+	}
+	if len(head) >= 3 && head[0] == 0xef && head[1] == 0xbb && head[2] == 0xbf {
+		head = head[3:]
+		if len(head) == 0 {
+			return false
+		}
+	}
+	if head[0] == '%' {
+		return true
+	}
+	for i := 0; i < len(head); i++ {
+		b := head[i]
+		if (b < 0x20 && b != '\t' && b != '\n' && b != '\v' && b != '\f' && b != '\r') || b == 0x7f {
+			return true
+		}
+		if b >= 0x80 {
+			r, size := utf8.DecodeRune(head[i:])
+			if r == utf8.RuneError && size == 1 {
+				return true
+			}
+			// Valid non-ASCII UTF-8 (could be Unicode identifier or line separator U+2028/U+2029).
+			return false
+		}
+		switch b {
+		case '/', '<', '#', '\\', '\'', '"', '`', '\n', '\r':
+			// Any of these could open a comment, string, template, regex, shebang,
+			// HTML comment, escape, or end the first line before a fatal byte.
+			return false
+		}
+	}
+	return false
 }
 
 func newModuleGraph(limits Limits) *moduleGraph {
 	return &moduleGraph{limits: limits, locations: map[string]moduleLocation{}, wanted: map[string]bool{}}
 }
 
-func (g *moduleGraph) markOversized(name string, size int64) {
+func (g *moduleGraph) markOversized(name string, size int64, provablyNonJS bool) {
 	if g.oversized == nil {
 		g.oversized = make(map[string]int64, 4)
 	}
 	g.oversized[name] = size
+	if provablyNonJS {
+		if g.oversizedSafe == nil {
+			g.oversizedSafe = make(map[string]bool, 4)
+		}
+		g.oversizedSafe[name] = true
+	}
 }
 
 func (g *moduleGraph) close() {
@@ -237,6 +412,18 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 			return nil
 		}
 		g.dynamicExpanded = true
+		if len(g.oversized) > 0 {
+			overNames := make([]string, 0, len(g.oversized))
+			for name := range g.oversized {
+				if !g.oversizedSafe[name] && !g.wanted[name] {
+					overNames = append(overNames, name)
+				}
+			}
+			slices.Sort(overNames)
+			for _, name := range overNames {
+				g.want(name)
+			}
+		}
 		if len(g.locations) == 0 || g.file == nil {
 			return nil
 		}
