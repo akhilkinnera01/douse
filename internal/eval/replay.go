@@ -738,10 +738,10 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 // FormatReplayMarkdown renders a ReplayReport as a concise markdown summary.
 func FormatReplayMarkdown(r ReplayReport) string {
 	var b strings.Builder
-	b.WriteString("# douse Real-Proxy Incident & Benign Replay Report\n\n")
+	b.WriteString("# douse Real-Proxy Synthetic Incident & Benign Replay Report\n\n")
 	fmt.Fprintf(&b, "- **Profile:** `%s` | **Cases:** %d | **Errors:** %d | **All Passed:** `%v`\n",
 		r.Profile, r.TotalCases, r.ErrorCount, r.AllPassed)
-	fmt.Fprintf(&b, "- **Historical Incident Recall:** %d/%d (**%.1f%%**)\n",
+	fmt.Fprintf(&b, "- **Synthetic Incident Reconstruction Recall:** %d/%d (**%.1f%%**)\n",
 		r.IncidentDetected, r.IncidentTotal, r.IncidentRecall*100)
 	fmt.Fprintf(&b, "- **Benign Control Pass Rate:** %d/%d allowed (**%.2f%% FPR** incl. errors) | **Warm CAS Hits:** %d/%d\n",
 		r.BenignAllowed, r.BenignTotal, r.BenignFalsePosRate*100, r.WarmCacheHits, r.WarmCacheExpected)

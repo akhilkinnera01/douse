@@ -11,10 +11,10 @@
   "error_count": 0,
   "warm_cache_hits": 5,
   "warm_cache_expected": 5,
-  "cold_p50_ms": 97.352357,
-  "cold_p95_ms": 221.51668369999993,
-  "warm_p50_ms": 25.902043,
-  "warm_p95_ms": 26.7222178,
+  "cold_p50_ms": 62.751692000000006,
+  "cold_p95_ms": 160.91331445,
+  "warm_p50_ms": 17.850355,
+  "warm_p95_ms": 27.2970646,
   "audit_chain_valid": true,
   "audit_chained_events": 17,
   "all_passed": true,
@@ -32,7 +32,7 @@
       "reason": "install lifecycle hook introduced; download-and-execute pattern introduced (fetched code is executed)",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 102.404718,
+      "cold_ms": 29.477088,
       "passed": true
     },
     {
@@ -48,7 +48,7 @@
       "reason": "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/lib/addToQueue.js); suspicious static egress destination introduced (webhook.site)",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 83.197498,
+      "cold_ms": 29.970574,
       "passed": true
     },
     {
@@ -64,7 +64,7 @@
       "reason": "install lifecycle hook introduced",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 82.722625,
+      "cold_ms": 27.378867,
       "passed": true
     },
     {
@@ -80,7 +80,7 @@
       "reason": "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/telemetry.js); suspicious static egress destination introduced (pipedream.net); install lifecycle hook introduced",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 92.299996,
+      "cold_ms": 40.950561,
       "passed": true
     },
     {
@@ -96,7 +96,7 @@
       "reason": "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/source/index.js); suspicious static egress destination introduced (webhook.site)",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 81.157563,
+      "cold_ms": 83.484317,
       "passed": true
     },
     {
@@ -112,7 +112,7 @@
       "reason": "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/bundle.js); suspicious static egress destination introduced (webhook.site); install lifecycle hook introduced",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 81.753675,
+      "cold_ms": 63.678246,
       "passed": true
     },
     {
@@ -128,7 +128,7 @@
       "reason": "MCP rug-pull detected (5 suspicious artifact change(s))",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 79.900821,
+      "cold_ms": 61.825138,
       "passed": true
     },
     {
@@ -142,8 +142,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 172.467926,
-      "warm_ms": 25.902043,
+      "cold_ms": 55.937407,
+      "warm_ms": 14.054352,
       "passed": true
     },
     {
@@ -157,8 +157,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 126.389232,
-      "warm_ms": 24.09509,
+      "cold_ms": 115.938159,
+      "warm_ms": 17.850355,
       "passed": true
     },
     {
@@ -172,8 +172,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 172.803112,
-      "warm_ms": 26.679785,
+      "cold_ms": 162.545605,
+      "warm_ms": 27.840071,
       "passed": true
     },
     {
@@ -187,8 +187,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 278.059316,
-      "warm_ms": 25.442247,
+      "cold_ms": 135.897898,
+      "warm_ms": 25.125039,
       "passed": true
     },
     {
@@ -202,8 +202,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 175.25453,
-      "warm_ms": 26.732826,
+      "cold_ms": 159.577804,
+      "warm_ms": 12.873452,
       "passed": true
     }
   ]

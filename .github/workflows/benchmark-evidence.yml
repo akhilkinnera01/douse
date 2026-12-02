@@ -1,0 +1,65 @@
+name: Benchmark evidence
+on:
+  workflow_dispatch:
+  push:
+    branches: ['bench/**']
+    paths:
+      - 'bench/results/*_test.go'
+      - 'bench/results/run_*'
+      - 'bench/results/testdata/memory_registry.go'
+      - '.github/workflows/benchmark-evidence.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [throughput, memory_streaming, install_latency]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: matrix.suite == 'install_latency'
+        with:
+          node-version: '24'
+      - name: Measure isolated workload
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          case "$SUITE" in
+            throughput) go test -tags throughputbench -count=1 -v ./bench/results ;;
+            memory_streaming) python3 bench/results/run_memory.py ;;
+            install_latency) make build && sh bench/results/run_install_latency.sh ;;
+          esac
+          python3 - <<'PY'
+          import json, os, platform, subprocess
+          from pathlib import Path
+          p = Path(f"bench/results/analyzer21_{os.environ['SUITE']}.json")
+          data = json.loads(p.read_text())
+          data["runner"] = {
+              "source_commit": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "os": platform.freedesktop_os_release()["PRETTY_NAME"],
+              "arch": platform.machine(),
+              "cpu": next(s.split(":", 1)[1].strip() for s in Path("/proc/cpuinfo").read_text().splitlines() if s.startswith("model name")),
+              "logical_cpus": len(os.sched_getaffinity(0)),
+              "go": subprocess.check_output(["go", "version"], text=True).strip(),
+          }
+          p.write_text(json.dumps(data, indent=2) + "\n")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: analyzer21_${{ matrix.suite }}
+          path: bench/results/analyzer21_${{ matrix.suite }}.json
+          if-no-files-found: error
+

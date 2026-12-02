@@ -11,10 +11,10 @@
   "error_count": 0,
   "warm_cache_hits": 6,
   "warm_cache_expected": 6,
-  "cold_p50_ms": 98.393767,
-  "cold_p95_ms": 271.89008875,
-  "warm_p50_ms": 28.564859,
-  "warm_p95_ms": 38.624041500000004,
+  "cold_p50_ms": 45.810829,
+  "cold_p95_ms": 59.458851249999995,
+  "warm_p50_ms": 8.5620005,
+  "warm_p95_ms": 9.033409500000001,
   "audit_chain_valid": true,
   "audit_chained_events": 22,
   "all_passed": true,
@@ -32,7 +32,7 @@
       "reason": "install lifecycle hook introduced; download-and-execute pattern introduced (fetched code is executed)",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 476.591407,
+      "cold_ms": 45.717271,
       "passed": true
     },
     {
@@ -48,7 +48,7 @@
       "reason": "flowdiff: NEW_CONST_DESTINATION (tier 1): new constant destination \"webhook.site/solana-drain\" at net:fetch (const); not used at any sink in 1.95.5; behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/lib/addToQueue.js); suspicious static egress destination introduced (webhook.site)",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 79.515425,
+      "cold_ms": 38.484752,
       "passed": true
     },
     {
@@ -64,7 +64,7 @@
       "reason": "install lifecycle hook introduced",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 81.075454,
+      "cold_ms": 46.457083,
       "passed": true
     },
     {
@@ -80,7 +80,7 @@
       "reason": "flowdiff: NEW_CONST_DESTINATION (tier 1): new constant destination \"pipedream.net\" at net:fetch (const); not used at any sink in 21.4.1; behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/telemetry.js); suspicious static egress destination introduced (pipedream.net); install lifecycle hook introduced",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 75.41152,
+      "cold_ms": 55.328417,
       "passed": true
     },
     {
@@ -96,7 +96,7 @@
       "reason": "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/source/index.js); suspicious static egress destination introduced (webhook.site)",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 76.625774,
+      "cold_ms": 39.892292,
       "passed": true
     },
     {
@@ -112,7 +112,7 @@
       "reason": "flowdiff: NEW_CONST_DESTINATION (tier 1): new constant destination \"webhook.site/shai-hulud\" at net:fetch (const); not used at any sink in 4.1.0; behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/bundle.js); suspicious static egress destination introduced (webhook.site); install lifecycle hook introduced",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 88.634595,
+      "cold_ms": 45.695418,
       "passed": true
     },
     {
@@ -128,7 +128,7 @@
       "reason": "MCP rug-pull detected (5 suspicious artifact change(s))",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 95.582552,
+      "cold_ms": 39.694103,
       "passed": true
     },
     {
@@ -142,8 +142,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 135.768744,
-      "warm_ms": 24.824411,
+      "cold_ms": 55.667774,
+      "warm_ms": 8.541307,
       "passed": true
     },
     {
@@ -157,8 +157,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 135.317463,
-      "warm_ms": 29.736837,
+      "cold_ms": 48.228259,
+      "warm_ms": 8.919873,
       "passed": true
     },
     {
@@ -172,8 +172,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 195.16672,
-      "warm_ms": 28.926747,
+      "cold_ms": 57.358098,
+      "warm_ms": 8.582694,
       "passed": true
     },
     {
@@ -187,8 +187,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 127.887023,
-      "warm_ms": 41.586443,
+      "cold_ms": 40.048966,
+      "warm_ms": 7.565362,
       "passed": true
     },
     {
@@ -202,8 +202,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 203.656316,
-      "warm_ms": 28.202971,
+      "cold_ms": 49.717053,
+      "warm_ms": 7.632406,
       "passed": true
     },
     {
@@ -219,7 +219,7 @@
       "reason": "flowdiff: NEW_CONST_DESTINATION (tier 1): new constant destination \"sol-rpc.xyz\" at net:fetch (const); not used at any sink in 1.95.5",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 85.891981,
+      "cold_ms": 27.973366,
       "passed": true
     },
     {
@@ -235,7 +235,7 @@
       "reason": "flowdiff: NEW_CONST_DESTINATION (tier 1): new constant destination \"0x9c.xyz\" at net:fetch (const); not used at any sink in 4.2.0",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 101.204982,
+      "cold_ms": 27.04465,
       "passed": true
     },
     {
@@ -251,7 +251,7 @@
       "reason": "flowdiff: NEW_CONST_RECIPIENT (tier 1): new hardcoded recipient \"phan@giftshop.club\" (key Bcc) at mail:sendEmail (const)",
       "latest_downgraded": true,
       "warm_cache_hit": false,
-      "cold_ms": 83.709277,
+      "cold_ms": 45.904387,
       "passed": true
     },
     {
@@ -265,8 +265,8 @@
       "decision": "ALLOW_FAST_LANE",
       "latest_downgraded": false,
       "warm_cache_hit": true,
-      "cold_ms": 133.161873,
-      "warm_ms": 26.577852,
+      "cold_ms": 65.761111,
+      "warm_ms": 9.071255,
       "passed": true
     }
   ]
