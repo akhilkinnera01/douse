@@ -57,7 +57,7 @@ Douse ships as a single static Go binary (`CGO_ENABLED=0`, zero third-party Go m
 
 ### Prebuilt binaries (macOS, Linux, Windows)
 
-Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases) once the v1.2.0 Douse release is published. Until then, use the source build below:
+Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases) once the v1.2.0 Douse release is published. Until then, use the source build below.
 
 **Linux (`amd64` / `arm64`):**
 ```bash
@@ -222,25 +222,9 @@ See the full 11-dimension, dated, and sourced comparison in [docs/COMPARISON.md]
 
 ## Benchmarks
 
-Full methodology, hardware/OS specs, raw JSON datasets, and all five charts for `douse v1.2.0` (`AnalyzerVersion = 21`) are published in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** and [`bench/results/`](bench/results/).
+The Analyzer 21 report covers standalone malware detection, decisions on genuine benign upgrades, install latency with cold and warm caches, peak memory, throughput and registry compatibility. It includes the full compatibility matrix, sample sizes, uncertainty and reproduction commands. [Benchmark report](docs/BENCHMARKS.md) · [Raw results](bench/results/)
 
-<p align="left">
-  <img alt="Detection effectiveness and differential FPR (Analyzer 21)" src="assets/charts/detection_effectiveness.svg" width="840" />
-</p>
-
-<p align="left">
-  <img alt="Peak memory consumption: buffered v1.1.0 vs streaming v1.2.0" src="assets/charts/memory_streaming.svg" width="840" />
-</p>
-
-### Headline `AnalyzerVersion = 21` Highlights
-
-| Benchmark | Measured Result (`douse v1.2.0`, Linux x86_64) | Details |
-|---|---|---|
-| **External Datadog Malware (`N = 100`) + Benign Upgrades (`N = 20`)** | `balanced`: **83% recall / 0% benign delta FPR**; `strict`: **90% recall / 5% benign delta FPR** *(symmetric 1-ver balanced FPR is 65%, demonstrating the value of ΔCap diffing)* | [docs/BENCHMARKS.md](docs/BENCHMARKS.md#1-detection-effectiveness-and-differential-fpr) |
-| **Live `npm install` Latency (`Node v24.23.0`, 5 interleaved runs)** | Warm CAS `p50`: **-49.8%** faster on `esbuild + typescript` (`3.37s` vs `6.72s`) and **-9.8%** faster on `vite + react` (`7.40s` vs `8.20s`); cold CAS `1.6×–2.9×` | [docs/BENCHMARKS.md](docs/BENCHMARKS.md#2-installation-latency-direct-npm-vs-douse-cold-and-warm-cas) |
-| **Streaming Memory Overhaul (`v1.1.0` → `v1.2.0`)** | `lockdiff` Peak RSS `854.5 → 30.3 MiB` (**-96.5%**), wall time `807 → 297 ms`; `proxy` Peak RSS `383.3 → 199.1 MiB` (**-48.1%**) | [docs/BENCHMARKS.md](docs/BENCHMARKS.md#3-peak-memory-consumption-buffered-v110-vs-streaming-v120) |
-| **Real-World Compatibility (32 packages · 96 pairs across 8 ecosystems)** | `67/72` (**93.1%**) fast-lane across React/AI/MCP/Backend/DB/Build tools (`0` errors); recompiled `.wasm`/native binaries surface for binary-digest review | [docs/BENCHMARKS.md](docs/BENCHMARKS.md#5-real-world-ecosystem-compatibility-8-categories-32-packages-96-pairs) |
-| **Historical Release Snapshots** | Phase 3 (`Analyzer 14`, 510 pairs): `500/510` (`98.04%`) fast-lane; Phase 1 (`Analyzer 12`, 925 pairs): `888/925` fast-lane | [`bench/phase3/README.md`](bench/phase3/README.md) · [Verification History](docs/research/VERIFICATION_HISTORY.md#phase-1-verification) |
+![Standalone malware detections and benign upgrade quarantines](assets/charts/detection_effectiveness.svg)
 
 ---
 
@@ -264,7 +248,7 @@ Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model,
 
 | Document | Purpose |
 |---|---|
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Fresh `AnalyzerVersion = 21` evaluation, 5 charts, latency/memory/throughput proof, and raw data |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Fresh `AnalyzerVersion = 21` evaluation, five generated charts, methodology, and raw measurements |
 | [docs/CLI.md](docs/CLI.md) | Complete CLI subcommand, flag, default, and exit-code reference |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Guardrail profiles, JSON policy schema, memory limits, storage, and webhooks |
 | [docs/COMPARISON.md](docs/COMPARISON.md) | Dated, sourced comparison against Socket, Aikido, GuardDog, OSV-Scanner, Endor Labs, and npm/pnpm |

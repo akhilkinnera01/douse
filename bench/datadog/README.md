@@ -17,9 +17,7 @@ Malware archives **never touch the host filesystem** and **never execute**:
 
 ## Methodology Transparency
 
-- **Delta vs. Stateless Asymmetry:** In production, `douse` evaluates package upgrades as version deltas (`v_prev -> v_next`), whereas GuardDog 3.2.0 is a single-version static scanner evaluating `v_next` alone. To keep comparisons transparent, `run_benchmark.py` outputs **both**:
-  1. `primary_delta_vs_stateless`: `douse diff` (`v_prev -> v_next`) vs. GuardDog 3.2.0 on real benign updates + brand-new malware (`empty_prev -> malware`), and
-  2. `symmetric_single_version_baseline`: `douse diff` with an empty predecessor (`empty_prev -> v_next`) vs. GuardDog 3.2.0 on the exact same benign tarballs without historical baselines.
+- **Evaluation cohorts.** `separate_measurements` reports standalone malware recall with an empty predecessor and quarantines on benign release pairs with a real predecessor. `symmetric_single_version_baseline` evaluates both sets without predecessors. The output includes per-profile timings, decisions, corpus identities and archive hashes.
 - **Author-Authored Regression Vectors:** The 22 red-team vectors test targeted evasion primitives (Unicode identifier escapes, array-join assembly, sparse `fromCharCode` + `globalThis[...]`, capability shadowing, Phantom Gyp, MCP schema privilege escalation). Because they were written by the `douse` authors, they are reported strictly as a regression matrix—not an independent third-party adversarial benchmark.
 
 ## Running the Benchmark
