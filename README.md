@@ -168,7 +168,7 @@ By default, capgate records changes to constant destinations at supported networ
 ## Documentation & Roadmap
 
 - **[CI & Automation Recipes (`docs/CI_RECIPES.md`)](docs/CI_RECIPES.md)** — copy-pasteable GitHub Actions workflows for PR comments (`lockdiff --markdown`), daily lockfile monitoring (`scan`), and IDE checks (`doctor`).
-- **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)** — chronological release history (`v0.4.0`–`v1.0.0`).
+- **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)** — chronological release history (`v0.4.0`–`v1.1.0`).
 - **[Technical Whitepaper (`docs/WHITEPAPER.md`)](docs/WHITEPAPER.md)** — formal $\Delta\text{Cap}^+$ model, Guardrail Catalog, and evaluation methodology.
 - **[Threat Model (`docs/THREAT_MODEL.md`)](docs/THREAT_MODEL.md)** — trust boundaries, attacker scenarios, and residual risks.
 - **[Architecture & Scaling Guide (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)** — internals and scaling path.
