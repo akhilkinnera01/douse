@@ -500,3 +500,77 @@ func TestVerifyAuditChainRejectsInjectedUnknownFieldAndWhitespace(t *testing.T) 
 		})
 	}
 }
+
+func TestVerifyAuditChainAllowsEntryHashStringValueAndRejectsDuplicateKeys(t *testing.T) {
+	dir := t.TempDir()
+	st, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Legitimate audit records whose string values equal or contain "entry_hash" MUST verify.
+	for _, ev := range []model.AuditEvent{
+		{
+			Package:    "entry_hash",
+			NewVersion: "1.0.0",
+			SHA512:     strings.Repeat("a", 128),
+			Decision:   model.DecisionAllowFastLane,
+			Reason:     "entry_hash",
+		},
+		{
+			Package:    "pkg-quote",
+			NewVersion: "1.0.1",
+			SHA512:     strings.Repeat("b", 128),
+			Decision:   model.DecisionQuarantine,
+			Reason:     `suspicious field "entry_hash" inside payload`,
+		},
+	} {
+		if err := st.AppendAudit(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := st.VerifyAuditChain()
+	if err != nil || !res.Valid || res.ChainedEvents != 2 {
+		t.Fatalf("expected legitimate entry_hash string values to verify: res=%+v err=%v", res, err)
+	}
+
+	// Duplicate top-level "entry_hash" or "decision" keys with forged matching hash MUST fail.
+	auditPath := filepath.Join(dir, auditFile)
+	for _, tc := range []struct {
+		name      string
+		canonical string
+	}{
+		{
+			name: "duplicate_top_level_entry_hash",
+			canonical: fmt.Sprintf(
+				`{"timestamp":"2026-12-01T12:00:00Z","package":"pkg-dup","new_version":"1.0.0","sha512":"%s","decision":"ALLOW_FAST_LANE","reason":"x","entry_hash":"forged","prev_hash":"%s"}`,
+				strings.Repeat("c", 128), res.HeadHash,
+			),
+		},
+		{
+			name: "duplicate_top_level_decision",
+			canonical: fmt.Sprintf(
+				`{"timestamp":"2026-12-01T12:00:00Z","package":"pkg-dup","new_version":"1.0.0","sha512":"%s","decision":"QUARANTINE","decision":"ALLOW_FAST_LANE","reason":"x","prev_hash":"%s"}`,
+				strings.Repeat("c", 128), res.HeadHash,
+			),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig, err := os.ReadFile(auditPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.WriteFile(auditPath, orig, filePerm) }()
+
+			sum := sha256.Sum256([]byte(res.HeadHash + "|" + tc.canonical))
+			h := hex.EncodeToString(sum[:])
+			badLine := tc.canonical[:len(tc.canonical)-1] + `,"entry_hash":"` + h + `"}` + "\n"
+			if err := os.WriteFile(auditPath, append(orig, []byte(badLine)...), filePerm); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.VerifyAuditChain(); !errors.Is(err, ErrAuditTampered) {
+				t.Fatalf("%s: expected ErrAuditTampered, got %v", tc.name, err)
+			}
+		})
+	}
+}

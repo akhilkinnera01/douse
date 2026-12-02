@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,7 +64,7 @@ func computeRawAuditEntryHash(raw []byte, prevHash, entryHash string) (string, b
 	stripped := make([]byte, 0, len(raw)-len(suffix)+1)
 	stripped = append(stripped, raw[:len(raw)-len(suffix)]...)
 	stripped = append(stripped, '}')
-	if !json.Valid(stripped) || bytes.Contains(stripped, []byte(`"entry_hash"`)) {
+	if !validateStrippedAuditObject(stripped) {
 		return "", false
 	}
 	h := sha256.New()
@@ -71,6 +72,50 @@ func computeRawAuditEntryHash(raw []byte, prevHash, entryHash string) (string, b
 	h.Write([]byte{'|'})
 	h.Write(stripped)
 	return hex.EncodeToString(h.Sum(nil)), true
+}
+
+// validateStrippedAuditObject structurally verifies that stripped is a single
+// valid JSON object with no duplicate top-level keys and no top-level
+// "entry_hash" key, while permitting legitimate string values (such as a reason
+// or package name) that happen to equal or contain "entry_hash".
+func validateStrippedAuditObject(stripped []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(stripped))
+	openTok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	if delim, ok := openTok.(json.Delim); !ok || delim != '{' {
+		return false
+	}
+	seenKeys := make(map[string]struct{}, 16)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := keyTok.(string)
+		if !ok || key == "entry_hash" {
+			return false
+		}
+		if _, dup := seenKeys[key]; dup {
+			return false
+		}
+		seenKeys[key] = struct{}{}
+
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return false
+		}
+	}
+	closeTok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	if delim, ok := closeTok.(json.Delim); !ok || delim != '}' {
+		return false
+	}
+	var trailing any
+	return errors.Is(dec.Decode(&trailing), io.EOF)
 }
 
 // VerifyAuditChain validates the SHA-256 hash chain across all retained audit
