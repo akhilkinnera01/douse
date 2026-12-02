@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // flowCase is a predecessor and release pair whose flow summaries differ in
@@ -168,7 +168,7 @@ func TestFlowEnforceMode(t *testing.T) {
 		t.Fatalf("tier1: %s %q", d.Decision, d.Reason)
 	}
 	if !strings.HasPrefix(d.ForensicLines[0], "package/index.js:40") || !strings.Contains(d.ForensicLines[0], "sol-rpc.xyz") ||
-		!strings.HasPrefix(d.ForensicLines[len(d.ForensicLines)-1], "capgate approve vendor-sdk@1.0.1") {
+		!strings.HasPrefix(d.ForensicLines[len(d.ForensicLines)-1], "douse approve vendor-sdk@1.0.1") {
 		t.Fatalf("tier1 forensics: %q", d.ForensicLines)
 	}
 

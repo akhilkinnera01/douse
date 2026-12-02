@@ -1,7 +1,7 @@
 // Package flowdiff detects a release that starts sending data somewhere new
 // through capabilities its package already had.
 //
-// capgate's capability diff stays quiet when a package that already makes
+// douse's capability diff stays quiet when a package that already makes
 // network requests adds one more request to an attacker's host, or when a
 // mail client that already sends mail gains a hardcoded Bcc. Those are the
 // shapes of the @solana/web3.js, xrpl and postmark-mcp compromises. flowdiff

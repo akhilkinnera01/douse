@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 func TestStrictAndAuditOnlyProfiles(t *testing.T) {
@@ -67,7 +67,7 @@ func TestLoadPolicyFileBlocklistDenyCapsAndExpiringApprovals(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	policyPath := filepath.Join(dir, "capgate.policy.json")
+	policyPath := filepath.Join(dir, "douse.policy.json")
 	content := `{
 		"profile": "strict",
 		"blocked_packages": ["event-stream", "evil-*", "bad-pkg@1.2.3"],

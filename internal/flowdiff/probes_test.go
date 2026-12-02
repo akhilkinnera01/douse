@@ -30,8 +30,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
 )
 
 var updateProbes = flag.Bool("update-probes", false, "rewrite testdata/probe_outcomes.txt")

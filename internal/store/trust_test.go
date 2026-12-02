@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 func TestGetPrevFingerprint_EnforcesStrictOlderSemver(t *testing.T) {

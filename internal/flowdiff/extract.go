@@ -5,8 +5,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // Provenance kinds of a value at a destination slot. Only the first four

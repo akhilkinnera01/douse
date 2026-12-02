@@ -22,7 +22,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 const (
@@ -53,7 +53,7 @@ type AuditSink interface {
 // WebhookSinkConfig configures a WebhookAuditSink.
 type WebhookSinkConfig struct {
 	URL          string
-	Secret       string // Optional HMAC-SHA256 signing secret (X-Capgate-Signature-256).
+	Secret       string // Optional HMAC-SHA256 signing secret (X-Douse-Signature-256).
 	BearerToken  string // Optional Bearer token for Authorization header.
 	AllowPrivate bool   // Allow RFC1918/CGNAT private targets (e.g., internal SIEM).
 	QueueSize    int
@@ -275,15 +275,15 @@ func (s *WebhookAuditSink) sendOnce(ctx context.Context, payload []byte, ev mode
 		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "capgate-audit-sink")
+	req.Header.Set("User-Agent", "douse-audit-sink")
 	if ev.EntryHash != "" {
-		req.Header.Set("X-Capgate-Entry-Hash", ev.EntryHash)
+		req.Header.Set("X-Douse-Entry-Hash", ev.EntryHash)
 	}
 	if ev.PrevHash != "" {
-		req.Header.Set("X-Capgate-Prev-Hash", ev.PrevHash)
+		req.Header.Set("X-Douse-Prev-Hash", ev.PrevHash)
 	}
 	if sigHeader != "" {
-		req.Header.Set("X-Capgate-Signature-256", sigHeader)
+		req.Header.Set("X-Douse-Signature-256", sigHeader)
 	}
 	if s.bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+s.bearerToken)

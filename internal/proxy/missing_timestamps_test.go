@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 // profiles are the policy profiles the tests in this file run under.
@@ -74,7 +74,7 @@ func decide(t *testing.T, upstream string, st *store.Store, prof policy.Profile,
 	return decision, events[0].PrevVersion
 }
 
-// seedCurrentAdmission stores pkg@version as this version of capgate leaves a
+// seedCurrentAdmission stores pkg@version as this version of douse leaves a
 // release it admitted: its fingerprint and an ADMITTED record under the
 // current trust rules.
 func seedCurrentAdmission(t *testing.T, st *store.Store, pkg, version string, tv timedVersion, baselineSource string) {
@@ -82,7 +82,7 @@ func seedCurrentAdmission(t *testing.T, st *store.Store, pkg, version string, tv
 	seedAdmissionUnderRules(t, st, pkg, version, tv, baselineSource, trustRules)
 }
 
-// seedAdmissionUnderRules stores pkg@version as a version of capgate that
+// seedAdmissionUnderRules stores pkg@version as a version of douse that
 // applies trust rules revision rules leaves a release it admitted.
 func seedAdmissionUnderRules(t *testing.T, st *store.Store, pkg, version string, tv timedVersion, baselineSource string, rules int) {
 	t.Helper()
@@ -175,7 +175,7 @@ func TestRepeatedPublishWithoutTimestamps(t *testing.T) {
 // TestTrustedReleaseRootsAChainWithoutTimestamps checks what may still vouch
 // when a registry sends no publish times: a chain of releases whose oldest
 // link is a trusted baseline, because the operator approved its SHA-512,
-// seeded it from a lockfile, or capgate admitted it before. The package is a
+// seeded it from a lockfile, or douse admitted it before. The package is a
 // network library, whose releases are checked for the fast lane against their
 // anchor, or an SDK that also reads the environment, whose releases are
 // checked for zero escalation; every release has the same capabilities. With

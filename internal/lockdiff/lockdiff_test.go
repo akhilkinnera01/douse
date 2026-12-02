@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/policy"
 )
 
 func makeTarball(t *testing.T, pkg, ver string, files map[string]string, scripts map[string]string) ([]byte, string) {
@@ -501,7 +501,7 @@ func TestStrictLockfileParsingAndSemverAndSARIFAndBudget(t *testing.T) {
 		t.Fatal("expected 1.0.0-beta > 1.0.0-alpha.9")
 	}
 
-	// SARIF must include CAPGATE020 (install script) and CAPGATE021 (missing integrity).
+	// SARIF must include DOUSE020 (install script) and DOUSE021 (missing integrity).
 	base := Lockfile{LockfileVersion: 3}
 	head := Lockfile{LockfileVersion: 3, Entries: []Entry{
 		{Package: "no-int-hook", Version: "1.0.0", Resolved: "https://registry.npmjs.org/no-int-hook/-/no-int-hook-1.0.0.tgz", HasInstallScript: true},
@@ -515,8 +515,8 @@ func TestStrictLockfileParsingAndSemverAndSARIFAndBudget(t *testing.T) {
 	for _, r := range log.Runs[0].Results {
 		seenRules[r.RuleID] = true
 	}
-	if !seenRules["CAPGATE020"] || !seenRules["CAPGATE021"] {
-		t.Fatalf("expected CAPGATE020 and CAPGATE021 in SARIF results, got %v", seenRules)
+	if !seenRules["DOUSE020"] || !seenRules["DOUSE021"] {
+		t.Fatalf("expected DOUSE020 and DOUSE021 in SARIF results, got %v", seenRules)
 	}
 
 	// Tiny global memory budget must refuse inspection with an actionable hint.

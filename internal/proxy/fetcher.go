@@ -17,11 +17,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/store"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 func (s *Server) sweepLoop() {
@@ -379,7 +379,7 @@ func (s *Server) probeTarballAuth(
 		req.Header.Set("Range", "bytes=0-0")
 	}
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "capgate-proxy/0.10")
+		req.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
 
 	resp, err := s.httpClient.Do(req)
@@ -699,7 +699,7 @@ func (s *Server) fetchUpstreamTarballStaged(
 		}
 	}
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "capgate-proxy/0.10")
+		req.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
 
 	resp, err := s.httpClient.Do(req)
@@ -834,7 +834,7 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 
 		upstreamURL := s.cfg.UpstreamURL + "/" + pkg
 		// Always request full packument metadata (Accept: application/json) for
-		// capgate's own security decisions regardless of what Accept header the
+		// douse's own security decisions regardless of what Accept header the
 		// client sent, so abbreviated install-v1+json clients (e.g. pnpm) cannot
 		// strip the `time` map and bypass the 72h continuity anchor.
 		headers := cloneFullPackumentHeaders(reqHeaders)
@@ -1025,7 +1025,7 @@ func (s *Server) fetchSecurityPackumentStream(
 		}
 	}
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "capgate-proxy/0.10")
+		req.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
 
 	resp, err := s.httpClient.Do(req)
@@ -1145,7 +1145,7 @@ func (s *Server) fetchPackumentBudgeted(
 		}
 	}
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "capgate-proxy/0.10")
+		req.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
 
 	resp, err := s.httpClient.Do(req)
@@ -1473,7 +1473,7 @@ func (s *Server) fetchUpstreamBytesConditional(
 		}
 	}
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "capgate-proxy/0.10")
+		req.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
 
 	resp, err := s.httpClient.Do(req)
@@ -1548,7 +1548,7 @@ func cloneHeadersWithDefaultAccept(in http.Header) http.Header {
 	return out
 }
 
-// cloneFullPackumentHeaders builds upstream headers for capgate's own security
+// cloneFullPackumentHeaders builds upstream headers for douse's own security
 // metadata fetch, forcing Accept: application/json (full packument with `time`)
 // and carrying only authentication headers so client Accept choices never alter
 // security enforcement.

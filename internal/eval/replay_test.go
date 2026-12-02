@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/policy"
 )
 
 func TestRunProxyReplayBalancedAndStrict(t *testing.T) {

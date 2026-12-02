@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 const (
@@ -50,7 +50,7 @@ func computeAuditEntryHash(ev model.AuditEvent) (string, error) {
 // bytes by stripping the trailing ,"entry_hash":"<entryHash>" field. Because
 // EntryHash is always emitted last by json.Marshal on model.AuditEvent, this
 // allows this binary to cryptographically verify entries written by newer
-// capgate versions that add fields before entry_hash (forward-compatible
+// douse versions that add fields before entry_hash (forward-compatible
 // rollback) while still detecting any single-byte modification anywhere on the
 // line.
 func computeRawAuditEntryHash(raw []byte, prevHash, entryHash string) (string, bool) {

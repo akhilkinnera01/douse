@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/lockdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/sarif"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/sarif"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 func TestCLIScan_MalwareLocalQuarantineCVEAndOutputs(t *testing.T) {
@@ -181,7 +181,7 @@ func TestCLIScan_MalwareLocalQuarantineCVEAndOutputs(t *testing.T) {
 		}
 	}
 
-	// 3. SARIF output emits CAPGATE018, CAPGATE022, and CAPGATE019.
+	// 3. SARIF output emits DOUSE018, DOUSE022, and DOUSE019.
 	out.Reset()
 	errBuf.Reset()
 	err = run([]string{"scan", "--lockfile", lockPath, "--osv-url", srv.URL, "--data-dir", dataDir, "--sarif"}, &out, &errBuf)
@@ -199,7 +199,7 @@ func TestCLIScan_MalwareLocalQuarantineCVEAndOutputs(t *testing.T) {
 	for _, r := range slog.Runs[0].Results {
 		rules[r.RuleID] = true
 	}
-	for _, id := range []string{"CAPGATE018", "CAPGATE019", "CAPGATE022"} {
+	for _, id := range []string{"DOUSE018", "DOUSE019", "DOUSE022"} {
 		if !rules[id] {
 			t.Fatalf("expected SARIF rule %s, got %+v", id, rules)
 		}
@@ -323,7 +323,7 @@ func TestCLIScan_ExitCodesAndSourceValidation(t *testing.T) {
 	// 5. Zero active advisory sources (--osv=false and empty --data-dir) -> exit 2.
 	assertExit2(t, []string{"scan", "--lockfile", lockPath, "--osv=false", "--data-dir", ""}, "no advisory sources active")
 
-	// 6. Zero active advisory sources (--osv=false and nonexistent default ~/.capgate) -> exit 2.
+	// 6. Zero active advisory sources (--osv=false and nonexistent default ~/.douse) -> exit 2.
 	emptyHome := t.TempDir()
 	t.Setenv("HOME", emptyHome)
 	t.Setenv("USERPROFILE", emptyHome)

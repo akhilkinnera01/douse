@@ -1,6 +1,6 @@
 package flowdiff
 
-import "github.com/akhilkinnera01/capgate/internal/lexer"
+import "github.com/akhilkinnera01/douse/internal/lexer"
 
 // maxChainLen bounds how far calleeChain walks back through a member chain.
 const maxChainLen = 6

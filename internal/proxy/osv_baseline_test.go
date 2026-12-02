@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/osv"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/osv"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 // baselineFixture is a package whose 1.0.1 release can serve as the baseline
@@ -360,14 +360,14 @@ func TestOSVBaselineCheckOutlivesClientHangUp(t *testing.T) {
 }
 
 // hangUp requests pkg@version with a client that gives up after timeout and
-// leaves capgate to finish the evaluation on its own.
+// leaves douse to finish the evaluation on its own.
 func hangUp(t *testing.T, ts *httptest.Server, pkg, version string, timeout time.Duration) {
 	t.Helper()
 	client := &http.Client{Timeout: timeout}
 	resp, err := client.Get(ts.URL + "/" + pkg + "/-/" + pkg + "-" + version + ".tgz")
 	if err == nil {
 		resp.Body.Close()
-		t.Fatalf("expected the client to give up before capgate answered, got %d", resp.StatusCode)
+		t.Fatalf("expected the client to give up before douse answered, got %d", resp.StatusCode)
 	}
 }
 

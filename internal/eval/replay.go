@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/proxy"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/proxy"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 // ReplayOptions configures a real-proxy incident + benign replay evaluation.
@@ -519,7 +519,7 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 	defer upstream.Close()
 	upstreamURL = upstream.URL
 
-	tmpDir, err := os.MkdirTemp("", "capgate-replay-*")
+	tmpDir, err := os.MkdirTemp("", "douse-replay-*")
 	if err != nil {
 		return ReplayReport{}, fmt.Errorf("replay: create temp data dir: %w", err)
 	}
@@ -639,7 +639,7 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 			}
 
 		case http.StatusOK:
-			res.Decision = model.DecisionKind(tbResp.Header.Get("X-Capgate-Decision"))
+			res.Decision = model.DecisionKind(tbResp.Header.Get("X-Douse-Decision"))
 			if !bytes.Equal(tbBody, targetArt.tgzBytes) {
 				res.Error = "served tarball bytes did not match upstream archive"
 				report.ErrorCount++
@@ -738,7 +738,7 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 // FormatReplayMarkdown renders a ReplayReport as a concise markdown summary.
 func FormatReplayMarkdown(r ReplayReport) string {
 	var b strings.Builder
-	b.WriteString("# capgate Real-Proxy Incident & Benign Replay Report\n\n")
+	b.WriteString("# douse Real-Proxy Incident & Benign Replay Report\n\n")
 	fmt.Fprintf(&b, "- **Profile:** `%s` | **Cases:** %d | **Errors:** %d | **All Passed:** `%v`\n",
 		r.Profile, r.TotalCases, r.ErrorCount, r.AllPassed)
 	fmt.Fprintf(&b, "- **Historical Incident Recall:** %d/%d (**%.1f%%**)\n",

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 const maxPooledBracketCap = 1 << 18 // 256K tokens (~1 MiB int32)

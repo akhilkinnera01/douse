@@ -1,10 +1,14 @@
 # Changelog
 
-All notable changes to `capgate` are documented in this file. The project follows [Semantic Versioning](https://semver.org/) and preserves its complete, un-squashed commit history.
+All notable changes to `douse` (formerly `capgate`) are documented in this file. The project follows [Semantic Versioning](https://semver.org/) and preserves its complete, un-squashed commit history.
 
-## [v1.1.1] - Unreleased
+## [v1.2.0] - Unreleased
 
-### Security
+### Breaking Changes (Brand & Module Rename: `capgate` → `douse`)
+- **Repository, Go module & CLI renamed to `douse`:** Renamed the GitHub repository to `github.com/akhilkinnera01/douse`, updated `go.mod` and all Go imports, moved `cmd/capgate` → `cmd/douse` (`bin/douse`), renamed `policy/capgate.strict.json` → `policy/douse.strict.json`, and updated Docker, Compose, GoReleaser, CI workflows, HTTP headers (`X-Douse-*`), Prometheus metrics (`douse_*`), SARIF rules (`DOUSE000`–`DOUSE022`), PR comment markers (`<!-- douse-lockdiff-comment -->`), and Review IDs (`ds-<12hex>`).
+- **Backward compatibility preserved for upgrades:** Audit chain JSON field names remain unchanged so existing hash chains verify cleanly; `store.DefaultDir()` defaults to `~/.douse` and transparently falls back to an existing `~/.capgate` directory; `douse explain` / `douse approve` accept both canonical `ds-` and legacy `cg-` Review IDs; `DOUSE_AUDIT_WEBHOOK_SECRET` / `DOUSE_AUDIT_WEBHOOK_TOKEN` fall back to `CAPGATE_AUDIT_WEBHOOK_*`; and startup temp cleanup removes both `douse-modules-*` and legacy `capgate-modules-*`.
+
+### Security (carried from unreleased `v1.1.1`)
 - **Provably V8-unparseable oversized asset validation (`internal/tarball`):** Replaced the loose `{` and ASCII-magic checks in `isOversizedSafeAsset` with `isStrictJSONObjectPrefix` (requiring strict `{"<key>":<val>}` for `.map`/`.tsbuildinfo`, which unconditionally throws V8 `SyntaxError: Unexpected token ':'`) and `hasFatalJSSyntaxPrefix` + container-length checks for media/font/PDF formats (blocking Node.js-executable oversized polyglots across `.map`, `.tsbuildinfo`, `.gif`, `.woff`, `.woff2`, `.otf`, `.ogg`, `.mp3`, `.mp4`, `.avif`, `.webp`, `.wav`, `.bmp`, and ASCII `MZ:` `.dat`). Also hardened `expandDynamic()` to fail closed (`ErrLimitExceeded`) on any oversized member not marked provably non-JS.
 - **Closed leftover dynamic loader shapes (`AnalyzerVersion = 21`):** Extended `lexer.emitModule`, `capability.extractImports`/`prescan`, and `capability/downloadexec` to cover `module.constructor._load`, `require('module')._load`, `require.main.require.call`, `Module.prototype.require.call`, `module.parent.require`, `_compile`, and bracket variants (`require('module')['_load']`, `module.constructor['_load']`), verified end-to-end through the HTTP proxy in `flow_diff: enforce` mode. Updated [THREAT_MODEL.md](docs/THREAT_MODEL.md) to reflect exact loader coverage and the static-gate boundary.
 

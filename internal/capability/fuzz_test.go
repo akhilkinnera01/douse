@@ -3,8 +3,8 @@ package capability_test
 import (
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 func TestTruncatedIndirectEvalDoesNotPanic(t *testing.T) {

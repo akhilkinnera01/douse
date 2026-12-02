@@ -1,18 +1,18 @@
 ﻿$ErrorActionPreference = "Stop"
 
-# Reproducible, strictly air-gapped Docker benchmark harness for capgate vs GuardDog 3.2.0.
+# Reproducible, strictly air-gapped Docker benchmark harness for douse vs GuardDog 3.2.0.
 # Zero malware touches the host filesystem; ephemeral Docker volume and evaluator image are
 # destroyed automatically in the finally block.
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Resolve-Path (Join-Path $ScriptDir "..\..")
-$VolName = "capgate-dd-corpus-$PID"
-$ImgName = "capgate-dd-eval:local"
+$VolName = "douse-dd-corpus-$PID"
+$ImgName = "douse-dd-eval:local"
 
 try {
-    Write-Host "[1/4] Building capgate:local image..."
-    docker build -t capgate:local $RepoRoot
-    if ($LASTEXITCODE -ne 0) { throw "capgate:local build failed" }
+    Write-Host "[1/4] Building douse:local image..."
+    docker build -t douse:local $RepoRoot
+    if ($LASTEXITCODE -ne 0) { throw "douse:local build failed" }
 
     Write-Host "[2/4] Building hardened evaluator image ($ImgName, zero Node/npm)..."
     docker build -t $ImgName $ScriptDir

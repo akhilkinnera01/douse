@@ -3,10 +3,10 @@
 package eval
 
 // Offline flow diff regression over the real corpus pairs. The tarballs are
-// not in the repository; point CAPGATE_FLOW_CORPUS at a directory holding
+// not in the repository; point DOUSE_FLOW_CORPUS at a directory holding
 // <id>/prev.tgz and <id>/next.tgz for every pair in the manifest and run
 //
-//	CAPGATE_FLOW_CORPUS=/path/to/evalwork go test -tags flowregress ./internal/eval -run TestFlowRegression
+//	DOUSE_FLOW_CORPUS=/path/to/evalwork go test -tags flowregress ./internal/eval -run TestFlowRegression
 //
 // The manifest pins each tarball by sha256 and records what this code
 // reports: the worst flow tier, the count of findings per tier, the
@@ -28,9 +28,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 var updateFlowRegress = flag.Bool("update-flowregress", false, "rewrite the outcome columns of testdata/flowregress_manifest.tsv")
@@ -42,9 +42,12 @@ const flowRegressManifest = "testdata/flowregress_manifest.tsv"
 const flowRegressIdentity = 8
 
 func TestFlowRegression(t *testing.T) {
-	dir := os.Getenv("CAPGATE_FLOW_CORPUS")
+	dir := os.Getenv("DOUSE_FLOW_CORPUS")
 	if dir == "" {
-		t.Skip("CAPGATE_FLOW_CORPUS is not set")
+		dir = os.Getenv("CAPGATE_FLOW_CORPUS")
+	}
+	if dir == "" {
+		t.Skip("DOUSE_FLOW_CORPUS is not set")
 	}
 	raw, err := os.ReadFile(flowRegressManifest)
 	if err != nil {

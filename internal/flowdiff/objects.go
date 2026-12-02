@@ -1,6 +1,6 @@
 package flowdiff
 
-import "github.com/akhilkinnera01/capgate/internal/lexer"
+import "github.com/akhilkinnera01/douse/internal/lexer"
 
 // One-hop resolution of identifier arguments. A sink called with a name
 // (client.sendEmail(msg), fetch(url)) is resolved through a declaration of

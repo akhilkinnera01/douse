@@ -19,12 +19,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/proxy"
-	"github.com/akhilkinnera01/capgate/internal/store"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/proxy"
+	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 // DefaultAdversarialBenignPackages is a curated set of high-churn, capability-rich
@@ -383,7 +383,7 @@ func newCalibrateHTTPClient(regURL string, timeout time.Duration) (*http.Client,
 // FormatCalibrationMarkdown formats a CalibrateReport as GitHub-flavored markdown.
 func FormatCalibrationMarkdown(r CalibrateReport) string {
 	var b strings.Builder
-	b.WriteString("# capgate Real-World Adversarial Benign Calibration\n\n")
+	b.WriteString("# douse Real-World Adversarial Benign Calibration\n\n")
 	fmt.Fprintf(&b, "- **Registry:** `%s` | **Profile:** `%s`\n", r.RegistryURL, r.Profile)
 	fmt.Fprintf(&b, "- **Packages:** %d/%d completed (**%.1f%%**; %d failed, %d total errors)\n",
 		r.EvaluatedPackages, r.AttemptedPackages, r.CompletionRate*100, r.FailedPackages, r.ErrorCount)
@@ -417,7 +417,7 @@ func fetchPackument(ctx context.Context, client *http.Client, regURL, pkg string
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.npm.install-v1+json, application/json;q=0.9")
-	req.Header.Set("User-Agent", "capgate-calibrate/1.0")
+	req.Header.Set("User-Agent", "douse-calibrate/1.0")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -442,7 +442,7 @@ func fetchTarballBytes(ctx context.Context, client *http.Client, rawURL string, 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "capgate-calibrate/0.8")
+	req.Header.Set("User-Agent", "douse-calibrate/0.8")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

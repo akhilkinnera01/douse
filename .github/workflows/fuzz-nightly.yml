@@ -1,4 +1,4 @@
-name: capgate Nightly Fuzz
+name: douse Nightly Fuzz
 
 on:
   schedule:
