@@ -108,7 +108,16 @@ type Config struct {
 	// with auth headers are always re-authorized on warm hits regardless of
 	// this flag.
 	VerifyWarmCacheAuth bool
-	Logger              *slog.Logger
+	// TrackRunSummary records notable per-tarball decisions and refusals in
+	// memory for Server.RunSummary (used by ephemeral `capgate run` sessions).
+	TrackRunSummary bool
+	// SlowCheckAfter sets how long an in-flight tarball inspection may run
+	// before OnSlowCheck is invoked (defaults to 3s when OnSlowCheck is set).
+	SlowCheckAfter time.Duration
+	// OnSlowCheck is called at most once per in-flight tarball check that
+	// exceeds SlowCheckAfter so interactive wrappers can surface progress.
+	OnSlowCheck func(pkg, ver, stage string)
+	Logger      *slog.Logger
 }
 
 // MetricsSnapshot holds atomic counters exposed via GET /metrics.
@@ -179,10 +188,13 @@ type upstreamFetchMeta struct {
 }
 
 type tarballEvalResult struct {
-	decision      model.PolicyDecision
-	tarballSHA512 string
-	tarballSize   int64
-	file          *os.File // optional already-verified CAS handle (warm fast-path only)
+	decision       model.PolicyDecision
+	tarballSHA512  string
+	tarballSize    int64
+	baselineSource string
+	baselineOSV    model.OSVStatus
+	cacheHit       bool
+	file           *os.File // optional already-verified CAS handle (warm fast-path only)
 }
 
 type httpStatusError struct {
@@ -209,6 +221,7 @@ type Server struct {
 	prevStages     chan struct{}
 	sf             singleflight.Group
 	metrics        metricsCounters
+	runTracker     *runSummaryTracker
 	logger         *slog.Logger
 
 	// inspectTarball is tarball.InspectBytes. Tests replace it to make
@@ -347,6 +360,9 @@ func NewServer(cfg Config) (*Server, error) {
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),
 		quarantined:    make(map[string]quarantineEntry),
+	}
+	if cfg.TrackRunSummary {
+		s.runTracker = newRunSummaryTracker()
 	}
 
 	// CG-05 / CG-15: Verify existing audit chain integrity on fail-closed startup
@@ -882,12 +898,14 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 	if cachedSHA := s.lookupCachedSHA512(pkg, vm); cachedSHA != "" {
 		res, hit, err := s.tryServeFromCAS(r.Context(), pkg, vm, cachedSHA, meta, authHeaders, authScope, true)
 		if err != nil {
+			s.recordRunRefusal(pkg, vm.version, err)
 			s.writeUpstreamError(w, err)
 			return
 		}
 		if hit {
 			s.metrics.cacheHits.Add(1)
 			s.incrementDecisionMetric(res.decision.Decision)
+			s.recordRunEvent(res)
 			s.writeTarballResponse(w, r, res)
 			return
 		}
@@ -906,12 +924,14 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		s.metrics.singleflightShared.Add(1)
 	}
 	if err != nil {
+		s.recordRunRefusal(pkg, vm.version, err)
 		s.writeUpstreamError(w, err)
 		return
 	}
 
 	res := val.(tarballEvalResult)
 	s.incrementDecisionMetric(res.decision.Decision)
+	s.recordRunEvent(res)
 	s.writeTarballResponse(w, r, res)
 }
 

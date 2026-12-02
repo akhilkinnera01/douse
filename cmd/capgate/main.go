@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -34,6 +35,21 @@ import (
 )
 
 const version = "v1.1.0"
+
+// runSlowCheckAfter controls how long a single package check in `capgate run`
+// may take before printing a single-line progress message on stderr.
+var runSlowCheckAfter = 3 * time.Second
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (lw *lockedWriter) Write(p []byte) (int, error) {
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
+	return lw.w.Write(p)
+}
 
 type exitCodeError struct {
 	code int
@@ -78,6 +94,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runDiff(rest, stdout, stderr)
 	case "lockdiff":
 		return runLockdiff(rest, stdout, stderr)
+	case "explain":
+		return runExplain(rest, stdout, stderr)
 	case "approve":
 		return runApprove(rest, stdout, stderr)
 	case "revoke":
@@ -116,9 +134,10 @@ Usage:
   capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  capgate lockdiff <base-lockfile> <head-lockfile> [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif]
+  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif]
+  capgate explain [--last | <pkg>@<ver>] [--json] [--data-dir ~/.capgate]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
-  capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
+  capgate approve <pkg>@<ver> [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
   capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]   # after checking an OSV malware advisory; restart capgate afterwards
   capgate allowlist [--json] [--data-dir ~/.capgate]
@@ -320,7 +339,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	logger, err := buildLogger(stderr, *logFormat)
+	safeStderr := &lockedWriter{w: stderr}
+	logger, err := buildLogger(safeStderr, *logFormat)
 	if err != nil {
 		return err
 	}
@@ -379,7 +399,12 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		TarballLimits:                 tarballLimits,
 		AllowPrivateUpstream:          *allowPrivate,
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
-		Logger:                        logger,
+		TrackRunSummary:               true,
+		SlowCheckAfter:                runSlowCheckAfter,
+		OnSlowCheck: func(pkg, ver, stage string) {
+			fmt.Fprintf(safeStderr, "[capgate] %s for %s@%s...\n", stage, pkg, ver)
+		},
+		Logger: logger,
 	})
 	if err != nil {
 		_ = ln.Close()
@@ -398,7 +423,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	cmd := exec.CommandContext(sigCtx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stderr = safeStderr
 	env := os.Environ()
 	env = setEnvVar(env, "NPM_CONFIG_REGISTRY", proxyURL)
 	env = setEnvVar(env, "npm_config_registry", proxyURL)
@@ -415,9 +440,13 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	_ = srv.Shutdown(shutdownCtx)
 	<-srvErrCh
 
-	m := srv.Metrics()
-	fmt.Fprintf(stderr, "[capgate] requests=%d fast_lane=%d warns=%d approved=%d quarantined=%d cache_hits=%d upstream=%d\n",
-		m.RequestsTotal, m.FastLaneAllows, m.Warns, m.Approvals, m.Quarantines, m.CacheHits, m.UpstreamFetches)
+	printRunSummary(safeStderr, srv.RunSummary(), runSummaryContext{
+		Profile:     strings.ToLower(strings.TrimSpace(*profile)),
+		FlowDiff:    string(engine.FlowDiffMode()),
+		OSVEnabled:  *enableOSV,
+		FailMode:    string(effectiveFailMode),
+		OSVFailMode: string(effectiveOSVFailMode),
+	}, cmdErr)
 
 	if cmdErr != nil {
 		var exitErr *exec.ExitError
@@ -427,6 +456,80 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		return cmdErr
 	}
 	return nil
+}
+
+type runSummaryContext struct {
+	Profile     string
+	FlowDiff    string
+	OSVEnabled  bool
+	FailMode    string
+	OSVFailMode string
+}
+
+func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContext, cmdErr error) {
+	m := summary.Metrics
+	fmt.Fprintf(w, "[capgate] requests=%d fast_lane=%d warns=%d approved=%d quarantined=%d cache_hits=%d upstream=%d\n",
+		m.RequestsTotal, m.FastLaneAllows, m.Warns, m.Approvals, m.Quarantines, m.CacheHits, m.UpstreamFetches)
+
+	osvState := "off"
+	if ctx.OSVEnabled {
+		unavail := max(summary.OSVUnavailable, int(m.OSVLookupErrors))
+		if unavail > 0 {
+			osvState = fmt.Sprintf("unavailable (%d lookup(s) failed; integrity & static checks completed)", unavail)
+		} else {
+			osvState = "on"
+		}
+	}
+	fmt.Fprintf(w, "[capgate] %s | profile=%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
+		version, ctx.Profile, ctx.FlowDiff, osvState, ctx.FailMode)
+
+	if summary.TarballDecisions == 0 && len(summary.Refusals) == 0 {
+		if m.RequestsTotal == 0 {
+			fmt.Fprintln(w, "[capgate] npm made no registry requests. Capgate inspected no downloads on this run.")
+		} else {
+			fmt.Fprintln(w, "[capgate] No package tarballs were downloaded through Capgate on this run (metadata requests only; package-manager cache may have satisfied archives).")
+		}
+		return
+	}
+
+	if len(summary.Quarantined) > 0 {
+		if cmdErr == nil {
+			fmt.Fprintf(w, "[capgate] WARNING: Install incomplete — command exited 0, but Capgate blocked %d package(s) (likely optional dependencies):\n", len(summary.Quarantined))
+		} else {
+			fmt.Fprintf(w, "[capgate] Install blocked by Capgate (%d quarantined package(s)):\n", len(summary.Quarantined))
+		}
+		for _, ev := range summary.Quarantined {
+			base := "none"
+			if ev.PrevVersion != "" {
+				base = ev.PrevVersion
+			}
+			fmt.Fprintf(w, "  - %s@%s (baseline: %s) — %s\n", ev.Package, ev.Version, base, ev.Reason)
+		}
+		fmt.Fprintln(w, "  Next step: run `capgate explain --last` to inspect evidence and recovery options.")
+	}
+
+	if len(summary.Refusals) > 0 {
+		if cmdErr == nil {
+			fmt.Fprintf(w, "[capgate] WARNING: Install may be incomplete — command exited 0, but Capgate could not complete inspection for %d package(s):\n", len(summary.Refusals))
+		} else {
+			fmt.Fprintf(w, "[capgate] Inspection failed for %d package(s):\n", len(summary.Refusals))
+		}
+		for _, ref := range summary.Refusals {
+			fmt.Fprintf(w, "  - %s@%s (HTTP %d) — %s\n", ref.Package, ref.Version, ref.StatusCode, ref.Message)
+		}
+	}
+
+	if len(summary.Warned) > 0 {
+		fmt.Fprintf(w, "[capgate] Installed with warnings (%d):\n", len(summary.Warned))
+		for _, ev := range summary.Warned {
+			base := "none"
+			if ev.PrevVersion != "" {
+				base = ev.PrevVersion
+			}
+			fmt.Fprintf(w, "  - %s@%s (baseline: %s) — %s\n", ev.Package, ev.Version, base, ev.Reason)
+		}
+		fmt.Fprintln(w, "  Details: run `capgate explain --last` (or `capgate explain <pkg>@<ver>`).")
+	}
 }
 
 func splitFlagsAndCommand(fs *flag.FlagSet, args []string) ([]string, error) {
@@ -760,7 +863,7 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	sha512Hex := fs.String("sha512", "", "exact SHA-512 hex digest of tarball")
+	sha512Hex := fs.String("sha512", "", "exact SHA-512 hex digest of tarball (optional: resolved from local store when recorded and not malware-marked)")
 	ttl := fs.Duration("ttl", 0, "optional approval expiration duration (e.g. 24h, 72h)")
 	by := fs.String("by", currentUser(), "approving operator")
 	reason := fs.String("reason", "", "approval justification")
@@ -770,8 +873,8 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if len(pos) != 1 || strings.TrimSpace(*sha512Hex) == "" {
-		return errors.New("usage: capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason \"...\"] [--data-dir ~/.capgate]")
+	if len(pos) != 1 {
+		return errors.New("usage: capgate approve <pkg>@<ver> [--sha512 <hex>] [--ttl 24h] [--by user] [--reason \"...\"] [--data-dir ~/.capgate]")
 	}
 	if *ttl < 0 {
 		return errors.New("ttl must be non-negative")
@@ -787,6 +890,16 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	digest := strings.ToLower(strings.TrimSpace(*sha512Hex))
+	resolvedFromStore := false
+	if digest == "" {
+		digest, err = resolveRecordedSHA512(st, pkg, ver, *dataDir)
+		if err != nil {
+			return err
+		}
+		resolvedFromStore = true
+	}
+
 	now := time.Now().UTC()
 	var expiresAt *time.Time
 	if *ttl > 0 {
@@ -796,7 +909,7 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 	rec := model.ApprovalRecord{
 		Package:    pkg,
 		Version:    ver,
-		SHA512:     *sha512Hex,
+		SHA512:     digest,
 		ApprovedBy: *by,
 		Reason:     *reason,
 		ApprovedAt: now,
@@ -806,12 +919,74 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	if resolvedFromStore {
+		fmt.Fprintf(stdout, "Resolved recorded SHA-512 for %s@%s from %s (%s)\n", rec.Package, rec.Version, *dataDir, shortExplainHash(rec.SHA512))
+	}
 	if expiresAt != nil {
-		fmt.Fprintf(stdout, "Approved %s@%s (sha512=%s, by=%s, expires=%s)\n", rec.Package, rec.Version, strings.ToLower(strings.TrimSpace(rec.SHA512)), rec.ApprovedBy, expiresAt.Format(time.RFC3339))
+		fmt.Fprintf(stdout, "Approved %s@%s (sha512=%s, by=%s, expires=%s)\n", rec.Package, rec.Version, rec.SHA512, rec.ApprovedBy, expiresAt.Format(time.RFC3339))
 	} else {
-		fmt.Fprintf(stdout, "Approved %s@%s (sha512=%s, by=%s)\n", rec.Package, rec.Version, strings.ToLower(strings.TrimSpace(rec.SHA512)), rec.ApprovedBy)
+		fmt.Fprintf(stdout, "Approved %s@%s (sha512=%s, by=%s)\n", rec.Package, rec.Version, rec.SHA512, rec.ApprovedBy)
 	}
 	return nil
+}
+
+func resolveRecordedSHA512(st *store.Store, pkg, ver, dataDir string) (string, error) {
+	var sha string
+	if rec, err := st.GetDecision(pkg, ver); err == nil && rec != nil {
+		if rec.HasMalwareAdvisory() {
+			return "", fmt.Errorf("refusing to approve %s@%s: OSV malware advisory %s is on record (SHA-512 approvals cannot override malware advisories)",
+				pkg, ver, policy.FormatAdvisoryIDs(rec.MalwareAdvisories, rec.MalwareOmitted))
+		}
+		sha = strings.ToLower(strings.TrimSpace(rec.SHA512))
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+
+	if sha == "" {
+		if idxSHA, err := st.GetVersionSHA512(pkg, ver); err == nil {
+			sha = strings.ToLower(strings.TrimSpace(idxSHA))
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return "", err
+		}
+	}
+
+	if events, err := st.QueryAudit(0); err == nil {
+		for i := len(events) - 1; i >= 0; i-- {
+			ev := events[i]
+			if ev.Package != pkg || ev.NewVersion != ver {
+				continue
+			}
+			if ev.Decision == model.DecisionMalwareMarkCleared {
+				break
+			}
+			if len(ev.MalwareAdvisories) > 0 || ev.MalwareOmitted > 0 {
+				return "", fmt.Errorf("refusing to approve %s@%s: OSV malware advisory %s is recorded in audit log (SHA-512 approvals cannot override malware advisories)",
+					pkg, ver, policy.FormatAdvisoryIDs(ev.MalwareAdvisories, ev.MalwareOmitted))
+			}
+			if sha == "" && strings.TrimSpace(ev.SHA512) != "" {
+				sha = strings.ToLower(strings.TrimSpace(ev.SHA512))
+			}
+			break
+		}
+	}
+
+	if !isValidSHA512Hex(sha) {
+		return "", fmt.Errorf("no recorded SHA-512 digest found for %s@%s in %s; pass --sha512 <hex> explicitly", pkg, ver, dataDir)
+	}
+	return sha, nil
+}
+
+func isValidSHA512Hex(s string) bool {
+	if len(s) != 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func runRevoke(args []string, stdout, stderr io.Writer) error {
