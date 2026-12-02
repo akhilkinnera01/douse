@@ -649,8 +649,9 @@ func (h *hookScanner) call(open int) {
 	if kind == 0 {
 		return
 	}
+	var argBuf [4]span
 	var scanned int
-	c, scanned, ok = completeCall(c, h.toks, open)
+	c, scanned, ok = completeCallPairedInto(c, h.toks, h.f.pairs, open, argBuf[:0])
 	if !h.b.spend(scanned) || !ok || len(c.args) == 0 {
 		return
 	}

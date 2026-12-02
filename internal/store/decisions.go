@@ -510,14 +510,17 @@ func (s *Store) persistDecisionsLocked(path string, modifiedKeys, modifiedPkgs [
 	} else {
 		total := 2 + s.decisionsEncodedBytes + (len(s.decisionsEncoded) - 1)
 		data = make([]byte, 0, total)
+		keys := make([]string, 0, len(s.decisionsEncoded))
+		for k := range s.decisionsEncoded {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
 		data = append(data, '{')
-		first := true
-		for _, entry := range s.decisionsEncoded {
-			if !first {
+		for i, k := range keys {
+			if i > 0 {
 				data = append(data, ',')
 			}
-			first = false
-			data = append(data, entry...)
+			data = append(data, s.decisionsEncoded[k]...)
 		}
 		data = append(data, '}')
 	}

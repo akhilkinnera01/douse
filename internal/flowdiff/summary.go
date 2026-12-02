@@ -153,7 +153,8 @@ func (s *Summarizer) Add(name string, src []byte, toks []lexer.Token, lexTime ti
 		}
 		b.scanStart, b.scanning = time.Now(), true
 	}
-	f := file{name: name, src: src, toks: toks, fixture: fixturePath(name)}
+	b.pairsBuf, b.stackBuf = computeBracketPairs(toks, b.pairsBuf, b.stackBuf)
+	f := file{name: name, src: src, toks: toks, pairs: b.pairsBuf, fixture: fixturePath(name)}
 	b.scanFile(&f)
 	if b.hasClock {
 		b.walk += time.Since(b.scanStart)
@@ -176,6 +177,7 @@ type file struct {
 	name          string
 	src           []byte
 	toks          []lexer.Token
+	pairs         []int32
 	fixture       bool // under a test, example or fixture path
 	invSeenInline [8]invSeenKey
 	invSeenLen    int
@@ -194,6 +196,8 @@ type builder struct {
 	scanStart  time.Time     // start of the scan in progress
 	scanning   bool
 	partial    bool
+	pairsBuf   []int32
+	stackBuf   []int32
 
 	sinks      factSet
 	recipients factSet

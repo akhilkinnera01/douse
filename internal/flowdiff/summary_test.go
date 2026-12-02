@@ -304,20 +304,31 @@ func TestStepValveIsDeterministic(t *testing.T) {
 		t.Fatalf("DefaultLimits tripped or dropped facts under slow lex: partial=%v inv=%d", def.Partial, len(def.Inventory))
 	}
 
-	// Adversarial deeply nested sink calls (O(n^2) splitArgs scans) deterministically
-	// trip DefaultLimits and produce identical partial summaries across runs.
+	// Deeply nested sink calls (previously O(n^2) in splitArgs) now run in linear
+	// O(n) steps via precomputed bracket pairs, completing without tripping Partial
+	// and still finding both inner and subsequent-file destinations.
 	const depth = 2500
-	nested := strings.Repeat("fetch(", depth) + `"https://nested.io"` + strings.Repeat(")", depth)
-	advFiles := map[string][]byte{"evil.js": []byte(nested)}
+	nested := strings.Repeat("fetch(x,", depth) + `fetch("https://nested.io")` + strings.Repeat(")", depth)
+	advFiles := map[string][]byte{
+		"a-nested.js": []byte(nested),
+		"b-exfil.js":  []byte(`fetch("https://later-file.io/steal")`),
+	}
 	adv1 := Summarize(advFiles, Frontend{}, DefaultLimits())
 	adv2 := Summarize(advFiles, Frontend{}, DefaultLimits())
-	if !adv1.Partial {
-		t.Fatal("DefaultLimits did not trip on quadratic nested sink calls")
+	if adv1.Partial {
+		t.Fatal("DefaultLimits tripped Partial on deeply nested sink calls; expected linear O(n) scan")
+	}
+	var gotKeys []string
+	for _, s := range adv1.Sinks {
+		gotKeys = append(gotKeys, s.Key)
+	}
+	if !slices.Contains(gotKeys, "net|nested.io") || !slices.Contains(gotKeys, "net|later-file.io") {
+		t.Fatalf("nested scan missed destinations; sinks=%v", gotKeys)
 	}
 	b1, _ := json.Marshal(adv1)
 	b2, _ := json.Marshal(adv2)
 	if !bytes.Equal(b1, b2) {
-		t.Fatalf("adversarial partial summaries differ across runs:\n%s\n%s", b1, b2)
+		t.Fatalf("nested summaries differ across runs:\n%s\n%s", b1, b2)
 	}
 }
 
