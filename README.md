@@ -28,7 +28,7 @@ make build
 ./bin/capgate explain --last
 ```
 
-`capgate run` starts an ephemeral loopback registry proxy, points `NPM_CONFIG_REGISTRY` at it, sets `NPM_CONFIG_IGNORE_SCRIPTS=true` by default (pass `--ignore-scripts=false` to allow install scripts), checks live OSV advisories, and prints a plain-English summary at the end—including an explicit warning if `npm` exits `0` while skipping a quarantined optional dependency.
+`capgate run` starts an ephemeral loopback registry proxy, points `NPM_CONFIG_REGISTRY` at it, sets `NPM_CONFIG_IGNORE_SCRIPTS=true` by default (pass `--ignore-scripts=false` to allow install scripts), checks live OSV advisories, prints a plain-English summary at the end, and exits `1` by default whenever any package was quarantined (`--fail-on-quarantine=true`, even if `npm` exits `0` after skipping a quarantined optional dependency; pass `--fail-on-quarantine=false` to explicitly accept an incomplete install).
 
 Common next commands:
 
@@ -61,7 +61,7 @@ make docker && docker compose up -d
 | Measurement | What was measured | How to check |
 | --- | --- | --- |
 | Proxy replay | Six simplified reconstructions of reported npm incidents, one constructed MCP scenario and five benign controls. The fixtures run through the HTTP proxy and exercise cold and cached requests. | Build with `make build`, then run `./bin/capgate replay` and `./bin/capgate replay --profile strict`. [Fixture definitions](internal/eval/replay.go) |
-| Historical single-version malware scan | In v0.8.0 (analyzer 6), balanced quarantined 87 of 100 Datadog archives and strict quarantined 92. With the same single-version setup on 20 benign archives, the counts were 14 and 20. Upgrade detection needs separate paired evidence. | [Pinned corpus and benchmark harness](bench/datadog/README.md) |
+| Historical single-version malware scan | In v0.8.0 (analyzer 6), balanced quarantined 87 of 100 Datadog archives and strict quarantined 92. With the same single-version setup on 20 benign archives, the counts were 14 and 20. These v0.8.0 figures predate the stricter scoring and paired-comparison updates in `bench/datadog/run_benchmark.py`; rerun the harness for current analyzer measurements. | [Pinned corpus and benchmark harness](bench/datadog/README.md) |
 | Historical benign upgrades | On 20 benign version pairs, v0.8.0 quarantined zero in balanced and two in strict. GuardDog timings from that harness include Python and Semgrep startup. | [v0.8.0 evaluation](docs/WHITEPAPER.md) |
 | Phase 1 calibration | On a frozen snapshot of 925 npm release pairs, analyzer 12 produced 888 fast-lane decisions, 18 warnings and 19 quarantines in balanced. All pairs completed. | [Method, decision changes and limits](NEXT_STEPS.md#phase-1-verification) |
 
@@ -111,6 +111,7 @@ Usage:
   capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate]
                 [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true]
                 [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true]
+                [--allow-young-platform-binary=false]
                 [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 320]
                 [--max-memory-mb 512]
                 [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256]
@@ -118,9 +119,9 @@ Usage:
                 [--max-file-tokens 4000000] [--max-archive-tokens 32000000]
                 [--allow-private-upstream=false] [--allowed-tarball-hosts ""]
                 [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] [--fail-on-quarantine=true] [--allow-young-platform-binary=false] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
-  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
+  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]
   capgate scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.capgate] [--json|--sarif|--markdown]
   capgate explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.capgate]
@@ -138,6 +139,8 @@ Usage:
 ```
 
 `--max-memory-mb` sets the Go soft heap limit (`0` turns it off, and so does a value too large to count in bytes, with a warning). When the flag is not given and `GOMEMLIMIT` is set to a non-empty value, the environment value is used instead.
+
+`capgate lockdiff` and `capgate scan` use distinct exit codes for CI automation: `0` when the check completes cleanly, `1` when a valid report contains blocking security findings, and `2` on operational errors (missing/malformed lockfile, invalid flags/git ref, zero active scan sources, or OSV outage under fail-closed mode).
 
 ---
 
