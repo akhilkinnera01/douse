@@ -909,7 +909,11 @@ type scanner struct {
 	countOnly          bool
 	visitModule        func(string)
 	onDynamicModule    func()
+	jsCheck            *jsSyntaxChecker
 	previousModuleWord string
+	prevWasModuleDot   bool
+	requirePending     bool
+	requireDotPending  bool
 	expectModule       bool
 	inCallModule       bool
 	moduleFromCall     bool
@@ -1018,6 +1022,168 @@ func CountModuleTokensWithDynamic(src []byte, visit func(string), onDynamic func
 	s.run()
 	s.flushModule()
 	return s.count
+}
+
+type jsSyntaxChecker struct {
+	tokenIdx       int
+	topBraceState  uint8
+	annexState     uint8
+	skipLine       int
+	fenceStartIdx  int
+	fenceStartLine int
+	prevKind       TokenKind
+	prevLine       int
+	prevWord       string
+	invalid        bool
+}
+
+// MayBeExecutableJS reports whether src could plausibly be loaded and executed
+// as JavaScript by Node.js CommonJS Module._extensions['.js']. It rejects only
+// inputs containing constructs that are unconditional V8 SyntaxErrors (raw
+// control/invalid non-ASCII bytes outside strings/comments, top-level `#`
+// headings, leading `<` markup other than Annex B `<!--`, top-level JSON
+// objects `{"k":...}`, and two consecutive non-keyword identifiers on the same
+// line such as English prose in README/LICENSE). Any valid JS payload—even
+// inside .txt, .md, LICENSE, dotfiles, or .dat files containing invalid UTF-8
+// or control bytes inside comments/strings—returns true.
+func MayBeExecutableJS(src []byte) bool {
+	if len(src) == 0 {
+		return false
+	}
+	chk := &jsSyntaxChecker{}
+	s := initScanner(src, true)
+	s.jsCheck = chk
+	s.run()
+	return !chk.invalid && chk.tokenIdx > 0
+}
+
+func isFirstContextualIdent(w string) bool {
+	switch w {
+	case "async", "get", "set", "of", "from", "as", "static", "let",
+		"using", "accessor", "source", "defer", "yield", "await":
+		return true
+	}
+	return false
+}
+
+func isSecondContextualIdent(w string) bool {
+	switch w {
+	case "from", "as", "of", "in", "instanceof", "extends",
+		"implements", "satisfies", "with", "assert":
+		return true
+	}
+	return false
+}
+
+func (c *jsSyntaxChecker) observe(tok Token, raw, rest []byte, braceDepth int) bool {
+	if c.skipLine != 0 && tok.Line == c.skipLine {
+		return true
+	}
+	if tok.Line != c.prevLine {
+		c.annexState = 0
+	}
+	// Detect Annex B HTML comment tokens (`<!--` anywhere, `-->` at start of line)
+	// which Node.js CommonJS treats as single-line comments.
+	if tok.Kind == TokenPunct {
+		switch c.annexState {
+		case 0:
+			if tok.Value == "<" {
+				c.annexState = 1
+			} else if tok.Value == "--" && tok.Line != c.prevLine {
+				c.annexState = 3
+			}
+		case 1:
+			if tok.Value == "!" {
+				c.annexState = 2
+			} else {
+				c.annexState = 0
+			}
+		case 2:
+			if tok.Value == "--" {
+				c.skipLine = tok.Line
+				c.annexState = 0
+				return true
+			}
+			c.annexState = 0
+		case 3:
+			if tok.Value == ">" {
+				c.skipLine = tok.Line
+				c.annexState = 0
+				return true
+			}
+			c.annexState = 0
+		}
+	} else {
+		c.annexState = 0
+	}
+
+	// Rule A: Illegal raw bytes outside strings/comments and top-level `#`.
+	if tok.Kind == TokenPunct {
+		if len(raw) == 1 {
+			b := raw[0]
+			if b < 0x20 || b == 0x7f || b >= utf8.RuneSelf || b == '#' {
+				return false
+			}
+		}
+		// Rule B: Leading '<' cannot begin valid JS (except Annex B `<!--`, even after leading comments).
+		if c.tokenIdx == 0 && tok.Value == "<" && !bytes.HasPrefix(rest, []byte("<!--")) {
+			return false
+		}
+	}
+	if tok.Kind == TokenIdent && braceDepth == 0 && len(raw) > 0 && raw[0] == '#' {
+		// Private identifiers (#foo) are SyntaxErrors outside a class body.
+		return false
+	}
+
+	// Rule C: Top-level JSON object `{"key": ...}` is a V8 BlockStatement SyntaxError.
+	switch c.tokenIdx {
+	case 0:
+		if tok.Kind == TokenPunct && tok.Value == "{" {
+			c.topBraceState = 1
+		}
+	case 1:
+		if c.topBraceState == 1 && tok.Kind == TokenString {
+			c.topBraceState = 2
+		}
+	case 2:
+		if c.topBraceState == 2 && tok.Kind == TokenPunct && tok.Value == ":" {
+			return false
+		}
+	}
+
+	// Rule C2: Leading Markdown fenced code block (` ``` `) with zero preceding
+	// executable statements (at most a single `Heading:` label before it). V8
+	// tokenizes ` ```lang\n...\n``` ` as empty template literal `` invoking a
+	// non-interpolated template literal as a tag function, which synchronously
+	// throws `TypeError: "" is not a function` before any other code runs.
+	if braceDepth == 0 && tok.Kind == TokenTemplate {
+		if len(raw) == 2 && raw[0] == '`' && raw[1] == '`' &&
+			(c.tokenIdx == 0 || (c.tokenIdx == 2 && c.prevKind == TokenPunct && c.prevWord == ":")) {
+			c.fenceStartIdx = c.tokenIdx + 1
+			c.fenceStartLine = tok.Line
+		} else if c.fenceStartIdx > 0 && c.tokenIdx == c.fenceStartIdx && tok.Line == c.fenceStartLine {
+			return false
+		}
+	}
+
+	// Rule D: Two adjacent non-keyword identifiers on the same line (e.g.
+	// "MIT License", "This package provides") are a V8 SyntaxError.
+	var curWord string
+	if tok.Kind == TokenIdent {
+		curWord = decodeIdentRaw(raw, tok.EscapedIdent)
+		if c.prevKind == TokenIdent && c.prevLine == tok.Line &&
+			!isFirstContextualIdent(c.prevWord) && !isSecondContextualIdent(curWord) {
+			return false
+		}
+	} else if tok.Kind == TokenPunct && tok.Value == ":" {
+		curWord = ":"
+	}
+
+	c.tokenIdx++
+	c.prevKind = tok.Kind
+	c.prevLine = tok.Line
+	c.prevWord = curWord
+	return true
 }
 
 func initScanner(src []byte, countOnly bool) scanner {
@@ -1368,20 +1534,75 @@ func (s *scanner) flushModule() {
 	if s.modulePending && !s.moduleWantNext && s.moduleBuf != "" {
 		s.visitModule(s.moduleBuf)
 	}
+	if s.requirePending && s.onDynamicModule != nil {
+		// Bare `require` at EOF (e.g. `export default require`) is a value reference/alias.
+		s.onDynamicModule()
+	}
 	s.modulePending = false
 	s.moduleWantNext = false
 	s.moduleFromCall = false
 	s.moduleBuf = ""
+	s.requirePending = false
+	s.requireDotPending = false
+}
+
+func decodeIdentRaw(raw []byte, escaped bool) string {
+	if !escaped {
+		return string(raw)
+	}
+	var sb strings.Builder
+	sb.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		if raw[i] == '\\' {
+			if r, adv, ok := decodeIdentUnicodeEscape(raw, i); ok {
+				sb.WriteRune(r)
+				i += adv
+				continue
+			}
+		}
+		sb.WriteByte(raw[i])
+		i++
+	}
+	return sb.String()
 }
 
 func (s *scanner) emitModule(tok Token) {
 	const maxModuleLiteralBytes = 2048
+
+	// Resolve deferred `require` / `require.` checks before advancing state so
+	// aliased or reflective invocations (`const r = require; r(x)`,
+	// `(0, require)(x)`, `fn(require)`, `{ require }`, `require.call(...)`,
+	// `require.apply(...)`, `require.bind(...)`, `require?.(x)`) all mark the
+	// package as using dynamic module loading.
+	if s.requirePending {
+		s.requirePending = false
+		if tok.Kind == TokenPunct && tok.Value == "(" {
+			// Direct call `require(...)` — handled below by isCallOpen.
+		} else if tok.Kind == TokenPunct && tok.Value == "." {
+			// Property access `require.resolve` / `require.call` — inspect property next.
+			s.requireDotPending = true
+		} else if s.onDynamicModule != nil {
+			// Catches `const r = require`, `const { require: r } = module`,
+			// `{ require }`, `(0, require)(x)`, `require["call"](...)`, `require?.(x)`.
+			s.onDynamicModule()
+		}
+	} else if s.requireDotPending {
+		s.requireDotPending = false
+		if tok.Kind == TokenIdent && s.onDynamicModule != nil {
+			prop := decodeIdentRaw(s.src[s.tokenStart:s.pos], tok.EscapedIdent)
+			if prop == "call" || prop == "apply" || prop == "bind" {
+				s.onDynamicModule()
+			}
+		}
+	}
+
 	if s.modulePending {
 		if !s.moduleWantNext && tok.Kind == TokenPunct && tok.Value == "+" {
 			s.moduleWantNext = true
 			s.expectModule = false
 			s.inCallModule = false
 			s.previousModuleWord = "+"
+			s.prevWasModuleDot = false
 			return
 		}
 		if s.moduleWantNext && tok.IsStringLiteral() {
@@ -1391,6 +1612,7 @@ func (s *scanner) emitModule(tok Token) {
 				s.expectModule = false
 				s.inCallModule = false
 				s.previousModuleWord = ""
+				s.prevWasModuleDot = false
 				return
 			}
 		}
@@ -1405,6 +1627,7 @@ func (s *scanner) emitModule(tok Token) {
 	if s.expectModule {
 		if tok.Kind == TokenPunct && tok.Value == "(" {
 			s.previousModuleWord = "("
+			s.prevWasModuleDot = false
 			s.inCallModule = true
 			return
 		}
@@ -1417,6 +1640,7 @@ func (s *scanner) emitModule(tok Token) {
 				s.expectModule = false
 				s.inCallModule = false
 				s.previousModuleWord = ""
+				s.prevWasModuleDot = false
 				return
 			}
 		}
@@ -1425,25 +1649,58 @@ func (s *scanner) emitModule(tok Token) {
 		}
 		s.inCallModule = false
 	}
+
 	word := tok.Value
+	isRequireRef := false
 	if tok.Kind == TokenIdent {
-		raw := s.src[s.tokenStart:s.pos]
-		switch string(raw) {
+		ident := decodeIdentRaw(s.src[s.tokenStart:s.pos], tok.EscapedIdent)
+		switch ident {
 		case "require":
 			word = "require"
+			// Match bare `require` (not method declarations `function/get/set require`
+			// or arbitrary property access `opts.require`) as well as
+			// `module.require`, `mainModule.require`, `global.require`, `globalThis.require`.
+			if s.previousModuleWord == "." {
+				isRequireRef = s.prevWasModuleDot
+			} else if s.previousModuleWord != "function" && s.previousModuleWord != "get" && s.previousModuleWord != "set" && s.previousModuleWord != "class" {
+				isRequireRef = true
+			}
+		case "createRequire":
+			word = "createRequire"
+			if s.previousModuleWord != "function" && s.onDynamicModule != nil {
+				s.onDynamicModule()
+			}
 		case "from":
 			word = "from"
+		case "module", "mainModule", "global", "globalThis", "get", "set":
+			word = ident
 		}
+	}
+
+	if isRequireRef {
+		s.requirePending = true
+	}
+	if word == "[" && (s.previousModuleWord == "module" || s.previousModuleWord == "mainModule") && s.onDynamicModule != nil {
+		// Catches `module["require"](x)` and `process.mainModule["req"+"uire"](x)`.
+		s.onDynamicModule()
 	}
 	isCallOpen := word == "(" && (s.previousModuleWord == "import" || s.previousModuleWord == "require")
 	s.expectModule = word == "import" || word == "from" || isCallOpen
 	s.inCallModule = isCallOpen
+	s.prevWasModuleDot = word == "." && (s.previousModuleWord == "module" || s.previousModuleWord == "mainModule" || s.previousModuleWord == "global" || s.previousModuleWord == "globalThis")
 	s.previousModuleWord = word
 }
 
 func (s *scanner) emit(tok Token) {
 	if s.visitModule != nil {
 		s.emitModule(tok)
+	}
+	if s.jsCheck != nil {
+		if !s.jsCheck.observe(tok, s.src[s.tokenStart:s.pos], s.src[s.tokenStart:], s.braces.n) {
+			s.jsCheck.invalid = true
+			s.pos = len(s.src)
+			return
+		}
 	}
 	// Update paren/brace state and regex allowance based on emitted token.
 	switch tok.Kind {
