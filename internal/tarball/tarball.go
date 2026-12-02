@@ -503,7 +503,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			format := binaryFormatSize(head, hdr.Size)
 			isWasm := ext == ".wasm" || format == "wasm"
 			isBinary := isWasm || ext == ".node" || format != ""
-			if !isBinary && (bytes.HasPrefix(head, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/") || !isOversizedSafeAsset(cleanName, ext)) {
+			if !isBinary && (bytes.HasPrefix(head, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/") || !isOversizedSafeAsset(cleanName, ext, head)) {
 				return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxSingleFileBytes)
 			}
 			if streamBuf == nil {
