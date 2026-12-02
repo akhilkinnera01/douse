@@ -1,86 +1,130 @@
 {
-  "description": "Measured process memory (Linux /proc/self/status VmHWM RSS), Go runtime heap/GC stats, wall latency, and bounded disk spill comparing pre-streaming v1.1.0 (commit 79634c6) against streaming v1.2.0 (AnalyzerVersion = 21).",
-  "environment": {
-    "os": "linux/amd64 (WSL2 Docker)",
-    "go_version": "go1.26.11",
-    "cpu": "13th Gen Intel Core i9-13900 (32 logical CPUs)",
-    "ram": "15 GiB"
-  },
-  "note_reservation_vs_rss": "Douse's --max-inflight-mb flag bounds estimated archive inspection working sets before starting analysis. Values below are measured Linux kernel peak resident set size (VmHWM) and Go runtime MemStats, not reservation estimates.",
-  "lockdiff_16x16mib": {
-    "workload": "16 concurrent 16 MiB tarballs + 18.3 MiB packuments (--max-inflight-mb=256)",
-    "before_v1_1_0": {
-      "vm_hwm_mib": 854.5,
-      "peak_heap_alloc_mib": 704.7,
-      "peak_heap_inuse_mib": 707.2,
-      "end_heap_alloc_mib": 67.9,
-      "total_alloc_mib": 2805.5,
-      "num_gc": 16,
-      "elapsed_ms": 807
-    },
-    "after_v1_2_0_with_limit": {
+  "baseline_commit": "79634c62ab2f5e43b33983fcc42863eae6814837",
+  "timestamp_utc": "2026-12-02T20:22:13.067545+00:00",
+  "go_version": "go version go1.26.11 linux/amd64",
+  "fixture_count": 16,
+  "packument_bytes": 18874988,
+  "runs": [
+    {
+      "workload": "lockdiff",
       "max_memory_mb": 384,
-      "vm_hwm_mib": 30.3,
-      "peak_heap_alloc_mib": 10.3,
-      "peak_heap_inuse_mib": 13.2,
-      "end_heap_alloc_mib": 3.9,
-      "total_alloc_mib": 37.5,
-      "num_gc": 10,
-      "elapsed_ms": 297
+      "vm_hwm_mib": 389.06640625,
+      "peak_heap_alloc_mib": 356.74671173095703,
+      "end_heap_alloc_mib": 165.02957916259766,
+      "total_alloc_mib": 2362.4184646606445,
+      "num_gc": 26,
+      "gc_pause_total_ms": 86.744675,
+      "elapsed_ms": 1656,
+      "scanner": "baseline",
+      "leftover_temp_files": 0
     },
-    "after_v1_2_0_no_limit": {
+    {
+      "workload": "lockdiff",
       "max_memory_mb": 0,
-      "vm_hwm_mib": 28.2,
-      "peak_heap_alloc_mib": 10.0,
-      "peak_heap_inuse_mib": 12.6,
-      "end_heap_alloc_mib": 2.1,
-      "total_alloc_mib": 40.5,
-      "num_gc": 13,
-      "elapsed_ms": 292
-    }
-  },
-  "proxy_8x16mib": {
-    "workload": "8 concurrent 16 MiB tarballs + 18.3 MiB client packuments (--max-inflight-mb=320)",
-    "before_v1_1_0": {
-      "vm_hwm_mib": 383.3,
-      "peak_heap_alloc_mib": 317.7,
-      "peak_heap_inuse_mib": 320.3,
-      "end_heap_alloc_mib": 156.1,
-      "total_alloc_mib": 2798.4,
-      "num_gc": 35,
-      "cold_ms": 1200,
-      "warm_ms": 233
+      "vm_hwm_mib": 382.11328125,
+      "peak_heap_alloc_mib": 288.3686218261719,
+      "end_heap_alloc_mib": 113.88117980957031,
+      "total_alloc_mib": 2362.4211502075195,
+      "num_gc": 24,
+      "gc_pause_total_ms": 135.53006,
+      "elapsed_ms": 1706,
+      "scanner": "baseline",
+      "leftover_temp_files": 0
     },
-    "after_v1_2_0_with_limit": {
+    {
+      "workload": "proxy",
       "max_memory_mb": 512,
-      "vm_hwm_mib": 199.1,
-      "peak_heap_alloc_mib": 168.8,
-      "peak_heap_inuse_mib": 170.7,
-      "end_heap_alloc_mib": 60.8,
-      "total_alloc_mib": 645.7,
-      "num_gc": 17,
-      "cold_ms": 734,
-      "warm_ms": 60
+      "vm_hwm_mib": 279.80859375,
+      "peak_heap_alloc_mib": 238.82311248779297,
+      "end_heap_alloc_mib": 105.09394836425781,
+      "total_alloc_mib": 2077.87841796875,
+      "num_gc": 33,
+      "gc_pause_total_ms": 59.287399,
+      "elapsed_ms": 2844,
+      "cold_ms": 2628,
+      "warm_ms": 215,
+      "scanner": "baseline",
+      "leftover_temp_files": 0
     },
-    "after_v1_2_0_no_limit": {
+    {
+      "workload": "proxy",
       "max_memory_mb": 0,
-      "vm_hwm_mib": 218.7,
-      "peak_heap_alloc_mib": 166.0,
-      "peak_heap_inuse_mib": 167.9,
-      "end_heap_alloc_mib": 60.9,
-      "total_alloc_mib": 649.2,
+      "vm_hwm_mib": 269.79296875,
+      "peak_heap_alloc_mib": 238.98748016357422,
+      "end_heap_alloc_mib": 89.05233764648438,
+      "total_alloc_mib": 2078.938835144043,
+      "num_gc": 36,
+      "gc_pause_total_ms": 78.799768,
+      "elapsed_ms": 2846,
+      "cold_ms": 2632,
+      "warm_ms": 212,
+      "scanner": "baseline",
+      "leftover_temp_files": 0
+    },
+    {
+      "workload": "lockdiff",
+      "max_memory_mb": 384,
+      "vm_hwm_mib": 17.44921875,
+      "peak_heap_alloc_mib": 4.258445739746094,
+      "end_heap_alloc_mib": 2.4931793212890625,
+      "total_alloc_mib": 5.601112365722656,
+      "num_gc": 2,
+      "gc_pause_total_ms": 2.519648,
+      "elapsed_ms": 1664,
+      "scanner": "candidate",
+      "leftover_temp_files": 0
+    },
+    {
+      "workload": "lockdiff",
+      "max_memory_mb": 0,
+      "vm_hwm_mib": 17.4765625,
+      "peak_heap_alloc_mib": 4.344322204589844,
+      "end_heap_alloc_mib": 4.344322204589844,
+      "total_alloc_mib": 5.5218353271484375,
+      "num_gc": 1,
+      "gc_pause_total_ms": 0.066027,
+      "elapsed_ms": 1426,
+      "scanner": "candidate",
+      "leftover_temp_files": 0
+    },
+    {
+      "workload": "proxy",
+      "max_memory_mb": 512,
+      "vm_hwm_mib": 229.41796875,
+      "peak_heap_alloc_mib": 179.4694061279297,
+      "end_heap_alloc_mib": 94.2947006225586,
+      "total_alloc_mib": 609.0005722045898,
       "num_gc": 17,
-      "cold_ms": 764,
-      "warm_ms": 65
+      "gc_pause_total_ms": 4.231006,
+      "elapsed_ms": 2401,
+      "cold_ms": 2179,
+      "warm_ms": 221,
+      "scanner": "candidate",
+      "leftover_temp_files": 0
+    },
+    {
+      "workload": "proxy",
+      "max_memory_mb": 0,
+      "vm_hwm_mib": 183.828125,
+      "peak_heap_alloc_mib": 161.2042007446289,
+      "end_heap_alloc_mib": 110.81326293945312,
+      "total_alloc_mib": 609.2424240112305,
+      "num_gc": 18,
+      "gc_pause_total_ms": 11.466447,
+      "elapsed_ms": 2390,
+      "cold_ms": 2175,
+      "warm_ms": 213,
+      "scanner": "candidate",
+      "leftover_temp_files": 0
     }
-  },
-  "spill_disk_verification": {
-    "source_file": "bench/results/analyzer21_throughput.json",
-    "workload": "16 concurrent 4.0 MiB compressed tarballs (> 1 MiB spill threshold)",
-    "peak_spill_disk_mib": 64.06,
-    "total_alloc_mib": 157.0,
-    "num_gc": 1,
-    "gc_pause_total_ms": 0.97,
-    "temp_files_remaining_after_completion": 0
+  ],
+  "runner": {
+    "source_commit": "d64ea1c41f3bfb42080c61314ae4dff60af7fe3e",
+    "run_id": "46962369207",
+    "os": "Ubuntu 24.04.5 LTS",
+    "arch": "x86_64",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "logical_cpus": 2,
+    "go": "go version go1.26.11 linux/amd64"
   }
 }

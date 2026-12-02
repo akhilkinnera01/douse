@@ -286,7 +286,7 @@ douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
 
 ### `douse replay`
 
-Runs Douse's built-in end-to-end real-proxy incident and benign replay suite locally (no external network required).
+Runs synthetic incident reconstructions and benign controls through the local Douse proxy (no external network required).
 
 ```bash
 douse replay [--profile balanced|strict] [--flow-diff off|shadow|warn|enforce] [--json]
