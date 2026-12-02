@@ -1018,20 +1018,13 @@ func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bo
 	return quarantine, warn, reasons
 }
 
-type packumentDoc struct {
-	Time     map[string]string `json:"time"`
-	Versions map[string]struct {
-		Dist struct {
-			Tarball   string `json:"tarball"`
-			Integrity string `json:"integrity"`
-		} `json:"dist"`
-	} `json:"versions"`
-}
+type packumentDoc = proxy.PackumentSecurityDoc
 
-// fetchPackument fetches the full npm registry packument (including the time
-// map) for pkg. Transport errors and transient upstream status codes (429/5xx)
-// are returned as operationalError; 404 or missing/unparseable metadata return
-// (nil, nil) so callers can degrade conservatively.
+// fetchPackument streams the full npm registry packument (including the time
+// map) for pkg through a constant 32 KiB buffer without buffering READMEs or
+// dependency trees in memory. Transport errors and transient upstream status
+// codes (429/5xx) are returned as operationalError; 404 or missing/unparseable
+// metadata return (nil, nil) so callers can degrade conservatively.
 func fetchPackument(
 	ctx context.Context,
 	client *http.Client,
@@ -1056,18 +1049,21 @@ func fetchPackument(
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxPackumentBytes+1))
+	doc, err := proxy.DecodePackumentSecurityMeta(resp.Body, defaultMaxPackumentBytes)
 	if err != nil {
-		return nil, operationalError{err: fmt.Errorf("read packument %s: %w", pkg, err)}
-	}
-	if int64(len(raw)) > defaultMaxPackumentBytes {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, operationalError{err: fmt.Errorf("read packument %s: %w", pkg, err)}
+		}
+		if errors.Is(err, proxy.ErrPackumentTooLarge) {
+			return nil, nil
+		}
+		// Distinguish network read failures from malformed JSON payloads.
+		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && ctx.Err() != nil {
+			return nil, operationalError{err: fmt.Errorf("read packument %s: %w", pkg, err)}
+		}
 		return nil, nil
 	}
-	var doc packumentDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, nil
-	}
-	return &doc, nil
+	return doc, nil
 }
 
 func parsePackumentTime(doc *packumentDoc, ver string) (time.Time, bool) {
@@ -1117,8 +1113,8 @@ func selectAgedPredecessor(
 		if !ok || now.Sub(pubAt) < agedPredecessorWindow {
 			continue
 		}
-		tarURL := strings.TrimSpace(meta.Dist.Tarball)
-		shaHex := ParseIntegritySHA512(meta.Dist.Integrity)
+		tarURL := strings.TrimSpace(meta.Tarball)
+		shaHex := ParseIntegritySHA512(meta.Integrity)
 		if tarURL == "" {
 			continue
 		}

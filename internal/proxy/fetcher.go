@@ -779,14 +779,9 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		// client sent, so abbreviated install-v1+json clients (e.g. pnpm) cannot
 		// strip the `time` map and bypass the 72h continuity anchor.
 		headers := cloneFullPackumentHeaders(reqHeaders)
-		rawBody, _, releaseMem, err := s.fetchPackumentBudgeted(sfCtx, pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
+		meta, err := s.fetchSecurityPackumentStream(sfCtx, pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
 		if err != nil {
 			return nil, err
-		}
-		defer releaseMem()
-		meta, err := parsePackumentSecurityMeta(pkg, rawBody)
-		if err != nil {
-			return nil, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}
 		}
 		s.putPackumentCache(cacheKey, meta)
 		return meta, nil
@@ -905,6 +900,113 @@ func (s *Server) smallPackumentReservation(maxBytes int64) (reserve int64, rawCa
 		rawCap = maxBytes
 	}
 	return reserve, rawCap
+}
+
+// fetchSecurityPackumentStream streams a full upstream packument through a
+// constant 32 KiB buffer, extracting only dist-tags, time, and
+// versions[*].dist without buffering READMEs/descriptions or requiring the
+// large-packument disk-spill path.
+func (s *Server) fetchSecurityPackumentStream(
+	ctx context.Context,
+	pkg, targetURL string,
+	inHeaders http.Header,
+	maxBytes int64,
+) (*packumentMeta, error) {
+	parsedTarget, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("invalid upstream URL: %v", err),
+		}
+	}
+	if err := s.egress.validateURL(parsedTarget, false); err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  err.Error(),
+		}
+	}
+
+	smallReserve, _ := s.smallPackumentReservation(maxBytes)
+	releaseSmall, err := s.metadataBudget.Acquire(ctx, smallReserve)
+	if err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy memory budget saturated for packument %s: %v", pkg, err),
+		}
+	}
+	defer releaseSmall()
+
+	releaseSlot, err := s.acquireFetchSlot(ctx)
+	if err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy fetch concurrency saturated for packument %s: %v", pkg, err),
+		}
+	}
+	defer releaseSlot()
+
+	reqCtx, cancel := context.WithTimeout(ctx, s.cfg.UpstreamTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("build upstream request: %v", err),
+		}
+	}
+
+	sameOrigin := s.isSameUpstreamOrigin(targetURL)
+	for k, vals := range inHeaders {
+		if shouldSkipForwardHeader(k, sameOrigin) {
+			continue
+		}
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", "capgate-proxy/0.10")
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream request failed: %v", err),
+		}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, &httpStatusError{
+			code: http.StatusNotFound,
+			msg:  "package or tarball not found upstream",
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode),
+		}
+	}
+
+	doc, err := DecodePackumentSecurityMeta(resp.Body, maxBytes)
+	if err != nil {
+		if errors.Is(err, ErrPackumentTooLarge) {
+			return nil, &httpStatusError{
+				code: http.StatusBadGateway,
+				msg:  fmt.Sprintf("upstream payload exceeds %d byte limit", maxBytes),
+			}
+		}
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("proxy: decode security packument for %s: %v", pkg, err),
+		}
+	}
+	return buildPackumentMetaFromSecurityDoc(pkg, doc), nil
 }
 
 // fetchPackumentBudgeted fetches a packument using deadlock-free two-tier
