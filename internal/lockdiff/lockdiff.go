@@ -1349,10 +1349,11 @@ func fetchAndFingerprint(
 	}
 	budget := state.budget
 	staged, err := proxy.StageTarballFromReader(ctx, resp.Body, proxy.StageTarballOptions{
-		Dir:            limits.ScratchDir,
-		MaxBytes:       maxBytes,
-		Budget:         budget,
-		ExpectedSHA512: expectedSHA512,
+		Dir:               limits.ScratchDir,
+		MaxBytes:          maxBytes,
+		ContentLengthHint: resp.ContentLength,
+		Budget:            budget,
+		ExpectedSHA512:    expectedSHA512,
 	})
 	// Release the network concurrency slot immediately once the download and
 	// staging finish so CPU scan/inspection overlaps with the next download
