@@ -29,6 +29,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	compareProfile := fs.String("compare-profile", "", "optional second policy profile to dry-run for impact comparison (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	allowYoungPlatformBin := fs.Bool("allow-young-platform-binary", false, "allow platform-binary recompiles published less than 72h ago in balanced mode")
 	flowDiffFlag := fs.String("flow-diff", "", "flow diff mode (off|shadow|warn|enforce); overrides the policy file")
 	registry := fs.String("registry", "https://registry.npmjs.org", "upstream npm registry URL for tarball fetches and host allowlist")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
@@ -44,7 +45,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return operationalExitError(err)
 	}
-	const lockdiffUsage = "usage: capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]"
+	const lockdiffUsage = "usage: capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]"
 
 	outFormats := 0
 	if *jsonOut {
@@ -159,6 +160,9 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		}
 		cmpOpts.FlowDiff = effectiveFlow
 		cmpOpts.OSVClient = osvClient
+		if parsedCompare == policy.ProfileBalanced && *allowYoungPlatformBin {
+			cmpOpts.AllowYoungPlatformBinaryRecompile = true
+		}
 		compareEngine = policy.NewEngine(cmpOpts)
 	}
 

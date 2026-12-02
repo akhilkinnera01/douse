@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/flowdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
@@ -603,5 +604,144 @@ func TestTracePathsEnumeratesAllWorkspacesBeyondMaxPaths(t *testing.T) {
 	}
 	if len(flatWS) != 5 {
 		t.Fatalf("expected fallback workspaces to include all 5, got %d: %v", len(flatWS), flatWS)
+	}
+}
+
+func makePlatformBinaryTarball(t *testing.T, pkg, ver, binPath string, binPayload []byte) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	manifest := map[string]any{
+		"name":    pkg,
+		"version": ver,
+		"os":      []string{"linux"},
+		"cpu":     []string{"x64"},
+	}
+	pkgJSON, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTarFile(t, tw, "package/package.json", pkgJSON)
+	writeTarFile(t, tw, "package/"+binPath, binPayload)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	sum := sha512.Sum512(raw)
+	return raw, "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func TestOnlineLockdiffPlatformBinaryPublishTimestamps(t *testing.T) {
+	elfV1 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("v1"), 64)...)
+	elfV2 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("v2"), 64)...)
+	elfV3 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("v3"), 64)...)
+
+	const pkg = "@esbuild/linux-x64"
+	v1Tgz, v1SRI := makePlatformBinaryTarball(t, pkg, "0.25.11", "bin/esbuild", elfV1)
+	v2Tgz, v2SRI := makePlatformBinaryTarball(t, pkg, "0.25.12", "bin/esbuild", elfV2)
+	v3Tgz, v3SRI := makePlatformBinaryTarball(t, pkg, "0.25.13", "bin/esbuild", elfV3)
+
+	fixedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	packStatus := http.StatusOK
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@esbuild/linux-x64":
+			if packStatus != http.StatusOK {
+				w.WriteHeader(packStatus)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"time": map[string]string{
+					"0.25.11": fixedNow.Add(-30 * 24 * time.Hour).Format(time.RFC3339),
+					"0.25.12": fixedNow.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+					"0.25.13": fixedNow.Add(-1 * time.Hour).Format(time.RFC3339),
+				},
+				"versions": map[string]any{
+					"0.25.11": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.11.tgz", "integrity": v1SRI}},
+					"0.25.12": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz", "integrity": v2SRI}},
+					"0.25.13": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.13.tgz", "integrity": v3SRI}},
+				},
+			})
+		case "/@esbuild/linux-x64/-/linux-x64-0.25.11.tgz":
+			_, _ = w.Write(v1Tgz)
+		case "/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz":
+			_, _ = w.Write(v2Tgz)
+		case "/@esbuild/linux-x64/-/linux-x64-0.25.13.tgz":
+			_, _ = w.Write(v3Tgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	v1Entry := Entry{Package: pkg, Version: "0.25.11", Resolved: srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.11.tgz", Integrity: v1SRI, SHA512: ParseIntegritySHA512(v1SRI)}
+	v2Entry := Entry{Package: pkg, Version: "0.25.12", Resolved: srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz", Integrity: v2SRI, SHA512: ParseIntegritySHA512(v2SRI)}
+	v3Entry := Entry{Package: pkg, Version: "0.25.13", Resolved: srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.13.tgz", Integrity: v3SRI, SHA512: ParseIntegritySHA512(v3SRI)}
+
+	// 1. Aged (>=72h) platform-binary upgrade -> ALLOW_FAST_LANE in balanced, NewlyQuarantined in strict dry-run.
+	repAged, err := Evaluate(context.Background(), Lockfile{Entries: []Entry{v1Entry}}, Lockfile{Entries: []Entry{v2Entry}}, Options{
+		RegistryURL:    srv.URL,
+		Profile:        policy.ProfileBalanced,
+		CompareProfile: policy.ProfileStrict,
+		Now:            func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repAged.Passed || repAged.Allowed != 1 || repAged.Quarantined != 0 {
+		t.Fatalf("expected aged platform-binary upgrade to pass in balanced, got %+v", repAged)
+	}
+	if repAged.PolicyComparison == nil || len(repAged.PolicyComparison.NewlyQuarantined) != 1 {
+		t.Fatalf("expected strict dry-run to quarantine platform-binary recompile, got %+v", repAged.PolicyComparison)
+	}
+
+	// 2. Young (<72h) platform-binary upgrade -> QUARANTINE (security finding, OperationalErrors=0).
+	repYoung, err := Evaluate(context.Background(), Lockfile{Entries: []Entry{v2Entry}}, Lockfile{Entries: []Entry{v3Entry}}, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+		Now:         func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repYoung.Passed || repYoung.Quarantined != 1 || repYoung.OperationalErrors != 0 || !repYoung.HasSecurityBlockingFindings() {
+		t.Fatalf("expected young (<72h) platform-binary upgrade to quarantine as security finding, got %+v", repYoung)
+	}
+	if !strings.Contains(repYoung.Items[0].Reason, "younger than 72h") {
+		t.Fatalf("expected 72h cooldown reason, got %q", repYoung.Items[0].Reason)
+	}
+
+	// 3. Aged platform-binary ChangeAdded -> single packument fetch populates both prev & next PublishedAt -> ALLOW_FAST_LANE.
+	repAdded, err := Evaluate(context.Background(), Lockfile{}, Lockfile{Entries: []Entry{v2Entry}}, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+		Now:         func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repAdded.Passed || repAdded.Allowed != 1 || repAdded.Items[0].BaselineSource != "registry_aged_predecessor" {
+		t.Fatalf("expected aged added platform-binary to pass against aged predecessor, got %+v", repAdded)
+	}
+
+	// 4. Packument HTTP 503 during platform-binary timestamp lookup -> operational error (not security quarantine).
+	packStatus = http.StatusServiceUnavailable
+	repPackOutage, err := Evaluate(context.Background(), Lockfile{Entries: []Entry{v1Entry}}, Lockfile{Entries: []Entry{v2Entry}}, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+		Now:         func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repPackOutage.Passed || repPackOutage.OperationalErrors != 1 || repPackOutage.HasSecurityBlockingFindings() {
+		t.Fatalf("expected packument 503 to report operational error, got %+v", repPackOutage)
 	}
 }
