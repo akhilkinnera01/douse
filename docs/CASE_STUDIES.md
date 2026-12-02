@@ -1,6 +1,6 @@
 # `douse` Engineering Case Studies
 
-Real failures, independent security audit findings, concrete code fixes, and verified Docker benchmark proof collected while hardening `douse` from `v0.2.0` through `v0.8.0`.
+Real failures, independent security audit findings, concrete code fixes, and verified Docker benchmark proof collected while hardening `douse` from `v0.2.0` through `v1.2.0`.
 
 ---
 
@@ -61,3 +61,49 @@ To ensure zero host contamination and complete external reproducibility (`CG-17`
 - Comparing the single-version row (`70%` FPR) against the delta row (`0%` FPR) demonstrates empirically that **historical $\Delta\text{Cap}^+$ diffing**—not relaxed detection—drives `douse`'s low false-positive rate.
 - On the 100 real Datadog samples, 7 of `douse strict`'s 8 misses also produced zero findings in GuardDog `all rules` (zero-code transitive wrappers/placeholders), while 1 (`@wizloft/harness`) triggered GuardDog non-threat capability rules.
 - Running `douse` inline as the zero-wait registry proxy paired with `npm config set ignore-scripts true`, frozen lockfiles, and offline deep scanners provides the strongest defense-in-depth posture.
+
+---
+
+## Case Study 4: Bounding Memory Under Concurrent Large-Package Workloads (`v1.2.0`, PR `#84`)
+
+### Problem
+Under concurrent large-package installations and online `lockdiff` PR reviews (`@next/swc-*`, `esbuild`, `typescript`, `sharp`, and multi-megabyte npm packuments), four independent memory bottlenecks compounded:
+1. **Gzip reader pool retention:** Pooled `*gzip.Reader` instances retained references to caller input readers (`bytes.Reader` up to 48 MiB) and attacker-controlled gzip headers (`Extra`, `Name`, `Comment`), and failed resets could leave references pinned.
+2. **Full-archive buffering & disk reloads:** Both the proxy and `lockdiff` read full compressed `.tgz` responses into RAM via `io.ReadAll` and reloaded staged archives back into heap slices for inspection.
+3. **Full packument buffering:** Security metadata lookups unmarshaled entire multi-megabyte npm packuments (including READMEs, descriptions, and historical dependency trees) even though only `name`, `dist-tags`, `time`, and `versions[*].dist` were needed.
+4. **Unbounded `lockdiff` parallelism:** Online `lockdiff` launched concurrent fetches without a download semaphore, without cancelling sibling base/packument requests after an early head failure, and without a soft heap ceiling (`--max-memory-mb`).
+
+### Architectural Resolution
+- **Zero-leak `{gz, br}` gzip pool & streaming binary hashing (`internal/tarball/tarball.go`):** Paired every pooled `*gzip.Reader` with a reusable 4 KiB `*bufio.Reader` (`br.Reset(nil)` and zeroed `gz.Header` on release; discarded on reset error), verified with Go 1.26 `runtime.AddCleanup` leak tests. Native/WASM binaries `> 64 KiB` now stream-hash SHA-256 in 32 KiB chunks instead of buffering up to 16 MiB whole.
+- **Hybrid 1 MiB spill-to-disk staging (`internal/proxy/tarball_stage.go`):** Shared `StageTarballFromReader` verifies SHA-512 during download; archives `<= 1 MiB` stay on the in-memory fast path while archives `> 1 MiB` (or declaring `Content-Length > 1 MiB`) spill directly from byte 0 to a private `0600` temp file and are inspected from their open file descriptor.
+- **Constant-memory 32 KiB streaming packument parser (`internal/proxy/packument_stream.go`):** Strict RFC 8259 streaming decoder (`DecodePackumentSecurityMeta`) with last-value-wins duplicate-key semantics matching Node.js `JSON.parse`, actively differential-fuzzed in CI (`FuzzDecodePackumentSecurityMeta`).
+- **`lockdiff` concurrency & byte-bounded caches (`internal/lockdiff`):** Added `fetchSem`, immediate sibling cancellation, in-run `singleflight` deduplication, a 16 MiB byte-bounded metadata cache, and `--max-memory-mb=384` (honoring `GOMEMLIMIT`).
+
+### Verified Before vs. After Proof (Linux Docker `golang:1.26` / `node:24-slim`)
+
+| Workload | Metric | Before (`v1.1.0`) | After (`v1.2.0` / PR `#84`) | Change |
+|---|---|---:|---:|---:|
+| `lockdiff` (16 concurrent 16 MiB tarballs + 18.3 MiB packuments, `--max-inflight-mb=256`) | Peak RSS | `854.5 MiB` | **`30.3 MiB`** | **-96.5%** |
+| Same `lockdiff` workload | Peak `HeapAlloc` / `TotalAlloc` | `704.7` / `2,805.5 MiB` | **`10.3` / `37.5 MiB`** | **-98.5% / -98.7%** |
+| Same `lockdiff` workload | Wall latency | `807 ms` | **`297 ms`** | **-63.2%** |
+| `proxy` (8 concurrent 16 MiB tarballs + 18.3 MiB client packuments) | Peak RSS | `383.3 MiB` | **`199.1 MiB`** | **-48.1%** |
+| Same `proxy` workload | `TotalAlloc` | `2,798.4 MiB` | **`645.7 MiB`** | **-76.9%** |
+| Same `proxy` workload | Cold / Warm latency | `1,200 ms` / `233 ms` | **`734 ms` / `60 ms`** | **-38.8% / -74.2%** |
+| Live `node:24-slim` (`esbuild@0.28.2` + `typescript@5.8.3`) | Cold / Warm CAS install | `33.5 s` / `4.4 s` | **`29.2 s` / `4.3 s`** | **-12.9% / -2.3%** |
+| Static Linux binary (`make build`) | Stripped size | `14.3 MiB` | **`9.8 MiB`** | **-31.5%** |
+
+All five regression corpora (`bench`, `replay` balanced/strict/enforce) produced 100% identical security decisions before and after the change, and dedicated cleanup tests verify zero leaked temp files or budget slots under corrupted downloads, TCP drops, SRI mismatches, cancellation, and budget exhaustion.
+
+---
+
+## Case Study 5: Closing Indirect Loader Shapes & Proxy/LockDiff Parity (`v1.1.0`–`v1.2.0`)
+
+### Problem
+Adversarial source review after `v1.1.0` identified two high-impact gaps:
+1. **Four indirect Node.js loader shapes + `.dat` payload:** `module.constructor._load`, `require('module')._load`, `require.main.require.call`, and `Module.prototype.require.call` (plus bracket variants) bypassed `flow_diff: enforce` and loaded an unconventional `.dat` payload in Node.
+2. **Proxy vs. `lockdiff` drift on `@img/sharp-*`:** On the same `next@16` / `vite@8` / `typescript` / `sharp` lockfile, `douse run` passed with zero quarantines while `douse lockdiff` quarantined 17 `@img/sharp-*` platform packages because `lockdiff`'s predecessor walk did not prefer aged stable releases ahead of prereleases and binary path normalization did not mask SemVer prerelease suffixes (`-rc.0`, `-beta.1`, `-alpha.2`, `-canary.*`).
+
+### Code Fixes & Proof
+- **Loader coverage (`AnalyzerVersion = 21`):** Extended `lexer.emitModule`, `capability.extractImports`/`prescan`, and `capability/downloadexec` to recognize `module.constructor._load`, `require('module')._load`, `require.main.require.call`, `Module.prototype.require.call`, `module.parent.require`, `_compile`, and bracket variants, with end-to-end HTTP proxy regression tests verifying quarantine in `enforce` mode. Tightened [THREAT_MODEL.md](THREAT_MODEL.md) to state exact loader coverage and the static-gate boundary without overclaiming.
+- **Oversized asset polyglot hardening (`internal/tarball`):** Replaced loose magic checks in `isOversizedSafeAsset` with `isStrictJSONObjectPrefix` (provably throwing V8 `SyntaxError: Unexpected token ':'` on `.map`/`.tsbuildinfo`) and container-header checks for media/font/PDF formats, failing closed (`ErrLimitExceeded`) on unrecognized oversized files.
+- **Proxy / `lockdiff` alignment:** Unified aged stable-predecessor selection and SemVer prerelease binary-path masking (`-rc`, `-beta`, `-alpha`, `-canary`, while still rejecting arbitrary suffixes like `-backdoor`) across both engines so CI `lockdiff` matches real `douse run` admission decisions.

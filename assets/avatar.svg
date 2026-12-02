@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none" role="img" aria-label="Douse avatar">
+  <rect width="512" height="512" fill="#111111"/>
+  <!-- Subtle architectural border framing (kept safely outside circular crop) -->
+  <g transform="translate(88, 88) scale(5.25)">
+    <rect x="8" y="8" width="10" height="48" rx="2" fill="#F4F4F5"/>
+    <path d="M24 8H32C45.2548 8 56 18.7452 56 32C56 45.2548 45.2548 56 32 56H24V46H32C39.732 46 46 39.732 46 32C46 24.268 39.732 18 32 18H24V8Z" fill="#F4F4F5"/>
+    <path d="M32 23.5L40.5 32L32 40.5L23.5 32L32 23.5Z" fill="#FF694D"/>
+  </g>
+</svg>

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (Private)
+    url: https://github.com/akhilkinnera01/douse/security/advisories/new
+    about: Please report security vulnerabilities in Douse privately through GitHub Security Advisories instead of opening a public issue.
