@@ -70,10 +70,13 @@ type Entry struct {
 	Optional         bool   `json:"optional,omitempty"`
 }
 
-// Lockfile holds the normalized entries parsed from a package-lock.json file.
+// Lockfile holds the normalized entries and dependency graph parsed from a
+// package-lock.json file.
 type Lockfile struct {
+	Name            string
 	LockfileVersion int
 	Entries         []Entry
+	Graph           *Graph
 }
 
 // Change describes a single transitive package delta between base and head.
@@ -104,6 +107,8 @@ type Options struct {
 	FetchTimeout     time.Duration
 	TarballLimits    tarball.Limits
 	Engine           *policy.Engine
+	CompareProfile   policy.Profile
+	CompareEngine    *policy.Engine
 	OSVClient        *osv.Client
 	Profile          policy.Profile
 	FlowDiff         flowdiff.Mode
@@ -115,51 +120,86 @@ type Options struct {
 
 // ItemResult records the security verdict for one changed transitive package.
 type ItemResult struct {
-	Change         Change                `json:"change"`
-	BaselineSource string                `json:"baseline_source,omitempty"`
-	Decision       model.DecisionKind    `json:"decision"`
-	Reason         string                `json:"reason,omitempty"`
-	PolicyResult   *model.PolicyDecision `json:"policy_decision,omitempty"`
-	Error          string                `json:"error,omitempty"`
+	ReviewID        string                `json:"review_id,omitempty"`
+	Change          Change                `json:"change"`
+	DependencyPaths []string              `json:"dependency_paths,omitempty"`
+	Workspaces      []string              `json:"workspaces,omitempty"`
+	BaselineSource  string                `json:"baseline_source,omitempty"`
+	Decision        model.DecisionKind    `json:"decision"`
+	Reason          string                `json:"reason,omitempty"`
+	CompareDecision model.DecisionKind    `json:"compare_decision,omitempty"`
+	CompareReason   string                `json:"compare_reason,omitempty"`
+	PolicyResult    *model.PolicyDecision `json:"policy_decision,omitempty"`
+	Error           string                `json:"error,omitempty"`
+}
+
+// PolicyDelta describes one package whose verdict changes between BaseProfile
+// and CompareProfile during a policy dry-run assessment.
+type PolicyDelta struct {
+	ReviewID        string             `json:"review_id,omitempty"`
+	Package         string             `json:"package"`
+	Version         string             `json:"version"`
+	BaseDecision    model.DecisionKind `json:"base_decision"`
+	CompareDecision model.DecisionKind `json:"compare_decision"`
+	CompareReason   string             `json:"compare_reason,omitempty"`
+	DependencyPaths []string           `json:"dependency_paths,omitempty"`
+	Workspaces      []string           `json:"workspaces,omitempty"`
+}
+
+// PolicyComparison summarizes how switching from BaseProfile to CompareProfile
+// would impact the packages in this lockfile diff without extra downloads.
+type PolicyComparison struct {
+	BaseProfile        policy.Profile `json:"base_profile"`
+	CompareProfile     policy.Profile `json:"compare_profile"`
+	NewlyQuarantined   []PolicyDelta  `json:"newly_quarantined,omitempty"`
+	NewlyWarned        []PolicyDelta  `json:"newly_warned,omitempty"`
+	NewlyAllowed       []PolicyDelta  `json:"newly_allowed,omitempty"`
+	AffectedWorkspaces []string       `json:"affected_workspaces,omitempty"`
 }
 
 // Report aggregates all findings across a transitive lockfile PR diff.
 type Report struct {
-	BaseLockfile       string         `json:"base_lockfile,omitempty"`
-	HeadLockfile       string         `json:"head_lockfile,omitempty"`
-	Mode               string         `json:"mode"`
-	Profile            policy.Profile `json:"profile"`
-	FlowDiff           flowdiff.Mode  `json:"flow_diff,omitempty"`
-	TotalChanged       int            `json:"total_changed"`
-	Added              int            `json:"added"`
-	Upgraded           int            `json:"upgraded"`
-	Downgraded         int            `json:"downgraded"`
-	Removed            int            `json:"removed"`
-	IntegrityMutations int            `json:"integrity_mutations"`
-	NonRegistryAdded   int            `json:"non_registry_added"`
-	Quarantined        int            `json:"quarantined"`
-	Warned             int            `json:"warned"`
-	Allowed            int            `json:"allowed"`
-	Errors             int            `json:"errors"`
-	Passed             bool           `json:"passed"`
-	Items              []ItemResult   `json:"items"`
+	BaseLockfile       string            `json:"base_lockfile,omitempty"`
+	HeadLockfile       string            `json:"head_lockfile,omitempty"`
+	Mode               string            `json:"mode"`
+	Profile            policy.Profile    `json:"profile"`
+	FlowDiff           flowdiff.Mode     `json:"flow_diff,omitempty"`
+	TotalChanged       int               `json:"total_changed"`
+	Added              int               `json:"added"`
+	Upgraded           int               `json:"upgraded"`
+	Downgraded         int               `json:"downgraded"`
+	Removed            int               `json:"removed"`
+	IntegrityMutations int               `json:"integrity_mutations"`
+	NonRegistryAdded   int               `json:"non_registry_added"`
+	Quarantined        int               `json:"quarantined"`
+	Warned             int               `json:"warned"`
+	Allowed            int               `json:"allowed"`
+	Errors             int               `json:"errors"`
+	Passed             bool              `json:"passed"`
+	PolicyComparison   *PolicyComparison `json:"policy_comparison,omitempty"`
+	Items              []ItemResult      `json:"items"`
 }
 
 type rawLockfile struct {
+	Name            string                  `json:"name"`
 	LockfileVersion int                     `json:"lockfileVersion"`
 	Packages        map[string]rawLockPkg   `json:"packages"`
 	Dependencies    map[string]rawLockV1Dep `json:"dependencies"`
 }
 
 type rawLockPkg struct {
-	Name             string `json:"name"`
-	Version          string `json:"version"`
-	Resolved         string `json:"resolved"`
-	Integrity        string `json:"integrity"`
-	HasInstallScript bool   `json:"hasInstallScript"`
-	Dev              bool   `json:"dev"`
-	Optional         bool   `json:"optional"`
-	Link             bool   `json:"link"`
+	Name                 string            `json:"name"`
+	Version              string            `json:"version"`
+	Resolved             string            `json:"resolved"`
+	Integrity            string            `json:"integrity"`
+	HasInstallScript     bool              `json:"hasInstallScript"`
+	Dev                  bool              `json:"dev"`
+	Optional             bool              `json:"optional"`
+	Link                 bool              `json:"link"`
+	Dependencies         map[string]string `json:"dependencies"`
+	OptionalDependencies map[string]string `json:"optionalDependencies"`
+	DevDependencies      map[string]string `json:"devDependencies"`
+	PeerDependencies     map[string]string `json:"peerDependencies"`
 }
 
 type rawLockV1Dep struct {
@@ -168,6 +208,7 @@ type rawLockV1Dep struct {
 	Integrity    string                  `json:"integrity"`
 	Dev          bool                    `json:"dev"`
 	Optional     bool                    `json:"optional"`
+	Requires     map[string]string       `json:"requires"`
 	Dependencies map[string]rawLockV1Dep `json:"dependencies"`
 }
 
@@ -191,12 +232,16 @@ func ParseLockfile(data []byte) (Lockfile, error) {
 		return Lockfile{}, errors.New("parse package-lock.json: missing lockfileVersion and entries")
 	}
 
-	lf := Lockfile{LockfileVersion: raw.LockfileVersion}
+	lf := Lockfile{
+		Name:            strings.TrimSpace(raw.Name),
+		LockfileVersion: raw.LockfileVersion,
+	}
 
 	if len(raw.Packages) > 0 {
 		if len(raw.Packages) > maxLockfileEntries {
 			return Lockfile{}, fmt.Errorf("lockfile exceeds max %d entries", maxLockfileEntries)
 		}
+		lf.Graph = buildGraphV2(raw.Packages, lf.Name)
 		paths := make([]string, 0, len(raw.Packages))
 		for p := range raw.Packages {
 			paths = append(paths, p)
@@ -204,7 +249,7 @@ func ParseLockfile(data []byte) (Lockfile, error) {
 		slices.Sort(paths)
 		for _, p := range paths {
 			entry := raw.Packages[p]
-			if p == "" || entry.Link {
+			if p == "" || entry.Link || !isNodeModulesPath(p) {
 				continue
 			}
 			pkg := strings.TrimSpace(entry.Name)
@@ -231,6 +276,7 @@ func ParseLockfile(data []byte) (Lockfile, error) {
 	}
 
 	if len(raw.Dependencies) > 0 {
+		lf.Graph = buildGraphV1(raw.Dependencies, lf.Name)
 		var walk func(prefix string, deps map[string]rawLockV1Dep) error
 		walk = func(prefix string, deps map[string]rawLockV1Dep) error {
 			names := make([]string, 0, len(deps))
@@ -484,6 +530,15 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		polOpts.OSVClient = opts.OSVClient
 		opts.Engine = policy.NewEngine(polOpts)
 	}
+	if opts.CompareProfile != "" && opts.CompareEngine == nil {
+		cmpOpts, err := policy.OptionsForProfile(opts.CompareProfile)
+		if err != nil {
+			return nil, err
+		}
+		cmpOpts.FlowDiff = opts.FlowDiff
+		cmpOpts.OSVClient = opts.OSVClient
+		opts.CompareEngine = policy.NewEngine(cmpOpts)
+	}
 
 	changes, removed := ComputeChanges(base, head, opts.RegistryURL, opts.AllowedHosts)
 
@@ -536,10 +591,29 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 				}
 				return
 			}
-			rep.Items[idx] = evaluateOne(ctx, c, opts, client, regURL, budget)
+			item := evaluateOne(ctx, c, opts, client, regURL, budget)
+			if head.Graph != nil {
+				item.DependencyPaths, item.Workspaces = head.Graph.TracePaths(c.Package, c.NextVersion, 3)
+			}
+			sha := c.NextSHA512
+			if item.PolicyResult != nil && item.PolicyResult.Delta.NewSHA512 != "" {
+				sha = item.PolicyResult.Delta.NewSHA512
+			}
+			item.ReviewID = model.ReviewID(c.Package, c.NextVersion, sha)
+			rep.Items[idx] = item
 		}(i, ch)
 	}
 	wg.Wait()
+
+	var policyCmp *PolicyComparison
+	var cmpWS map[string]bool
+	if opts.CompareProfile != "" {
+		policyCmp = &PolicyComparison{
+			BaseProfile:    opts.Profile,
+			CompareProfile: opts.CompareProfile,
+		}
+		cmpWS = make(map[string]bool)
+	}
 
 	for _, it := range rep.Items {
 		switch it.Change.Kind {
@@ -566,6 +640,36 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		default:
 			rep.Allowed++
 		}
+		if policyCmp != nil && it.CompareDecision != "" && it.CompareDecision != it.Decision {
+			pd := PolicyDelta{
+				ReviewID:        it.ReviewID,
+				Package:         it.Change.Package,
+				Version:         it.Change.NextVersion,
+				BaseDecision:    it.Decision,
+				CompareDecision: it.CompareDecision,
+				CompareReason:   it.CompareReason,
+				DependencyPaths: it.DependencyPaths,
+				Workspaces:      it.Workspaces,
+			}
+			switch {
+			case it.CompareDecision == model.DecisionQuarantine && it.Decision != model.DecisionQuarantine:
+				policyCmp.NewlyQuarantined = append(policyCmp.NewlyQuarantined, pd)
+				for _, ws := range it.Workspaces {
+					cmpWS[ws] = true
+				}
+			case it.CompareDecision == model.DecisionAllowWarn && it.Decision != model.DecisionAllowWarn && it.Decision != model.DecisionQuarantine:
+				policyCmp.NewlyWarned = append(policyCmp.NewlyWarned, pd)
+			case it.CompareDecision != model.DecisionQuarantine && it.Decision == model.DecisionQuarantine:
+				policyCmp.NewlyAllowed = append(policyCmp.NewlyAllowed, pd)
+			}
+		}
+	}
+	if policyCmp != nil {
+		for ws := range cmpWS {
+			policyCmp.AffectedWorkspaces = append(policyCmp.AffectedWorkspaces, ws)
+		}
+		slices.Sort(policyCmp.AffectedWorkspaces)
+		rep.PolicyComparison = policyCmp
 	}
 	rep.Passed = rep.Quarantined == 0 && rep.Errors == 0
 
@@ -632,11 +736,24 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 			dec = model.DecisionAllowWarn
 			reason = strings.Join(lockReasons, "; ")
 		}
-		return ItemResult{
+		item := ItemResult{
 			Change:   c,
 			Decision: dec,
 			Reason:   reason,
 		}
+		if opts.CompareProfile != "" {
+			cmpQ, cmpW, cmpReasons := recomputeLockFlags(c, opts.CompareProfile)
+			item.CompareDecision = model.DecisionAllowFastLane
+			item.CompareReason = "offline metadata check: no lockfile-level violations"
+			if cmpQ {
+				item.CompareDecision = model.DecisionQuarantine
+				item.CompareReason = strings.Join(cmpReasons, "; ")
+			} else if cmpW {
+				item.CompareDecision = model.DecisionAllowWarn
+				item.CompareReason = strings.Join(cmpReasons, "; ")
+			}
+		}
+		return item
 	}
 
 	// Online mode: fetch, SRI-verify, manifest-identity-verify, and fingerprint head.
@@ -700,13 +817,31 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 		reason = strings.Join(append(lockReasons, polDec.Reason), "; ")
 	}
 
-	return ItemResult{
+	item := ItemResult{
 		Change:         c,
 		BaselineSource: baselineSource,
 		Decision:       finalDec,
 		Reason:         reason,
 		PolicyResult:   &polDec,
 	}
+	if opts.CompareEngine != nil && opts.CompareProfile != "" {
+		// Reuse polDec.Delta (already carrying OSVStatus & advisories) so
+		// policy dry-run comparison performs zero extra tarball or OSV fetches.
+		cmpPol := opts.CompareEngine.EvaluateWithContext(ctx, polDec.Delta, nextFP, prevFP, nil, nil)
+		cmpQ, cmpW, cmpLockReasons := recomputeLockFlags(c, opts.CompareProfile)
+		cmpDec := cmpPol.Decision
+		cmpReason := cmpPol.Reason
+		if cmpQ && cmpDec != model.DecisionQuarantine {
+			cmpDec = model.DecisionQuarantine
+			cmpReason = strings.Join(append(cmpLockReasons, cmpPol.Reason), "; ")
+		} else if cmpW && cmpDec == model.DecisionAllowFastLane {
+			cmpDec = model.DecisionAllowWarn
+			cmpReason = strings.Join(append(cmpLockReasons, cmpPol.Reason), "; ")
+		}
+		item.CompareDecision = cmpDec
+		item.CompareReason = cmpReason
+	}
+	return item
 }
 
 func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bool, reasons []string) {
