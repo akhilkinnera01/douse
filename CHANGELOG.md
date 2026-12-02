@@ -9,15 +9,20 @@ All notable changes to `douse` (formerly `capgate`) are documented in this file.
 - **Backward compatibility preserved for upgrades:** Audit chain JSON field names remain unchanged so existing hash chains verify cleanly; `store.DefaultDir()` defaults to `~/.douse` and transparently falls back to an existing `~/.capgate` directory when `~/.douse` does not exist; `douse explain` / `douse approve` accept both canonical `ds-` and legacy `cg-` Review IDs; `DOUSE_AUDIT_WEBHOOK_SECRET` / `DOUSE_AUDIT_WEBHOOK_TOKEN` fall back to `CAPGATE_AUDIT_WEBHOOK_*`; and startup temp cleanup removes both `douse-modules-*` and legacy `capgate-modules-*`.
 
 ### Upgrading from capgate
-- **Docker named volume migration (`capgate-data` → `douse-data`):** `docker-compose.yml` now mounts `douse-data:/var/lib/douse` instead of `capgate-data:/var/lib/capgate`. Starting Compose without migrating creates a fresh empty store and leaves prior approvals, malware marks, and `audit.jsonl` in the old volume. Migrate before starting `douse`:
+- **Docker named volume migration.** Compose normally prefixes both volume names with the project name. Read the actual volume names from the container mounts. Run the following in the new Compose checkout while the existing `capgate-proxy` container is still present. This stops the old writer, copies the store to an empty destination, and verifies it with Douse before starting the new proxy.
   ```bash
-  docker compose down
-  docker volume create douse-data
-  docker run --rm -v capgate-data:/from:ro -v douse-data:/to alpine:3.21 sh -c "cp -a /from/. /to/"
-  docker compose up -d
-  # Verify preserved audit chain inside the migrated volume:
-  docker run --rm -v douse-data:/var/lib/douse douse:local audit --verify --data-dir /var/lib/douse
+  set -eu
+  old=$(docker inspect -f '{{range .Mounts}}{{if and (eq .Destination "/var/lib/capgate") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' capgate-proxy)
+  test -n "$old"
+  docker stop capgate-proxy
+  docker compose create --build douse
+  new=$(docker inspect -f '{{range .Mounts}}{{if and (eq .Destination "/var/lib/douse") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' douse-proxy)
+  test -n "$new" && test "$old" != "$new" || exit 1
+  docker run --rm -v "$old:/from:ro" -v "$new:/to" alpine:3.21 sh -ec 'test -z "$(ls -A /to)"; cp -a /from/. /to/'
+  docker compose run --rm --no-deps douse audit --verify --data-dir /var/lib/douse
+  docker compose start douse
   ```
+  Keep the old volume until the migrated approvals, malware marks, and audit count have been checked. If you use bind mounts, copy the contents of the stopped proxy's data directory to your chosen destination and preserve ownership.
 - **Local data directory precedence (`~/.douse` vs `~/.capgate`):** If **both** `~/.douse` and `~/.capgate` exist on the same host, `~/.douse` takes precedence and records in `~/.capgate` are ignored. Move `~/.capgate` to `~/.douse` (when `~/.douse` does not yet exist) or pass `--data-dir` explicitly.
 - **Integration identifier renames:** Update external consumers for the renamed identifiers:
   - **Webhook headers:** `X-Capgate-Signature-256` / `X-Capgate-Entry-Hash` / `X-Capgate-Prev-Hash` → `X-Douse-Signature-256` / `X-Douse-Entry-Hash` / `X-Douse-Prev-Hash` (`User-Agent: douse-audit-sink`).
