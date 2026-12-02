@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,8 +116,26 @@ func TestCLIDoctorRedactsMalformedURLsFragmentsAndHealthErrors(t *testing.T) {
 		}
 	}
 
+	// 1b. Direct unit check on sanitizeDoctorURLError with nested malformed redirect error.
+	badRedirect := strings.Replace("http://user:NESTEDSECRET123@bad_host:1/healthz", "_", " ", 1)
+	_, parseErr := url.Parse(badRedirect)
+	nestedErr := &url.Error{
+		Op:  "Get",
+		URL: "http://outeruser:OUTERSECRET456@127.0.0.1:4873/healthz",
+		Err: fmt.Errorf("failed to parse Location header %q: %w", badRedirect, parseErr),
+	}
+	sanitized := sanitizeDoctorURLError(nestedErr)
+	for _, secret := range []string{"NESTEDSECRET123", "OUTERSECRET456", "outeruser", "bad host"} {
+		if strings.Contains(sanitized, secret) {
+			t.Fatalf("sanitizeDoctorURLError leaked %q in %q", secret, sanitized)
+		}
+	}
+	if !strings.Contains(sanitized, "invalid registry or redirect URL") {
+		t.Fatalf("expected classified invalid redirect reason, got %q", sanitized)
+	}
+
 	// 2. End-to-end doctor run with malformed .npmrc URL, fragment URL, and
-	//    unreachable local proxy carrying embedded credentials + redirect secret.
+	//    a local proxy returning a malformed credential-bearing 302 redirect.
 	workDir := t.TempDir()
 	dataDir := t.TempDir()
 	npmrc := `registry=https://user:BADURLSECRET@bad host:1234/npm
@@ -125,10 +145,10 @@ func TestCLIDoctorRedactsMalformedURLsFragmentsAndHealthErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Local server that redirects /healthz to an unreachable credential-bearing URL
-	// so *url.Error itself carries a secret URL.
+	// Local server that returns a malformed credential-bearing Location header.
 	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://rediruser:REDIRSECRET999@127.0.0.1:1/healthz?tok=QUERYSECRET#frag=FRAG999", http.StatusFound)
+		w.Header().Set("Location", "http://rediruser:REDIRSECRET999@bad host:1/healthz?tok=QUERYSECRET#frag=FRAG999")
+		w.WriteHeader(http.StatusFound)
 	}))
 	defer redirSrv.Close()
 

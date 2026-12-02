@@ -7,12 +7,14 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -240,7 +242,15 @@ func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 	//    harmless in-process loopback end-to-end quarantine self-check.
 	if isLocalProxy {
 		healthURL := buildSanitizedHealthURL(activeReg)
-		client := &http.Client{Timeout: 2 * time.Second}
+		// Never follow redirects when probing /healthz: a real Capgate proxy
+		// answers HTTP 200 directly, and refusing redirects prevents untrusted
+		// Location headers from being fetched or embedded in HTTP errors.
+		client := &http.Client{
+			Timeout: 2 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 		resp, err := client.Get(healthURL)
 		if err != nil {
 			rep.AllPassed = false
@@ -425,15 +435,79 @@ func sanitizeDoctorURLError(err error) string {
 	if err == nil {
 		return ""
 	}
+	// Never echo arbitrary nested error strings (e.g. malformed redirect
+	// Location headers wrapped inside *url.Error). Classify the failure into a
+	// fixed safe diagnostic message alongside only the redacted outer URL.
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		safeURL := redactRegistryURL(ue.URL)
-		if ue.Err != nil {
-			return fmt.Sprintf("%s %q: %v", ue.Op, safeURL, ue.Err)
+		reason := classifyDoctorNetError(ue.Err)
+		if ue.Op != "" && safeURL != "" {
+			return fmt.Sprintf("%s %q: %s", ue.Op, safeURL, reason)
 		}
-		return fmt.Sprintf("%s %q", ue.Op, safeURL)
+		return reason
 	}
-	return err.Error()
+	return classifyDoctorNetError(err)
+}
+
+func classifyDoctorNetError(err error) string {
+	if err == nil {
+		return "request failed (details redacted)"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "request timed out"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "request canceled"
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "connection closed unexpectedly"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "request timed out"
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return "DNS lookup failed"
+	}
+	var unknownAuth x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var certInvalid x509.CertificateInvalidError
+	if errors.As(err, &unknownAuth) || errors.As(err, &hostErr) || errors.As(err, &certInvalid) {
+		return "TLS certificate verification failed"
+	}
+	var nestedURL *url.Error
+	var invalidHost url.InvalidHostError
+	var escapeErr url.EscapeError
+	if errors.As(err, &nestedURL) || errors.As(err, &invalidHost) || errors.As(err, &escapeErr) {
+		return "invalid registry or redirect URL"
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Err != nil {
+		msg := strings.ToLower(opErr.Err.Error())
+		switch {
+		case strings.Contains(msg, "refused"):
+			return "connection refused"
+		case strings.Contains(msg, "reset"):
+			return "connection reset by peer"
+		case strings.Contains(msg, "unreachable"):
+			return "network unreachable"
+		}
+		if opErr.Op != "" {
+			return fmt.Sprintf("network %s failed", opErr.Op)
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "location header") || strings.Contains(msg, "parse"):
+		return "invalid registry or redirect URL"
+	case strings.Contains(msg, "tls") || strings.Contains(msg, "x509"):
+		return "TLS handshake failed"
+	case strings.Contains(msg, "refused"):
+		return "connection refused"
+	}
+	return "request failed (details redacted)"
 }
 
 func looksLikeLocalProxyURL(raw string) bool {
