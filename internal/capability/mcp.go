@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 var urlPattern = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>)\]}]+`)

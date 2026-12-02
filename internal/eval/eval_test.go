@@ -4,11 +4,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/mcpdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/mcpdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {

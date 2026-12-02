@@ -21,14 +21,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/mcpdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/proxy"
-	"github.com/akhilkinnera01/capgate/internal/singleflight"
-	"github.com/akhilkinnera01/capgate/internal/store"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/mcpdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/proxy"
+	"github.com/akhilkinnera01/douse/internal/singleflight"
+	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 const (

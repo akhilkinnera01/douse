@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // testDecode stands in for the analyzer's static decoder.

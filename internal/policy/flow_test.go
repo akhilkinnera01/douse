@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // flowCase is a predecessor and release pair whose flow summaries differ in

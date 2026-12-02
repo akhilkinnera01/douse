@@ -5,7 +5,7 @@ import (
 	"math/bits"
 	"slices"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
 // fileScan holds the tokens of the file being analyzed, tables matching its

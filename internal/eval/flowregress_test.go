@@ -28,9 +28,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 var updateFlowRegress = flag.Bool("update-flowregress", false, "rewrite the outcome columns of testdata/flowregress_manifest.tsv")

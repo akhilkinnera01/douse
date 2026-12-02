@@ -3,7 +3,7 @@ package mcpdiff
 import (
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 func FuzzDiffArtifacts(f *testing.F) {

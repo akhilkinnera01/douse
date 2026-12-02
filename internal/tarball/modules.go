@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
 // Unclassified members can precede their importers. Keep their bytes in one

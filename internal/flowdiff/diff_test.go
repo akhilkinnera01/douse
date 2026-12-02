@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // goldenCase is one testdata/golden file: a header of "key: value" lines,

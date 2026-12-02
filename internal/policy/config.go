@@ -8,8 +8,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // Profile controls the overall strictness posture of the policy engine.

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/lockdiff"
-	"github.com/akhilkinnera01/capgate/internal/osv"
-	"github.com/akhilkinnera01/capgate/internal/proxy"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
+	"github.com/akhilkinnera01/douse/internal/osv"
+	"github.com/akhilkinnera01/douse/internal/proxy"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 func runScan(args []string, stdout, stderr io.Writer) error {

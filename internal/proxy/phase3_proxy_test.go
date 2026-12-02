@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 // TestCG06_ScopedSingleflightAndSameOriginTarballAuth verifies that:

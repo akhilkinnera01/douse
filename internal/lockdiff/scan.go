@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/osv"
-	"github.com/akhilkinnera01/capgate/internal/sarif"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/osv"
+	"github.com/akhilkinnera01/douse/internal/sarif"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 // ScanCommentMarker is embedded at the top of ScanToMarkdown output so
@@ -577,7 +577,7 @@ func ScanToSARIF(toolVersion string, rep *ScanReport) sarif.Log {
 				Driver: sarif.Driver{
 					Name:           "capgate",
 					Version:        toolVersion,
-					InformationURI: "https://github.com/akhilkinnera01/capgate",
+					InformationURI: "https://github.com/akhilkinnera01/douse",
 					Rules:          rules,
 				},
 			},

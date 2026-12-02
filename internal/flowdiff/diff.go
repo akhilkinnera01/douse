@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // Rules reported by Diff.

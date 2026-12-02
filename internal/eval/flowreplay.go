@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
 )
 
 // buildFlowReplayScenarios returns hand-written mirrors of capability-reuse
