@@ -192,7 +192,7 @@ func (x *extractor) call(open int) {
 	}
 	var argBuf [4]span
 	var scanned int
-	c, scanned, ok = completeCallInto(c, toks, open, argBuf[:0])
+	c, scanned, ok = completeCallPairedInto(c, toks, x.f.pairs, open, argBuf[:0])
 	if !x.b.spend(scanned) || !ok {
 		return
 	}
@@ -266,8 +266,14 @@ func (x *extractor) optionDests(s sink, c call, at lexer.Token) {
 // or an identifier declared as one in the same scope.
 func (x *extractor) objectArg(a span) []entry {
 	v := a.toks
-	if len(v) > 0 && isPunct(v[0], "{") && matchBrace(v, 0) == len(v)-1 {
-		return objectEntries(v)
+	if len(v) > 0 && isPunct(v[0], "{") {
+		if a.start >= 0 && a.start < len(x.f.pairs) {
+			if int(x.f.pairs[a.start]) == a.start+len(v)-1 && isPunct(v[len(v)-1], "}") {
+				return objectEntries(v)
+			}
+		} else if matchBrace(v, 0) == len(v)-1 {
+			return objectEntries(v)
+		}
 	}
 	return x.resolveObject(a)
 }

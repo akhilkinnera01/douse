@@ -1056,9 +1056,10 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 	} else if anchor.Capabilities.Has(model.CapNativeBinary) && !s.anchorNeedsTrust(fp, anchorMeta) {
 		// Prevent an unapproved aged release from introducing a native binary
 		// into a previously binary-free package and vouching for later copies
-		// on age alone, while still allowing packages that have continuously
-		// shipped native binaries (e.g. sharp, esbuild) to recompile binaries
-		// across releases.
+		// on age alone (even across multiple repeated releases such as
+		// sameelf3), while still allowing packages that have shipped native
+		// binaries since their earliest release (e.g. sharp, esbuild) to
+		// recompile across releases.
 		if w == nil || len(w.versions) == 0 {
 			return "", nil
 		}
@@ -1070,30 +1071,38 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 			(approval.Version == "" || approval.Version == anchorMeta.version) {
 			return "", nil
 		}
-		var prevOfAnchor *versionMeta
+		var older []versionMeta
 		for _, vm := range w.versions {
 			if compareSemver(vm.version, anchorMeta.version) < 0 {
-				if prevOfAnchor == nil || compareSemver(vm.version, prevOfAnchor.version) > 0 {
-					cp := vm
-					prevOfAnchor = &cp
-				}
+				older = append(older, vm)
 			}
 		}
-		if prevOfAnchor == nil {
+		if len(older) == 0 {
 			// Aged first release of a native-binary package can anchor on age alone.
 			return "", nil
 		}
-		prevFP, err := s.fetchPredecessorFingerprint(ctx, w.pkg, *prevOfAnchor, w.authHeaders, w.authScope)
-		if err != nil {
-			if isOSVRefusal(err) {
-				return "", err
+		slices.SortFunc(older, func(a, b versionMeta) int { return compareSemver(b.version, a.version) })
+		// Check both the immediate predecessor of anchor and the earliest
+		// published release (plus up to maxPredecessorBootstrapHops older
+		// releases) so publishing 2, 3, or more copies of an injected ELF after
+		// a clean initial release cannot vouch on age alone.
+		toCheck := older
+		if len(older) > maxPredecessorBootstrapHops {
+			toCheck = append(slices.Clone(older[:maxPredecessorBootstrapHops-1]), older[len(older)-1])
+		}
+		for _, prior := range toCheck {
+			prevFP, err := s.fetchPredecessorFingerprint(ctx, w.pkg, prior, w.authHeaders, w.authScope)
+			if err != nil {
+				if isOSVRefusal(err) {
+					return "", err
+				}
+				return fmt.Sprintf("continuity anchor %s holds native binary and prior release %s could not be verified", anchorMeta.version, prior.version), nil
 			}
-			return fmt.Sprintf("continuity anchor %s holds native binary and prior release %s could not be verified", anchorMeta.version, prevOfAnchor.version), nil
+			if !prevFP.Capabilities.Has(model.CapNativeBinary) {
+				return fmt.Sprintf("continuity anchor %s introduced native binary over binary-free release %s and is not a trusted baseline", anchorMeta.version, prior.version), nil
+			}
 		}
-		if prevFP.Capabilities.Has(model.CapNativeBinary) {
-			return "", nil
-		}
-		return fmt.Sprintf("continuity anchor %s introduced native binary over binary-free release %s and is not a trusted baseline", anchorMeta.version, prevOfAnchor.version), nil
+		return "", nil
 	} else if !s.anchorNeedsTrust(fp, anchorMeta) {
 		return "", nil
 	}
@@ -1151,6 +1160,70 @@ func selectContinuityAnchor(prevMeta versionMeta, older []versionMeta) *versionM
 	}
 	am := older[len(older)-1]
 	return &am
+}
+
+// enrichWarnedFlowBaseline supplies a flowdiff-only baseline when no trusted
+// predecessor exists (prevFP == nil) because the prior release was installed
+// through the proxy with ALLOW_WARN (TrustWarned). Keeping TrustWarned out of
+// capability baselines prevents multi-release capability creep, while still
+// diffing its FlowSummary prevents a Tier 1 new destination in a later release
+// from escaping flow_diff=enforce with only a warning.
+func (s *Server) enrichWarnedFlowBaseline(delta *model.DeltaReport, next model.Fingerprint, prevFP *model.Fingerprint, meta *packumentMeta) {
+	if prevFP != nil || s.skipFlowSummary() || s.cfg.Engine == nil || delta == nil || delta.FlowBaseline != "" {
+		return
+	}
+	warned := s.findWarnedFlowBaseline(next.Package, next.Version, meta)
+	if warned == nil {
+		return
+	}
+	s.cfg.Engine.EnrichFlow(delta, next, warned)
+}
+
+func (s *Server) findWarnedFlowBaseline(pkg, targetVer string, meta *packumentMeta) *model.Fingerprint {
+	decisions, err := s.cfg.Store.ListDecisions()
+	if err != nil {
+		return nil
+	}
+	var bestRec *model.DecisionRecord
+	for i := range decisions {
+		rec := &decisions[i]
+		if rec.Package != pkg || rec.State != model.TrustWarned || rec.HasMalwareAdvisory() {
+			continue
+		}
+		if rec.Version == "" || rec.Version == targetVer || compareSemver(rec.Version, targetVer) >= 0 {
+			continue
+		}
+		if s.isVersionQuarantined(pkg, rec.Version, rec.SHA512) || s.cfg.Engine.IsBlocked(pkg, rec.Version) {
+			continue
+		}
+		if bestRec == nil || compareSemver(rec.Version, bestRec.Version) > 0 {
+			bestRec = rec
+		}
+	}
+	if bestRec == nil {
+		return nil
+	}
+	sha := bestRec.SHA512
+	if sha == "" {
+		sha, err = s.cfg.Store.GetVersionSHA512(pkg, bestRec.Version)
+		if err != nil || sha == "" {
+			return nil
+		}
+	}
+	fp, err := s.cfg.Store.GetFingerprint(sha)
+	if err != nil || !s.fingerprintUsable(fp) || fp.Flow == nil {
+		return nil
+	}
+	if s.cfg.FailMode == FailClosed && validateManifestIdentityFields(pkg, bestRec.Version, fp.HasManifest, fp.ManifestName, fp.ManifestVersion) != nil {
+		return nil
+	}
+	cp := *fp
+	if meta != nil {
+		cp = withPublishTime(cp, meta.versions[bestRec.Version].publishedAt)
+	}
+	cp.Package = pkg
+	cp.Version = bestRec.Version
+	return &cp
 }
 
 // ComputeFullDelta computes the capability delta between an optional prev

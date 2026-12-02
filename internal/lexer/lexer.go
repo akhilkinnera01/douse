@@ -908,8 +908,11 @@ type scanner struct {
 	count              int
 	countOnly          bool
 	visitModule        func(string)
+	onDynamicModule    func()
 	previousModuleWord string
 	expectModule       bool
+	inCallModule       bool
+	moduleFromCall     bool
 	moduleBuf          string
 	modulePending      bool
 	moduleWantNext     bool
@@ -1001,8 +1004,17 @@ func CountTokens(src []byte) int {
 // CountModuleTokens uses the counting scanner and decodes only literals in
 // module positions, without retaining the full token stream.
 func CountModuleTokens(src []byte, visit func(string)) int {
+	return CountModuleTokensWithDynamic(src, visit, nil)
+}
+
+// CountModuleTokensWithDynamic is like CountModuleTokens and also invokes
+// onDynamic whenever a require(...) or import(...) call receives a non-literal
+// or computed module specifier (e.g. require("./" + name), require(p), or
+// require(`./${x}`)).
+func CountModuleTokensWithDynamic(src []byte, visit func(string), onDynamic func()) int {
 	s := initScanner(src, true)
 	s.visitModule = visit
+	s.onDynamicModule = onDynamic
 	s.run()
 	s.flushModule()
 	return s.count
@@ -1358,6 +1370,7 @@ func (s *scanner) flushModule() {
 	}
 	s.modulePending = false
 	s.moduleWantNext = false
+	s.moduleFromCall = false
 	s.moduleBuf = ""
 }
 
@@ -1367,6 +1380,7 @@ func (s *scanner) emitModule(tok Token) {
 		if !s.moduleWantNext && tok.Kind == TokenPunct && tok.Value == "+" {
 			s.moduleWantNext = true
 			s.expectModule = false
+			s.inCallModule = false
 			s.previousModuleWord = "+"
 			return
 		}
@@ -1375,8 +1389,15 @@ func (s *scanner) emitModule(tok Token) {
 				s.moduleBuf += part
 				s.moduleWantNext = false
 				s.expectModule = false
+				s.inCallModule = false
 				s.previousModuleWord = ""
 				return
+			}
+		}
+		if s.moduleFromCall && s.onDynamicModule != nil {
+			// require("a" + expr) or require("a".concat(...)) — computed specifier.
+			if s.moduleWantNext || !(tok.Kind == TokenPunct && (tok.Value == ")" || tok.Value == ",")) {
+				s.onDynamicModule()
 			}
 		}
 		s.flushModule()
@@ -1384,6 +1405,7 @@ func (s *scanner) emitModule(tok Token) {
 	if s.expectModule {
 		if tok.Kind == TokenPunct && tok.Value == "(" {
 			s.previousModuleWord = "("
+			s.inCallModule = true
 			return
 		}
 		if tok.IsStringLiteral() {
@@ -1391,11 +1413,17 @@ func (s *scanner) emitModule(tok Token) {
 				s.moduleBuf = val
 				s.modulePending = true
 				s.moduleWantNext = false
+				s.moduleFromCall = s.inCallModule
 				s.expectModule = false
+				s.inCallModule = false
 				s.previousModuleWord = ""
 				return
 			}
 		}
+		if s.inCallModule && s.onDynamicModule != nil && !(tok.Kind == TokenPunct && tok.Value == ")") {
+			s.onDynamicModule()
+		}
+		s.inCallModule = false
 	}
 	word := tok.Value
 	if tok.Kind == TokenIdent {
@@ -1407,7 +1435,9 @@ func (s *scanner) emitModule(tok Token) {
 			word = "from"
 		}
 	}
-	s.expectModule = word == "import" || word == "from" || (word == "(" && (s.previousModuleWord == "import" || s.previousModuleWord == "require"))
+	isCallOpen := word == "(" && (s.previousModuleWord == "import" || s.previousModuleWord == "require")
+	s.expectModule = word == "import" || word == "from" || isCallOpen
+	s.inCallModule = isCallOpen
 	s.previousModuleWord = word
 }
 

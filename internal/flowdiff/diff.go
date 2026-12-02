@@ -11,14 +11,15 @@ import (
 
 // Rules reported by Diff.
 const (
-	RuleNewConstDestination = "NEW_CONST_DESTINATION"
-	RuleNewConstRecipient   = "NEW_CONST_RECIPIENT"
-	RuleNewRemoteCodeSource = "NEW_REMOTE_CODE_SOURCE"
-	RuleNewWalletAddresses  = "NEW_WALLET_ADDRESSES"
-	RuleFlowSummaryOverflow = "FLOW_SUMMARY_OVERFLOW"
-	RuleNewRecipientLiteral = "NEW_RECIPIENT_LITERAL"
-	RuleNewInventoryLiteral = "NEW_INVENTORY_LITERAL"
-	RuleNewGlobalHook       = "NEW_GLOBAL_HOOK"
+	RuleNewConstDestination   = "NEW_CONST_DESTINATION"
+	RuleNewConstRecipient     = "NEW_CONST_RECIPIENT"
+	RuleNewRemoteCodeSource   = "NEW_REMOTE_CODE_SOURCE"
+	RuleNewWalletAddresses    = "NEW_WALLET_ADDRESSES"
+	RuleFlowSummaryOverflow   = "FLOW_SUMMARY_OVERFLOW"
+	RuleFlowSummaryIncomplete = "FLOW_SUMMARY_INCOMPLETE"
+	RuleNewRecipientLiteral   = "NEW_RECIPIENT_LITERAL"
+	RuleNewInventoryLiteral   = "NEW_INVENTORY_LITERAL"
+	RuleNewGlobalHook         = "NEW_GLOBAL_HOOK"
 )
 
 // Baseline statuses returned by Diff.
@@ -207,6 +208,12 @@ func Diff(prev, next *model.FlowSummary, c Context) ([]model.FlowFinding, string
 		d.add(model.FlowFinding{
 			Tier: 1, Rule: RuleFlowSummaryOverflow, Key: "summary|sinks",
 			Reason: fmt.Sprintf("more sink destinations or recipients than a summary keeps; %s had fewer, so new ones may be hidden", c.prevName()),
+		})
+	}
+	if next.Partial && !prev.Partial {
+		d.add(model.FlowFinding{
+			Tier: 1, Rule: RuleFlowSummaryIncomplete, Key: "summary|partial",
+			Reason: fmt.Sprintf("destination summary stopped early before scanning the entire release; %s completed in full, so new destinations may be hidden", c.prevName()),
 		})
 	}
 	slices.SortFunc(d.out, func(a, b model.FlowFinding) int {

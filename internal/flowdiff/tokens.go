@@ -79,6 +79,91 @@ func completeCallInto(c call, toks []lexer.Token, open int, dst []span) (call, i
 	return c, scanned, true
 }
 
+// computeBracketPairs precomputes matching closing indices for "(", "[", and
+// "{" in a single O(N) pass using one shared depth stack (matching splitArgs).
+// Unmatched openers map to -1.
+func computeBracketPairs(toks []lexer.Token, dst []int32, stack []int32) ([]int32, []int32) {
+	n := len(toks)
+	if cap(dst) < n {
+		dst = make([]int32, n)
+	} else {
+		dst = dst[:n]
+	}
+	for i := range dst {
+		dst[i] = -1
+	}
+	stack = stack[:0]
+	for i := 0; i < n; i++ {
+		t := &toks[i]
+		if t.Kind != lexer.TokenPunct {
+			continue
+		}
+		switch t.Value {
+		case "(", "[", "{":
+			stack = append(stack, int32(i))
+		case ")", "]", "}":
+			if len(stack) > 0 {
+				open := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				dst[open] = int32(i)
+			}
+		}
+	}
+	return dst, stack
+}
+
+// completeCallPairedInto uses precomputed bracket pairs so nested calls split
+// their arguments in O(top-level tokens) time and steps rather than O(depth^2).
+func completeCallPairedInto(c call, toks []lexer.Token, pairs []int32, open int, dst []span) (call, int, bool) {
+	args, closeIdx, scanned := splitArgsPairedInto(toks, pairs, open, dst)
+	if closeIdx < 0 || (closeIdx+1 < len(toks) && isPunct(toks[closeIdx+1], "{")) {
+		return call{}, scanned, false
+	}
+	c.open, c.close, c.args = open, closeIdx, args
+	return c, scanned, true
+}
+
+func splitArgsPairedInto(toks []lexer.Token, pairs []int32, open int, dst []span) ([]span, int, int) {
+	if open < 0 || open >= len(toks) || !isPunct(toks[open], "(") {
+		return nil, -1, 0
+	}
+	if open >= len(pairs) {
+		args, closeIdx := splitArgsInto(toks, open, dst)
+		scanned := len(toks) - open
+		if closeIdx >= 0 {
+			scanned = closeIdx - open
+		}
+		return args, closeIdx, scanned
+	}
+	closeIdx := int(pairs[open])
+	if closeIdx < 0 || closeIdx >= len(toks) || !isPunct(toks[closeIdx], ")") {
+		return nil, -1, 1
+	}
+	args := dst[:0]
+	argStart := open + 1
+	steps := 1
+	for i := open + 1; i < closeIdx; i++ {
+		steps++
+		t := &toks[i]
+		if t.Kind != lexer.TokenPunct {
+			continue
+		}
+		switch t.Value {
+		case "(", "[", "{":
+			if match := int(pairs[i]); match > i && match < closeIdx {
+				i = match
+			}
+		case ",":
+			args = append(args, span{start: argStart, toks: toks[argStart:i]})
+			argStart = i + 1
+		}
+	}
+	if argStart < closeIdx {
+		args = append(args, span{start: argStart, toks: toks[argStart:closeIdx]})
+	}
+	return args, closeIdx, steps
+}
+
 // calleeChain walks back from the "(" at toks[open] over the callee. It
 // understands member chains with "." and "?.", string subscripts
 // (window["fetch"]), optional calls (f?.()), "new", import(), require("m")

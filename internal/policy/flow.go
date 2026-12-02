@@ -38,6 +38,12 @@ func (e *Engine) flowMode() flowdiff.Mode {
 	return e.opts.FlowDiff
 }
 
+// EnrichFlow diffs the flow summaries of prev and next into delta unless
+// flow_diff is off or delta.FlowBaseline is already populated.
+func (e *Engine) EnrichFlow(delta *model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint) {
+	e.enrichFlow(delta, next, prev)
+}
+
 // enrichFlow diffs the flow summaries of prev and next into the delta,
 // unless the mode is off or a caller already did. It runs inside the policy
 // engine. Continuity checks that evaluate policy also apply the configured mode.
