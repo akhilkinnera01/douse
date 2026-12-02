@@ -127,7 +127,14 @@ func NewClient(opts Options) *Client {
 
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: timeout}
+		var transport http.RoundTripper
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr := base.Clone()
+			tr.MaxIdleConns = 64
+			tr.MaxIdleConnsPerHost = 16
+			transport = tr
+		}
+		httpClient = &http.Client{Timeout: timeout, Transport: transport}
 	}
 
 	return &Client{
