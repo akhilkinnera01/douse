@@ -1,0 +1,86 @@
+{
+  "description": "Measured process memory (Linux /proc/self/status VmHWM RSS), Go runtime heap/GC stats, wall latency, and bounded disk spill comparing pre-streaming v1.1.0 (commit 79634c6) against streaming v1.2.0 (AnalyzerVersion = 21).",
+  "environment": {
+    "os": "linux/amd64 (WSL2 Docker)",
+    "go_version": "go1.26.11",
+    "cpu": "13th Gen Intel Core i9-13900 (32 logical CPUs)",
+    "ram": "15 GiB"
+  },
+  "note_reservation_vs_rss": "Douse's --max-inflight-mb flag bounds estimated archive inspection working sets before starting analysis. Values below are measured Linux kernel peak resident set size (VmHWM) and Go runtime MemStats, not reservation estimates.",
+  "lockdiff_16x16mib": {
+    "workload": "16 concurrent 16 MiB tarballs + 18.3 MiB packuments (--max-inflight-mb=256)",
+    "before_v1_1_0": {
+      "vm_hwm_mib": 854.5,
+      "peak_heap_alloc_mib": 704.7,
+      "peak_heap_inuse_mib": 707.2,
+      "end_heap_alloc_mib": 67.9,
+      "total_alloc_mib": 2805.5,
+      "num_gc": 16,
+      "elapsed_ms": 807
+    },
+    "after_v1_2_0_with_limit": {
+      "max_memory_mb": 384,
+      "vm_hwm_mib": 30.3,
+      "peak_heap_alloc_mib": 10.3,
+      "peak_heap_inuse_mib": 13.2,
+      "end_heap_alloc_mib": 3.9,
+      "total_alloc_mib": 37.5,
+      "num_gc": 10,
+      "elapsed_ms": 297
+    },
+    "after_v1_2_0_no_limit": {
+      "max_memory_mb": 0,
+      "vm_hwm_mib": 28.2,
+      "peak_heap_alloc_mib": 10.0,
+      "peak_heap_inuse_mib": 12.6,
+      "end_heap_alloc_mib": 2.1,
+      "total_alloc_mib": 40.5,
+      "num_gc": 13,
+      "elapsed_ms": 292
+    }
+  },
+  "proxy_8x16mib": {
+    "workload": "8 concurrent 16 MiB tarballs + 18.3 MiB client packuments (--max-inflight-mb=320)",
+    "before_v1_1_0": {
+      "vm_hwm_mib": 383.3,
+      "peak_heap_alloc_mib": 317.7,
+      "peak_heap_inuse_mib": 320.3,
+      "end_heap_alloc_mib": 156.1,
+      "total_alloc_mib": 2798.4,
+      "num_gc": 35,
+      "cold_ms": 1200,
+      "warm_ms": 233
+    },
+    "after_v1_2_0_with_limit": {
+      "max_memory_mb": 512,
+      "vm_hwm_mib": 199.1,
+      "peak_heap_alloc_mib": 168.8,
+      "peak_heap_inuse_mib": 170.7,
+      "end_heap_alloc_mib": 60.8,
+      "total_alloc_mib": 645.7,
+      "num_gc": 17,
+      "cold_ms": 734,
+      "warm_ms": 60
+    },
+    "after_v1_2_0_no_limit": {
+      "max_memory_mb": 0,
+      "vm_hwm_mib": 218.7,
+      "peak_heap_alloc_mib": 166.0,
+      "peak_heap_inuse_mib": 167.9,
+      "end_heap_alloc_mib": 60.9,
+      "total_alloc_mib": 649.2,
+      "num_gc": 17,
+      "cold_ms": 764,
+      "warm_ms": 65
+    }
+  },
+  "spill_disk_verification": {
+    "source_file": "bench/results/analyzer21_throughput.json",
+    "workload": "16 concurrent 4.0 MiB compressed tarballs (> 1 MiB spill threshold)",
+    "peak_spill_disk_mib": 64.06,
+    "total_alloc_mib": 157.0,
+    "num_gc": 1,
+    "gc_pause_total_ms": 0.97,
+    "temp_files_remaining_after_completion": 0
+  }
+}
