@@ -27,6 +27,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	lockfilePath := fs.String("lockfile", "package-lock.json", "lockfile path to compare when using --base")
 	offline := fs.Bool("offline", false, "check lockfile metadata only without fetching tarballs")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
+	compareProfile := fs.String("compare-profile", "", "optional second policy profile to dry-run for impact comparison (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	flowDiffFlag := fs.String("flow-diff", "", "flow diff mode (off|shadow|warn|enforce); overrides the policy file")
 	registry := fs.String("registry", "https://registry.npmjs.org", "upstream npm registry URL for tarball fetches and host allowlist")
@@ -37,12 +38,13 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive inspection memory budget in MiB")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
+	markdownOut := fs.Bool("markdown", false, "output single-comment GitHub PR Markdown summary")
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	const lockdiffUsage = "usage: capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif]"
+	const lockdiffUsage = "usage: capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]"
 
 	lockfileFlagSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -128,6 +130,24 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	var (
+		parsedCompare policy.Profile
+		compareEngine *policy.Engine
+	)
+	if strings.TrimSpace(*compareProfile) != "" {
+		parsedCompare, err = policy.ParseProfile(*compareProfile)
+		if err != nil {
+			return err
+		}
+		cmpOpts, err := policy.OptionsForProfile(parsedCompare)
+		if err != nil {
+			return err
+		}
+		cmpOpts.FlowDiff = effectiveFlow
+		cmpOpts.OSVClient = osvClient
+		compareEngine = policy.NewEngine(cmpOpts)
+	}
+
 	rep, err := lockdiff.Evaluate(context.Background(), baseLF, headLF, lockdiff.Options{
 		Offline:          *offline,
 		RegistryURL:      *registry,
@@ -137,6 +157,8 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		MaxInFlightBytes: mbToOptionBytes(*maxInFlightMB),
 		TarballLimits:    tarball.DefaultLimits(),
 		Engine:           engine,
+		CompareProfile:   parsedCompare,
+		CompareEngine:    compareEngine,
 		OSVClient:        osvClient,
 		Profile:          parsedProfile,
 		FlowDiff:         effectiveFlow,
@@ -155,6 +177,8 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		if err := writePrettyJSON(stdout, rep); err != nil {
 			return err
 		}
+	} else if *markdownOut {
+		fmt.Fprint(stdout, lockdiff.ToMarkdown(version, rep))
 	} else {
 		printLockdiffReport(stdout, rep)
 	}
@@ -294,11 +318,40 @@ func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 			trans = it.Change.PrevVersion + " -> " + it.Change.NextVersion
 		}
 		line := fmt.Sprintf("  %-15s %-18s %s (%s)", it.Decision, it.Change.Kind, it.Change.Package, trans)
+		if it.ReviewID != "" {
+			line += " [" + it.ReviewID + "]"
+		}
 		if it.Error != "" {
 			line += " — ERROR: " + it.Error
 		} else if strings.TrimSpace(it.Reason) != "" {
 			line += " — " + it.Reason
 		}
 		fmt.Fprintln(w, line)
+		if len(it.DependencyPaths) > 0 {
+			fmt.Fprintf(w, "      via: %s\n", it.DependencyPaths[0])
+		}
+	}
+	if cmp := rep.PolicyComparison; cmp != nil {
+		fmt.Fprintf(w, "\nPolicy Dry-Run Impact (%s -> %s):\n", cmp.BaseProfile, cmp.CompareProfile)
+		if len(cmp.NewlyQuarantined) == 0 && len(cmp.NewlyWarned) == 0 && len(cmp.NewlyAllowed) == 0 {
+			fmt.Fprintln(w, "  No verdict changes between profiles on this diff.")
+			return
+		}
+		if len(cmp.NewlyQuarantined) > 0 {
+			wsNote := ""
+			if len(cmp.AffectedWorkspaces) > 0 {
+				wsNote = fmt.Sprintf(" (workspaces: %s)", strings.Join(cmp.AffectedWorkspaces, ", "))
+			}
+			fmt.Fprintf(w, "  Newly quarantined: %d%s\n", len(cmp.NewlyQuarantined), wsNote)
+			for _, d := range cmp.NewlyQuarantined {
+				fmt.Fprintf(w, "    - %s@%s (%s -> %s): %s\n", d.Package, d.Version, d.BaseDecision, d.CompareDecision, d.CompareReason)
+			}
+		}
+		if len(cmp.NewlyWarned) > 0 {
+			fmt.Fprintf(w, "  Newly warned: %d\n", len(cmp.NewlyWarned))
+		}
+		if len(cmp.NewlyAllowed) > 0 {
+			fmt.Fprintf(w, "  Newly allowed: %d\n", len(cmp.NewlyAllowed))
+		}
 	}
 }
