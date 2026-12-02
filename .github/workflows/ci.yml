@@ -75,6 +75,20 @@ jobs:
               process.exit(1);
             }
           ' "$verify_json"
+      - name: Balanced-profile install + use gate (esbuild, TypeScript, scan, and doctor)
+        run: |
+          mkdir -p /tmp/capgate-use && cd /tmp/capgate-use
+          npm init -y
+          "${GITHUB_WORKSPACE}/bin/capgate" run --profile balanced --data-dir /tmp/capgate-use-data -- npm install esbuild typescript
+          ./node_modules/.bin/esbuild --version
+          out=$(printf 'const ok: number = 42; console.log("ok:" + ok);\n' | ./node_modules/.bin/esbuild --loader=ts | node)
+          echo "esbuild bundle output: $out"
+          test "$out" = "ok:42"
+          printf '{"compilerOptions":{"strict":true,"noEmit":true}}\n' > tsconfig.json
+          printf 'export const answer: number = 42;\n' > index.ts
+          ./node_modules/.bin/tsc --noEmit
+          "${GITHUB_WORKSPACE}/bin/capgate" scan --lockfile package-lock.json --data-dir /tmp/capgate-use-data
+          "${GITHUB_WORKSPACE}/bin/capgate" doctor --data-dir /tmp/capgate-use-data
 
   docker-hardened-smoke:
     runs-on: ubuntu-latest

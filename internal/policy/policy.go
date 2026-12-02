@@ -65,6 +65,13 @@ func NewEngine(opts Options) *Engine {
 	return &Engine{opts: opts}
 }
 
+// QuarantinesPlatformBinaryRecompile reports whether this policy quarantines
+// same-path binary recompiles in pure OS+CPU platform-binary packages (e.g.
+// strict profile).
+func (e *Engine) QuarantinesPlatformBinaryRecompile() bool {
+	return e != nil && e.opts.QuarantinePlatformBinaryRecompile
+}
+
 // Evaluate computes the policy verdict for next (optionally compared against prev).
 func (e *Engine) Evaluate(
 	delta model.DeltaReport,
