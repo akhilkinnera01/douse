@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="Douse favicon">
+  <rect width="64" height="64" rx="14" fill="#111111"/>
+  <rect x="11" y="11" width="9" height="42" rx="2" fill="#F4F4F5"/>
+  <path d="M25.5 11H32C43.598 11 53 20.402 53 32C53 43.598 43.598 53 32 53H25.5V44H32C38.6274 44 44 38.6274 44 32C44 25.3726 38.6274 20 32 20H25.5V11Z" fill="#F4F4F5"/>
+  <path d="M32 24.5L39.5 32L32 39.5L24.5 32L32 24.5Z" fill="#FF694D"/>
+</svg>
