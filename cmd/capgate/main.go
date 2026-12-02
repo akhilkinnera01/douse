@@ -34,7 +34,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
-const version = "v1.1.0"
+const version = "v1.1.1"
 
 // runSlowCheckAfter controls how long a single package check in `capgate run`
 // may take before printing a single-line progress message on stderr.

@@ -4,18 +4,29 @@ Ready-to-copy workflows for running Capgate in pull requests, scheduled lockfile
 
 ### Installing `capgate` in CI
 
-Pin an explicit release tag rather than `@latest` so CI always runs a CLI that supports `--markdown`, `--compare-profile`, `scan`, and exit-code separation (`0` clean / `1` blocking findings / `2` operational error):
+Pin an explicit release tag rather than `@latest` so CI always runs a CLI that supports `--markdown`, `--compare-profile`, `scan`, and exit-code separation (`0` clean / `1` blocking findings / `2` operational error).
+
+**Option A — Prebuilt GitHub Release tarball + SHA-256 verification (fastest, no Go toolchain required):**
 
 ```bash
-# Public release via Go module proxy (Go 1.26, zero external Go dependencies)
-go install github.com/akhilkinnera01/capgate/cmd/capgate@v1.1.0
+VERSION=1.1.1
+curl -fsSL "https://github.com/akhilkinnera01/capgate/releases/download/v${VERSION}/capgate_${VERSION}_linux_amd64.tar.gz" -o capgate.tar.gz
+curl -fsSL "https://github.com/akhilkinnera01/capgate/releases/download/v${VERSION}/checksums.txt" -o checksums.txt
+grep "capgate_${VERSION}_linux_amd64.tar.gz" checksums.txt | sed "s/capgate_${VERSION}_linux_amd64.tar.gz/capgate.tar.gz/" | sha256sum -c -
+tar -xzf capgate.tar.gz capgate && sudo mv capgate /usr/local/bin/capgate
 ```
 
-If you host a private fork, run in an air-gapped runner, or want to test an unreleased branch before tagging, build directly from a pinned commit instead of `go install`:
+**Option B — `go install` (requires public repository access or `GOPRIVATE` authentication):**
 
 ```bash
-git clone --depth 1 --branch v1.1.0 https://github.com/akhilkinnera01/capgate.git /tmp/capgate-src
-(cd /tmp/capgate-src && CGO_ENABLED=0 go build -o /usr/local/bin/capgate ./cmd/capgate)
+go install github.com/akhilkinnera01/capgate/cmd/capgate@v1.1.1
+```
+
+**Option C — Build from a pinned source checkout (private forks, air-gapped runners, or pre-tag testing; Go 1.26, zero external Go modules):**
+
+```bash
+git clone --depth 1 --branch v1.1.1 https://github.com/akhilkinnera01/capgate.git /tmp/capgate-src
+(cd /tmp/capgate-src && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/capgate ./cmd/capgate)
 ```
 
 ---
@@ -65,8 +76,9 @@ jobs:
           go-version: "1.26.x"
 
       - name: Install capgate
-        # Pin a published tag, or build from a pinned source checkout for private forks.
-        run: go install github.com/akhilkinnera01/capgate/cmd/capgate@v1.1.0
+        # Uses `go install` when the repo is public (or authenticated via GOPRIVATE);
+        # for private repos without Go auth, use Option A (release tarball + checksums.txt) above.
+        run: go install github.com/akhilkinnera01/capgate/cmd/capgate@v1.1.1
 
       - name: Diff lockfile and render PR comment
         id: lockdiff
@@ -172,8 +184,9 @@ jobs:
           go-version: "1.26.x"
 
       - name: Install capgate
-        # Pin a published tag, or build from a pinned source checkout for private forks.
-        run: go install github.com/akhilkinnera01/capgate/cmd/capgate@v1.1.0
+        # Uses `go install` when the repo is public (or authenticated via GOPRIVATE);
+        # for private repos without Go auth, use Option A (release tarball + checksums.txt) above.
+        run: go install github.com/akhilkinnera01/capgate/cmd/capgate@v1.1.1
 
       - name: Scan package-lock.json against OSV batch advisories
         id: scan
