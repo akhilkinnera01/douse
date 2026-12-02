@@ -38,7 +38,7 @@ import (
 const (
 	defaultRegistryURL       = "https://registry.npmjs.org"
 	defaultConcurrency       = 8
-	defaultFetchTimeout      = 45 * time.Second
+	defaultFetchTimeout      = 60 * time.Second
 	defaultMaxInFlightBytes  = 256 << 20 // 256 MiB archive inspection budget (matches proxy archive share)
 	defaultMaxPackumentBytes = 64 << 20  // 64 MiB cap on upstream packument JSON
 	maxLockfileEntries       = 100_000
@@ -1064,8 +1064,24 @@ func selectAgedPredecessor(
 	if len(cands) == 0 {
 		return model.Fingerprint{}, "", false
 	}
-	// Try newest strictly-older aged candidates first.
-	slices.SortFunc(cands, func(a, b candidate) int { return cmpSemver(b.version, a.version) })
+	// Try newest strictly-older aged candidates first, preferring stable
+	// releases ahead of prereleases when the target itself is stable (matching
+	// proxy predecessor selection so e.g. 0.35.6 diffs against 0.35.5 rather
+	// than 0.35.6-rc.0).
+	targetStable := !strings.Contains(targetVer, "-")
+	slices.SortFunc(cands, func(a, b candidate) int {
+		if targetStable {
+			aPre := strings.Contains(a.version, "-")
+			bPre := strings.Contains(b.version, "-")
+			if aPre != bPre {
+				if !aPre {
+					return -1
+				}
+				return 1
+			}
+		}
+		return cmpSemver(b.version, a.version)
+	})
 	if len(cands) > maxAgedCandidates {
 		cands = cands[:maxAgedCandidates]
 	}
