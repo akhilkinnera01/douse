@@ -221,7 +221,8 @@ func (g *Graph) resolveEdge(fromPath, depName string) string {
 
 // TracePaths returns up to maxPaths shortest human-readable dependency chains
 // from the root project or monorepo workspaces to pkg@ver (or any version of
-// pkg when ver is empty), along with the deduplicated list of owning workspaces.
+// pkg when ver is empty), along with the complete deduplicated list of owning
+// workspaces that reach pkg@ver (not truncated by maxPaths).
 func (g *Graph) TracePaths(pkg, ver string, maxPaths int) (paths []string, workspaces []string) {
 	if g == nil || pkg == "" {
 		return nil, nil
@@ -234,15 +235,14 @@ func (g *Graph) TracePaths(pkg, ver string, maxPaths int) (paths []string, works
 	seenWS := make(map[string]bool)
 
 	for _, start := range g.roots {
-		if len(paths) >= maxPaths {
-			break
-		}
 		foundPath := g.bfsFromRoot(start, pkg, ver)
-		if foundPath == "" || seenPaths[foundPath] {
+		if foundPath == "" {
 			continue
 		}
-		seenPaths[foundPath] = true
-		paths = append(paths, foundPath)
+		if len(paths) < maxPaths && !seenPaths[foundPath] {
+			seenPaths[foundPath] = true
+			paths = append(paths, foundPath)
+		}
 
 		wsLabel := g.workspaceLabel(start)
 		if wsLabel != "" && !seenWS[wsLabel] {
@@ -265,12 +265,11 @@ func (g *Graph) TracePaths(pkg, ver string, maxPaths int) (paths []string, works
 		}
 		slices.Sort(matched)
 		for _, p := range matched {
-			if len(paths) >= maxPaths {
-				break
+			if len(paths) < maxPaths {
+				n := g.nodes[p]
+				label := formatNodeStep(n, "")
+				paths = append(paths, label+" ("+p+")")
 			}
-			n := g.nodes[p]
-			label := formatNodeStep(n, "")
-			paths = append(paths, label+" ("+p+")")
 			if ws := workspaceFromNodePath(p); ws != "" && !seenWS[ws] {
 				seenWS[ws] = true
 				workspaces = append(workspaces, ws)

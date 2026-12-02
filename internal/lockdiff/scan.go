@@ -28,12 +28,13 @@ const (
 
 // ScanOptions configures a fast scheduled/on-demand lockfile monitor scan.
 type ScanOptions struct {
-	LockfilePath  string
-	OSVClient     *osv.Client
-	OSVFailClosed bool
-	Store         *store.Store
-	FailOnCVE     bool
-	Now           func() time.Time
+	LockfilePath     string
+	OSVClient        *osv.Client
+	OSVFailClosed    bool
+	Store            *store.Store
+	LocalStoreStatus string // optional explicit source state: "checked", "not_found", or "disabled"
+	FailOnCVE        bool
+	Now              func() time.Time
 }
 
 // ScanFinding captures one affected package version in the scanned lockfile.
@@ -65,6 +66,8 @@ type ScanReport struct {
 	ScannedAt            time.Time     `json:"scanned_at"`
 	TotalPackages        int           `json:"total_packages"`
 	OSVEnabled           bool          `json:"osv_enabled"`
+	OSVStatus            string        `json:"osv_status,omitempty"`
+	LocalStoreStatus     string        `json:"local_store_status,omitempty"`
 	OSVUnavailable       bool          `json:"osv_unavailable,omitempty"`
 	OSVError             string        `json:"osv_error,omitempty"`
 	FailOnCVE            bool          `json:"fail_on_cve"`
@@ -135,13 +138,28 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 	}
 	slices.Sort(orderedKeys)
 
+	localStoreStatus := strings.TrimSpace(opts.LocalStoreStatus)
+	if localStoreStatus == "" {
+		if opts.Store != nil {
+			localStoreStatus = "checked"
+		} else {
+			localStoreStatus = "not_found"
+		}
+	}
+	osvStatus := "disabled"
+	if opts.OSVClient != nil {
+		osvStatus = "checked"
+	}
+
 	rep := &ScanReport{
-		Lockfile:      opts.LockfilePath,
-		ScannedAt:     nowFn().UTC(),
-		TotalPackages: len(orderedKeys),
-		OSVEnabled:    opts.OSVClient != nil,
-		FailOnCVE:     opts.FailOnCVE,
-		Findings:      []ScanFinding{},
+		Lockfile:         opts.LockfilePath,
+		ScannedAt:        nowFn().UTC(),
+		TotalPackages:    len(orderedKeys),
+		OSVEnabled:       opts.OSVClient != nil,
+		OSVStatus:        osvStatus,
+		LocalStoreStatus: localStoreStatus,
+		FailOnCVE:        opts.FailOnCVE,
+		Findings:         []ScanFinding{},
 	}
 
 	// 1. Batch-query OSV for every unique pkg@ver in the lockfile.
@@ -156,6 +174,7 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 		osvRes = res
 		if err != nil {
 			rep.OSVUnavailable = true
+			rep.OSVStatus = "unavailable"
 			rep.OSVError = err.Error()
 		}
 	}
@@ -320,6 +339,36 @@ func formatAdvisoryList(ids []string, omitted int, fallback string) string {
 	return out
 }
 
+// ReportOSVStatus returns the normalized OSV source state ("checked",
+// "unavailable", or "disabled") for display in CLI and Markdown reports.
+func ReportOSVStatus(rep *ScanReport) string {
+	if rep == nil {
+		return "disabled"
+	}
+	if rep.OSVStatus != "" {
+		return rep.OSVStatus
+	}
+	if !rep.OSVEnabled {
+		return "disabled"
+	}
+	if rep.OSVUnavailable {
+		return "unavailable"
+	}
+	return "checked"
+}
+
+// ReportLocalStoreStatus returns the normalized local-store source state
+// ("checked", "not_found", or "disabled") for display in CLI and Markdown reports.
+func ReportLocalStoreStatus(rep *ScanReport) string {
+	if rep == nil {
+		return "not_found"
+	}
+	if rep.LocalStoreStatus != "" {
+		return rep.LocalStoreStatus
+	}
+	return "not_found"
+}
+
 // ScanToMarkdown renders a scheduled-monitor Markdown report suitable for
 // opening, updating, or closing a GitHub issue in place via ScanCommentMarker.
 func ScanToMarkdown(capgateVersion string, rep *ScanReport) string {
@@ -344,8 +393,8 @@ func ScanToMarkdown(capgateVersion string, rep *ScanReport) string {
 	if lockName == "" {
 		lockName = "package-lock.json"
 	}
-	fmt.Fprintf(&b, "`capgate %s` · lockfile: `%s` · packages checked: **%d** · malware: **%d** · local quarantines: **%d** · CVEs: **%d**\n\n",
-		capgateVersion, escapeMDInline(lockName), rep.TotalPackages, rep.MalwareCount, rep.LocalQuarantineCount, rep.CVECount)
+	fmt.Fprintf(&b, "`capgate %s` · lockfile: `%s` · sources: `osv=%s`, `local_store=%s` · packages checked: **%d** · malware: **%d** · local quarantines: **%d** · CVEs: **%d**\n\n",
+		capgateVersion, escapeMDInline(lockName), ReportOSVStatus(rep), ReportLocalStoreStatus(rep), rep.TotalPackages, rep.MalwareCount, rep.LocalQuarantineCount, rep.CVECount)
 
 	if rep.OSVUnavailable {
 		fmt.Fprintf(&b, "> **Warning:** OSV lookup was incomplete (`%s`). Results below reflect local decisions and any completed OSV batches only.\n\n",
@@ -366,9 +415,14 @@ func ScanToMarkdown(capgateVersion string, rep *ScanReport) string {
 	}
 
 	if len(blocking) == 0 && len(advisory) == 0 {
-		if rep.OSVUnavailable {
+		switch {
+		case rep.OSVUnavailable:
 			b.WriteString("No findings recorded before OSV became unavailable; re-run once OSV is reachable.\n")
-		} else {
+		case !rep.OSVEnabled:
+			b.WriteString("No locally quarantined packages or recorded malware marks found in this lockfile (live OSV lookup was disabled).\n")
+		case ReportLocalStoreStatus(rep) != "checked":
+			b.WriteString("No newly disclosed OSV malware advisories or CVEs found in this lockfile (no local capgate store checked).\n")
+		default:
 			b.WriteString("No newly disclosed OSV malware advisories, CVEs, or locally quarantined packages found in this lockfile.\n")
 		}
 		return b.String()
