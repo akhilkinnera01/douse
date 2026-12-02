@@ -869,6 +869,15 @@ func binaryFormatSize(data []byte, totalSize int64) string {
 	if bytes.HasPrefix(data, []byte("MZ")) {
 		return "pe"
 	}
+	if len(data) >= 20 && totalSize >= 20 {
+		magic16 := binary.BigEndian.Uint16(data[:2])
+		if magic16 == 0x01df || (magic16 == 0x01f7 && len(data) >= 24 && totalSize >= 24) {
+			nscns := binary.BigEndian.Uint16(data[2:4])
+			if nscns > 0 && nscns <= 4096 {
+				return "xcoff"
+			}
+		}
+	}
 	if len(data) < 4 {
 		return ""
 	}

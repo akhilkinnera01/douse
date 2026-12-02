@@ -509,6 +509,22 @@ func TestInspectStreamsLargeNativeBinariesAndUnimportedAssets(t *testing.T) {
 	if _, err := InspectBytes(tgzScript, limits); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("oversized non-binary bin script expected ErrLimitExceeded, got %v", err)
 	}
+
+	// Oversized AIX XCOFF32 (0x01DF) and XCOFF64 (0x01F7) binaries stream and hash cleanly.
+	xcoff32 := append([]byte{0x01, 0xdf, 0x00, 0x04}, bytes.Repeat([]byte{0x00}, 12<<10)...)
+	xcoff64 := append([]byte{0x01, 0xf7, 0x00, 0x06}, bytes.Repeat([]byte{0x00}, 12<<10)...)
+	tgzXCOFF := buildTarball(t, []tarEntry{
+		{name: "package/package.json", body: []byte(`{"name":"@typescript/typescript-aix-ppc64","version":"7.0.2","os":["aix"],"cpu":["ppc64"]}`)},
+		{name: "package/lib/tsc32", body: xcoff32},
+		{name: "package/lib/tsc64", body: xcoff64},
+	})
+	resX, err := InspectBytes(tgzXCOFF, limits)
+	if err != nil {
+		t.Fatalf("InspectBytes on oversized XCOFF binaries failed: %v", err)
+	}
+	if len(resX.BinaryDigests) != 2 || len(resX.NativeBinaries) != 2 {
+		t.Fatalf("expected 2 XCOFF native binaries detected, got digests=%v native=%v", resX.BinaryDigests, resX.NativeBinaries)
+	}
 }
 
 func TestInspectFollowsConcatenatedRequireNonJSModule(t *testing.T) {

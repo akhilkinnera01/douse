@@ -1184,6 +1184,23 @@ func normalizeCoupledFilePath(raw string) string {
 	return dir + stem + rest
 }
 
+// normalizeBinaryPath masks embedded 3-part semver tags in native binary
+// filenames (e.g. `package/lib/sharp-linux-x64-0.35.6.node` ->
+// `package/lib/sharp-linux-x64-*.node` and `package/lib/libvips-cpp.so.8.18.8`
+// -> `package/lib/libvips-cpp.so.*`) so version-stamped platform binaries match
+// 1:1 across releases while any renamed or newly added binary path stays distinct.
+func normalizeBinaryPath(raw string) string {
+	norm := strings.ReplaceAll(strings.TrimPrefix(strings.TrimSpace(raw), "./"), "\\", "/")
+	slash := strings.LastIndexByte(norm, '/')
+	dir := ""
+	base := norm
+	if slash >= 0 {
+		dir = norm[:slash+1]
+		base = norm[slash+1:]
+	}
+	return dir + maskSemverSegments(base)
+}
+
 // maskSemverSegments replaces 3-part numeric semver tokens (`X.Y.Z`, optionally
 // preceded by 'v') bounded by '-', '_', or '.' (or end of stem) with `*`.
 func maskSemverSegments(stem string) string {
