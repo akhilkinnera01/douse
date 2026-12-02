@@ -130,10 +130,49 @@ func (entry *moduleEntry) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// PlatformList decodes package.json "os" and "cpu" selectors, tolerating
+// single-string values or malformed non-string entries without failing manifest
+// parsing.
+type PlatformList []string
+
+func (p *PlatformList) UnmarshalJSON(raw []byte) error {
+	*p = nil
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil
+		}
+		for _, it := range items {
+			var s string
+			if err := json.Unmarshal(it, &s); err == nil {
+				if s = strings.TrimSpace(s); s != "" {
+					*p = append(*p, s)
+				}
+			}
+		}
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			if s = strings.TrimSpace(s); s != "" {
+				*p = []string{s}
+			}
+		}
+	}
+	return nil
+}
+
 // PackageJSON holds the security-relevant fields extracted from package/package.json.
 type PackageJSON struct {
 	Name                 string            `json:"name"`
 	Version              string            `json:"version"`
+	OS                   PlatformList      `json:"os,omitempty"`
+	CPU                  PlatformList      `json:"cpu,omitempty"`
 	Main                 moduleEntry       `json:"main,omitempty"`
 	Module               moduleEntry       `json:"module,omitempty"`
 	Exports              json.RawMessage   `json:"exports,omitempty"`
@@ -143,6 +182,22 @@ type PackageJSON struct {
 	Dependencies         map[string]string `json:"dependencies,omitempty"`
 	OptionalDependencies map[string]string `json:"optionalDependencies,omitempty"`
 	Gypfile              bool              `json:"gypfile,omitempty"`
+}
+
+// HasPlatformTarget reports whether package.json declares at least one
+// positive target OS and at least one positive target CPU (e.g. "os":["linux"],
+// "cpu":["x64"]), as used by npm platform-specific native-binary packages.
+func (p PackageJSON) HasPlatformTarget() bool {
+	return hasPositiveSelector(p.OS) && hasPositiveSelector(p.CPU)
+}
+
+func hasPositiveSelector(list PlatformList) bool {
+	for _, item := range list {
+		if item != "" && !strings.HasPrefix(item, "!") {
+			return true
+		}
+	}
+	return false
 }
 
 // BinTargets returns normalized archive-relative paths declared in package.json "bin".

@@ -35,7 +35,7 @@ var fileScratchPool = sync.Pool{
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 18
+const AnalyzerVersion = 19
 
 const (
 	maxSnippetLen      = 160
@@ -471,6 +471,12 @@ func (s *fileScan) analyze(
 	var seenURLInline [8]string
 	seenURLInlineLen := 0
 	var seenCleanURLStrings map[string]struct{}
+	type schemelessHostHit struct {
+		host  string
+		label string
+		line  int
+	}
+	var schemelessHits []schemelessHostHit
 
 	for i := 0; i < nTokens; i++ {
 		tok := &tokens[i]
@@ -513,6 +519,15 @@ func (s *fileScan) analyze(
 								}
 							}
 							seenCleanURLStrings[tok.Value] = struct{}{}
+						}
+					} else if len(schemelessHits) < 32 {
+						allowBareIP := isHostPropertyValue(tokens, i)
+						if shHost, shLabel, ok := extractSchemelessSuspiciousHost(tok.Value, allowBareIP); ok {
+							schemelessHits = append(schemelessHits, schemelessHostHit{
+								host:  shHost,
+								label: shLabel,
+								line:  tok.Line,
+							})
 						}
 					}
 				}
@@ -652,6 +667,18 @@ func (s *fileScan) analyze(
 		addEvidence(model.CapDynamicReflection|model.CapObfuscation, charCodeFirstLine, fmt.Sprintf("repeated String.fromCharCode/fromCodePoint calls (%d occurrences) reconstructing strings", charCodeCalls))
 	}
 
+	// 3c. Schemeless OAST/webhook/tunnel/host-IP literals inside network-capable files
+	// (catches `https.request({hostname: "abc.oastify.com"})`, `dns.lookup(hex + ".xyz.interact.sh")`,
+	// and `net.connect({host: "185.x.x.x"})` without flagging docs or version strings).
+	if len(schemelessHits) > 0 && caps.Has(model.CapNetEgress) {
+		for _, h := range schemelessHits {
+			egressHosts.add(boundEgressName(h.host))
+			label := boundEgressName(h.label)
+			suspiciousEgress.add(label)
+			addEvidence(model.CapNetEgress, h.line, fmt.Sprintf("references schemeless suspicious egress sink %q", label))
+		}
+	}
+
 	// 4. Base64/hex decoding paired with exec / eval / dynamic or same-statement require.
 	if len(base64Calls) > 0 {
 		for _, bc := range base64Calls {
@@ -690,6 +717,7 @@ type PackageExtras struct {
 	HasManifest          bool
 	ManifestName         string
 	ManifestVersion      string
+	HasPlatformTarget    bool
 	SkipFlow             bool
 }
 
@@ -701,6 +729,7 @@ type FingerprintInput struct {
 	HasManifest          bool
 	ManifestName         string
 	ManifestVersion      string
+	HasPlatformTarget    bool
 	Scripts              map[string]string
 	HasBindingGyp        bool
 	Files                map[string][]byte
@@ -747,6 +776,7 @@ func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 			HasManifest:          in.HasManifest,
 			ManifestName:         in.ManifestName,
 			ManifestVersion:      in.ManifestVersion,
+			HasPlatformTarget:    in.HasPlatformTarget,
 			SkipFlow:             in.SkipFlow,
 		},
 		true,
@@ -1010,6 +1040,25 @@ func buildFingerprint(
 	fp.EgressHosts = egressHosts.sorted()
 	fp.SuspiciousEgress = suspiciousEgress.sorted()
 
+	// Identify pure OS+CPU platform native-binary distribution packages (e.g.
+	// @esbuild/linux-x64, @next/swc-linux-x64-gnu, @rolldown/binding-*, @img/sharp-*):
+	// requires positive os+cpu selectors in package.json, native binary presence,
+	// zero JS/hook/gyp/WASM/MCP/egress/non-registry-dep capabilities.
+	fp.PlatformBinaryPackage = extras.HasPlatformTarget &&
+		fp.HasManifest &&
+		len(fp.BinaryDigests) > 0 &&
+		len(extras.NativeBinaries) > 0 &&
+		len(extras.WasmModules) == 0 &&
+		fp.Capabilities == model.CapNativeBinary &&
+		!fp.HasBindingGyp &&
+		len(fp.Scripts) == 0 &&
+		len(fp.FileCaps) == 0 &&
+		len(fp.NonstandardModules) == 0 &&
+		len(fp.EgressHosts) == 0 &&
+		len(fp.SuspiciousEgress) == 0 &&
+		len(fp.NonRegistryDeps) == 0 &&
+		len(fp.MCPArtifacts) == 0
+
 	if flow != nil {
 		fp.Flow = flow.Finish()
 	} else {
@@ -1051,6 +1100,19 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 		}
 	}
 	slices.Sort(report.ChangedBinaries)
+	if prev != nil && prev.PlatformBinaryPackage && next.PlatformBinaryPackage &&
+		len(report.ChangedBinaries) > 0 && len(next.BinaryDigests) > 0 {
+		samePaths := true
+		for name := range next.BinaryDigests {
+			if _, existed := prev.BinaryDigests[name]; !existed {
+				samePaths = false
+				break
+			}
+		}
+		if samePaths {
+			report.PlatformBinaryRecompile = true
+		}
+	}
 	if prev == nil {
 		report.Added = next.Capabilities
 		if len(next.Evidence) > 0 {

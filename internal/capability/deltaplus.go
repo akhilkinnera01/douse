@@ -56,31 +56,42 @@ var ignoredEgressHosts = map[string]bool{
 
 var suspiciousEgress2Label = map[string]bool{
 	"webhook.site":         true,
+	"webhook-test.com":     true,
 	"pipedream.net":        true,
 	"requestbin.net":       true,
 	"requestbin.com":       true,
+	"requestcatcher.com":   true,
+	"beeceptor.com":        true,
 	"hookbin.com":          true,
 	"oastify.com":          true,
 	"interact.sh":          true,
+	"interactsh.com":       true,
 	"oast.pro":             true,
 	"oast.live":            true,
 	"oast.site":            true,
 	"oast.online":          true,
 	"oast.fun":             true,
 	"oast.me":              true,
+	"oast.io":              true,
 	"burpcollaborator.net": true,
+	"burpcollaborator.com": true,
 	"dnslog.cn":            true,
 	"ceye.io":              true,
 	"canarytokens.com":     true,
 	"ngrok.io":             true,
 	"ngrok-free.app":       true,
+	"ngrok-free.dev":       true,
 	"ngrok.app":            true,
 	"trycloudflare.com":    true,
 	"localtunnel.me":       true,
+	"loca.lt":              true,
 	"serveo.net":           true,
 	"pastebin.com":         true,
 	"paste.ee":             true,
+	"hastebin.com":         true,
+	"dpaste.org":           true,
 	"transfer.sh":          true,
+	"bashupload.com":       true,
 	"0x0.st":               true,
 }
 
@@ -90,6 +101,7 @@ var suspiciousEgressHostPaths = []struct {
 }{
 	{"discord.com", "/api/webhooks"},
 	{"discordapp.com", "/api/webhooks"},
+	{"hooks.slack.com", "/services/"},
 }
 
 // propagateConstStrings performs single-pass constant string propagation for
@@ -859,6 +871,126 @@ func classifySuspiciousEgress(host, rawPath string) (string, bool) {
 	return "", false
 }
 
+// isHostPropertyValue reports whether tokens[idx] is the value of a `host` or
+// `hostname` object literal property (e.g. `{ hostname: "45.133.1.2" }`).
+func isHostPropertyValue(tokens []lexer.Token, idx int) bool {
+	if idx < 2 || tokens[idx-1].Kind != lexer.TokenPunct || tokens[idx-1].Value != ":" {
+		return false
+	}
+	key := tokens[idx-2]
+	if key.Kind != lexer.TokenIdent && key.Kind != lexer.TokenString {
+		return false
+	}
+	return key.Value == "host" || key.Value == "hostname"
+}
+
+var benignPublicDNSResolvers = map[string]bool{
+	"1.1.1.1":         true,
+	"1.0.0.1":         true,
+	"8.8.8.8":         true,
+	"8.8.4.4":         true,
+	"9.9.9.9":         true,
+	"149.112.112.112": true,
+	"208.67.222.222":  true,
+	"208.67.220.220":  true,
+}
+
+var (
+	rfc5737TestNet1 = netip.MustParsePrefix("192.0.2.0/24")
+	rfc5737TestNet2 = netip.MustParsePrefix("198.51.100.0/24")
+	rfc5737TestNet3 = netip.MustParsePrefix("203.0.113.0/24")
+	rfc6598CGNAT    = netip.MustParsePrefix("100.64.0.0/10")
+	ipv4Broadcast   = netip.MustParseAddr("255.255.255.255")
+)
+
+// extractSchemelessSuspiciousHost detects bare OAST/webhook/tunnel hostnames
+// (including leading-dot suffixes such as ".xyz.oastify.com" used in DNS exfil)
+// and host-context raw public IPv4 literals (such as `hostname: "185.x.x.x"` or
+// `"45.x.x.x:8080"`) in literals without an http(s):// scheme.
+func extractSchemelessSuspiciousHost(raw string, allowBareIP bool) (host, label string, ok bool) {
+	if len(raw) < 7 || len(raw) > 256 || strings.Contains(raw, "://") {
+		return "", "", false
+	}
+	s := strings.TrimSpace(raw)
+	if len(s) < 7 || strings.ContainsAny(s, " \t\r\n<>\"'`\\") {
+		return "", "", false
+	}
+	// Trim optional leading dot (`.abc.oastify.com` in template DNS exfil).
+	leadingDot := strings.HasPrefix(s, ".")
+	if leadingDot {
+		s = strings.TrimLeft(s, ".")
+	}
+	if len(s) < 5 || !strings.ContainsRune(s, '.') {
+		return "", "", false
+	}
+
+	urlPath := ""
+	if slash := strings.IndexByte(s, '/'); slash >= 0 {
+		urlPath = s[slash:]
+		s = s[:slash]
+	}
+	hasPort := false
+	if colon := strings.LastIndexByte(s, ':'); colon > 0 {
+		portPart := s[colon+1:]
+		if len(portPart) > 0 && len(portPart) <= 5 {
+			allDigits := true
+			for i := 0; i < len(portPart); i++ {
+				if portPart[i] < '0' || portPart[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				hasPort = true
+				s = s[:colon]
+			}
+		}
+	}
+	s = strings.TrimRight(s, ".")
+	if len(s) < 5 || !strings.ContainsRune(s, '.') {
+		return "", "", false
+	}
+	// Reject invalid hostname bytes before normalizing.
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-') {
+			return "", "", false
+		}
+	}
+	norm := strings.ToLower(s)
+	if norm == "" || ignoredEgressHosts[norm] {
+		return "", "", false
+	}
+
+	// 1. Bare public IPv4 literal (only when in host/hostname property or explicit host:port
+	//    so 4-part version strings like "1.2.3.4" never false-positive).
+	if (allowBareIP || hasPort) && !leadingDot && urlPath == "" && looksLikeIP(norm) {
+		if addr, err := netip.ParseAddr(norm); err == nil && addr.Is4() {
+			if !addr.IsLoopback() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast() &&
+				!addr.IsLinkLocalMulticast() && !addr.IsMulticast() && !addr.IsUnspecified() &&
+				addr != ipv4Broadcast && !rfc5737TestNet1.Contains(addr) &&
+				!rfc5737TestNet2.Contains(addr) && !rfc5737TestNet3.Contains(addr) &&
+				!rfc6598CGNAT.Contains(addr) && !benignPublicDNSResolvers[addr.String()] {
+				return addr.String(), "raw-ip:" + addr.String(), true
+			}
+		}
+		return "", "", false
+	}
+
+	// 2. Known webhook host+path combinations (e.g. hooks.slack.com/services/...).
+	for _, hp := range suspiciousEgressHostPaths {
+		if hostMatchesSuffix(norm, hp.hostSuffix) && asciiHasPrefixFold(urlPath, hp.pathPrefix) {
+			return norm, norm + hp.pathPrefix, true
+		}
+	}
+
+	// 3. Known OAST, C2 tunnel, webhook, paste, and Telegram bot API domains.
+	if suspiciousEgress2Label[lastTwoLabels(norm)] || hostMatchesSuffix(norm, "api.telegram.org") {
+		return norm, norm, true
+	}
+	return "", "", false
+}
+
 // analyzeLifecycleScript inspects npm install/prepare shell commands for
 // downloaders, inline execution, and suspicious egress URLs.
 func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model.Evidence, hosts []string, suspicious []string) {
@@ -882,6 +1014,10 @@ func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model
 		{"node -e", model.CapCodeExec, "install hook runs inline node -e code"},
 		{"python -c", model.CapCodeExec, "install hook runs inline python -c code"},
 		{"python3 -c", model.CapCodeExec, "install hook runs inline python3 -c code"},
+		{"nslookup ", model.CapNetEgress | model.CapCodeExec, "install hook invokes nslookup"},
+		{"dig ", model.CapNetEgress | model.CapCodeExec, "install hook invokes dig"},
+		{"nc ", model.CapNetEgress | model.CapCodeExec, "install hook invokes netcat"},
+		{"certutil", model.CapNetEgress | model.CapCodeExec, "install hook invokes certutil"},
 		{"/dev/tcp/", model.CapNetEgress | model.CapCodeExec, "install hook uses bash /dev/tcp network redirect"},
 	}
 
@@ -924,6 +1060,23 @@ func analyzeLifecycleScript(hook, cmd string) (caps model.Capability, ev []model
 	}
 
 	hosts, suspicious = extractEgressDestinations(cmd)
+	for _, field := range strings.Fields(cmd) {
+		trimmed := strings.Trim(field, "\"'`;|&()[]{}")
+		if shHost, shLabel, ok := extractSchemelessSuspiciousHost(trimmed, false); ok {
+			if !slices.Contains(hosts, shHost) {
+				hosts = append(hosts, shHost)
+			}
+			if !slices.Contains(suspicious, shLabel) {
+				suspicious = append(suspicious, shLabel)
+			}
+		}
+	}
+	if len(hosts) > 1 {
+		slices.Sort(hosts)
+	}
+	if len(suspicious) > 1 {
+		slices.Sort(suspicious)
+	}
 	if len(suspicious) > 0 {
 		caps |= model.CapNetEgress
 		for _, s := range suspicious {
