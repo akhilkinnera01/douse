@@ -31,14 +31,15 @@ var ErrTarballBudgetWait = errors.New("tarball download memory budget wait faile
 
 // StageTarballOptions configures StageTarballFromReader.
 type StageTarballOptions struct {
-	Dir              string
-	MaxBytes         int64
-	SpillThreshold   int64
-	Budget           *ByteBudget
-	ExpectedSRI      string
-	ExpectedSHA512   string
-	ExpectedShasum   string
-	RequireIntegrity bool
+	Dir               string
+	MaxBytes          int64
+	SpillThreshold    int64
+	ContentLengthHint int64 // optional untrusted Content-Length hint; > SpillThreshold spills from byte 0
+	Budget            *ByteBudget
+	ExpectedSRI       string
+	ExpectedSHA512    string
+	ExpectedShasum    string
+	RequireIntegrity  bool
 }
 
 // StagedTarball holds a verified downloaded archive either in a small in-memory
@@ -205,6 +206,12 @@ func StageTarballFromReader(ctx context.Context, r io.Reader, opts StageTarballO
 	}
 	if threshold > maxBytes {
 		threshold = maxBytes
+	}
+	// If the HTTP response already advertises Content-Length > threshold, spill
+	// directly to a 0600 temp file from byte 0 to avoid allocating and discarding
+	// a ~1-2 MiB in-memory slice. MaxBytes is always enforced on actual bytes read.
+	if opts.ContentLengthHint > threshold {
+		threshold = 0
 	}
 
 	var releaseSmall func()

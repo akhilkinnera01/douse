@@ -117,6 +117,28 @@ func TestStageTarballHybridSmallAndSpill(t *testing.T) {
 	stLarge.Close()
 	stLarge.Close() // idempotent
 	assertNoInspectionTempFiles(t, dir)
+
+	// 3. ContentLengthHint > threshold spills directly from byte 0 with zero
+	// in-memory buffer growth and zero ByteBudget acquisition during download.
+	stHint, err := StageTarballFromReader(context.Background(), bytes.NewReader(large), StageTarballOptions{
+		Dir:               dir,
+		MaxBytes:          4 << 20,
+		SpillThreshold:    64 << 10,
+		ContentLengthHint: int64(len(large)),
+		Budget:            budget,
+		ExpectedSRI:       sriForBytes(large),
+	})
+	if err != nil {
+		t.Fatalf("stage with ContentLengthHint: %v", err)
+	}
+	if !stHint.Spilled() || stHint.InMemoryBytes() != 0 {
+		t.Fatalf("expected direct spill on ContentLengthHint, spilled=%v inMem=%d", stHint.Spilled(), stHint.InMemoryBytes())
+	}
+	if got, _ := io.ReadAll(stHint.Reader()); !bytes.Equal(got, large) {
+		t.Fatal("ContentLengthHint Reader() bytes mismatch")
+	}
+	stHint.Close()
+	assertNoInspectionTempFiles(t, dir)
 }
 
 func TestStageTarballCleanupOnCorruptCancelAndBudgetExhaustion(t *testing.T) {

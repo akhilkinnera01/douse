@@ -727,12 +727,13 @@ func (s *Server) fetchUpstreamTarballStaged(
 	}
 
 	staged, err := StageTarballFromReader(reqCtx, resp.Body, StageTarballOptions{
-		Dir:              s.cfg.Store.BaseDir(),
-		MaxBytes:         maxBytes,
-		Budget:           s.memBudget,
-		ExpectedSRI:      vm.integrity,
-		ExpectedShasum:   vm.shasum,
-		RequireIntegrity: s.cfg.FailMode == FailClosed,
+		Dir:               s.cfg.Store.BaseDir(),
+		MaxBytes:          maxBytes,
+		ContentLengthHint: resp.ContentLength,
+		Budget:            s.memBudget,
+		ExpectedSRI:       vm.integrity,
+		ExpectedShasum:    vm.shasum,
+		RequireIntegrity:  s.cfg.FailMode == FailClosed,
 	})
 	if err != nil {
 		if errors.Is(err, ErrTarballBudgetWait) {
