@@ -25,7 +25,7 @@ $ douse replay --flow-diff enforce
 # douse Real-Proxy Incident & Benign Replay Report
 
 - Profile: balanced | Cases: 16 | Errors: 0 | All Passed: true
-- Historical Incident Recall: 10/10 (100.0%)
+- Historical Incident Recall: 10/10 (100.0%) [synthetic reconstructions]
 - Benign Control Pass Rate: 6/6 allowed (0.00% FPR incl. errors) | Warm CAS Hits: 6/6
 - Audit Hash Chain: valid=true (22 chained events)
 
@@ -59,8 +59,8 @@ Existing security layers help, but each leaves a distinct gap:
 
 Instead of flagging every package that legitimately uses `child_process` or `fetch`, Douse compares the requested release (`v_next`) against an eligible trusted predecessor (`v_prev`) before `npm` installs it:
 
-- **Zero-delta updates** (bug fixes and clean CVE patches introducing no new security-relevant primitives) take the **fast lane** immediately — no forced 72-hour wait.
-- **Suspicious capability jumps** — such as newly introduced `postinstall` hooks, `binding.gyp` native builds, credential/env access coupled with network egress or execution, download-and-execute patterns, obfuscation + execution, changed native/WASM binaries, or mutated bundled MCP tool instructions — are **quarantined** with exact `file:line` forensic evidence and a digest-bound approval command.
+- **Zero-delta updates** (bug fixes and clean CVE patches introducing no new security-relevant primitives) take the **fast lane** without a forced 72-hour cooldown once tarball integrity, OSV advisory checks, predecessor trust rules, and configured policy checks pass.
+- **Suspicious capability jumps** — such as newly introduced `postinstall` hooks, `binding.gyp` native builds, credential/env access coupled with network egress or execution, recognized download-and-execute patterns, obfuscation + execution, changed native/WASM binaries, or mutated bundled MCP tool instructions — are **quarantined** with exact `file:line` forensic evidence and a digest-bound approval command.
 
 ---
 
@@ -70,18 +70,39 @@ Douse ships as a single static Go binary (`CGO_ENABLED=0`, zero third-party Go m
 
 ### Prebuilt binaries (macOS, Linux, Windows)
 
-Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases):
+Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases) (replace `1.2.0` with the published release tag):
 
-- **macOS (Apple Silicon / Intel):** `douse_<version>_darwin_arm64.tar.gz` or `douse_<version>_darwin_amd64.tar.gz`
-- **Linux (`amd64` / `arm64`):** `douse_<version>_linux_amd64.tar.gz` or `douse_<version>_linux_arm64.tar.gz`
-- **Windows (`amd64`):** `douse_<version>_windows_amd64.zip`
-
+**Linux (`amd64` / `arm64`):**
 ```bash
-# Example (Linux amd64 / macOS arm64 — replace VERSION and OS_ARCH)
-curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/vVERSION/douse_VERSION_OS_ARCH.tar.gz"
-curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/vVERSION/checksums.txt"
+VERSION=1.2.0
+ARCH=amd64 # or arm64
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/douse_${VERSION}_linux_${ARCH}.tar.gz"
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
-tar -xzf "douse_VERSION_OS_ARCH.tar.gz" douse
+tar -xzf "douse_${VERSION}_linux_${ARCH}.tar.gz" douse
+```
+
+**macOS (Apple Silicon `arm64` / Intel `amd64`):**
+```bash
+VERSION=1.2.0
+ARCH=arm64 # or amd64
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/douse_${VERSION}_darwin_${ARCH}.tar.gz"
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
+grep "douse_${VERSION}_darwin_${ARCH}.tar.gz" checksums.txt | shasum -a 256 -c -
+tar -xzf "douse_${VERSION}_darwin_${ARCH}.tar.gz" douse
+```
+
+**Windows (`amd64`, PowerShell):**
+```powershell
+$Version = "1.2.0"
+$Archive = "douse_${Version}_windows_amd64.zip"
+Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/$Archive" -OutFile $Archive
+Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/checksums.txt" -OutFile checksums.txt
+$Expected = (Select-String -Path checksums.txt -Pattern "\s$([regex]::Escape($Archive))$").Line.Split()[0].ToLower()
+$Actual = (Get-FileHash -Algorithm SHA256 $Archive).Hash.ToLower()
+if ($Expected -ne $Actual) { throw "SHA-256 mismatch: expected $Expected, got $Actual" }
+Expand-Archive -Path $Archive -DestinationPath .\douse-bin -Force
+.\douse-bin\douse.exe version
 ```
 
 ### Build from source (Go 1.26)
@@ -93,10 +114,10 @@ make build
 ./bin/douse version
 ```
 
-Or install directly with Go once the public release tag is published:
+Or install directly with Go once the public `v1.2.0` release tag is published:
 
 ```bash
-go install github.com/akhilkinnera01/douse/cmd/douse@latest
+go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
 ```
 
 ### Docker (non-root distroless container)
@@ -105,13 +126,13 @@ go install github.com/akhilkinnera01/douse/cmd/douse@latest
 make docker && docker compose up -d
 ```
 
-> Homebrew and additional package-manager distributions will be added once public release publishing workflows are live.
+> Upgrading from `capgate` (`capgate-data` Docker volume, `~/.capgate`, or renamed metrics/webhook headers)? See [Upgrading from capgate](CHANGELOG.md#upgrading-from-capgate-v110--v120). Homebrew and additional package-manager distributions will follow after public release workflows are live.
 
 ---
 
 ## Quick start
 
-Wrap any `npm`, `pnpm`, `yarn`, or `npx` command without touching `~/.npmrc`:
+Run `npm` or `npx` through an ephemeral local Douse proxy without touching `~/.npmrc`:
 
 ```bash
 # Protect an npm install (starts an ephemeral loopback proxy and sets ignore-scripts=true by default)
@@ -120,9 +141,11 @@ douse run -- npm install zod
 # Review every transitive dependency change in a branch or Dependabot/Renovate PR
 douse lockdiff --base origin/main --compare-profile strict
 
-# Run the built-in offline incident & benign replay suite
+# Run the built-in offline synthetic incident & benign replay suite
 douse replay
 ```
+
+> **Package-manager coverage & bypass caveats:** Live CI tests exercise `npm` 11.x (Node 24) through `douse run`. `npx`, `pnpm`, and Yarn can also route through Douse via `douse run` or `douse start` (`registry=http://127.0.0.1:4873/`), while `douse lockdiff` and `douse scan` currently parse npm `package-lock.json` (v1/v2/v3). Scoped `.npmrc` registry overrides, direct `git+`/`https://` tarball URLs, or pre-populated package-manager caches can bypass a registry proxy unless routed explicitly or checked with `douse doctor` and `douse lockdiff` (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
 
 ### Common developer workflows
 
@@ -182,12 +205,12 @@ flowchart LR
 ## Features
 
 - **Differential release analysis (`ΔCap`):** Tracks 11 static capability classes (`ENV_ACCESS`, `SECRET_PATHS`, `NET_EGRESS`, `CODE_EXEC`, `INSTALL_HOOK`, `PHANTOM_GYP`, `OBFUSCATION`, `MCP_RUG_PULL`, `NATIVE_BINARY`, `DYNAMIC_REFLECTION`, `DOWNLOAD_EXEC`), coupled-file set diffs, and per-path native/WASM binary SHA-256 digests.
-- **Local-first streaming inspection:** Single Go binary with **zero third-party Go module dependencies**; constant-memory 32 KiB streaming packument parser, 1 MiB hybrid spill-to-disk tarball staging, zero-leak pooled gzip readers, and configurable soft heap limits (`--max-memory-mb` / `GOMEMLIMIT`).
-- **Configurable admission policies:** Built-in `balanced`, `strict`, and `audit-only` profiles plus strict JSON policies (`--policy`), egress host allowlists, slopsquatting protection, and experimental intra-file destination `flow_diff` (`off` | `shadow` | `warn` | `enforce`).
+- **Local-first streaming inspection:** Single Go binary with **zero third-party Go module dependencies**; streaming packument parser using a pooled 32 KiB buffer (skipping READMEs/descriptions/dep graphs while retaining version metadata), 1 MiB hybrid spill-to-disk tarball staging, pooled gzip readers that detach input buffers and zero headers on release (regression-tested with Go `runtime.AddCleanup`), and configurable Go soft heap limits (`--max-memory-mb` / `GOMEMLIMIT`).
+- **Configurable admission policies:** Built-in `balanced`, `strict`, and `audit-only` profiles plus strict JSON policies (`--policy`), egress host allowlists, slopsquatting protection, optional OSV advisory checks (`--osv-fail-mode open` by default, or `closed` for CI), and experimental intra-file destination `flow_diff` (`off` | `shadow` | `warn` | `enforce`).
 - **Explainable quarantines:** Exact `file:line` snippets, capability deltas, dependency-path attribution via `douse explain --last`, and deterministic Review IDs (`ds-<12hex>`).
-- **Explicit predecessor trust & digest-bound approvals:** Cold-cache trust rules prevent rapid double-publish laundering, and `douse approve` pins approvals to exact SHA-512 digests with optional TTLs and revocation.
-- **Tamper-evident audit history:** Append-only SHA-256 hash-chained `audit.jsonl` verified with `douse audit --verify`, plus optional HMAC-SHA256 signed audit webhooks.
-- **PR lockfile review & scheduled monitoring:** `douse lockdiff` (Git refs, GitHub PR Markdown comments, SARIF 2.1.0, `--compare-profile` dry runs) and `douse scan` (batch OSV + local durable malware marks) with strict CI exit codes (`0` clean / `1` finding / `2` operational error).
+- **Explicit predecessor trust & digest-bound approvals:** Cold-cache trust rules block rapid double-publish baseline laundering, and `douse approve` pins approvals to exact SHA-512 digests with optional TTLs and revocation.
+- **Tamper-evident audit history:** Append-only SHA-256 hash-chained `audit.jsonl` verified with `douse audit --verify` (detects local edits/truncation; ship events via HMAC-signed `--audit-webhook` to protect against full-file rewrites by a compromised host).
+- **PR lockfile review & scheduled monitoring:** `douse lockdiff` (Git refs, GitHub PR Markdown comments, SARIF 2.1.0, `--compare-profile` dry runs) and `douse scan` (batch OSV + local durable malware marks) with strict CI exit codes (`0` clean / `1` finding / `2` operational error; `douse run` exits `1` on quarantine and otherwise propagates the child command's exit code).
 - **Bundled MCP inspection:** Statically diffs `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `mcp.json`, and literal MCP tool schemas/annotations before `npx` runs.
 
 ---
@@ -196,15 +219,15 @@ flowchart LR
 
 Douse complements advisory scanners, hosted package firewalls, and package-manager cooldowns rather than replacing them:
 
-| Tool | Primary approach | Local version-to-version diff | Install-time enforcement | License |
-|---|---|---|---|---|
-| **Douse** | Local capability-delta analysis and install-time policy gate | **Yes** (core design) | Yes (local proxy / wrapper) | Apache-2.0 |
-| **Socket** (`socket` & `sfw`) | Cloud-backed behavioral analysis, threat intel, and package firewall | Yes (cloud PR diff alerts) | Yes (`sfw` / `socket npm`) | Source-available (`sfw-free`) / SaaS |
-| **Aikido Safe Chain** | Install-time Aikido Intel malware blocking and package-age rules | Not documented as local code diff | Yes (package-manager wrapper) | AGPL-3.0-or-later / Commercial |
-| **Datadog GuardDog** | Open-source static malicious-package scanner (Semgrep + YARA) | No (single-version scan) | No (CLI scanner) | Apache-2.0 |
-| **OSV-Scanner** | Advisory-based vulnerability & `MAL-*` scanner | No (advisory lookup) | No (CLI/CI scanner) | Apache-2.0 |
-| **Endor Labs** | Commercial enterprise supply-chain security & Package Firewall | Cloud PR risk visibility | Yes (Enterprise Firewall) | Proprietary SaaS |
-| **npm & pnpm native controls** | `--ignore-scripts` and release-age cooldowns (`min-release-age` / `minimumReleaseAge`) | No (publish timestamp only) | Yes (built into CLI) | Artistic-2.0 / MIT |
+| Tool | Primary approach | Local version-to-version diff | Cloud PR diff | Install-time enforcement | License |
+|---|---|---|---|---|---|
+| **Douse** | Local capability-delta analysis and install-time policy gate | **Yes** (core design) | No cloud backend (CI comments via `lockdiff`) | Yes (local proxy / wrapper) | Apache-2.0 |
+| **Socket** (`socket` & `sfw`) | Cloud-backed behavioral analysis, threat intel, and package firewall | No (cloud backend) | **Yes** (PR diff alerts) | Yes (`sfw` / `socket npm`) | Source-available (`sfw-free`) / SaaS |
+| **Aikido Safe Chain** | Install-time Aikido Intel malware blocking and package-age rules | Not documented | Not documented | Yes (package-manager wrapper) | AGPL-3.0-or-later / Commercial |
+| **Datadog GuardDog** | Open-source static malicious-package scanner (Semgrep + YARA) | No (single-version scan) | No | No (CLI scanner) | Apache-2.0 |
+| **OSV-Scanner** | Advisory-based vulnerability & `MAL-*` scanner | No (advisory lookup) | No | No (CLI/CI scanner) | Apache-2.0 |
+| **Endor Labs** | Commercial enterprise supply-chain security & Package Firewall | No (SaaS backend) | Cloud PR risk/reachability diff | Yes (Enterprise Firewall) | Proprietary SaaS |
+| **npm & pnpm native controls** | `--ignore-scripts` and release-age cooldowns (`min-release-age` / `minimumReleaseAge`) | No (publish timestamp only) | No | Yes (built into CLI) | Artistic-2.0 / MIT |
 
 See the full 11-dimension, dated, and sourced comparison in [docs/COMPARISON.md](docs/COMPARISON.md).
 
@@ -246,6 +269,8 @@ Douse is a fast static admission gate — **not** a runtime JavaScript sandbox, 
 - **Static-analysis ceiling:** Heavily virtualized custom JS bytecode VMs, cross-file runtime-assembled destinations, or low-entropy decoders that never touch tracked capability or loader primitives can evade static inspection.
 - **Capability reuse:** Changes inside a file that already holds the same capability bits can stay on the fast lane unless caught by `flow_diff` (`enforce` mode is opt-in) or egress host rules (`quarantine_new_egress_hosts`).
 - **Runtime-synthesized MCP tools:** Douse statically diffs bundled markdown/JSON manifests and literal `server.tool(...)` / `registerTool(...)` definitions, not tool descriptions fetched dynamically at runtime.
+- **OSV fail-open default:** `douse run` and `douse start` default to `--osv-fail-mode open` (recording `osv_status: unavailable` during an OSV outage while keeping previously recorded durable `MAL-*` marks blocked); pass `--osv-fail-mode closed` in CI if an OSV outage must fail the build.
+- **Tamper-evident, not tamper-proof local logs:** `douse audit --verify` detects partial edits or truncation of `audit.jsonl`, not full-file replacement by a local attacker with write access to `--data-dir`; ship head hashes or events to an external sink (`--audit-webhook`) for tamper resistance.
 - **Single-node local locking:** Local store locking (`flock` / `LockFileEx`) is safe across processes on one host, not across multi-replica pods sharing NFS/EFS.
 - **Defense in depth:** Always pair Douse with `--ignore-scripts`, lockfile pinning (`npm ci`), egress controls, and human review of quarantines.
 
