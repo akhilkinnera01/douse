@@ -1,0 +1,181 @@
+{
+  "environment": {
+    "node": "v24.23.0",
+    "npm": "11.21.3",
+    "douse": "douse v1.2.0",
+    "os": "linux/x64",
+    "timestamp_utc": "2026-12-02T19:10:11.909Z"
+  },
+  "workloads": [
+    {
+      "name": "small_zod",
+      "label": "Small (zod@3.24.2)",
+      "packages_requested": [
+        "zod@3.24.2"
+      ],
+      "resolved_package_count": 1,
+      "iterations": 5,
+      "npm_direct": {
+        "samples_ms": [
+          2130.8,
+          2174.7,
+          1621.3,
+          7804.5,
+          2089.5
+        ],
+        "min_ms": 1621.3,
+        "p50_ms": 2130.8,
+        "p95_ms": 7804.5,
+        "p99_ms": 7804.5,
+        "max_ms": 7804.5,
+        "mean_ms": 3164.2
+      },
+      "douse_cold": {
+        "samples_ms": [
+          3851.5,
+          2626,
+          6425.5,
+          3501.1,
+          2539.6
+        ],
+        "min_ms": 2539.6,
+        "p50_ms": 3501.1,
+        "p95_ms": 6425.5,
+        "p99_ms": 6425.5,
+        "max_ms": 6425.5,
+        "mean_ms": 3788.7
+      },
+      "douse_warm": {
+        "samples_ms": [
+          3151.4,
+          2884.4,
+          3222.1,
+          2626.8,
+          2145.1
+        ],
+        "min_ms": 2145.1,
+        "p50_ms": 2884.4,
+        "p95_ms": 3222.1,
+        "p99_ms": 3222.1,
+        "max_ms": 3222.1,
+        "mean_ms": 2806
+      },
+      "cold_overhead_p50_pct": 64.3,
+      "warm_overhead_p50_pct": 35.4
+    },
+    {
+      "name": "medium_toolchain",
+      "label": "Toolchain (esbuild + typescript)",
+      "packages_requested": [
+        "esbuild@0.28.2",
+        "typescript@5.8.3"
+      ],
+      "resolved_package_count": 28,
+      "iterations": 5,
+      "npm_direct": {
+        "samples_ms": [
+          15066.2,
+          6066.5,
+          6735.8,
+          6720.4,
+          5776.1
+        ],
+        "min_ms": 5776.1,
+        "p50_ms": 6720.4,
+        "p95_ms": 15066.2,
+        "p99_ms": 15066.2,
+        "max_ms": 15066.2,
+        "mean_ms": 8073
+      },
+      "douse_cold": {
+        "samples_ms": [
+          42705.4,
+          19313,
+          18825.9,
+          22175,
+          19469.7
+        ],
+        "min_ms": 18825.9,
+        "p50_ms": 19469.7,
+        "p95_ms": 42705.4,
+        "p99_ms": 42705.4,
+        "max_ms": 42705.4,
+        "mean_ms": 24497.8
+      },
+      "douse_warm": {
+        "samples_ms": [
+          3292,
+          3371.6,
+          4136.4,
+          3248,
+          4203.6
+        ],
+        "min_ms": 3248,
+        "p50_ms": 3371.6,
+        "p95_ms": 4203.6,
+        "p99_ms": 4203.6,
+        "max_ms": 4203.6,
+        "mean_ms": 3650.3
+      },
+      "cold_overhead_p50_pct": 189.7,
+      "warm_overhead_p50_pct": -49.8
+    },
+    {
+      "name": "web_vite_react",
+      "label": "Web App (vite + react)",
+      "packages_requested": [
+        "vite@6.3.5",
+        "react@19.1.0"
+      ],
+      "resolved_package_count": 65,
+      "iterations": 5,
+      "npm_direct": {
+        "samples_ms": [
+          8041.2,
+          7423.4,
+          8201.7,
+          9744.4,
+          8473.4
+        ],
+        "min_ms": 7423.4,
+        "p50_ms": 8201.7,
+        "p95_ms": 9744.4,
+        "p99_ms": 9744.4,
+        "max_ms": 9744.4,
+        "mean_ms": 8376.8
+      },
+      "douse_cold": {
+        "samples_ms": [
+          20138.4,
+          25668,
+          18273,
+          21164.4,
+          21228.6
+        ],
+        "min_ms": 18273,
+        "p50_ms": 21164.4,
+        "p95_ms": 25668,
+        "p99_ms": 25668,
+        "max_ms": 25668,
+        "mean_ms": 21294.5
+      },
+      "douse_warm": {
+        "samples_ms": [
+          7400.1,
+          7161,
+          7457.8,
+          7092.1,
+          7428.9
+        ],
+        "min_ms": 7092.1,
+        "p50_ms": 7400.1,
+        "p95_ms": 7457.8,
+        "p99_ms": 7457.8,
+        "max_ms": 7457.8,
+        "mean_ms": 7308
+      },
+      "cold_overhead_p50_pct": 158,
+      "warm_overhead_p50_pct": -9.8
+    }
+  ]
+}

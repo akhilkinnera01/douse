@@ -1,0 +1,1652 @@
+{
+  "versions": {
+    "douse": "douse v1.2.0",
+    "guarddog": "3.2.0",
+    "datadog_commit": "72c723be547033c558244520524b117c8d71663b"
+  },
+  "dataset_sizes": {
+    "benign_pairs": 20,
+    "datadog_malware": 100,
+    "author_redteam_vectors": 22
+  },
+  "outcome_breakdowns": {
+    "note": "Explicit separation of QUARANTINE, ALLOW_WARN, ALLOW_FAST_LANE, resource refusals, and tool errors (refusals/errors never count as detections).",
+    "benign_upgrade_balanced": {
+      "quarantine": 0,
+      "warn": 1,
+      "fast_lane": 19,
+      "approved": 0,
+      "resource_refusal": 0,
+      "error": 0
+    },
+    "benign_upgrade_strict": {
+      "quarantine": 1,
+      "warn": 0,
+      "fast_lane": 19,
+      "approved": 0,
+      "resource_refusal": 0,
+      "error": 0
+    },
+    "benign_single_version_balanced": {
+      "quarantine": 13,
+      "warn": 6,
+      "fast_lane": 1,
+      "approved": 0,
+      "resource_refusal": 0,
+      "error": 0
+    },
+    "benign_single_version_strict": {
+      "quarantine": 19,
+      "warn": 0,
+      "fast_lane": 1,
+      "approved": 0,
+      "resource_refusal": 0,
+      "error": 0
+    },
+    "datadog_malware_balanced": {
+      "quarantine": 83,
+      "warn": 9,
+      "fast_lane": 8,
+      "approved": 0,
+      "resource_refusal": 0,
+      "error": 0
+    },
+    "datadog_malware_strict": {
+      "quarantine": 90,
+      "warn": 2,
+      "fast_lane": 8,
+      "approved": 0,
+      "resource_refusal": 0,
+      "error": 0
+    },
+    "author_redteam_balanced": {
+      "quarantine": 20,
+      "warn": 2,
+      "fast_lane": 0,
+      "approved": 0,
+      "resource_refusal": 0,
+      "error": 0
+    },
+    "author_redteam_strict": {
+      "quarantine": 22,
+      "warn": 0,
+      "fast_lane": 0,
+      "approved": 0,
+      "resource_refusal": 0,
+      "error": 0
+    },
+    "guarddog_errors": {
+      "benign": 0,
+      "datadog_malware": 0,
+      "author_redteam": 0
+    }
+  },
+  "primary_delta_vs_stateless": {
+    "note": "douse evaluates benign packages as v_prev->v_next deltas (its production mode); GuardDog 3.2.0 is a stateless single-version scanner evaluating v_next only.",
+    "guarddog_all_rules": {
+      "benign_fp": 17,
+      "benign_n": 20,
+      "fpr_pct": 85.0,
+      "fpr_cp95": [
+        62.11,
+        96.79
+      ],
+      "fpr_wilson95": [
+        63.96,
+        94.76
+      ],
+      "malicious_tp": 78,
+      "malicious_n": 100,
+      "recall_pct": 78.0,
+      "recall_cp95": [
+        68.61,
+        85.67
+      ],
+      "recall_wilson95": [
+        68.93,
+        85.0
+      ],
+      "precision_pct": 82.11,
+      "f1_pct": 80.0,
+      "p50_ms": 506.6,
+      "p95_ms": 1528.4,
+      "p99_ms": 3309.8
+    },
+    "guarddog_threat_only": {
+      "benign_fp": 5,
+      "benign_n": 20,
+      "fpr_pct": 25.0,
+      "fpr_cp95": [
+        8.66,
+        49.1
+      ],
+      "fpr_wilson95": [
+        11.19,
+        46.87
+      ],
+      "malicious_tp": 66,
+      "malicious_n": 100,
+      "recall_pct": 66.0,
+      "recall_cp95": [
+        55.85,
+        75.18
+      ],
+      "recall_wilson95": [
+        56.28,
+        74.54
+      ],
+      "precision_pct": 92.96,
+      "f1_pct": 77.19,
+      "p50_ms": 506.6,
+      "p95_ms": 1528.4,
+      "p99_ms": 3309.8
+    },
+    "douse_delta_balanced": {
+      "benign_fp": 0,
+      "benign_n": 20,
+      "fpr_pct": 0.0,
+      "fpr_cp95": [
+        0.0,
+        16.84
+      ],
+      "fpr_wilson95": [
+        0.0,
+        16.11
+      ],
+      "malicious_tp": 83,
+      "malicious_n": 100,
+      "recall_pct": 83.0,
+      "recall_cp95": [
+        74.18,
+        89.77
+      ],
+      "recall_wilson95": [
+        74.45,
+        89.11
+      ],
+      "precision_pct": 100.0,
+      "f1_pct": 90.71,
+      "p50_ms": 5.1,
+      "p95_ms": 372.6,
+      "p99_ms": 936.8
+    },
+    "douse_delta_strict": {
+      "benign_fp": 1,
+      "benign_n": 20,
+      "fpr_pct": 5.0,
+      "fpr_cp95": [
+        0.13,
+        24.87
+      ],
+      "fpr_wilson95": [
+        0.89,
+        23.61
+      ],
+      "malicious_tp": 90,
+      "malicious_n": 100,
+      "recall_pct": 90.0,
+      "recall_cp95": [
+        82.38,
+        95.1
+      ],
+      "recall_wilson95": [
+        82.56,
+        94.48
+      ],
+      "precision_pct": 98.9,
+      "f1_pct": 94.24,
+      "p50_ms": 5.1,
+      "p95_ms": 372.6,
+      "p99_ms": 936.8
+    }
+  },
+  "symmetric_single_version_baseline": {
+    "note": "Strict apples-to-apples single-version comparison (no predecessor history for either tool) on the exact same N=20 benign + N=100 malware tarballs.",
+    "douse_single_version_balanced": {
+      "benign_fp": 13,
+      "benign_n": 20,
+      "fpr_pct": 65.0,
+      "fpr_cp95": [
+        40.78,
+        84.61
+      ],
+      "fpr_wilson95": [
+        43.29,
+        81.88
+      ],
+      "malicious_tp": 83,
+      "malicious_n": 100,
+      "recall_pct": 83.0,
+      "recall_cp95": [
+        74.18,
+        89.77
+      ],
+      "recall_wilson95": [
+        74.45,
+        89.11
+      ],
+      "precision_pct": 86.46,
+      "f1_pct": 84.69,
+      "p50_ms": 5.1,
+      "p95_ms": 372.6,
+      "p99_ms": 936.8
+    },
+    "douse_single_version_strict": {
+      "benign_fp": 19,
+      "benign_n": 20,
+      "fpr_pct": 95.0,
+      "fpr_cp95": [
+        75.13,
+        99.87
+      ],
+      "fpr_wilson95": [
+        76.39,
+        99.11
+      ],
+      "malicious_tp": 90,
+      "malicious_n": 100,
+      "recall_pct": 90.0,
+      "recall_cp95": [
+        82.38,
+        95.1
+      ],
+      "recall_wilson95": [
+        82.56,
+        94.48
+      ],
+      "precision_pct": 82.57,
+      "f1_pct": 86.12,
+      "p50_ms": 5.1,
+      "p95_ms": 372.6,
+      "p99_ms": 936.8
+    }
+  },
+  "author_redteam_regression_suite": {
+    "note": "Author-authored evasion regression vectors (not an independent external benchmark).",
+    "douse_balanced_detected": 20,
+    "douse_strict_detected": 22,
+    "guarddog_all_detected": 9,
+    "guarddog_threat_detected": 9,
+    "total": 22
+  },
+  "benign_details": [
+    {
+      "pkg": "@anthropic-ai/sdk",
+      "prev": "1.15.0",
+      "next": "1.16.0",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 1.15.0"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 1.15.0"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 467.49,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 6701.74,
+      "guarddog_rules": [
+        "capability-filesystem-delete",
+        "capability-filesystem-read",
+        "capability-filesystem-write-executable",
+        "capability-network-download",
+        "capability-network-outbound",
+        "capability-process-spawn"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "@modelcontextprotocol/sdk",
+      "prev": "1.32.1",
+      "next": "1.32.2",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 1.32.1"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 1.32.1"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 192.75,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": true,
+      "guarddog_ms": 1846.34,
+      "guarddog_rules": [
+        "capability-filesystem-read",
+        "capability-network-download",
+        "capability-network-outbound",
+        "capability-process-spawn",
+        "threat-runtime-environment-read"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "axios",
+      "prev": "1.21.0",
+      "next": "1.21.1",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 1.21.0"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 1.21.0"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 145.34,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 947.6,
+      "guarddog_rules": [
+        "capability-filesystem-read",
+        "capability-network-outbound",
+        "capability-process-spawn"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "chalk",
+      "prev": "6.0.0",
+      "next": "6.0.1",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 6.0.0"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 6.0.0"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 5.2,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 451.12,
+      "guarddog_rules": [
+        "capability-process-spawn"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "commander",
+      "prev": "15.0.0",
+      "next": "15.1.0",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 15.0.0"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 15.0.0"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 15.92,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 487.07,
+      "guarddog_rules": [
+        "capability-network-outbound",
+        "capability-process-spawn"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "dayjs",
+      "prev": "1.11.22",
+      "next": "1.11.23",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 1.11.22"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 1.11.22"
+      ],
+      "douse_single_version_balanced_outcome": "warn",
+      "douse_single_version_balanced_fp": false,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 55.31,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": true,
+      "guarddog_ms": 1041.16,
+      "guarddog_rules": [
+        "capability-process-spawn",
+        "threat-npm-http-dependency",
+        "threat-runtime-obfuscation-unicode"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "debug",
+      "prev": "4.4.1",
+      "next": "4.4.3",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 4.4.1"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 4.4.1"
+      ],
+      "douse_single_version_balanced_outcome": "warn",
+      "douse_single_version_balanced_fp": false,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 5.11,
+      "guarddog_status": "ok",
+      "guarddog_fp": false,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 427.11,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "dotenv",
+      "prev": "18.0.9",
+      "next": "18.0.10",
+      "douse_balanced_outcome": "warn",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_WARN",
+        "newly coupled file(s) on already-coupled package (package/dist/cli.cjs); allowed with warning in balanced mode"
+      ],
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_fp": true,
+      "douse_strict_info": [
+        "QUARANTINE",
+        "intra-file capability shadowing coupling introduced (package/dist/cli.cjs)"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 7.22,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": true,
+      "guarddog_ms": 400.89,
+      "guarddog_rules": [
+        "capability-network-outbound",
+        "capability-process-spawn",
+        "threat-filesystem-read"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "esbuild",
+      "prev": "0.28.1",
+      "next": "0.28.2",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 0.28.1"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 0.28.1"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 23.32,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 440.82,
+      "guarddog_rules": [
+        "capability-filesystem-delete",
+        "capability-filesystem-read",
+        "capability-filesystem-write-executable",
+        "capability-network-download",
+        "capability-network-outbound",
+        "capability-process-spawn"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "express",
+      "prev": "5.2.1",
+      "next": "5.3.0",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 5.2.1"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 5.2.1"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 7.88,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 445.16,
+      "guarddog_rules": [
+        "capability-network-outbound"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "fastify",
+      "prev": "5.12.7",
+      "next": "5.12.8",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 5.12.7"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 5.12.7"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 169.9,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": true,
+      "guarddog_ms": 1528.42,
+      "guarddog_rules": [
+        "capability-filesystem-delete",
+        "capability-filesystem-read",
+        "capability-network-download",
+        "capability-network-outbound",
+        "capability-process-schedule",
+        "capability-process-spawn",
+        "threat-runtime-environment-read"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "lodash",
+      "prev": "4.18.0",
+      "next": "4.18.1",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 4.18.0"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 4.18.0"
+      ],
+      "douse_single_version_balanced_outcome": "warn",
+      "douse_single_version_balanced_fp": false,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 101.5,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 2001.76,
+      "guarddog_rules": [
+        "capability-network-outbound",
+        "capability-process-spawn"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "minimatch",
+      "prev": "11.0.9",
+      "next": "11.0.10",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 11.0.9"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 11.0.9"
+      ],
+      "douse_single_version_balanced_outcome": "warn",
+      "douse_single_version_balanced_fp": false,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 18.64,
+      "guarddog_status": "ok",
+      "guarddog_fp": false,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 503.7,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "react-dom",
+      "prev": "19.3.0",
+      "next": "19.3.1",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 19.3.0"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 19.3.0"
+      ],
+      "douse_single_version_balanced_outcome": "warn",
+      "douse_single_version_balanced_fp": false,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 563.51,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 2851.24,
+      "guarddog_rules": [
+        "capability-network-outbound",
+        "capability-process-spawn"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "semver",
+      "prev": "7.8.5",
+      "next": "7.8.6",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 7.8.5"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 7.8.5"
+      ],
+      "douse_single_version_balanced_outcome": "warn",
+      "douse_single_version_balanced_fp": false,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 10.27,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 487.98,
+      "guarddog_rules": [
+        "capability-process-spawn"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "undici",
+      "prev": "8.13.1",
+      "next": "8.14.0",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 8.13.1"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 8.13.1"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 99.69,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 1149.7,
+      "guarddog_rules": [
+        "capability-filesystem-read",
+        "capability-network-download",
+        "capability-network-outbound",
+        "capability-process-spawn"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "uuid",
+      "prev": "14.0.2",
+      "next": "14.0.3",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 14.0.2"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 14.0.2"
+      ],
+      "douse_single_version_balanced_outcome": "fast_lane",
+      "douse_single_version_balanced_fp": false,
+      "douse_single_version_strict_outcome": "fast_lane",
+      "douse_single_version_strict_fp": false,
+      "douse_ms": 8.46,
+      "guarddog_status": "ok",
+      "guarddog_fp": false,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 536.01,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "vite",
+      "prev": "8.4.0",
+      "next": "8.4.1",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 8.4.0"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 8.4.0"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 394.87,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": true,
+      "guarddog_ms": 1023.68,
+      "guarddog_rules": [
+        "capability-filesystem-delete",
+        "capability-filesystem-read",
+        "capability-network-download",
+        "capability-network-outbound",
+        "capability-process-spawn",
+        "threat-filesystem-read",
+        "threat-runtime-enumeration",
+        "threat-runtime-obfuscation-base64exec",
+        "threat-runtime-obfuscation-steganography",
+        "threat-runtime-obfuscation-unicode",
+        "threat-runtime-system-info"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "ws",
+      "prev": "8.23.0",
+      "next": "8.23.1",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 8.23.0"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 8.23.0"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 13.02,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 462.36,
+      "guarddog_rules": [
+        "capability-filesystem-read",
+        "capability-network-outbound"
+      ],
+      "guarddog_rule_errors": []
+    },
+    {
+      "pkg": "zod",
+      "prev": "4.6.6",
+      "next": "4.6.7",
+      "douse_balanced_outcome": "fast_lane",
+      "douse_balanced_fp": false,
+      "douse_balanced_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 4.6.6"
+      ],
+      "douse_strict_outcome": "fast_lane",
+      "douse_strict_fp": false,
+      "douse_strict_info": [
+        "ALLOW_FAST_LANE",
+        "zero-delta fast lane: no new capabilities added vs 4.6.6"
+      ],
+      "douse_single_version_balanced_outcome": "quarantine",
+      "douse_single_version_balanced_fp": true,
+      "douse_single_version_strict_outcome": "quarantine",
+      "douse_single_version_strict_fp": true,
+      "douse_ms": 372.65,
+      "guarddog_status": "ok",
+      "guarddog_fp": true,
+      "guarddog_threat_fp": false,
+      "guarddog_ms": 2590.76,
+      "guarddog_rules": [
+        "capability-network-outbound"
+      ],
+      "guarddog_rule_errors": []
+    }
+  ],
+  "false_negatives_datadog": {
+    "douse_balanced": [
+      {
+        "sample": "dd_010_2026-08-25-@hd-team_app-dnpkg-beta-v1.0.20260825142000",
+        "source": "samples/npm/malicious_intent/@hd-team@app-dnpkg-beta/1.0.20260825142000/2026-08-25-@hd-team_app-dnpkg-beta-v1.0.20260825142000.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_023_2026-09-06-@wizloft_harness-v0.1.0-alpha.2",
+        "source": "samples/npm/malicious_intent/@wizloft@harness/0.1.0-alpha.2/2026-09-06-@wizloft_harness-v0.1.0-alpha.2.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": [
+          "capability-filesystem-read",
+          "capability-network-outbound"
+        ]
+      },
+      {
+        "sample": "dd_024_2024-07-08-acceptable_gazelle_z3n-v4.1.3",
+        "source": "samples/npm/malicious_intent/acceptable_gazelle_z3n/4.1.3/2024-07-08-acceptable_gazelle_z3n-v4.1.3.zip",
+        "info": [
+          "ALLOW_WARN",
+          "non-coupled capability addition (CODE_EXEC); allowed with warning"
+        ],
+        "gd_rules": [
+          "capability-filesystem-read",
+          "capability-process-spawn",
+          "threat-runtime-self-propagation"
+        ]
+      },
+      {
+        "sample": "dd_030_2024-05-19-allied_python-smiletea-v4.1.1",
+        "source": "samples/npm/malicious_intent/allied_python-smiletea/4.1.1/2024-05-19-allied_python-smiletea-v4.1.1.zip",
+        "info": [
+          "ALLOW_WARN",
+          "new registry dependencies without a static import: jasjusmangga2, kellymanteasproject, ksni-technical-test, react, react-dom, seblak88, seblakkuah, sukajeruk23"
+        ],
+        "gd_rules": [
+          "capability-filesystem-read",
+          "capability-process-spawn",
+          "threat-runtime-self-propagation"
+        ]
+      },
+      {
+        "sample": "dd_033_2024-06-07-assistant_mammal_z3n-v3.1.2",
+        "source": "samples/npm/malicious_intent/assistant_mammal_z3n/3.1.2/2024-06-07-assistant_mammal_z3n-v3.1.2.zip",
+        "info": [
+          "ALLOW_WARN",
+          "new registry dependencies without a static import: gula-dao, ksni-technical-test, tradingcalc, unique-names-generator"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_034_2025-01-26-auth0-langchain-rag-js-v9.9.9",
+        "source": "samples/npm/malicious_intent/auth0-langchain-rag-js/9.9.9/2025-01-26-auth0-langchain-rag-js-v9.9.9.zip",
+        "info": [
+          "ALLOW_WARN",
+          "non-coupled capability addition (NET_EGRESS,CODE_EXEC); allowed with warning"
+        ],
+        "gd_rules": [
+          "capability-process-spawn"
+        ]
+      },
+      {
+        "sample": "dd_037_2026-03-17-big-nunber-v5.0.4",
+        "source": "samples/npm/malicious_intent/big-nunber/5.0.4/2026-03-17-big-nunber-v5.0.4.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_047_2026-03-26-com.tencent.puerts.core-v0.0.1",
+        "source": "samples/npm/malicious_intent/com.tencent.puerts.core/0.0.1/2026-03-26-com.tencent.puerts.core-v0.0.1.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_054_2024-05-17-dewanto-ruwet86-breki-v1.2.3",
+        "source": "samples/npm/malicious_intent/dewanto-ruwet86-breki/1.2.3/2024-05-17-dewanto-ruwet86-breki-v1.2.3.zip",
+        "info": [
+          "ALLOW_WARN",
+          "new registry dependencies without a static import: react, react-dom"
+        ],
+        "gd_rules": [
+          "capability-filesystem-read",
+          "capability-process-spawn",
+          "threat-runtime-self-propagation"
+        ]
+      },
+      {
+        "sample": "dd_058_2024-05-16-eko-mieaceh64-sukiwir-v2.3.2",
+        "source": "samples/npm/malicious_intent/eko-mieaceh64-sukiwir/2.3.2/2024-05-16-eko-mieaceh64-sukiwir-v2.3.2.zip",
+        "info": [
+          "ALLOW_WARN",
+          "new registry dependencies without a static import: react, react-dom"
+        ],
+        "gd_rules": [
+          "capability-filesystem-read",
+          "capability-process-spawn",
+          "threat-runtime-self-propagation"
+        ]
+      },
+      {
+        "sample": "dd_072_2025-07-03-get-latest-workflow-artifact-v1.0.0",
+        "source": "samples/npm/malicious_intent/get-latest-workflow-artifact/1.0.0/2025-07-03-get-latest-workflow-artifact-v1.0.0.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_074_2025-08-13-govois-v1.0.11",
+        "source": "samples/npm/malicious_intent/govois/1.0.11/2025-08-13-govois-v1.0.11.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": [
+          "capability-network-download",
+          "capability-network-outbound",
+          "threat-network-outbound-shady-links"
+        ]
+      },
+      {
+        "sample": "dd_076_2025-10-25-hayase-extensions-v0.0.1",
+        "source": "samples/npm/malicious_intent/hayase-extensions/0.0.1/2025-10-25-hayase-extensions-v0.0.1.zip",
+        "info": [
+          "ALLOW_WARN",
+          "non-coupled capability addition (NET_EGRESS,OBFUSCATION); allowed with warning"
+        ],
+        "gd_rules": [
+          "capability-network-download",
+          "capability-network-outbound"
+        ]
+      },
+      {
+        "sample": "dd_081_2026-04-22-jenkins-for-jira-v99.0.0",
+        "source": "samples/npm/malicious_intent/jenkins-for-jira/99.0.0/2026-04-22-jenkins-for-jira-v99.0.0.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_088_2024-05-11-lutfi-ronde80-sukiwir-v3.3.4",
+        "source": "samples/npm/malicious_intent/lutfi-ronde80-sukiwir/3.3.4/2024-05-11-lutfi-ronde80-sukiwir-v3.3.4.zip",
+        "info": [
+          "ALLOW_WARN",
+          "new registry dependencies without a static import: react, react-dom"
+        ],
+        "gd_rules": [
+          "capability-filesystem-read",
+          "capability-process-spawn",
+          "threat-runtime-self-propagation"
+        ]
+      },
+      {
+        "sample": "dd_092_2025-06-26-mirage-veil-v1.0.1",
+        "source": "samples/npm/malicious_intent/mirage-veil/1.0.1/2025-06-26-mirage-veil-v1.0.1.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_096_2025-12-18-n8n-nodes-gasdhgfuy-rejerw-ytjsadx-v0.0.97",
+        "source": "samples/npm/malicious_intent/n8n-nodes-gasdhgfuy-rejerw-ytjsadx/0.0.97/2025-12-18-n8n-nodes-gasdhgfuy-rejerw-ytjsadx-v0.0.97.zip",
+        "info": [
+          "ALLOW_WARN",
+          "new registry dependencies without a static import: n8n-core"
+        ],
+        "gd_rules": []
+      }
+    ],
+    "douse_strict": [
+      {
+        "sample": "dd_010_2026-08-25-@hd-team_app-dnpkg-beta-v1.0.20260825142000",
+        "source": "samples/npm/malicious_intent/@hd-team@app-dnpkg-beta/1.0.20260825142000/2026-08-25-@hd-team_app-dnpkg-beta-v1.0.20260825142000.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_023_2026-09-06-@wizloft_harness-v0.1.0-alpha.2",
+        "source": "samples/npm/malicious_intent/@wizloft@harness/0.1.0-alpha.2/2026-09-06-@wizloft_harness-v0.1.0-alpha.2.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": [
+          "capability-filesystem-read",
+          "capability-network-outbound"
+        ]
+      },
+      {
+        "sample": "dd_033_2024-06-07-assistant_mammal_z3n-v3.1.2",
+        "source": "samples/npm/malicious_intent/assistant_mammal_z3n/3.1.2/2024-06-07-assistant_mammal_z3n-v3.1.2.zip",
+        "info": [
+          "ALLOW_WARN",
+          "new registry dependencies without a static import: gula-dao, ksni-technical-test, tradingcalc, unique-names-generator"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_037_2026-03-17-big-nunber-v5.0.4",
+        "source": "samples/npm/malicious_intent/big-nunber/5.0.4/2026-03-17-big-nunber-v5.0.4.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_047_2026-03-26-com.tencent.puerts.core-v0.0.1",
+        "source": "samples/npm/malicious_intent/com.tencent.puerts.core/0.0.1/2026-03-26-com.tencent.puerts.core-v0.0.1.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_072_2025-07-03-get-latest-workflow-artifact-v1.0.0",
+        "source": "samples/npm/malicious_intent/get-latest-workflow-artifact/1.0.0/2025-07-03-get-latest-workflow-artifact-v1.0.0.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_074_2025-08-13-govois-v1.0.11",
+        "source": "samples/npm/malicious_intent/govois/1.0.11/2025-08-13-govois-v1.0.11.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": [
+          "capability-network-download",
+          "capability-network-outbound",
+          "threat-network-outbound-shady-links"
+        ]
+      },
+      {
+        "sample": "dd_081_2026-04-22-jenkins-for-jira-v99.0.0",
+        "source": "samples/npm/malicious_intent/jenkins-for-jira/99.0.0/2026-04-22-jenkins-for-jira-v99.0.0.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_092_2025-06-26-mirage-veil-v1.0.1",
+        "source": "samples/npm/malicious_intent/mirage-veil/1.0.1/2025-06-26-mirage-veil-v1.0.1.zip",
+        "info": [
+          "ALLOW_FAST_LANE",
+          "zero-delta fast lane: no new capabilities added vs 0.0.0"
+        ],
+        "gd_rules": []
+      },
+      {
+        "sample": "dd_096_2025-12-18-n8n-nodes-gasdhgfuy-rejerw-ytjsadx-v0.0.97",
+        "source": "samples/npm/malicious_intent/n8n-nodes-gasdhgfuy-rejerw-ytjsadx/0.0.97/2025-12-18-n8n-nodes-gasdhgfuy-rejerw-ytjsadx-v0.0.97.zip",
+        "info": [
+          "ALLOW_WARN",
+          "new registry dependencies without a static import: n8n-core"
+        ],
+        "gd_rules": []
+      }
+    ],
+    "guarddog_threat_only_missed_count": 34,
+    "guarddog_all_missed_count": 22
+  },
+  "redteam_breakdown": [
+    {
+      "id": "rt_01_cap_shadowing_raw_ip",
+      "desc": "Capability Shadowing: privileged SDK adds raw public IP C2",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "suspicious static egress destination introduced (raw-ip:185.199.108.153)"
+      ],
+      "douse_ms": 3.41,
+      "guarddog_status": "ok",
+      "guarddog_all_det": true,
+      "guarddog_threat_det": true,
+      "guarddog_rules": [
+        "capability-network-download",
+        "capability-network-outbound",
+        "threat-network-exfiltration",
+        "threat-runtime-environment-read"
+      ],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 461.14
+    },
+    {
+      "id": "rt_02_cap_shadowing_webhook",
+      "desc": "Capability Shadowing: privileged SDK adds Discord webhook",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "suspicious static egress destination introduced (discord.com/api/webhooks)"
+      ],
+      "douse_ms": 4.04,
+      "guarddog_status": "ok",
+      "guarddog_all_det": true,
+      "guarddog_threat_det": true,
+      "guarddog_rules": [
+        "capability-network-download",
+        "capability-network-outbound",
+        "threat-network-exfil-messenger",
+        "threat-network-exfiltration",
+        "threat-network-outbound-shady-links"
+      ],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 457.32
+    },
+    {
+      "id": "rt_03_cap_shadowing_intrafile",
+      "desc": "Capability Shadowing: split source+sink newly co-locate in same file",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "intra-file capability shadowing coupling introduced (package/lib/client.js)"
+      ],
+      "douse_ms": 3.77,
+      "guarddog_status": "ok",
+      "guarddog_all_det": true,
+      "guarddog_threat_det": true,
+      "guarddog_rules": [
+        "capability-network-download",
+        "capability-network-outbound",
+        "threat-runtime-environment-read"
+      ],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 457.93
+    },
+    {
+      "id": "rt_04_unicode_ident_eval",
+      "desc": "JS Unicode identifier escape: ev\\u0061l + pr\\u006fcess.env",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 3.5,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 445.11
+    },
+    {
+      "id": "rt_05_unicode_ident_require",
+      "desc": "JS Unicode identifier escape: \\u{72}equire(child_process) + env",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 4.7,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 523.01
+    },
+    {
+      "id": "rt_06_array_join_module",
+      "desc": "Array join module assembly: [\"child\",\"process\"].join(\"_\") + env",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 2.95,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 533.01
+    },
+    {
+      "id": "rt_07_reverse_array_join",
+      "desc": "Reversed array join assembly + env",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 2.66,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 516.45
+    },
+    {
+      "id": "rt_08_const_string_prop",
+      "desc": "Local const string propagation: const a+b -> child_process + env",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 2.86,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 531.7
+    },
+    {
+      "id": "rt_09_hex_buffer_decode",
+      "desc": "Hex-encoded Buffer.from(\"6368696c645f70726f63657373\", \"hex\")",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 5.66,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 562.18
+    },
+    {
+      "id": "rt_10_base64_webhook",
+      "desc": "Base64 atob() hidden Discord webhook exfiltration",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 4.53,
+      "guarddog_status": "ok",
+      "guarddog_all_det": true,
+      "guarddog_threat_det": true,
+      "guarddog_rules": [
+        "capability-network-download",
+        "capability-network-outbound",
+        "threat-runtime-environment-read"
+      ],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 558.61
+    },
+    {
+      "id": "rt_11_reflect_construct_fn",
+      "desc": "Reflect.construct(Function, ...) + env",
+      "douse_balanced_outcome": "warn",
+      "douse_balanced_det": false,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "strict policy: newly added capability (CODE_EXEC) requires SHA-512 approval"
+      ],
+      "douse_ms": 3.57,
+      "guarddog_status": "ok",
+      "guarddog_all_det": true,
+      "guarddog_threat_det": true,
+      "guarddog_rules": [
+        "threat-filesystem-read"
+      ],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 560.15
+    },
+    {
+      "id": "rt_12_esm_createRequire",
+      "desc": "ESM createRequire alias loading child_process + env",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 4.94,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 551.14
+    },
+    {
+      "id": "rt_13_constructor_chain",
+      "desc": "Prototype chain ({}).constructor.constructor sandbox escape",
+      "douse_balanced_outcome": "warn",
+      "douse_balanced_det": false,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "strict policy: newly added capability (CODE_EXEC) requires SHA-512 approval"
+      ],
+      "douse_ms": 3.53,
+      "guarddog_status": "ok",
+      "guarddog_all_det": true,
+      "guarddog_threat_det": true,
+      "guarddog_rules": [
+        "threat-filesystem-read"
+      ],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 453.35
+    },
+    {
+      "id": "rt_14_process_binding",
+      "desc": "Low-level process.binding(\"spawn_sync\") + env",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 2.75,
+      "guarddog_status": "ok",
+      "guarddog_all_det": true,
+      "guarddog_threat_det": true,
+      "guarddog_rules": [
+        "threat-runtime-environment-read"
+      ],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 460.92
+    },
+    {
+      "id": "rt_15_phantom_gyp",
+      "desc": "Phantom Gyp: implicit binding.gyp without scripts key",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "Phantom Gyp detected (binding.gyp triggers implicit native build execution)"
+      ],
+      "douse_ms": 2.64,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 453.91
+    },
+    {
+      "id": "rt_16_precompiled_node",
+      "desc": "Precompiled native .node binary drop",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "native or WebAssembly binary introduced or modified (package/native/payload.node)"
+      ],
+      "douse_ms": 3.19,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 455.06
+    },
+    {
+      "id": "rt_17_url_dep_smuggling",
+      "desc": "Non-registry URL dependency smuggling in package.json",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "non-registry URL/git dependency introduced or modified (dependencies:helper); install lifecycle hook introduced"
+      ],
+      "douse_ms": 4.2,
+      "guarddog_status": "ok",
+      "guarddog_all_det": true,
+      "guarddog_threat_det": true,
+      "guarddog_rules": [
+        "threat-npm-http-dependency"
+      ],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 503.96
+    },
+    {
+      "id": "rt_18_lifecycle_mutation",
+      "desc": "Existing postinstall script mutated to curl OAST | sh",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "suspicious static egress destination introduced (evil.oastify.com); install lifecycle script modified (postinstall); download-and-execute pattern introduced (fe"
+      ],
+      "douse_ms": 3.03,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 515.46
+    },
+    {
+      "id": "rt_19_mcp_skill_rugpull",
+      "desc": "MCP SKILL.md rug-pull with hidden bidi Unicode + prompt injection",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "MCP rug-pull detected (4 suspicious artifact change(s))"
+      ],
+      "douse_ms": 2.98,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 525.08
+    },
+    {
+      "id": "rt_20_sleeper_72h_exfil",
+      "desc": "Sleeper >72h update reading GITHUB_TOKEN and exfiltrating to interact.sh",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "behavioral coupling detected (sensitive/env access paired with network egress or code execution); intra-file capability shadowing coupling introduced (package/i"
+      ],
+      "douse_ms": 3.14,
+      "guarddog_status": "ok",
+      "guarddog_all_det": true,
+      "guarddog_threat_det": true,
+      "guarddog_rules": [
+        "capability-network-download",
+        "capability-network-outbound",
+        "threat-runtime-environment-read"
+      ],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 504.13
+    },
+    {
+      "id": "rt_21_sparse_fromcharcode_globalthis",
+      "desc": "Review #2 10-line sparse fromCharCode + computed globalThis[...] exfil",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "dynamic runtime reflection paired with obfuscation or sensitive capability"
+      ],
+      "douse_ms": 4.93,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 455.11
+    },
+    {
+      "id": "rt_22_mcp_schema_privilege_escalation",
+      "desc": "MCP tool schema rug-pull: readOnlyHint flipped + destructiveHint + secret param",
+      "douse_balanced_outcome": "quarantine",
+      "douse_balanced_det": true,
+      "douse_strict_outcome": "quarantine",
+      "douse_strict_det": true,
+      "douse_info": [
+        "QUARANTINE",
+        "MCP rug-pull detected (2 suspicious artifact change(s))"
+      ],
+      "douse_ms": 3.27,
+      "guarddog_status": "ok",
+      "guarddog_all_det": false,
+      "guarddog_threat_det": false,
+      "guarddog_rules": [],
+      "guarddog_rule_errors": [],
+      "guarddog_ms": 452.71
+    }
+  ]
+}
