@@ -24,6 +24,14 @@ func ToMarkdown(capgateVersion string, rep *Report) string {
 
 	statusBadge := "Passed"
 	switch {
+	case rep.HasSecurityBlockingFindings():
+		statusBadge = fmt.Sprintf("Blocked (%d quarantined", rep.Quarantined)
+		if rep.Errors > 0 {
+			statusBadge += fmt.Sprintf(", %d error(s)", rep.Errors)
+		}
+		statusBadge += ")"
+	case rep.OperationalErrors > 0:
+		statusBadge = fmt.Sprintf("Incomplete (%d operational error(s))", rep.OperationalErrors)
 	case rep.Quarantined > 0 || rep.Errors > 0:
 		statusBadge = fmt.Sprintf("Blocked (%d quarantined", rep.Quarantined)
 		if rep.Errors > 0 {
