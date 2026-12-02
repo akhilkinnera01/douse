@@ -238,11 +238,13 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 		dataDir := t.TempDir()
 		t.Setenv("GO_WANT_CAPGATE_UX_CHILD", "fetch_optional_403_exit_0")
 		var out, errBuf bytes.Buffer
-		if err := run([]string{
+		err := run([]string{
 			"run", "--upstream", upstream.URL, "--data-dir", dataDir, "--osv=false",
 			"--", os.Args[0], "-test.run=^TestHelperUXChildProcess$",
-		}, &out, &errBuf); err != nil {
-			t.Fatalf("capgate run failed: %v\nstderr:\n%s", err, errBuf.String())
+		}, &out, &errBuf)
+		var ec exitCodeError
+		if !asExitCode(err, &ec) || ec.code != 1 {
+			t.Fatalf("expected exit code 1 on incomplete install by default, got %v\nstderr:\n%s", err, errBuf.String())
 		}
 		stderrStr := errBuf.String()
 		for _, want := range []string{
