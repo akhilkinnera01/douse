@@ -275,13 +275,17 @@ def main():
             "douse_balanced_outcome": cg_bal["outcome"],
             "douse_balanced_fp": cg_bal["quarantined"],
             "douse_balanced_info": cg_bal["info"],
+            "douse_balanced_ms": round(cg_bal["ms"], 2),
             "douse_strict_outcome": cg_str["outcome"],
             "douse_strict_fp": cg_str["quarantined"],
             "douse_strict_info": cg_str["info"],
+            "douse_strict_ms": round(cg_str["ms"], 2),
             "douse_single_version_balanced_outcome": cg_sv_bal["outcome"],
             "douse_single_version_balanced_fp": cg_sv_bal["quarantined"],
+            "douse_single_version_balanced_ms": round(cg_sv_bal["ms"], 2),
             "douse_single_version_strict_outcome": cg_sv_str["outcome"],
             "douse_single_version_strict_fp": cg_sv_str["quarantined"],
+            "douse_single_version_strict_ms": round(cg_sv_str["ms"], 2),
             "douse_ms": round(cg_bal["ms"], 2),
             "guarddog_status": gd["status"],
             "guarddog_fp": gd["detected"],
@@ -309,9 +313,11 @@ def main():
             "douse_balanced_outcome": cg_bal["outcome"],
             "douse_balanced_det": cg_bal["quarantined"],
             "douse_balanced_info": cg_bal["info"],
+            "douse_balanced_ms": round(cg_bal["ms"], 2),
             "douse_strict_outcome": cg_str["outcome"],
             "douse_strict_det": cg_str["quarantined"],
             "douse_strict_info": cg_str["info"],
+            "douse_strict_ms": round(cg_str["ms"], 2),
             "douse_ms": round(cg_bal["ms"], 2),
             "guarddog_status": gd["status"],
             "guarddog_det": gd["detected"],
@@ -360,8 +366,29 @@ def main():
 
     lock = json.loads((CORPUS / "corpus_lock.json").read_text(encoding="utf-8"))
     nb, nm, nrt = len(benign_res), len(mal_res), len(rt_res)
-    cg_lats = [r["douse_ms"] for r in benign_res + mal_res]
+
+    def rate_block(count: int, total: int, lats: list[float]) -> dict:
+        cp_lo, cp_hi = clopper_pearson_ci(count, total)
+        w_lo, w_hi = wilson_ci(count, total)
+        return {
+            "count": count,
+            "total": total,
+            "rate_pct": round(100.0 * count / total, 2) if total else 0.0,
+            "cp95": [cp_lo, cp_hi],
+            "wilson95": [w_lo, w_hi],
+            "p50_ms": round(percentile(lats, 50), 1),
+            "p95_ms": round(percentile(lats, 95), 1),
+            "p99_ms": round(percentile(lats, 99), 1),
+        }
+
     gd_lats = [r["guarddog_ms"] for r in benign_res + mal_res]
+    gd_mal_lats = [r["guarddog_ms"] for r in mal_res]
+    cg_mal_bal_lats = [r["douse_balanced_ms"] for r in mal_res]
+    cg_mal_str_lats = [r["douse_strict_ms"] for r in mal_res]
+    cg_ben_bal_lats = [r["douse_balanced_ms"] for r in benign_res]
+    cg_ben_str_lats = [r["douse_strict_ms"] for r in benign_res]
+    cg_sv_bal_lats = [r["douse_single_version_balanced_ms"] for r in benign_res] + cg_mal_bal_lats
+    cg_sv_str_lats = [r["douse_single_version_strict_ms"] for r in benign_res] + cg_mal_str_lats
 
     summary = {
         "versions": {
@@ -374,6 +401,7 @@ def main():
             "datadog_malware": nm,
             "author_redteam_vectors": nrt,
         },
+        "corpus_lock": lock,
         "outcome_breakdowns": {
             "note": "Explicit separation of QUARANTINE, ALLOW_WARN, ALLOW_FAST_LANE, resource refusals, and tool errors (refusals/errors never count as detections).",
             "benign_upgrade_balanced": outcome_breakdown(benign_res, "douse_balanced_outcome"),
@@ -390,8 +418,29 @@ def main():
                 "author_redteam": sum(1 for r in rt_res if r["guarddog_status"] != "ok"),
             },
         },
-        "primary_delta_vs_stateless": {
-            "note": "douse evaluates benign packages as v_prev->v_next deltas (its production mode); GuardDog 3.2.0 is a stateless single-version scanner evaluating v_next only.",
+        "separate_measurements": {
+            "note": "Standalone malware recall (empty predecessor, N=100) and differential benign upgrade quarantines (real v_prev->v_next, N=20) are reported strictly separately—never combined into an asymmetric precision or F1 score.",
+            "standalone_malware_recall": {
+                "douse_balanced": rate_block(sum(1 for r in mal_res if r["douse_balanced_det"]), nm, cg_mal_bal_lats),
+                "douse_strict": rate_block(sum(1 for r in mal_res if r["douse_strict_det"]), nm, cg_mal_str_lats),
+                "guarddog_all_rules": rate_block(sum(1 for r in mal_res if r["guarddog_det"]), nm, gd_mal_lats),
+                "guarddog_threat_only": rate_block(sum(1 for r in mal_res if r["guarddog_threat_det"]), nm, gd_mal_lats),
+            },
+            "differential_benign_upgrade_quarantines": {
+                "douse_balanced": rate_block(sum(1 for r in benign_res if r["douse_balanced_fp"]), nb, cg_ben_bal_lats),
+                "douse_strict": rate_block(sum(1 for r in benign_res if r["douse_strict_fp"]), nb, cg_ben_str_lats),
+            },
+        },
+        "symmetric_single_version_baseline": {
+            "note": "Strict apples-to-apples single-version comparison (no predecessor history for either tool) on the exact same N=20 benign + N=100 malware tarballs, with separate per-mode timings.",
+            "douse_single_version_balanced": metrics_block(
+                sum(1 for r in benign_res if r["douse_single_version_balanced_fp"]), nb,
+                sum(1 for r in mal_res if r["douse_balanced_det"]), nm, cg_sv_bal_lats,
+            ),
+            "douse_single_version_strict": metrics_block(
+                sum(1 for r in benign_res if r["douse_single_version_strict_fp"]), nb,
+                sum(1 for r in mal_res if r["douse_strict_det"]), nm, cg_sv_str_lats,
+            ),
             "guarddog_all_rules": metrics_block(
                 sum(1 for r in benign_res if r["guarddog_fp"]), nb,
                 sum(1 for r in mal_res if r["guarddog_det"]), nm, gd_lats,
@@ -399,25 +448,6 @@ def main():
             "guarddog_threat_only": metrics_block(
                 sum(1 for r in benign_res if r["guarddog_threat_fp"]), nb,
                 sum(1 for r in mal_res if r["guarddog_threat_det"]), nm, gd_lats,
-            ),
-            "douse_delta_balanced": metrics_block(
-                sum(1 for r in benign_res if r["douse_balanced_fp"]), nb,
-                sum(1 for r in mal_res if r["douse_balanced_det"]), nm, cg_lats,
-            ),
-            "douse_delta_strict": metrics_block(
-                sum(1 for r in benign_res if r["douse_strict_fp"]), nb,
-                sum(1 for r in mal_res if r["douse_strict_det"]), nm, cg_lats,
-            ),
-        },
-        "symmetric_single_version_baseline": {
-            "note": "Strict apples-to-apples single-version comparison (no predecessor history for either tool) on the exact same N=20 benign + N=100 malware tarballs.",
-            "douse_single_version_balanced": metrics_block(
-                sum(1 for r in benign_res if r["douse_single_version_balanced_fp"]), nb,
-                sum(1 for r in mal_res if r["douse_balanced_det"]), nm, cg_lats,
-            ),
-            "douse_single_version_strict": metrics_block(
-                sum(1 for r in benign_res if r["douse_single_version_strict_fp"]), nb,
-                sum(1 for r in mal_res if r["douse_strict_det"]), nm, cg_lats,
             ),
         },
         "author_redteam_regression_suite": {
@@ -429,6 +459,7 @@ def main():
             "total": nrt,
         },
         "benign_details": benign_res,
+        "malware_details": mal_res,
         "false_negatives_datadog": {
             "douse_balanced": [
                 {"sample": r["sample"], "source": r["source"], "info": r["douse_balanced_info"], "gd_rules": r["guarddog_rules"]}
