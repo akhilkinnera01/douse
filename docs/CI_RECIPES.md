@@ -2,6 +2,22 @@
 
 Ready-to-copy workflows for running Capgate in pull requests, scheduled lockfile monitoring, and developer IDE verification without changing your team's existing `npm` setup upfront.
 
+### Installing `capgate` in CI
+
+Pin an explicit release tag rather than `@latest` so CI always runs a CLI that supports `--markdown`, `--compare-profile`, `scan`, and exit-code separation (`0` clean / `1` blocking findings / `2` operational error):
+
+```bash
+# Public release via Go module proxy (Go 1.26, zero external Go dependencies)
+go install github.com/akhilkinnera01/capgate/cmd/capgate@v1.1.0
+```
+
+If you host a private fork, run in an air-gapped runner, or want to test an unreleased branch before tagging, build directly from a pinned commit instead of `go install`:
+
+```bash
+git clone --depth 1 --branch v1.1.0 https://github.com/akhilkinnera01/capgate.git /tmp/capgate-src
+(cd /tmp/capgate-src && CGO_ENABLED=0 go build -o /usr/local/bin/capgate ./cmd/capgate)
+```
+
 ---
 
 ## 1. Single Updating PR Comment (`capgate lockdiff`)
@@ -12,6 +28,14 @@ Runs only when `package-lock.json` changes on a pull request. Posts (or updates 
 - Owning monorepo workspaces and dependency chains (`apps/web -> esbuild@0.25.12 -> ...`)
 - Zero-extra-download policy rollout preview (`--compare-profile strict`)
 - Clean allowed changes collapsed inside `<details>`
+
+Exit codes:
+
+| Exit code | Meaning | Workflow action |
+| :---: | --- | --- |
+| `0` | Valid report produced; all dependency changes passed | Create/update PR comment and pass check |
+| `1` | Valid report produced; one or more changes quarantined or failed per-package verification | Create/update PR comment and fail check |
+| `2` | Operational error (missing lockfile, invalid git ref, invalid flags, parse/config failure) | Fail job immediately **without** posting or modifying comments |
 
 Save as `.github/workflows/capgate-pr-review.yml`:
 
@@ -41,11 +65,11 @@ jobs:
           go-version: "1.26.x"
 
       - name: Install capgate
-        run: go install github.com/akhilkinnera01/capgate/cmd/capgate@latest
+        # Pin a published tag, or build from a pinned source checkout for private forks.
+        run: go install github.com/akhilkinnera01/capgate/cmd/capgate@v1.1.0
 
       - name: Diff lockfile and render PR comment
         id: lockdiff
-        continue-on-error: true
         run: |
           set +e
           capgate lockdiff \
@@ -56,6 +80,14 @@ jobs:
             --markdown > capgate-pr-comment.md
           code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" != "0" ] && [ "$code" != "1" ]; then
+            echo "::error::capgate lockdiff failed operationally (exit $code); skipping PR comment update."
+            exit "$code"
+          fi
+          if [ ! -s capgate-pr-comment.md ] || ! grep -Fq "<!-- capgate-lockdiff-comment -->" capgate-pr-comment.md; then
+            echo "::error::capgate lockdiff produced empty or malformed markdown output; skipping PR comment update."
+            exit 2
+          fi
           cat capgate-pr-comment.md
           exit 0
 
@@ -66,6 +98,10 @@ jobs:
             const fs = require("fs");
             const marker = "<!-- capgate-lockdiff-comment -->";
             const body = fs.readFileSync("capgate-pr-comment.md", "utf8");
+            if (!body.trim() || !body.includes(marker)) {
+              core.setFailed("Refusing to post PR comment: capgate-pr-comment.md is empty or missing expected marker.");
+              return;
+            }
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
             const comments = await github.paginate(github.rest.issues.listComments, {
@@ -101,15 +137,15 @@ jobs:
 
 ## 2. Scheduled Daily Lockfile Monitor (`capgate scan`)
 
-Packages that were clean at install time can later receive an OpenSSF Malicious Packages (`MAL-*`) disclosure. `capgate scan` queries OSV's `/v1/querybatch` endpoint across your entire `package-lock.json` in a few batched requests (<1s for typical lockfiles) and traces any hit back to owning workspaces and dependency paths.
+Packages that were clean at install time can later receive an OpenSSF Malicious Packages (`MAL-*`) disclosure. `capgate scan` queries OSV's `/v1/querybatch` endpoint across your entire `package-lock.json` in a few batched requests (<1s for typical lockfiles), prints explicit source statuses (`osv=checked|unavailable|disabled`, `local_store=checked|not_found|disabled`), refuses to succeed when zero advisory sources are active, and traces any hit back to all affected workspaces and dependency paths.
 
 Exit codes are designed specifically for unattended issue automation:
 
 | Exit code | Meaning | Workflow action |
 | :---: | --- | --- |
-| `0` | Scan completed cleanly with no blocking findings | Close any open monitor issue as resolved |
+| `0` | Scan completed cleanly with no blocking findings (valid report emitted) | Close any open monitor issue as resolved |
 | `1` | Blocking finding (`MAL-*` malware, local quarantine, or CVE if `--fail-on-cve`) | Open or update one tracking issue in place |
-| `2` | OSV was unreachable (`--osv-fail-mode closed`, default) | Fail the workflow run **without** closing any open issue |
+| `2` | Operational error (missing/invalid lockfile, invalid `--data-dir`, zero active sources) or OSV unreachable (`--osv-fail-mode closed`, default) | Fail the workflow run **without** creating, updating, or closing any issue |
 
 Save as `.github/workflows/capgate-lockfile-monitor.yml`:
 
@@ -136,7 +172,8 @@ jobs:
           go-version: "1.26.x"
 
       - name: Install capgate
-        run: go install github.com/akhilkinnera01/capgate/cmd/capgate@latest
+        # Pin a published tag, or build from a pinned source checkout for private forks.
+        run: go install github.com/akhilkinnera01/capgate/cmd/capgate@v1.1.0
 
       - name: Scan package-lock.json against OSV batch advisories
         id: scan
@@ -147,14 +184,16 @@ jobs:
             --markdown > capgate-scan.md
           code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" != "0" ] && [ "$code" != "1" ]; then
+            echo "::error::capgate scan failed operationally or OSV was unreachable (exit $code); skipping issue state changes."
+            exit "$code"
+          fi
+          if [ ! -s capgate-scan.md ] || ! grep -Fq "<!-- capgate-lockfile-scan -->" capgate-scan.md; then
+            echo "::error::capgate scan produced empty or malformed markdown output; skipping issue state changes."
+            exit 2
+          fi
           cat capgate-scan.md
           exit 0
-
-      - name: Fail if OSV was unreachable (do not close open issues)
-        if: steps.scan.outputs.exit_code == '2'
-        run: |
-          echo "::error::OSV lookup was incomplete; skipping issue state changes."
-          exit 2
 
       - name: Open, update, or close tracking issue
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7
@@ -164,8 +203,17 @@ jobs:
           script: |
             const fs = require("fs");
             const marker = "<!-- capgate-lockfile-scan -->";
+            const exitCode = process.env.SCAN_EXIT;
+            if (exitCode !== "0" && exitCode !== "1") {
+              core.setFailed(`Unexpected capgate scan exit code: ${exitCode}`);
+              return;
+            }
             const body = fs.readFileSync("capgate-scan.md", "utf8");
-            const blocking = process.env.SCAN_EXIT === "1";
+            if (!body.trim() || !body.includes(marker)) {
+              core.setFailed("Refusing to modify tracking issues: capgate-scan.md is empty or missing expected marker.");
+              return;
+            }
+            const blocking = exitCode === "1";
             const { owner, repo } = context.repo;
             const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner,
@@ -224,6 +272,11 @@ capgate doctor
 # Machine-readable JSON for editor/CI scripts
 capgate doctor --json
 ```
+
+When running wrapped installs locally or in CI (`capgate run -- npm install ...`), note two developer-controllable guardrails:
+
+- `--fail-on-quarantine=true` (default): exits `1` if Capgate quarantined any package during the run, even if `npm` exited `0` after skipping an optional platform dependency. Pass `--fail-on-quarantine=false` only when you intentionally want to accept an incomplete install.
+- `--allow-young-platform-binary=false` (default): in Balanced mode, recompiles of pure platform-binary packages published less than 72 hours ago are quarantined until aged or explicitly approved (`capgate approve <review-id>`). Developers who want to allow same-day platform-binary recompiles can pass `--allow-young-platform-binary` (or set `"allow_young_platform_binary_recompile": true` in `policy.json`).
 
 `capgate doctor` checks:
 1. Active `NPM_CONFIG_REGISTRY` and `NPM_CONFIG_IGNORE_SCRIPTS` in the current process environment

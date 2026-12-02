@@ -75,11 +75,13 @@ jobs:
               process.exit(1);
             }
           ' "$verify_json"
-      - name: Balanced-profile install + use gate (esbuild, TypeScript, scan, and doctor)
+      - name: Balanced-profile install + use gate (esbuild, TypeScript, Vite, sharp, scan, and doctor)
         run: |
           mkdir -p /tmp/capgate-use && cd /tmp/capgate-use
           npm init -y
-          "${GITHUB_WORKSPACE}/bin/capgate" run --profile balanced --data-dir /tmp/capgate-use-data -- npm install esbuild typescript
+          # Pin known-aged releases so the default <72h platform-binary cooldown does not flake CI on upstream release days.
+          "${GITHUB_WORKSPACE}/bin/capgate" run --profile balanced --data-dir /tmp/capgate-use-data -- \
+            npm install esbuild@0.28.2 typescript@7.0.2 vite@8.4.1 rolldown@1.3.4 lightningcss@1.33.0 sharp@0.35.6
           ./node_modules/.bin/esbuild --version
           out=$(printf 'const ok: number = 42; console.log("ok:" + ok);\n' | ./node_modules/.bin/esbuild --loader=ts | node)
           echo "esbuild bundle output: $out"
@@ -87,6 +89,21 @@ jobs:
           printf '{"compilerOptions":{"strict":true,"noEmit":true}}\n' > tsconfig.json
           printf 'export const answer: number = 42;\n' > index.ts
           ./node_modules/.bin/tsc --noEmit
+          ./node_modules/.bin/vite --version
+          printf '<!doctype html><script type="module" src="/main.js"></script>\n' > index.html
+          printf 'console.log("vite-ok:" + (21 * 2));\n' > main.js
+          ./node_modules/.bin/vite build --logLevel warn
+          node -e '
+            const sharp = require("sharp");
+            sharp({create:{width:4,height:4,channels:3,background:{r:255,g:0,b:0}}})
+              .png()
+              .toBuffer()
+              .then((buf) => {
+                if (buf.length < 20) process.exit(1);
+                console.log("sharp png bytes:", buf.length);
+              })
+              .catch((err) => { console.error(err); process.exit(1); });
+          '
           "${GITHUB_WORKSPACE}/bin/capgate" scan --lockfile package-lock.json --data-dir /tmp/capgate-use-data
           "${GITHUB_WORKSPACE}/bin/capgate" doctor --data-dir /tmp/capgate-use-data
 
