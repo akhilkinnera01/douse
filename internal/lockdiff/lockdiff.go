@@ -1191,23 +1191,31 @@ func fetchAndFingerprint(
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxTarballCap
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	staged, err := proxy.StageTarballFromReader(ctx, resp.Body, proxy.StageTarballOptions{
+		MaxBytes:       maxBytes,
+		Budget:         budget,
+		ExpectedSHA512: expectedSHA512,
+	})
 	if err != nil {
+		if errors.Is(err, store.ErrIntegrityMismatch) {
+			return model.Fingerprint{}, fmt.Errorf("SRI mismatch for %s@%s: %w", pkg, ver, err)
+		}
+		if errors.Is(err, proxy.ErrTarballTooLarge) {
+			return model.Fingerprint{}, operationalError{err: fmt.Errorf("%s@%s exceeds max tarball size (%d bytes)", pkg, ver, maxBytes)}
+		}
+		if errors.Is(err, proxy.ErrTarballBudgetWait) {
+			return model.Fingerprint{}, operationalError{err: fmt.Errorf("memory budget wait for %s@%s: %w", pkg, ver, err)}
+		}
 		return model.Fingerprint{}, operationalError{err: fmt.Errorf("read %s@%s: %w", pkg, ver, err)}
 	}
-	if int64(len(data)) > maxBytes {
-		return model.Fingerprint{}, operationalError{err: fmt.Errorf("%s@%s exceeds max tarball size (%d bytes)", pkg, ver, maxBytes)}
-	}
-
-	gotSHA := store.SHA512Hex(data)
-	if expectedSHA512 != "" && !strings.EqualFold(gotSHA, expectedSHA512) {
-		return model.Fingerprint{}, fmt.Errorf("SRI mismatch for %s@%s: lockfile=%s got=%s", pkg, ver, expectedSHA512[:16], gotSHA[:16])
-	}
+	defer staged.Close()
+	gotSHA := staged.SHA512Hex()
 
 	// Charge global in-flight memory budget using the proxy's two-phase scan +
 	// inspection estimator so concurrent lockdiff workers cannot exhaust RAM.
 	if budget != nil && budget.Limit() > 0 {
-		scanWeight := proxy.ScanReservation(len(data), limits)
+		inMem := staged.InMemoryBytes()
+		scanWeight := proxy.ScanReservation(inMem, limits)
 		if scanWeight > budget.Limit() {
 			return model.Fingerprint{}, operationalError{err: fmt.Errorf("%w: %s@%s scan requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, scanWeight, budget.Limit())}
 		}
@@ -1217,7 +1225,7 @@ func fetchAndFingerprint(
 		}
 		stats, err := func() (tarball.Stats, error) {
 			defer releaseScan()
-			return tarball.Scan(bytes.NewReader(data), limits)
+			return tarball.Scan(staged.Reader(), limits)
 		}()
 		if err != nil {
 			if errors.Is(err, tarball.ErrLimitExceeded) {
@@ -1225,7 +1233,7 @@ func fetchAndFingerprint(
 			}
 			return model.Fingerprint{}, fmt.Errorf("scan %s@%s: %w", pkg, ver, err)
 		}
-		inspectWeight := proxy.InspectionReservation(len(data), stats)
+		inspectWeight := proxy.InspectionReservation(inMem, stats)
 		if inspectWeight > budget.Limit() {
 			return model.Fingerprint{}, operationalError{err: fmt.Errorf("%w: %s@%s inspection requires %d estimated bytes, archive budget %d (raise --max-inflight-mb)", tarball.ErrLimitExceeded, pkg, ver, inspectWeight, budget.Limit())}
 		}
@@ -1236,7 +1244,7 @@ func fetchAndFingerprint(
 		defer releaseInspect()
 	}
 
-	res, err := tarball.InspectBytes(data, limits)
+	res, err := tarball.Inspect(staged.Reader(), limits)
 	if err != nil {
 		if errors.Is(err, tarball.ErrLimitExceeded) {
 			return model.Fingerprint{}, operationalError{err: fmt.Errorf("inspect %s@%s: %w", pkg, ver, err)}

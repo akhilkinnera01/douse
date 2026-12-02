@@ -227,7 +227,11 @@ func TestPanicReleasesBudgetAndFetchSlot(t *testing.T) {
 				}
 			}
 			if tc.inspect != nil {
-				srv.inspectTarball = func(data []byte, limits tarball.Limits) (*tarball.Result, error) {
+				srv.inspectTarball = func(r io.Reader, limits tarball.Limits) (*tarball.Result, error) {
+					data, err := io.ReadAll(r)
+					if err != nil {
+						return nil, err
+					}
 					if bytes.Equal(data, tc.inspect) {
 						panics.Add(1)
 						panic("injected inspection panic")

@@ -39,7 +39,7 @@ func TestSingleflightPanicDoesNotLeakStackTrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.inspectTarball = func([]byte, tarball.Limits) (*tarball.Result, error) {
+	srv.inspectTarball = func(io.Reader, tarball.Limits) (*tarball.Result, error) {
 		panic("simulated analyzer crash")
 	}
 

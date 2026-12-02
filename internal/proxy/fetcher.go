@@ -504,15 +504,6 @@ func (s *Server) fetchAndEvaluateTarball(
 	case <-ctx.Done():
 		return tarballEvalResult{}, &httpStatusError{code: http.StatusServiceUnavailable, msg: "inspection queue saturated"}
 	}
-	maxComp = min(maxComp, s.memBudget.limit)
-	releaseMem, err := s.memBudget.Acquire(ctx, maxComp)
-	if err != nil {
-		return tarballEvalResult{}, &httpStatusError{
-			code: http.StatusServiceUnavailable,
-			msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, vm.version, err),
-		}
-	}
-	defer releaseMem()
 	releaseSlot, err := s.acquireFetchSlot(ctx)
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
@@ -527,38 +518,21 @@ func (s *Server) fetchAndEvaluateTarball(
 	defer stopSlow()
 	s.metrics.upstreamFetches.Add(1)
 
-	tgzBytes, _, err := s.fetchUpstreamBytes(ctx, vm.tarballURL, authHeaders, maxComp)
-	if err != nil {
-		return tarballEvalResult{}, err
-	}
-
-	sha512Hex, err := verifyTarballIntegrity(tgzBytes, vm, s.cfg.FailMode == FailClosed)
+	archive, err := s.fetchUpstreamTarballStaged(ctx, pkg, vm, authHeaders, maxComp)
 	releaseSlot()
 	if err != nil {
-		return tarballEvalResult{}, &httpStatusError{
-			code: http.StatusBadGateway,
-			msg:  fmt.Sprintf("integrity verification failed for %s@%s: %v", pkg, vm.version, err),
-		}
-	}
-
-	archive, err := stageArchive(s.cfg.Store.BaseDir(), tgzBytes)
-	if err != nil {
 		return tarballEvalResult{}, err
 	}
-	defer archive.remove()
-	tgzBytes = nil
-	releaseMem()
-	releaseInspect, err := s.reserveInspection(ctx, pkg, vm.version, sha512Hex, archive)
+	defer archive.Close()
+	sha512Hex := archive.SHA512Hex()
+
+	releaseInspect, err := s.reserveInspectionStaged(ctx, pkg, vm.version, sha512Hex, archive)
 	if err != nil {
 		return tarballEvalResult{}, err
 	}
 	defer releaseInspect()
 
-	tgzBytes, err = archive.bytes()
-	if err != nil {
-		return tarballEvalResult{}, err
-	}
-	res, err := s.inspectTarball(tgzBytes, s.cfg.TarballLimits)
+	res, err := s.inspectTarball(archive.Reader(), s.cfg.TarballLimits)
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
@@ -588,7 +562,6 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 	// Release the inspection budget before fetching the predecessor so primary
 	// and predecessor work share the budget without deadlock.
-	tgzBytes = nil
 	releaseInspect()
 
 	setStage("checking release history")
@@ -659,13 +632,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	// quarantined artifacts are never cached or indexed as safe predecessors.
 	// Stream the verified staged archive directly into CAS using a bounded
 	// 32 KiB buffer so cold responses never reload or retain full archives in heap.
-	if _, err := archive.Seek(0, io.SeekStart); err != nil {
-		return tarballEvalResult{}, &httpStatusError{
-			code: http.StatusInternalServerError,
-			msg:  fmt.Sprintf("rewind staged tarball: %v", err),
-		}
-	}
-	if _, _, err := s.cfg.Store.PutTarballFromReader(sha512Hex, archive); err != nil {
+	if _, _, err := s.cfg.Store.PutTarballFromReader(sha512Hex, archive.Reader()); err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusInternalServerError,
 			msg:  fmt.Sprintf("persist tarball in CAS: %v", err),
@@ -681,10 +648,117 @@ func (s *Server) fetchAndEvaluateTarball(
 	return tarballEvalResult{
 		decision:       decision,
 		tarballSHA512:  sha512Hex,
-		tarballSize:    int64(archive.size),
+		tarballSize:    archive.Size(),
 		baselineSource: baselineSource,
 		baselineOSV:    baselineOSV,
 	}, nil
+}
+
+// fetchUpstreamTarballStaged streams an upstream tarball through single-pass
+// integrity verification and hybrid 1 MiB spill-to-disk staging so large
+// archives never sit in Go heap.
+func (s *Server) fetchUpstreamTarballStaged(
+	ctx context.Context,
+	pkg string,
+	vm versionMeta,
+	inHeaders http.Header,
+	maxBytes int64,
+) (*StagedTarball, error) {
+	parsedTarget, err := url.Parse(strings.TrimSpace(vm.tarballURL))
+	if err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("invalid upstream URL: %v", err),
+		}
+	}
+	if err := s.egress.validateURL(parsedTarget, false); err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  err.Error(),
+		}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, s.cfg.UpstreamTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, vm.tarballURL, nil)
+	if err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("build upstream request: %v", err),
+		}
+	}
+
+	sameOrigin := s.isSameUpstreamOrigin(vm.tarballURL)
+	for k, vals := range inHeaders {
+		if shouldSkipForwardHeader(k, sameOrigin) {
+			continue
+		}
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", "capgate-proxy/0.10")
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream request failed: %v", err),
+		}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, &httpStatusError{
+			code: http.StatusNotFound,
+			msg:  "package or tarball not found upstream",
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode),
+		}
+	}
+
+	staged, err := StageTarballFromReader(reqCtx, resp.Body, StageTarballOptions{
+		Dir:              s.cfg.Store.BaseDir(),
+		MaxBytes:         maxBytes,
+		Budget:           s.memBudget,
+		ExpectedSRI:      vm.integrity,
+		ExpectedShasum:   vm.shasum,
+		RequireIntegrity: s.cfg.FailMode == FailClosed,
+	})
+	if err != nil {
+		if errors.Is(err, ErrTarballBudgetWait) {
+			return nil, &httpStatusError{
+				code: http.StatusServiceUnavailable,
+				msg:  fmt.Sprintf("proxy memory budget saturated for %s@%s: %v", pkg, vm.version, err),
+			}
+		}
+		if errors.Is(err, store.ErrIntegrityMismatch) {
+			return nil, &httpStatusError{
+				code: http.StatusBadGateway,
+				msg:  fmt.Sprintf("integrity verification failed for %s@%s: %v", pkg, vm.version, err),
+			}
+		}
+		if errors.Is(err, ErrTarballTooLarge) {
+			return nil, &httpStatusError{
+				code: http.StatusBadGateway,
+				msg:  fmt.Sprintf("upstream payload exceeds %d byte limit", maxBytes),
+			}
+		}
+		return nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("read upstream response: %v", err),
+		}
+	}
+	return staged, nil
 }
 
 func verifyTarballIntegrity(data []byte, vm versionMeta, requireIntegrity bool) (string, error) {

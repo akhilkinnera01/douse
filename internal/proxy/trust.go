@@ -641,12 +641,6 @@ func (s *Server) fetchPredecessorFingerprint(
 		case <-sfCtx.Done():
 			return (*model.Fingerprint)(nil), &httpStatusError{code: http.StatusServiceUnavailable, msg: "inspection queue saturated"}
 		}
-		maxComp = min(maxComp, s.memBudget.limit)
-		releaseMem, err := s.memBudget.Acquire(sfCtx, maxComp)
-		if err != nil {
-			return (*model.Fingerprint)(nil), err
-		}
-		defer releaseMem()
 		releasePrev, err := s.acquireFetchSlot(sfCtx)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
@@ -654,32 +648,19 @@ func (s *Server) fetchPredecessorFingerprint(
 		defer releasePrev()
 
 		s.metrics.upstreamFetches.Add(1)
-		tgzBytes, _, err := s.fetchUpstreamBytes(sfCtx, prevMeta.tarballURL, authHeaders, maxComp)
+		archive, err := s.fetchUpstreamTarballStaged(sfCtx, pkg, prevMeta, authHeaders, maxComp)
 		releasePrev()
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
-		sha512Hex, err := verifyTarballIntegrity(tgzBytes, prevMeta, s.cfg.FailMode == FailClosed)
-		if err != nil {
-			return (*model.Fingerprint)(nil), err
-		}
-		archive, err := stageArchive(s.cfg.Store.BaseDir(), tgzBytes)
-		if err != nil {
-			return (*model.Fingerprint)(nil), err
-		}
-		defer archive.remove()
-		tgzBytes = nil
-		releaseMem()
-		releaseInspect, err := s.reserveInspection(sfCtx, pkg, prevMeta.version, sha512Hex, archive)
+		defer archive.Close()
+		sha512Hex := archive.SHA512Hex()
+		releaseInspect, err := s.reserveInspectionStaged(sfCtx, pkg, prevMeta.version, sha512Hex, archive)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
 		defer releaseInspect()
-		tgzBytes, err = archive.bytes()
-		if err != nil {
-			return (*model.Fingerprint)(nil), err
-		}
-		res, err := s.inspectTarball(tgzBytes, s.cfg.TarballLimits)
+		res, err := s.inspectTarball(archive.Reader(), s.cfg.TarballLimits)
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
