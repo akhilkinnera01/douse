@@ -31,6 +31,7 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/proxy"
 	"github.com/akhilkinnera01/capgate/internal/sarif"
+	"github.com/akhilkinnera01/capgate/internal/singleflight"
 	"github.com/akhilkinnera01/capgate/internal/store"
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
@@ -45,7 +46,153 @@ const (
 	defaultMaxTarballCap     = tarball.DefaultMaxCompressedBytes
 	agedPredecessorWindow    = 72 * time.Hour
 	maxAgedCandidates        = 4
+	maxRunPackCacheEntries   = 256
+	maxRunFPCacheEntries     = 512
 )
+
+// evalState coordinates bounded network concurrency, in-run singleflight
+// deduplication, and bounded memoization across one lockdiff.Evaluate run.
+type evalState struct {
+	client   *http.Client
+	regURL   *url.URL
+	budget   *proxy.ByteBudget
+	fetchSem chan struct{}
+
+	packSF singleflight.Group
+	fpSF   singleflight.Group
+
+	cacheMu   sync.RWMutex
+	packCache map[string]*packumentDoc
+	fpCache   map[string]model.Fingerprint
+}
+
+func newEvalState(client *http.Client, regURL *url.URL, budget *proxy.ByteBudget, concurrency int) *evalState {
+	if concurrency <= 0 {
+		concurrency = defaultConcurrency
+	}
+	return &evalState{
+		client:    client,
+		regURL:    regURL,
+		budget:    budget,
+		fetchSem:  make(chan struct{}, concurrency),
+		packCache: make(map[string]*packumentDoc),
+		fpCache:   make(map[string]model.Fingerprint),
+	}
+}
+
+func (st *evalState) acquireFetchSlot(ctx context.Context) (func(), error) {
+	if st == nil || st.fetchSem == nil {
+		return func() {}, nil
+	}
+	select {
+	case st.fetchSem <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-st.fetchSem }) }, nil
+	case <-ctx.Done():
+		return nil, operationalError{err: ctx.Err()}
+	}
+}
+
+func (st *evalState) getPackument(ctx context.Context, pkg string) (*packumentDoc, error) {
+	if st == nil {
+		return nil, nil
+	}
+	st.cacheMu.RLock()
+	if doc, ok := st.packCache[pkg]; ok {
+		st.cacheMu.RUnlock()
+		return doc, nil
+	}
+	st.cacheMu.RUnlock()
+
+	for attempt := 0; attempt < 2; attempt++ {
+		val, err, _ := st.packSF.Do(pkg, func() (any, error) {
+			st.cacheMu.RLock()
+			if doc, ok := st.packCache[pkg]; ok {
+				st.cacheMu.RUnlock()
+				return doc, nil
+			}
+			st.cacheMu.RUnlock()
+
+			releaseSlot, err := st.acquireFetchSlot(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer releaseSlot()
+			doc, err := fetchPackument(ctx, st.client, st.regURL, pkg)
+			if err != nil {
+				return nil, err
+			}
+			if doc != nil {
+				st.cacheMu.Lock()
+				if len(st.packCache) < maxRunPackCacheEntries {
+					st.packCache[pkg] = doc
+				}
+				st.cacheMu.Unlock()
+			}
+			return doc, nil
+		})
+		if err != nil {
+			// If another coalesced waiter cancelled a shared flight while our
+			// own context is still live, retry once on our own context.
+			if errors.Is(err, context.Canceled) && ctx.Err() == nil && attempt == 0 {
+				continue
+			}
+			return nil, err
+		}
+		if val == nil {
+			return nil, nil
+		}
+		return val.(*packumentDoc), nil
+	}
+	return nil, nil
+}
+
+func (st *evalState) getFingerprint(
+	ctx context.Context,
+	tarURL, pkg, ver, expectedSHA512 string,
+	limits tarball.Limits,
+	skipFlow bool,
+) (model.Fingerprint, error) {
+	key := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%t", tarURL, strings.ToLower(expectedSHA512), pkg, ver, skipFlow)
+	if st != nil {
+		st.cacheMu.RLock()
+		if fp, ok := st.fpCache[key]; ok {
+			st.cacheMu.RUnlock()
+			return fp, nil
+		}
+		st.cacheMu.RUnlock()
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		val, err, _ := st.fpSF.Do(key, func() (any, error) {
+			st.cacheMu.RLock()
+			if fp, ok := st.fpCache[key]; ok {
+				st.cacheMu.RUnlock()
+				return fp, nil
+			}
+			st.cacheMu.RUnlock()
+
+			fp, err := fetchAndFingerprint(ctx, st, tarURL, pkg, ver, expectedSHA512, limits, skipFlow)
+			if err != nil {
+				return nil, err
+			}
+			st.cacheMu.Lock()
+			if len(st.fpCache) < maxRunFPCacheEntries {
+				st.fpCache[key] = fp
+			}
+			st.cacheMu.Unlock()
+			return fp, nil
+		})
+		if err != nil {
+			if errors.Is(err, context.Canceled) && ctx.Err() == nil && attempt == 0 {
+				continue
+			}
+			return model.Fingerprint{}, err
+		}
+		return val.(model.Fingerprint), nil
+	}
+	return model.Fingerprint{}, operationalError{err: ctx.Err()}
+}
 
 // ChangeKind classifies how a package changed between base and head lockfiles.
 type ChangeKind string
@@ -586,21 +733,20 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		Items:        make([]ItemResult, len(changes)),
 	}
 
-	var client *http.Client
-	var regURL *url.URL
-	var budget *proxy.ByteBudget
+	var state *evalState
 	if !opts.Offline && len(changes) > 0 {
-		var err error
-		regURL, err = url.Parse(opts.RegistryURL)
+		regURL, err := url.Parse(opts.RegistryURL)
 		if err != nil || regURL.Host == "" {
 			return nil, fmt.Errorf("invalid registry URL %q", opts.RegistryURL)
 		}
+		var client *http.Client
 		if opts.HTTPClient != nil {
 			client = opts.HTTPClient
 		} else {
 			client = proxy.NewEgressHTTPClient(regURL, opts.AllowPrivate, opts.AllowedHosts, opts.FetchTimeout)
 		}
-		budget = proxy.NewByteBudget(opts.MaxInFlightBytes)
+		budget := proxy.NewByteBudget(opts.MaxInFlightBytes)
+		state = newEvalState(client, regURL, budget, opts.Concurrency)
 	}
 
 	var osvPrewarmDone chan struct{}
@@ -641,7 +787,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 				}
 				return
 			}
-			item := evaluateOne(ctx, c, opts, client, regURL, budget, osvPrewarmDone)
+			item := evaluateOne(ctx, c, opts, state, osvPrewarmDone)
 			if head.Graph != nil {
 				item.DependencyPaths, item.Workspaces = head.Graph.TracePaths(c.Package, c.NextVersion, 3)
 			}
@@ -752,7 +898,7 @@ func decisionRank(d model.DecisionKind) int {
 	}
 }
 
-func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Client, regURL *url.URL, budget *proxy.ByteBudget, osvPrewarmDone <-chan struct{}) ItemResult {
+func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, osvPrewarmDone <-chan struct{}) ItemResult {
 	var lockReasons []string
 	lockQuarantine := false
 	lockWarn := false
@@ -813,9 +959,11 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 	}
 
 	// Online mode: overlap base tarball / packument network I/O with head
-	// tarball download and fingerprinting to halve per-package RTT latency.
+	// tarball download and fingerprinting while capping simultaneous HTTP
+	// transfers via state.fetchSem and cancelling the sibling immediately if
+	// the head fetch fails early.
 	skipFlow := opts.Engine.FlowDiffMode() == flowdiff.ModeOff
-	nextTarURL := resolveTarballURL(c.NextResolved, regURL, c.Package, c.NextVersion)
+	nextTarURL := resolveTarballURL(c.NextResolved, state.regURL, c.Package, c.NextVersion)
 
 	type prevFetchRes struct {
 		fp  model.Fingerprint
@@ -828,23 +976,27 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 	var prevCh chan prevFetchRes
 	var packCh chan packFetchRes
 
+	sibCtx, cancelSib := context.WithCancel(ctx)
+	defer cancelSib()
+
 	if c.PrevVersion != "" && (c.Kind == ChangeUpgrade || c.Kind == ChangeDowngrade) {
-		prevTarURL := resolveTarballURL(c.PrevResolved, regURL, c.Package, c.PrevVersion)
+		prevTarURL := resolveTarballURL(c.PrevResolved, state.regURL, c.Package, c.PrevVersion)
 		prevCh = make(chan prevFetchRes, 1)
 		go func() {
-			fp, err := fetchAndFingerprint(ctx, client, budget, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits, skipFlow)
+			fp, err := state.getFingerprint(sibCtx, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits, skipFlow)
 			prevCh <- prevFetchRes{fp: fp, err: err}
 		}()
 	} else if c.Kind == ChangeAdded {
 		packCh = make(chan packFetchRes, 1)
 		go func() {
-			doc, err := fetchPackument(ctx, client, regURL, c.Package)
+			doc, err := state.getPackument(sibCtx, c.Package)
 			packCh <- packFetchRes{doc: doc, err: err}
 		}()
 	}
 
-	nextFP, err := fetchAndFingerprint(ctx, client, budget, nextTarURL, c.Package, c.NextVersion, c.NextSHA512, opts.TarballLimits, skipFlow)
+	nextFP, err := state.getFingerprint(ctx, nextTarURL, c.Package, c.NextVersion, c.NextSHA512, opts.TarballLimits, skipFlow)
 	if err != nil {
+		cancelSib()
 		if prevCh != nil {
 			<-prevCh
 		}
@@ -896,7 +1048,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 			if ts, ok := parsePackumentTime(packDoc, c.NextVersion); ok {
 				nextFP.PublishedAt = ts
 			}
-			if agedFP, agedVer, ok := selectAgedPredecessor(ctx, packDoc, client, budget, c.Package, c.NextVersion, opts); ok {
+			if agedFP, agedVer, ok := selectAgedPredecessor(ctx, packDoc, state, c.Package, c.NextVersion, opts); ok {
 				prevFP = &agedFP
 				c.PrevVersion = agedVer
 				baselineSource = "registry_aged_predecessor"
@@ -918,7 +1070,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 	// PublishedAt zero (which conservatively quarantines even aged binaries).
 	if delta.PlatformBinaryRecompile && nextFP.PublishedAt.IsZero() {
 		if packDoc == nil {
-			doc, err := fetchPackument(ctx, client, regURL, c.Package)
+			doc, err := state.getPackument(ctx, c.Package)
 			if err != nil {
 				reason := "failed to fetch packument metadata for platform-binary publish timestamp"
 				if lockQuarantine {
@@ -1088,8 +1240,7 @@ func parsePackumentTime(doc *packumentDoc, ver string) (time.Time, bool) {
 func selectAgedPredecessor(
 	ctx context.Context,
 	doc *packumentDoc,
-	client *http.Client,
-	budget *proxy.ByteBudget,
+	state *evalState,
 	pkg, targetVer string,
 	opts Options,
 ) (model.Fingerprint, string, bool) {
@@ -1152,7 +1303,7 @@ func selectAgedPredecessor(
 				continue
 			}
 		}
-		fp, err := fetchAndFingerprint(ctx, client, budget, cand.tarball, pkg, cand.version, cand.sha512Hex, opts.TarballLimits, skipFlow)
+		fp, err := state.getFingerprint(ctx, cand.tarball, pkg, cand.version, cand.sha512Hex, opts.TarballLimits, skipFlow)
 		if err != nil {
 			continue
 		}
@@ -1168,17 +1319,22 @@ func escapePackageName(pkg string) string {
 
 func fetchAndFingerprint(
 	ctx context.Context,
-	client *http.Client,
-	budget *proxy.ByteBudget,
+	state *evalState,
 	tarURL, pkg, ver, expectedSHA512 string,
 	limits tarball.Limits,
 	skipFlow bool,
 ) (model.Fingerprint, error) {
+	releaseSlot, err := state.acquireFetchSlot(ctx)
+	if err != nil {
+		return model.Fingerprint{}, err
+	}
+	defer releaseSlot()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tarURL, nil)
 	if err != nil {
 		return model.Fingerprint{}, operationalError{err: err}
 	}
-	resp, err := client.Do(req)
+	resp, err := state.client.Do(req)
 	if err != nil {
 		return model.Fingerprint{}, operationalError{err: fmt.Errorf("fetch %s@%s: %w", pkg, ver, err)}
 	}
@@ -1191,11 +1347,17 @@ func fetchAndFingerprint(
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxTarballCap
 	}
+	budget := state.budget
 	staged, err := proxy.StageTarballFromReader(ctx, resp.Body, proxy.StageTarballOptions{
+		Dir:            limits.ScratchDir,
 		MaxBytes:       maxBytes,
 		Budget:         budget,
 		ExpectedSHA512: expectedSHA512,
 	})
+	// Release the network concurrency slot immediately once the download and
+	// staging finish so CPU scan/inspection overlaps with the next download
+	// without ever holding a fetch slot while waiting on sibling goroutines.
+	releaseSlot()
 	if err != nil {
 		if errors.Is(err, store.ErrIntegrityMismatch) {
 			return model.Fingerprint{}, fmt.Errorf("SRI mismatch for %s@%s: %w", pkg, ver, err)

@@ -39,6 +39,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	concurrency := fs.Int("concurrency", 8, "maximum concurrent tarball inspections")
 	fetchTimeout := fs.Duration("fetch-timeout", 60*time.Second, "per-request timeout for registry packument and tarball downloads")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive inspection memory budget in MiB")
+	maxMemoryMB := fs.Int64("max-memory-mb", defaultRunMemoryMB, "soft Go heap limit in MiB (0 disables; GOMEMLIMIT is honored when this flag is unset)")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
 	markdownOut := fs.Bool("markdown", false, "output single-comment GitHub PR Markdown summary")
@@ -73,6 +74,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if *maxInFlightMB <= 0 || *maxInFlightMB > maxMemoryLimitMB {
 		return operationalExitError(fmt.Errorf("invalid --max-inflight-mb %d (must be between 1 and %d)", *maxInFlightMB, int64(maxMemoryLimitMB)))
 	}
+	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 
 	var (
 		baseRaw, headRaw     []byte
