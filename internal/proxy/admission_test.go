@@ -144,7 +144,8 @@ func TestWarmCacheBindsRequestedIdentityAndInvalidatesOldAnalyzerVersion(t *test
 	}
 
 	// 2. Even with a current AnalyzerVersion fingerprint keyed by SHA-512 under "benign-pkg",
-	// requesting "blocked-alias" MUST bind requested identity and hit the blocklist.
+	// requesting "blocked-alias" MUST fail manifest identity validation under FailClosed
+	// (matching cold fetch) and bind requested identity to hit the blocklist under FailOpen.
 	cleanTgz := buildTestTarball(t, "benign-pkg", "2.0.0", nil, map[string]string{"index.js": "module.exports = 2;\n"})
 	cleanSHA := store.SHA512Hex(cleanTgz)
 	reg.addPackage(&mockPackage{
@@ -159,6 +160,9 @@ func TestWarmCacheBindsRequestedIdentityAndInvalidatesOldAnalyzerVersion(t *test
 		AnalyzerVersion: capability.AnalyzerVersion,
 		Package:         "benign-pkg",
 		Version:         "2.0.0",
+		HasManifest:     true,
+		ManifestName:    "benign-pkg",
+		ManifestVersion: "2.0.0",
 		SHA512:          cleanSHA,
 	})
 
@@ -168,8 +172,30 @@ func TestWarmCacheBindsRequestedIdentityAndInvalidatesOldAnalyzerVersion(t *test
 	}
 	b2, _ := io.ReadAll(r2.Body)
 	r2.Body.Close()
-	if r2.StatusCode != http.StatusForbidden || !strings.Contains(string(b2), "blocklist") {
-		t.Fatalf("shared-SHA blocked alias status=%d body=%s, want 403 blocklist", r2.StatusCode, b2)
+	if r2.StatusCode != http.StatusBadGateway || !strings.Contains(string(b2), "manifest identity check failed") {
+		t.Fatalf("fail-closed shared-SHA mismatched alias status=%d body=%s, want 502 manifest identity check failed", r2.StatusCode, b2)
+	}
+
+	srvOpen, err := NewServer(Config{
+		UpstreamURL: reg.srv.URL,
+		Store:       st,
+		Engine:      policy.NewEngine(opts),
+		FailMode:    FailOpen,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsOpen := httptest.NewServer(srvOpen)
+	defer tsOpen.Close()
+
+	r3, err := http.Get(tsOpen.URL + "/blocked-alias/-/blocked-alias-2.0.0.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b3, _ := io.ReadAll(r3.Body)
+	r3.Body.Close()
+	if r3.StatusCode != http.StatusForbidden || !strings.Contains(string(b3), "blocklist") {
+		t.Fatalf("fail-open shared-SHA blocked alias status=%d body=%s, want 403 blocklist", r3.StatusCode, b3)
 	}
 }
 

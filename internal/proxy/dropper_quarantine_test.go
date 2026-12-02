@@ -307,7 +307,16 @@ func TestDatedAnchorRequiresVerifiedHistory(t *testing.T) {
 							sha := store.SHA512Hex(tgz)
 							when := now.Add(-[]time.Duration{90 * 24 * time.Hour, age, time.Hour, 0}[i])
 							versions[v] = timedVersion{tgz: tgz, publishedAt: when}
-							fp := model.Fingerprint{Package: pkg, Version: v, SHA512: sha, AnalyzerVersion: capability.AnalyzerVersion, PublishedAt: when}
+							fp := model.Fingerprint{
+								Package:         pkg,
+								Version:         v,
+								HasManifest:     true,
+								ManifestName:    pkg,
+								ManifestVersion: v,
+								SHA512:          sha,
+								AnalyzerVersion: capability.AnalyzerVersion,
+								PublishedAt:     when,
+							}
 							if i > 0 {
 								fp.Capabilities = model.CapDownloadExec
 								if sensitive {

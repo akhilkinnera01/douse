@@ -98,7 +98,14 @@ type Config struct {
 	TrustProxyHeaders             bool
 	AllowPrivateUpstream          bool
 	AllowedTarballHosts           []string
-	Logger                        *slog.Logger
+	// VerifyWarmCacheAuth forces an upstream archive download entitlement check
+	// (HEAD, with GET Range: bytes=0-0 fallback) on every warm CAS cache hit,
+	// even for unauthenticated callers and artifacts originally cached without
+	// auth headers. Authenticated requests and artifacts originally fetched
+	// with auth headers are always re-authorized on warm hits regardless of
+	// this flag.
+	VerifyWarmCacheAuth bool
+	Logger              *slog.Logger
 }
 
 // MetricsSnapshot holds atomic counters exposed via GET /metrics.
