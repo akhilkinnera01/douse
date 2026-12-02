@@ -198,6 +198,12 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	}
 
 	if !rep.Passed {
+		if rep.HasSecurityBlockingFindings() {
+			return exitCodeError{code: 1}
+		}
+		if rep.OperationalErrors > 0 {
+			return exitCodeError{code: 2}
+		}
 		return exitCodeError{code: 1}
 	}
 	return nil

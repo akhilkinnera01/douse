@@ -1,11 +1,15 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +18,43 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/lockdiff"
 	"github.com/akhilkinnera01/capgate/internal/sarif"
 )
+
+func buildTestTarball(t *testing.T, pkg, ver string, files map[string][]byte, extraPkgFields map[string]any) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	manifest := map[string]any{"name": pkg, "version": ver}
+	for k, v := range extraPkgFields {
+		manifest[k] = v
+	}
+	pkgBytes, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeEntry := func(name string, body []byte) {
+		hdr := &tar.Header{Name: "package/" + name, Mode: 0o644, Size: int64(len(body))}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEntry("package.json", pkgBytes)
+	for name, body := range files {
+		writeEntry(name, body)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	sum := sha512.Sum512(raw)
+	return raw, "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+}
 
 func testSRI(seed string) string {
 	sum := sha512.Sum512([]byte(seed))
@@ -138,5 +179,149 @@ func TestCLILockdiffOfflineAndExitCodes(t *testing.T) {
 	}
 	if !strings.HasPrefix(out.String(), lockdiff.MarkdownCommentMarker) {
 		t.Fatalf("expected markdown comment marker on exit 1, got:\n%s", out.String())
+	}
+}
+
+func TestCLILockdiffOnlineOperationalVsSecurityExitCodes(t *testing.T) {
+	v1Tgz, v1SRI := buildTestTarball(t, "good-lib", "1.0.0", map[string][]byte{"index.js": []byte("exports.a = 1;\n")}, nil)
+	v2Tgz, v2SRI := buildTestTarball(t, "good-lib", "1.0.1", map[string][]byte{"index.js": []byte("exports.a = 2;\n")}, nil)
+	sriTgz, _ := buildTestTarball(t, "sri-lib", "1.0.1", map[string][]byte{"index.js": []byte("exports.b = 2;\n")}, nil)
+	sriV1Tgz, sriV1SRI := buildTestTarball(t, "sri-lib", "1.0.0", map[string][]byte{"index.js": []byte("exports.b = 1;\n")}, nil)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/good-lib/-/good-lib-1.0.0.tgz":
+			_, _ = w.Write(v1Tgz)
+		case "/good-lib/-/good-lib-1.0.1.tgz":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/sri-lib/-/sri-lib-1.0.0.tgz":
+			_, _ = w.Write(sriV1Tgz)
+		case "/sri-lib/-/sri-lib-1.0.1.tgz":
+			_, _ = w.Write(sriTgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	basePath := filepath.Join(dir, "base.lock.json")
+	headOutagePath := filepath.Join(dir, "head-outage.lock.json")
+	headSRIPath := filepath.Join(dir, "head-sri.lock.json")
+	headMixedPath := filepath.Join(dir, "head-mixed.lock.json")
+
+	writeLock := func(p string, body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeLock(basePath, `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {},
+			"node_modules/good-lib": {
+				"version": "1.0.0",
+				"resolved": "`+srv.URL+`/good-lib/-/good-lib-1.0.0.tgz",
+				"integrity": "`+v1SRI+`"
+			},
+			"node_modules/sri-lib": {
+				"version": "1.0.0",
+				"resolved": "`+srv.URL+`/sri-lib/-/sri-lib-1.0.0.tgz",
+				"integrity": "`+sriV1SRI+`"
+			}
+		}
+	}`)
+	// 1. Registry 503 outage only -> exit code 2 (operational failure, NOT security finding).
+	writeLock(headOutagePath, `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {},
+			"node_modules/good-lib": {
+				"version": "1.0.1",
+				"resolved": "`+srv.URL+`/good-lib/-/good-lib-1.0.1.tgz",
+				"integrity": "`+v2SRI+`"
+			},
+			"node_modules/sri-lib": {
+				"version": "1.0.0",
+				"resolved": "`+srv.URL+`/sri-lib/-/sri-lib-1.0.0.tgz",
+				"integrity": "`+sriV1SRI+`"
+			}
+		}
+	}`)
+	// 2. Confirmed SRI mismatch only -> exit code 1 (security finding).
+	writeLock(headSRIPath, `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {},
+			"node_modules/good-lib": {
+				"version": "1.0.0",
+				"resolved": "`+srv.URL+`/good-lib/-/good-lib-1.0.0.tgz",
+				"integrity": "`+v1SRI+`"
+			},
+			"node_modules/sri-lib": {
+				"version": "1.0.1",
+				"resolved": "`+srv.URL+`/sri-lib/-/sri-lib-1.0.1.tgz",
+				"integrity": "`+testSRI("wrong-sri-digest")+`"
+			}
+		}
+	}`)
+	// 3. Mixed: both HTTP 503 AND confirmed SRI mismatch -> exit code 1 (security finding wins).
+	writeLock(headMixedPath, `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {},
+			"node_modules/good-lib": {
+				"version": "1.0.1",
+				"resolved": "`+srv.URL+`/good-lib/-/good-lib-1.0.1.tgz",
+				"integrity": "`+v2SRI+`"
+			},
+			"node_modules/sri-lib": {
+				"version": "1.0.1",
+				"resolved": "`+srv.URL+`/sri-lib/-/sri-lib-1.0.1.tgz",
+				"integrity": "`+testSRI("wrong-sri-digest")+`"
+			}
+		}
+	}`)
+	_ = v2Tgz
+
+	var out, errBuf bytes.Buffer
+	var ec exitCodeError
+
+	// Outage -> exit 2.
+	err := run([]string{"lockdiff", basePath, headOutagePath, "--registry", srv.URL, "--allow-private-upstream", "--osv=false", "--json"}, &out, &errBuf)
+	if !errors.As(err, &ec) || ec.code != 2 {
+		t.Fatalf("expected exit 2 on registry 503 outage, got %T (%v) stderr=%s", err, err, errBuf.String())
+	}
+	var repOutage lockdiff.Report
+	if err := json.Unmarshal(out.Bytes(), &repOutage); err != nil {
+		t.Fatalf("decode outage report: %v\n%s", err, out.String())
+	}
+	if repOutage.Passed || repOutage.OperationalErrors != 1 || repOutage.HasSecurityBlockingFindings() {
+		t.Fatalf("unexpected outage report: %+v", repOutage)
+	}
+
+	// SRI mismatch -> exit 1.
+	out.Reset()
+	errBuf.Reset()
+	err = run([]string{"lockdiff", basePath, headSRIPath, "--registry", srv.URL, "--allow-private-upstream", "--osv=false", "--json"}, &out, &errBuf)
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected exit 1 on SRI mismatch, got %T (%v)", err, err)
+	}
+	var repSRI lockdiff.Report
+	if err := json.Unmarshal(out.Bytes(), &repSRI); err != nil {
+		t.Fatalf("decode SRI report: %v", err)
+	}
+	if repSRI.Passed || repSRI.OperationalErrors != 0 || !repSRI.HasSecurityBlockingFindings() {
+		t.Fatalf("unexpected SRI report: %+v", repSRI)
+	}
+
+	// Mixed outage + SRI mismatch -> exit 1.
+	out.Reset()
+	errBuf.Reset()
+	err = run([]string{"lockdiff", basePath, headMixedPath, "--registry", srv.URL, "--allow-private-upstream", "--osv=false", "--json"}, &out, &errBuf)
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected exit 1 when both security finding and operational outage occur, got %T (%v)", err, err)
 	}
 }

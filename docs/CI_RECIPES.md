@@ -35,7 +35,7 @@ Exit codes:
 | :---: | --- | --- |
 | `0` | Valid report produced; all dependency changes passed | Create/update PR comment and pass check |
 | `1` | Valid report produced; one or more changes quarantined or failed per-package verification | Create/update PR comment and fail check |
-| `2` | Operational error (missing lockfile, invalid git ref, invalid flags, parse/config failure) | Fail job immediately **without** posting or modifying comments |
+| `2` | Operational error (missing lockfile, invalid git ref, invalid flags, parse/config failure, or registry/network/budget failure with no confirmed security findings) | Fail job immediately **without** posting or modifying comments |
 
 Save as `.github/workflows/capgate-pr-review.yml`:
 
