@@ -129,19 +129,16 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 			return res, fmt.Errorf("%w: entry %d prev_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.PrevHash, prevHash)
 		}
 
-		wantHash, err := computeAuditEntryHash(ev)
-		if err != nil {
+		// Always authenticate the exact serialized JSON line bytes rather than
+		// re-marshaling the decoded struct, so injected unknown fields,
+		// duplicate keys, and raw whitespace mutations are detected fail-closed
+		// while preserving forward/backward schema compatibility.
+		rawHash, ok := computeRawAuditEntryHash(entry.raw, ev.PrevHash, ev.EntryHash)
+		if !ok || ev.EntryHash != rawHash {
 			res.Valid = false
-			return res, fmt.Errorf("store: hash audit entry %d: %w", idx, err)
+			return res, fmt.Errorf("%w: entry %d entry_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.EntryHash, rawHash)
 		}
-		if !strings.EqualFold(ev.EntryHash, wantHash) {
-			if rawHash, ok := computeRawAuditEntryHash(entry.raw, ev.PrevHash, ev.EntryHash); ok && strings.EqualFold(ev.EntryHash, rawHash) {
-				wantHash = rawHash
-			} else {
-				res.Valid = false
-				return res, fmt.Errorf("%w: entry %d entry_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.EntryHash, wantHash)
-			}
-		}
+		wantHash := rawHash
 
 		chainStarted = true
 		prevHash = wantHash
