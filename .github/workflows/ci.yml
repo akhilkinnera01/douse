@@ -114,6 +114,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.x"
+          cache: false
       - name: Build distroless non-root container image and validate Compose
         run: |
           docker compose config --quiet
@@ -157,3 +163,6 @@ jobs:
           test "$code" -eq 403
           docker rm -f douse-ci
           docker volume rm douse-ci-data
+
+      - name: Upgrade a v1.1.0 store and verify its audit head
+        run: bash .github/validation/upgrade.sh

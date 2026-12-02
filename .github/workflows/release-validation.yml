@@ -1,0 +1,90 @@
+name: Release validation
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - name: Compare the binary and changelog versions
+        run: |
+          tag=$(go run ./cmd/douse version | awk '{print $2}')
+          grep -F "## [$tag]" CHANGELOG.md
+          echo "GORELEASER_CURRENT_TAG=$tag" >> "$GITHUB_ENV"
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: '~> v2'
+          args: release --snapshot --clean
+      - name: Verify five archive checksums and CycloneDX inventories
+        working-directory: dist
+        run: |
+          sha256sum -c checksums.txt
+          for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64; do
+            ext=tar.gz
+            if [[ $target == windows_* ]]; then ext=zip; fi
+            archives=(douse_*_"$target"."$ext")
+            test "${#archives[@]}" -eq 1
+            test -s "${archives[0]}"
+            grep -F "  ${archives[0]}" checksums.txt
+            jq -e '.bomFormat == "CycloneDX" and (.components | length > 0)' "${archives[0]}.cdx.json"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-snapshot
+          path: |
+            dist/douse_*.tar.gz
+            dist/douse_*.zip
+            dist/*.cdx.json
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  install:
+    needs: snapshot
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-snapshot
+      - name: Verify, extract and execute (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          case "$(uname -m)" in x86_64) arch=amd64 ;; arm64|aarch64) arch=arm64 ;; *) exit 1 ;; esac
+          os=$(uname -s | tr '[:upper:]' '[:lower:]')
+          archive=$(ls douse_*_"${os}_${arch}".tar.gz)
+          grep -F "  $archive" checksums.txt | shasum -a 256 -c -
+          tar -xzf "$archive" douse
+          ./douse version | grep -Fx 'douse v1.2.0'
+          ./douse bench --json > smoke.json
+          jq -e '.MaliciousDetected == .TotalMalicious and .BenignFalsePositives == 0' smoke.json
+      - name: Verify, expand and execute (PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $Archive = (Get-Item douse_*_windows_amd64.zip).Name
+          $Expected = (Select-String -Path checksums.txt -Pattern "\s$([regex]::Escape($Archive))$").Line.Split()[0]
+          if ((Get-FileHash -Algorithm SHA256 $Archive).Hash -ne $Expected) { throw 'Checksum mismatch' }
+          Expand-Archive -Path $Archive -DestinationPath .\douse-bin
+          if ((.\douse-bin\douse.exe version) -ne 'douse v1.2.0') { throw 'Unexpected version' }
+          $r = .\douse-bin\douse.exe bench --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $r.MaliciousDetected -ne $r.TotalMalicious -or $r.BenignFalsePositives -ne 0) { throw 'Benchmark smoke failed' }
+

@@ -6,11 +6,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
- "errors"
- "context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,13 +47,26 @@ type statusCounts struct {
 	HTTP502         int64 `json:"http_502"`
 	HTTP503         int64 `json:"http_503"`
 	HTTPOther       int64 `json:"http_other"`
-	Timeouts int64 `json:"timeouts"`
- TransportErrors int64 `json:"transport_errors"`
+	Timeouts        int64 `json:"timeouts"`
+	TransportErrors int64 `json:"transport_errors"`
 	BodyReadErrors  int64 `json:"body_read_errors"`
 }
 
 func (sc *statusCounts) recordTransport(err error) {
- if errors.Is(err, context.DeadlineExceeded) { atomic.AddInt64(&sc.Timeouts, 1); return }; sc.recordTransport(err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		atomic.AddInt64(&sc.Timeouts, 1)
+		return
+	}
+	atomic.AddInt64(&sc.TransportErrors, 1)
+}
+
+func TestTransportFailureAccounting(t *testing.T) {
+	var sc statusCounts
+	sc.recordTransport(context.DeadlineExceeded)
+	sc.recordTransport(io.ErrClosedPipe)
+	if sc != (statusCounts{Timeouts: 1, TransportErrors: 1}) {
+		t.Fatalf("misclassified transport failures: %+v", sc)
+	}
 }
 
 func (sc *statusCounts) recordHTTP(code int) {
@@ -180,14 +193,18 @@ func percentileMs(vals []float64, p float64) float64 {
 }
 
 func countStagingFiles(t *testing.T, dir string) int {
-    t.Helper()
-    entries, err := os.ReadDir(dir)
-    if err != nil { t.Fatal(err) }
-    n := 0
-    for _, e := range entries {
-        if strings.HasPrefix(e.Name(), ".inspection-") || strings.HasPrefix(e.Name(), ".packument-") { n++ }
-    }
-    return n
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".inspection-") || strings.HasPrefix(e.Name(), ".packument-") {
+			n++
+		}
+	}
+	return n
 }
 
 func startMockUpstream(t *testing.T, pkgMap map[string]synthPkg) *httptest.Server {

@@ -3,19 +3,14 @@
 package results_test
 
 import (
-	"errors"
-	"github.com/akhilkinnera01/douse/internal/flowdiff"
-	"github.com/akhilkinnera01/douse/internal/osv"
 	"context"
-	"github.com/akhilkinnera01/douse/internal/tarball"
-	
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -25,10 +20,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
 	"github.com/akhilkinnera01/douse/internal/lockdiff"
+	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
 	"github.com/akhilkinnera01/douse/internal/proxy"
 	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 type memStatsRow struct {
@@ -107,51 +105,69 @@ type manifestFile struct {
 	Fixtures      []fixtureInfo `json:"fixtures"`
 }
 
-
 // The registry runs in its own process. Every invocation measures just one
 // scanner/workload/limit combination, including the loopback HTTP client.
 func TestMemoryBenchChild(t *testing.T) {
-    manifest := os.Getenv("DOUSE_MEM_MANIFEST")
-    if manifest == "" { t.Skip("run via run_memory.py") }
-    raw, err := os.ReadFile(manifest)
-    if err != nil { t.Fatal(err) }
-    var m manifestFile
-    if err := json.Unmarshal(raw, &m); err != nil { t.Fatal(err) }
-    if len(m.Fixtures) != 16 { t.Fatalf("want 16 fixture entries, got %d", len(m.Fixtures)) }
-    limit, err := strconv.ParseInt(os.Getenv("DOUSE_MEM_LIMIT"),10,64)
-    if err != nil { t.Fatal(err) }
-    if limit > 0 { debug.SetMemoryLimit(limit << 20) }
-    row := memStatsRow{Workload: os.Getenv("DOUSE_MEM_KIND"), MaxMemoryMB:limit}
-    done := make(chan struct{})
-    peakCh := samplePeakHeap(done)
-    t0 := time.Now()
-    switch row.Workload {
-    case "lockdiff":
-        runLockdiff(t,m)
-    case "proxy":
-        row.ColdMs, row.WarmMs = runProxy(t,m)
-    default: t.Fatalf("unknown workload %q", row.Workload)
-    }
-    row.ElapsedMs = time.Since(t0).Milliseconds()
-    close(done)
-    peak := <-peakCh
-    var ms runtime.MemStats
-    runtime.ReadMemStats(&ms)
-    const mib = 1024 * 1024
-    row.VmHWMMiB = float64(readMemVmHWMKiB())/1024
-    row.PeakHeapAllocMiB = float64(peak)/mib
-    row.EndHeapAllocMiB = float64(ms.HeapAlloc)/mib
-    row.TotalAllocMiB = float64(ms.TotalAlloc)/mib
-    row.NumGC = ms.NumGC
-    row.GCPauseTotalMs = float64(ms.PauseTotalNs)/1e6
-    if row.VmHWMMiB <= 0 { t.Fatal("missing Linux VmHWM") }
-    out,err := json.Marshal(row)
-    if err != nil { t.Fatal(err) }
-    if err := os.WriteFile(os.Getenv("DOUSE_MEM_OUT"),out,0600); err != nil { t.Fatal(err) }
+	manifest := os.Getenv("DOUSE_MEM_MANIFEST")
+	if manifest == "" {
+		t.Skip("run via run_memory.py")
+	}
+	raw, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m manifestFile
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Fixtures) != 16 {
+		t.Fatalf("want 16 fixture entries, got %d", len(m.Fixtures))
+	}
+	limit, err := strconv.ParseInt(os.Getenv("DOUSE_MEM_LIMIT"), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limit > 0 {
+		debug.SetMemoryLimit(limit << 20)
+	}
+	row := memStatsRow{Workload: os.Getenv("DOUSE_MEM_KIND"), MaxMemoryMB: limit}
+	done := make(chan struct{})
+	peakCh := samplePeakHeap(done)
+	t0 := time.Now()
+	switch row.Workload {
+	case "lockdiff":
+		runLockdiff(t, m)
+	case "proxy":
+		row.ColdMs, row.WarmMs = runProxy(t, m)
+	default:
+		t.Fatalf("unknown workload %q", row.Workload)
+	}
+	row.ElapsedMs = time.Since(t0).Milliseconds()
+	close(done)
+	peak := <-peakCh
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	const mib = 1024 * 1024
+	row.VmHWMMiB = float64(readMemVmHWMKiB()) / 1024
+	row.PeakHeapAllocMiB = float64(peak) / mib
+	row.EndHeapAllocMiB = float64(ms.HeapAlloc) / mib
+	row.TotalAllocMiB = float64(ms.TotalAlloc) / mib
+	row.NumGC = ms.NumGC
+	row.GCPauseTotalMs = float64(ms.PauseTotalNs) / 1e6
+	if row.VmHWMMiB <= 0 {
+		t.Fatal("missing Linux VmHWM")
+	}
+	out, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("DOUSE_MEM_OUT"), out, 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func runLockdiff(t *testing.T, m manifestFile) {
-baseLF := lockdiff.Lockfile{LockfileVersion: 3}
+	baseLF := lockdiff.Lockfile{LockfileVersion: 3}
 	headLF := lockdiff.Lockfile{LockfileVersion: 3}
 	for _, fx := range m.Fixtures {
 		headLF.Entries = append(headLF.Entries, lockdiff.Entry{
@@ -192,14 +208,18 @@ baseLF := lockdiff.Lockfile{LockfileVersion: 3}
 		Profile:          policy.ProfileBalanced,
 		FlowDiff:         flowdiff.ModeWarn,
 	})
-	
-    if err != nil { t.Fatal(err) }
-    if rep.TotalChanged != len(m.Fixtures) || rep.Errors != 0 { t.Fatalf("evaluated %d changes with %d errors",rep.TotalChanged,rep.Errors) }
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TotalChanged != len(m.Fixtures) || rep.Errors != 0 || rep.Allowed != len(m.Fixtures) {
+		t.Fatalf("evaluated %d changes with %d allowed and %d errors", rep.TotalChanged, rep.Allowed, rep.Errors)
+	}
 }
 
-func runProxy(t *testing.T,m manifestFile) (int64, int64) {
-    tmpDir := t.TempDir()
-st, err := store.NewWithOptions(tmpDir, store.Options{})
+func runProxy(t *testing.T, m manifestFile) (int64, int64) {
+	tmpDir := t.TempDir()
+	st, err := store.NewWithOptions(tmpDir, store.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,34 +246,51 @@ st, err := store.NewWithOptions(tmpDir, store.Options{})
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	
-    client := &http.Client{Timeout:90*time.Second}
-    fetch := func(url string, want int64) error {
-        resp,err := client.Get(url)
-        if err != nil { return err }
-        n,readErr := io.Copy(io.Discard,resp.Body)
-        if err := errors.Join(readErr,resp.Body.Close()); err != nil { return err }
-        if resp.StatusCode != 200 || n <= 0 || (want > 0 && n != want) { return fmt.Errorf("%s returned HTTP %d, %d bytes (expected %d)", url, resp.StatusCode, n, want) }
-        return nil
-    }
-    batch := func(cold bool) int64 {
-        start := time.Now()
-        var wg sync.WaitGroup
-        for _,fx := range m.Fixtures[:8] {
-            wg.Go(func() {
-                if cold {
-                    if err:=fetch(ts.URL+"/"+fx.Name,0); err!=nil {t.Error(err); return}
-                }
-                if err:=fetch(fmt.Sprintf("%s/%s/-/%s-%s.tgz",ts.URL,fx.Name,fx.Name,fx.HeadVer),int64(fx.TarballSize)); err!=nil {t.Error(err)}
-            })
-        }
-        wg.Wait()
-        return time.Since(start).Milliseconds()
-    }
-    cold,warm:=batch(true),batch(false)
-    for _,pattern := range []string{".inspection-*",".packument-*"} {
-        files,err:=filepath.Glob(filepath.Join(tmpDir,pattern))
-        if err!=nil || len(files)>0 {t.Fatalf("staging files %v (error %v)",files,err)}
-    }
-    return cold,warm
+	client := &http.Client{Timeout: 90 * time.Second}
+	fetch := func(url string, want int64) error {
+		resp, err := client.Get(url)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusOK {
+			defer resp.Body.Close()
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+			return fmt.Errorf("%s returned HTTP %d: %s", url, resp.StatusCode, msg)
+		}
+		n, readErr := io.Copy(io.Discard, resp.Body)
+		if err := errors.Join(readErr, resp.Body.Close()); err != nil {
+			return err
+		}
+		if resp.StatusCode != 200 || n <= 0 || (want > 0 && n != want) {
+			return fmt.Errorf("%s returned HTTP %d, %d bytes (expected %d)", url, resp.StatusCode, n, want)
+		}
+		return nil
+	}
+	batch := func(cold bool) int64 {
+		start := time.Now()
+		var wg sync.WaitGroup
+		for _, fx := range m.Fixtures[:8] {
+			wg.Go(func() {
+				if cold {
+					if err := fetch(ts.URL+"/"+fx.Name, 0); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				if err := fetch(fmt.Sprintf("%s/%s/-/%s-%s.tgz", ts.URL, fx.Name, fx.Name, fx.HeadVer), int64(fx.TarballSize)); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		return time.Since(start).Milliseconds()
+	}
+	cold, warm := batch(true), batch(false)
+	for _, pattern := range []string{".inspection-*", ".packument-*"} {
+		files, err := filepath.Glob(filepath.Join(tmpDir, pattern))
+		if err != nil || len(files) > 0 {
+			t.Fatalf("staging files %v (error %v)", files, err)
+		}
+	}
+	return cold, warm
 }

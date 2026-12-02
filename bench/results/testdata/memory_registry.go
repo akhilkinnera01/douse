@@ -50,9 +50,9 @@ func buildLargeTarball(pkg, ver string, binSize int, seed uint64) ([]byte, strin
 
 	addFile := func(name string, data []byte) {
 		hdr := &tar.Header{
-			Name: name,
-			Mode: 0o644,
-			Size: int64(len(data)),
+			Name:     name,
+			Mode:     0o644,
+			Size:     int64(len(data)),
 			Typeflag: tar.TypeReg,
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
@@ -104,46 +104,24 @@ func buildLargeTarball(pkg, ver string, binSize int, seed uint64) ([]byte, strin
 	return data, sri
 }
 
-// buildHugePackument constructs a realistic ~18-20 MiB npm full packument with
-// 200 versions, big READMEs/descriptions/dependencies, plus accurate dist & time.
-func buildHugePackument(baseURL, pkg, agedVer, agedSRI, headVer, headSRI string, targetBytes int) []byte {
-	var b bytes.Buffer
-	b.Grow(targetBytes + 64*1024)
-	fmt.Fprintf(&b, `{"name":%q,"dist-tags":{"latest":%q},"readme":`, pkg, headVer)
-	// 4 MiB readme string (typical mega-package readme/changelog bloat)
-	readmeChunk := strings.Repeat("Documentation section with API reference and changelog notes. ", 1024)
-	readmeBody := strings.Repeat(readmeChunk, 64)
-	rmJSON, _ := json.Marshal(readmeBody)
-	b.Write(rmJSON)
-
-	b.WriteString(`,"time":{"created":"2020-01-01T00:00:00.000Z","modified":"2026-12-01T00:00:00.000Z",`)
-	fmt.Fprintf(&b, `%q:"2025-06-01T00:00:00.000Z",%q:"2026-11-20T00:00:00.000Z"`, agedVer, headVer)
-	for i := 0; i < 180; i++ {
-		v := fmt.Sprintf("0.%d.0", i+1)
-		fmt.Fprintf(&b, `,%q:"2023-01-01T00:00:00.000Z"`, v)
+// Use two real releases and a large README. Every advertised archive exists
+// and matches the manifest and integrity metadata returned to the scanner.
+func buildHugePackument(baseURL, pkg, prev, prevSRI, head, headSRI string, targetBytes int) []byte {
+	release := func(version, sri string) map[string]any {
+		return map[string]any{"name": pkg, "version": version,
+			"dist": map[string]string{"tarball": fmt.Sprintf("%s/%s/-/%s-%s.tgz", baseURL, pkg, pkg, version), "integrity": sri}}
 	}
-	b.WriteString(`},"versions":{`)
-
-	perVerPad := strings.Repeat("description metadata dependency graph payload ", 1800) // ~82 KiB/version -> ~15 MiB across 180 versions
-	padJSON, _ := json.Marshal(perVerPad)
-
-	writeVer := func(ver, sri string, first bool) {
-		if !first {
-			b.WriteByte(',')
-		}
-		tarURL := fmt.Sprintf("%s/%s/-/%s-%s.tgz", baseURL, pkg, pkg, ver)
-		fmt.Fprintf(&b, `%q:{"name":%q,"version":%q,"description":`, ver, pkg, ver)
-		b.Write(padJSON)
-		fmt.Fprintf(&b, `,"dependencies":{"dep-a":"^1.0.0","dep-b":"^2.0.0"},"dist":{"tarball":%q,"integrity":%q,"shasum":"0000000000000000000000000000000000000000"}}`, tarURL, sri)
+	doc := map[string]any{
+		"name": pkg, "dist-tags": map[string]string{"latest": head},
+		"readme":   strings.Repeat("x", targetBytes),
+		"time":     map[string]string{prev: "2024-01-01T00:00:00Z", head: "2025-01-01T00:00:00Z"},
+		"versions": map[string]any{prev: release(prev, prevSRI), head: release(head, headSRI)},
 	}
-	writeVer(agedVer, agedSRI, true)
-	writeVer(headVer, headSRI, false)
-	for i := 0; i < 180; i++ {
-		v := fmt.Sprintf("0.%d.0", i+1)
-		writeVer(v, agedSRI, false)
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		panic(err)
 	}
-	b.WriteString(`}}`)
-	return b.Bytes()
+	return raw
 }
 
 func main() {
@@ -171,7 +149,6 @@ func main() {
 		pkg := fmt.Sprintf("upg-big-%02d", i)
 		baseVer, headVer := "1.0.0", "1.1.0"
 		baseData, baseSRI := buildLargeTarball(pkg, baseVer, binBytes, seed)
-		seed++
 		headData, headSRI := buildLargeTarball(pkg, headVer, binBytes, seed)
 		seed++
 		basePath := fmt.Sprintf("/%s/-/%s-%s.tgz", pkg, pkg, baseVer)
@@ -191,7 +168,6 @@ func main() {
 		pkg := fmt.Sprintf("add-big-%02d", i)
 		baseVer, headVer := "2.0.0", "2.1.0"
 		baseData, baseSRI := buildLargeTarball(pkg, baseVer, binBytes, seed)
-		seed++
 		headData, headSRI := buildLargeTarball(pkg, headVer, binBytes, seed)
 		seed++
 		basePath := fmt.Sprintf("/%s/-/%s-%s.tgz", pkg, pkg, baseVer)
@@ -222,7 +198,9 @@ func main() {
 		if err := os.WriteFile(*manifestOut+".tmp", raw, 0o644); err != nil {
 			log.Fatalf("write manifest: %v", err)
 		}
-        if err := os.Rename(*manifestOut+".tmp", *manifestOut); err != nil { log.Fatal(err) }
+		if err := os.Rename(*manifestOut+".tmp", *manifestOut); err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	mux := http.NewServeMux()
