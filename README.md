@@ -126,7 +126,7 @@ go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
 make docker && docker compose up -d
 ```
 
-> Upgrading from `capgate` (`capgate-data` Docker volume, `~/.capgate`, or renamed metrics/webhook headers)? See [Upgrading from capgate](CHANGELOG.md#upgrading-from-capgate-v110--v120). Homebrew and additional package-manager distributions will follow after public release workflows are live.
+> Upgrading from `capgate` (`capgate-data` Docker volume, `~/.capgate`, or renamed metrics/webhook headers)? See [Upgrading from capgate](CHANGELOG.md#upgrading-from-capgate). Homebrew and additional package-manager distributions will follow after public release workflows are live.
 
 ---
 
