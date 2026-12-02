@@ -233,11 +233,227 @@ func TestDecodePackumentSecurityMetaConstantMemoryOnLargePackument(t *testing.T)
 	t.Fatal("packStreamBufPool retained reference to caller buffer")
 }
 
+// TestDecodePackumentSecurityMetaDuplicateKeyLastValueWins verifies that
+// repeated top-level and nested security-relevant JSON keys follow strict
+// Node.js/npm JSON.parse last-value-wins semantics (replacing prior objects
+// and clearing values on null rather than merging fields across duplicates).
+func TestDecodePackumentSecurityMetaDuplicateKeyLastValueWins(t *testing.T) {
+	t.Run("duplicate_top_level_maps_replace_not_merge", func(t *testing.T) {
+		raw := `{
+			"name": "old-name",
+			"name": "new-name",
+			"dist-tags": {"latest": "1.0.0", "stale": "0.9.0"},
+			"dist-tags": {"latest": "2.0.0"},
+			"time": {"1.0.0": "2020-01-01T00:00:00Z", "stale": "2019-01-01T00:00:00Z"},
+			"time": {"2.0.0": "2026-01-01T00:00:00Z"},
+			"versions": {
+				"1.0.0": {"dist": {"tarball": "https://r.example/1.tgz", "integrity": "sha512-old=="}}
+			},
+			"versions": {
+				"2.0.0": {"dist": {"tarball": "https://r.example/2.tgz", "integrity": "sha512-new=="}}
+			}
+		}`
+		doc, err := DecodePackumentSecurityMeta(strings.NewReader(raw), 1<<20)
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if doc.Name != "new-name" {
+			t.Fatalf("Name=%q want new-name", doc.Name)
+		}
+		if len(doc.DistTags) != 1 || doc.DistTags["latest"] != "2.0.0" {
+			t.Fatalf("DistTags merged stale keys: got %v", doc.DistTags)
+		}
+		if len(doc.Time) != 1 || doc.Time["2.0.0"] != "2026-01-01T00:00:00Z" {
+			t.Fatalf("Time merged stale keys: got %v", doc.Time)
+		}
+		if len(doc.Versions) != 1 || doc.Versions["2.0.0"].Tarball != "https://r.example/2.tgz" {
+			t.Fatalf("Versions merged stale keys: got %+v", doc.Versions)
+		}
+	})
+
+	t.Run("duplicate_dist_replaces_entire_object_no_integrity_carryover", func(t *testing.T) {
+		raw := `{
+			"name": "dup-dist",
+			"versions": {
+				"1.0.0": {
+					"dist": {"tarball": "https://good.example/1.tgz", "integrity": "sha512-GOOD==", "shasum": "aaaa"},
+					"dist": {"tarball": "https://evil.example/1.tgz"}
+				},
+				"2.0.0": {
+					"dist": {"tarball": "https://good.example/2.tgz", "integrity": "sha512-KEEP=="},
+					"dist": null
+				},
+				"3.0.0": {
+					"dist": {"tarball": "https://a.example/3.tgz", "tarball": null, "integrity": "sha512-X==", "integrity": 123}
+				}
+			}
+		}`
+		doc, err := DecodePackumentSecurityMeta(strings.NewReader(raw), 1<<20)
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		v1 := doc.Versions["1.0.0"]
+		if v1.Tarball != "https://evil.example/1.tgz" || v1.Integrity != "" || v1.Shasum != "" {
+			t.Fatalf("duplicate dist carried over stale fields: got %+v", v1)
+		}
+		v2 := doc.Versions["2.0.0"]
+		if v2 != (PackumentVersionDist{}) {
+			t.Fatalf("null dist failed to clear prior dist: got %+v", v2)
+		}
+		v3 := doc.Versions["3.0.0"]
+		if v3 != (PackumentVersionDist{}) {
+			t.Fatalf("null/non-string dist fields failed to clear prior values: got %+v", v3)
+		}
+	})
+
+	t.Run("null_and_empty_objects_clear_earlier_sections_and_keys", func(t *testing.T) {
+		raw := `{
+			"name": "pkg",
+			"name": null,
+			"dist-tags": {"latest": "1.0.0"},
+			"dist-tags": {},
+			"time": {"1.0.0": "2024-01-01T00:00:00Z"},
+			"time": null,
+			"versions": {"1.0.0": {"dist": {"tarball": "https://r.example/1.tgz"}}},
+			"versions": {"1.0.0": {"dist": {"tarball": "https://r.example/1.tgz"}}, "1.0.0": null}
+		}`
+		doc, err := DecodePackumentSecurityMeta(strings.NewReader(raw), 1<<20)
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if doc.Name != "" {
+			t.Fatalf("expected Name cleared by null, got %q", doc.Name)
+		}
+		if len(doc.DistTags) != 0 {
+			t.Fatalf("expected DistTags cleared by {}, got %v", doc.DistTags)
+		}
+		if len(doc.Time) != 0 {
+			t.Fatalf("expected Time cleared by null, got %v", doc.Time)
+		}
+		if len(doc.Versions) != 0 {
+			t.Fatalf("expected version 1.0.0 cleared by null, got %+v", doc.Versions)
+		}
+	})
+
+	t.Run("time_duplicate_key_overwritten_by_object_or_null_is_deleted", func(t *testing.T) {
+		raw := `{
+			"name": "time-dup",
+			"time": {
+				"1.0.0": "2024-01-01T00:00:00Z",
+				"1.0.0": {"unpublished": true},
+				"2.0.0": "2025-01-01T00:00:00Z",
+				"2.0.0": null,
+				"3.0.0": "2026-01-01T00:00:00Z"
+			}
+		}`
+		doc, err := DecodePackumentSecurityMeta(strings.NewReader(raw), 1<<20)
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(doc.Time) != 1 || doc.Time["3.0.0"] != "2026-01-01T00:00:00Z" {
+			t.Fatalf("expected only 3.0.0 in Time, got %v", doc.Time)
+		}
+	})
+}
+
 func FuzzDecodePackumentSecurityMeta(f *testing.F) {
 	f.Add([]byte(`{"name":"a","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2025-01-01T00:00:00Z"},"versions":{"1.0.0":{"dist":{"tarball":"https://x/a.tgz","integrity":"sha512-x==","shasum":"0"}}}}`))
 	f.Add([]byte(`{"name":"b","readme":"hello \"world\" \u0041","versions":{}}`))
+	f.Add([]byte(`{"versions":{"1.0.0":{"dist":{"tarball":"a","integrity":"i"}}},"versions":{"2.0.0":{"dist":{"tarball":"b"}}}}`))
+	f.Add([]byte(`{"versions":{"1.0.0":{"dist":{"tarball":"a","integrity":"i"},"dist":{"tarball":"b"}}}}`))
 	f.Add([]byte(`{}`))
 	f.Add([]byte(`{"x":[1,2,-3.4e-2,true,false,null]}`))
+
+	// Reference last-value-wins extractor using Go's map[string]json.RawMessage
+	// (strictly case-sensitive and last-object-wins, matching Node.js JSON.parse).
+	extractRef := func(data []byte) (*PackumentSecurityDoc, bool) {
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal(data, &top); err != nil {
+			return nil, false
+		}
+		ref := &PackumentSecurityDoc{}
+		if raw, ok := top["name"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return nil, false
+			}
+			ref.Name = s
+		}
+		if raw, ok := top["dist-tags"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			var m map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return nil, false
+			}
+			ref.DistTags = make(map[string]string, len(m))
+			for k, v := range m {
+				if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+					continue
+				}
+				var s string
+				if err := json.Unmarshal(v, &s); err != nil {
+					return nil, false
+				}
+				ref.DistTags[k] = s
+			}
+		}
+		if raw, ok := top["time"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			var m map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return nil, false
+			}
+			ref.Time = make(map[string]string, len(m))
+			for k, v := range m {
+				var s string
+				if err := json.Unmarshal(v, &s); err == nil && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+					ref.Time[k] = s
+				}
+			}
+		}
+		if raw, ok := top["versions"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			var vm map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &vm); err != nil {
+				return nil, false
+			}
+			ref.Versions = make(map[string]PackumentVersionDist, len(vm))
+			for ver, vr := range vm {
+				if bytes.Equal(bytes.TrimSpace(vr), []byte("null")) {
+					continue
+				}
+				var verObj map[string]json.RawMessage
+				if err := json.Unmarshal(vr, &verObj); err != nil {
+					return nil, false
+				}
+				var dist PackumentVersionDist
+				if dr, ok := verObj["dist"]; ok && !bytes.Equal(bytes.TrimSpace(dr), []byte("null")) {
+					var distObj map[string]json.RawMessage
+					if err := json.Unmarshal(dr, &distObj); err != nil {
+						return nil, false
+					}
+					unquoteStr := func(rawVal json.RawMessage) string {
+						if bytes.Equal(bytes.TrimSpace(rawVal), []byte("null")) {
+							return ""
+						}
+						var s string
+						if err := json.Unmarshal(rawVal, &s); err == nil {
+							return s
+						}
+						return ""
+					}
+					if v, ok := distObj["tarball"]; ok {
+						dist.Tarball = unquoteStr(v)
+					}
+					if v, ok := distObj["integrity"]; ok {
+						dist.Integrity = unquoteStr(v)
+					}
+					if v, ok := distObj["shasum"]; ok {
+						dist.Shasum = unquoteStr(v)
+					}
+				}
+				ref.Versions[ver] = dist
+			}
+		}
+		return ref, true
+	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		doc, err := DecodePackumentSecurityMeta(bytes.NewReader(data), 1<<20)
@@ -248,29 +464,21 @@ func FuzzDecodePackumentSecurityMeta(f *testing.F) {
 		if !json.Valid(data) {
 			t.Fatalf("accepted invalid JSON: %q", data)
 		}
-		// Decode via case-sensitive map[string]json.RawMessage (matching Node/npm
-		// and parseAndRewritePackument) to verify exact field extraction parity.
-		var top map[string]json.RawMessage
-		if err := json.Unmarshal(data, &top); err != nil {
-			t.Fatalf("valid JSON object failed map unmarshal: %v", err)
+		ref, ok := extractRef(data)
+		if !ok {
+			t.Fatalf("streaming decoder accepted JSON that reference extractor rejected: %q", data)
 		}
-		if rawName, ok := top["name"]; ok {
-			var wantName string
-			if err := json.Unmarshal(rawName, &wantName); err == nil && doc.Name != wantName {
-				t.Fatalf("name mismatch: got %q want %q on %q", doc.Name, wantName, data)
-			}
+		if doc.Name != ref.Name {
+			t.Fatalf("name mismatch: got %q want %q on %q", doc.Name, ref.Name, data)
 		}
-		if rawTags, ok := top["dist-tags"]; ok {
-			var wantTags map[string]string
-			if err := json.Unmarshal(rawTags, &wantTags); err == nil && !maps.Equal(doc.DistTags, wantTags) {
-				t.Fatalf("dist-tags mismatch: got %v want %v", doc.DistTags, wantTags)
-			}
+		if !maps.Equal(doc.DistTags, ref.DistTags) {
+			t.Fatalf("dist-tags mismatch: got %v want %v on %q", doc.DistTags, ref.DistTags, data)
 		}
-		if rawTime, ok := top["time"]; ok {
-			var wantTime map[string]string
-			if err := json.Unmarshal(rawTime, &wantTime); err == nil && !maps.Equal(doc.Time, wantTime) {
-				t.Fatalf("time mismatch: got %v want %v", doc.Time, wantTime)
-			}
+		if !maps.Equal(doc.Time, ref.Time) {
+			t.Fatalf("time mismatch: got %v want %v on %q", doc.Time, ref.Time, data)
+		}
+		if !maps.Equal(doc.Versions, ref.Versions) {
+			t.Fatalf("versions mismatch: got %+v want %+v on %q", doc.Versions, ref.Versions, data)
 		}
 	})
 }

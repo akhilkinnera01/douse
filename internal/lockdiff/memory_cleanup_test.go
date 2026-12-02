@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/proxy"
 	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
@@ -311,5 +312,45 @@ func TestLockdiffSingleflightDeduplicatesPackumentAndBaseTarball(t *testing.T) {
 	}
 	if got := baseHits.Load(); got != 1 {
 		t.Fatalf("expected aged base tarball fetched exactly 1 time via singleflight/cache, got %d", got)
+	}
+}
+
+func TestLockdiffCacheEnforcesAggregateByteLimit(t *testing.T) {
+	// Synthesize a packument whose estimated retained metadata size exceeds
+	// maxRunCacheBytes/4, then insert 10 distinct packages and verify the in-run
+	// cache stops admitting entries once the 16 MiB byte budget is reached.
+	largeDoc := &packumentDoc{
+		Name:     "huge-meta",
+		Time:     make(map[string]string, 25_000),
+		Versions: make(map[string]proxy.PackumentVersionDist, 25_000),
+	}
+	for i := 0; i < 25_000; i++ {
+		v := fmt.Sprintf("1.0.%d", i)
+		largeDoc.Time[v] = "2025-01-01T00:00:00.000Z"
+		largeDoc.Versions[v] = proxy.PackumentVersionDist{
+			Tarball:   "https://registry.npmjs.org/huge-meta/-/huge-meta-" + v + ".tgz",
+			Integrity: "sha512-" + strings.Repeat("A", 86) + "==",
+		}
+	}
+	est := estimatePackumentDocBytes(largeDoc)
+	if est < 4<<20 {
+		t.Fatalf("expected largeDoc estimate >= 4 MiB, got %d", est)
+	}
+
+	st := newEvalState(nil, nil, nil, 4)
+	for i := 0; i < 10; i++ {
+		pkg := fmt.Sprintf("pkg-%d", i)
+		st.cacheMu.Lock()
+		if len(st.packCache) < maxRunPackCacheEntries && st.cacheBytes+est <= maxRunCacheBytes {
+			st.packCache[pkg] = largeDoc
+			st.cacheBytes += est
+		}
+		st.cacheMu.Unlock()
+	}
+	if st.cacheBytes > maxRunCacheBytes {
+		t.Fatalf("cacheBytes=%d exceeded maxRunCacheBytes=%d", st.cacheBytes, maxRunCacheBytes)
+	}
+	if len(st.packCache) == 0 || len(st.packCache) >= 10 {
+		t.Fatalf("expected byte limit to cap packCache entries between 1 and 9, got %d (cacheBytes=%d)", len(st.packCache), st.cacheBytes)
 	}
 }

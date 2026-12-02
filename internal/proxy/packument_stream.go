@@ -616,6 +616,7 @@ func (s *jsonStreamScanner) readRootObject(doc *PackumentSecurityDoc) error {
 				if err := s.skipLiteral("null"); err != nil {
 					return err
 				}
+				doc.Name = ""
 			} else {
 				return fmt.Errorf("invalid type for name: %q", b)
 			}
@@ -665,11 +666,20 @@ func (s *jsonStreamScanner) readStringMap(dst *map[string]string, skipNonString 
 		return err
 	}
 	if b == 'n' {
-		return s.skipLiteral("null")
+		if err := s.skipLiteral("null"); err != nil {
+			return err
+		}
+		// Match JS JSON.parse last-value-wins: a later null clears any prior map.
+		*dst = nil
+		return nil
 	}
 	if err := s.expectByte('{'); err != nil {
 		return err
 	}
+	// Match JS JSON.parse last-value-wins: a duplicate top-level object replaces
+	// any earlier object instead of merging keys from both.
+	m := make(map[string]string)
+	*dst = m
 	if err := s.skipWS(); err != nil {
 		return err
 	}
@@ -680,9 +690,6 @@ func (s *jsonStreamScanner) readStringMap(dst *map[string]string, skipNonString 
 	if nb == '}' {
 		_, err := s.readByte()
 		return err
-	}
-	if *dst == nil {
-		*dst = make(map[string]string)
 	}
 	for {
 		if err := s.skipWS(); err != nil {
@@ -710,15 +717,17 @@ func (s *jsonStreamScanner) readStringMap(dst *map[string]string, skipNonString 
 			if err != nil {
 				return err
 			}
-			(*dst)[k] = v
+			m[k] = v
 		} else if vb == 'n' {
 			if err := s.skipLiteral("null"); err != nil {
 				return err
 			}
+			delete(m, k)
 		} else if skipNonString {
 			if err := s.skipValue(2); err != nil {
 				return err
 			}
+			delete(m, k)
 		} else {
 			return fmt.Errorf("expected string map value, got %q", vb)
 		}
@@ -745,11 +754,20 @@ func (s *jsonStreamScanner) readVersionsMap(dst *map[string]PackumentVersionDist
 		return err
 	}
 	if b == 'n' {
-		return s.skipLiteral("null")
+		if err := s.skipLiteral("null"); err != nil {
+			return err
+		}
+		// Match JS JSON.parse last-value-wins: a later null clears any prior map.
+		*dst = nil
+		return nil
 	}
 	if err := s.expectByte('{'); err != nil {
 		return err
 	}
+	// Match JS JSON.parse last-value-wins: a duplicate top-level "versions"
+	// object replaces any earlier object rather than merging entries.
+	m := make(map[string]PackumentVersionDist)
+	*dst = m
 	if err := s.skipWS(); err != nil {
 		return err
 	}
@@ -760,9 +778,6 @@ func (s *jsonStreamScanner) readVersionsMap(dst *map[string]PackumentVersionDist
 	if nb == '}' {
 		_, err := s.readByte()
 		return err
-	}
-	if *dst == nil {
-		*dst = make(map[string]PackumentVersionDist)
 	}
 	for {
 		if err := s.skipWS(); err != nil {
@@ -790,11 +805,12 @@ func (s *jsonStreamScanner) readVersionsMap(dst *map[string]PackumentVersionDist
 			if err != nil {
 				return err
 			}
-			(*dst)[ver] = dist
+			m[ver] = dist
 		} else if vb == 'n' {
 			if err := s.skipLiteral("null"); err != nil {
 				return err
 			}
+			delete(m, ver)
 		} else {
 			return fmt.Errorf("expected version object for %q, got %q", ver, vb)
 		}
@@ -849,6 +865,9 @@ func (s *jsonStreamScanner) readVersionEntry() (PackumentVersionDist, error) {
 			return dist, err
 		}
 		if bytes.Equal(key, []byte("dist")) {
+			// Match JS JSON.parse last-value-wins: a repeated "dist" key replaces
+			// the entire prior dist object rather than carrying over fields.
+			dist = PackumentVersionDist{}
 			if err := s.readDistObject(&dist); err != nil {
 				return dist, err
 			}
@@ -959,6 +978,9 @@ func (s *jsonStreamScanner) readOptionalString(dst *string, depth int) error {
 		*dst = v
 		return nil
 	}
+	// Match JS JSON.parse last-value-wins: a later null or non-string clears
+	// any earlier string value for this field.
+	*dst = ""
 	if b == 'n' {
 		return s.skipLiteral("null")
 	}
