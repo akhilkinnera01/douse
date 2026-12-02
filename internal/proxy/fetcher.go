@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -432,6 +434,7 @@ func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.R
 		HasManifest:          res.HasPackage,
 		ManifestName:         res.PackageJSON.Name,
 		ManifestVersion:      res.PackageJSON.Version,
+		HasPlatformTarget:    res.PackageJSON.HasPlatformTarget(),
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,
@@ -770,22 +773,17 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
 		defer cancel()
 
-		releaseMem, err := s.metadataBudget.Acquire(sfCtx, s.packumentBudgetReservation())
-		if err != nil {
-			return nil, &httpStatusError{code: http.StatusServiceUnavailable, msg: fmt.Sprintf("proxy memory budget saturated for security packument %s: %v", pkg, err)}
-		}
-		defer releaseMem()
-
 		upstreamURL := s.cfg.UpstreamURL + "/" + pkg
 		// Always request full packument metadata (Accept: application/json) for
 		// capgate's own security decisions regardless of what Accept header the
 		// client sent, so abbreviated install-v1+json clients (e.g. pnpm) cannot
 		// strip the `time` map and bypass the 72h continuity anchor.
 		headers := cloneFullPackumentHeaders(reqHeaders)
-		rawBody, _, err := s.fetchUpstreamBytes(sfCtx, upstreamURL, headers, s.cfg.MaxPackumentBytes)
+		rawBody, _, releaseMem, err := s.fetchPackumentBudgeted(sfCtx, pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
 		if err != nil {
 			return nil, err
 		}
+		defer releaseMem()
 		meta, err := parsePackumentSecurityMeta(pkg, rawBody)
 		if err != nil {
 			return nil, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}
@@ -886,6 +884,258 @@ func (s *Server) packumentBudgetReservation() int64 {
 		res = 1 << 20
 	}
 	return res
+}
+
+// smallPackumentReservation returns the per-request metadataBudget reservation
+// and raw body ceiling for the concurrent small-packument fast path. With the
+// default 64 MiB metadataBudget, up to 16 concurrent small packuments (<=2 MiB
+// raw each, covering >99% of npm manifests) run in parallel while strictly
+// staying within the 64 MiB ceiling.
+func (s *Server) smallPackumentReservation(maxBytes int64) (reserve int64, rawCap int64) {
+	limit := s.metadataBudget.Limit()
+	if limit <= 0 {
+		return 0, maxBytes
+	}
+	reserve = min(int64(4<<20), max(int64(256<<10), limit/16))
+	if reserve > limit {
+		reserve = limit
+	}
+	rawCap = min(maxBytes, max(reserve/2, min(maxBytes, int64(256<<10))))
+	if reserve >= maxBytes {
+		rawCap = maxBytes
+	}
+	return reserve, rawCap
+}
+
+// fetchPackumentBudgeted fetches a packument using deadlock-free two-tier
+// memory admission:
+//  1. Small packuments (<= rawCap, ~2 MiB) stay on their small metadataBudget
+//     slice so up to 16 packument fetches run in parallel.
+//  2. Mega-packuments (> rawCap, e.g. next/aws-sdk) spill their initial bytes
+//     to a temp file, release the small slice so no deadlock is possible,
+//     acquire the single-slot largePackSem and full packument reservation, and
+//     finish reading up to maxBytes.
+//
+// The caller MUST invoke the returned release function once parsing/rewriting
+// of the returned bytes completes.
+func (s *Server) fetchPackumentBudgeted(
+	ctx context.Context,
+	pkg, targetURL string,
+	inHeaders http.Header,
+	maxBytes int64,
+) ([]byte, upstreamFetchMeta, func(), error) {
+	parsedTarget, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("invalid upstream URL: %v", err),
+		}
+	}
+	if err := s.egress.validateURL(parsedTarget, false); err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  err.Error(),
+		}
+	}
+
+	smallReserve, rawCap := s.smallPackumentReservation(maxBytes)
+	releaseSmall, err := s.metadataBudget.Acquire(ctx, smallReserve)
+	if err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy memory budget saturated for packument %s: %v", pkg, err),
+		}
+	}
+	heldRelease := releaseSmall
+	success := false
+	defer func() {
+		if !success && heldRelease != nil {
+			heldRelease()
+		}
+	}()
+
+	releaseSlot, err := s.acquireFetchSlot(ctx)
+	if err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy fetch concurrency saturated for packument %s: %v", pkg, err),
+		}
+	}
+	defer releaseSlot()
+
+	reqCtx, cancel := context.WithTimeout(ctx, s.cfg.UpstreamTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("build upstream request: %v", err),
+		}
+	}
+
+	sameOrigin := s.isSameUpstreamOrigin(targetURL)
+	for k, vals := range inHeaders {
+		if shouldSkipForwardHeader(k, sameOrigin) {
+			continue
+		}
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", "capgate-proxy/0.10")
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream request failed: %v", err),
+		}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		releaseSlot()
+		releaseSmall()
+		heldRelease = nil
+		success = true
+		return nil, upstreamFetchMeta{
+			contentType: resp.Header.Get("Content-Type"),
+			etag:        resp.Header.Get("ETag"),
+			notModified: true,
+		}, func() {}, nil
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusNotFound,
+			msg:  "package or tarball not found upstream",
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode),
+		}
+	}
+
+	upMeta := upstreamFetchMeta{
+		contentType: resp.Header.Get("Content-Type"),
+		etag:        resp.Header.Get("ETag"),
+	}
+
+	head, err := io.ReadAll(io.LimitReader(resp.Body, rawCap+1))
+	if err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("read upstream response: %v", err),
+		}
+	}
+	if int64(len(head)) > maxBytes {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream payload exceeds %d byte limit", maxBytes),
+		}
+	}
+	if int64(len(head)) <= rawCap {
+		releaseSlot()
+		success = true
+		return head, upMeta, heldRelease, nil
+	}
+
+	// Mega-packument escalation: spill initial bytes to disk and release the
+	// small metadataBudget slice before acquiring the single-slot largePackSem
+	// and full reservation so concurrent packuments can never deadlock.
+	spill, err := os.CreateTemp(s.cfg.Store.BaseDir(), ".packument-*.json")
+	if err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusInternalServerError,
+			msg:  fmt.Sprintf("stage large packument %s: %v", pkg, err),
+		}
+	}
+	spillName := spill.Name()
+	defer func() {
+		_ = spill.Close()
+		_ = os.Remove(spillName)
+	}()
+	headLen := int64(len(head))
+	if _, err := spill.Write(head); err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusInternalServerError,
+			msg:  fmt.Sprintf("write staged packument %s: %v", pkg, err),
+		}
+	}
+	head = nil
+	releaseSmall()
+	heldRelease = nil
+
+	select {
+	case s.largePackSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy large-packument queue saturated for %s: %v", pkg, ctx.Err()),
+		}
+	}
+	var largeSemOnce sync.Once
+	releaseLargeSem := func() { largeSemOnce.Do(func() { <-s.largePackSem }) }
+	heldRelease = releaseLargeSem
+
+	releaseFull, err := s.metadataBudget.Acquire(ctx, s.packumentBudgetReservation())
+	if err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy memory budget saturated for large packument %s: %v", pkg, err),
+		}
+	}
+	var fullOnce sync.Once
+	combinedRelease := func() {
+		fullOnce.Do(func() {
+			releaseFull()
+			releaseLargeSem()
+		})
+	}
+	heldRelease = combinedRelease
+
+	remainingCap := maxBytes - headLen
+	tail, err := io.ReadAll(io.LimitReader(resp.Body, remainingCap+1))
+	if err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("read upstream response: %v", err),
+		}
+	}
+	if int64(len(tail)) > remainingCap {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream payload exceeds %d byte limit", maxBytes),
+		}
+	}
+	releaseSlot()
+
+	var full bytes.Buffer
+	full.Grow(int(headLen) + len(tail))
+	if _, err := spill.Seek(0, io.SeekStart); err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusInternalServerError,
+			msg:  fmt.Sprintf("rewind staged packument %s: %v", pkg, err),
+		}
+	}
+	if _, err := io.Copy(&full, spill); err != nil {
+		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
+			code: http.StatusInternalServerError,
+			msg:  fmt.Sprintf("reload staged packument %s: %v", pkg, err),
+		}
+	}
+	full.Write(tail)
+	tail = nil
+
+	success = true
+	return full.Bytes(), upMeta, combinedRelease, nil
 }
 
 func packRespCacheKey(pkg string, headers http.Header, baseURL, rawQuery string) string {

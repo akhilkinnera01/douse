@@ -23,15 +23,16 @@ const (
 
 // PolicyFile is the declarative JSON policy schema loaded via --policy.
 type PolicyFile struct {
-	Profile                        Profile  `json:"profile,omitempty"`
-	BlockedPackages                []string `json:"blocked_packages,omitempty"`
-	DenyCapabilities               []string `json:"deny_capabilities,omitempty"`
-	QuarantineOnAnyAddedCapability *bool    `json:"quarantine_on_any_added_capability,omitempty"`
-	QuarantineBrandNewWithAnyCap   *bool    `json:"quarantine_brand_new_with_any_cap,omitempty"`
-	QuarantineNewEgressHosts       *bool    `json:"quarantine_new_egress_hosts,omitempty"`
-	AllowedEgressHosts             []string `json:"allowed_egress_hosts,omitempty"`
-	MaxSlopsquatDistance           *int     `json:"max_slopsquat_distance,omitempty"`
-	FlowDiff                       string   `json:"flow_diff,omitempty"`
+	Profile                           Profile  `json:"profile,omitempty"`
+	BlockedPackages                   []string `json:"blocked_packages,omitempty"`
+	DenyCapabilities                  []string `json:"deny_capabilities,omitempty"`
+	QuarantineOnAnyAddedCapability    *bool    `json:"quarantine_on_any_added_capability,omitempty"`
+	QuarantineBrandNewWithAnyCap      *bool    `json:"quarantine_brand_new_with_any_cap,omitempty"`
+	QuarantineNewEgressHosts          *bool    `json:"quarantine_new_egress_hosts,omitempty"`
+	QuarantinePlatformBinaryRecompile *bool    `json:"quarantine_platform_binary_recompile,omitempty"`
+	AllowedEgressHosts                []string `json:"allowed_egress_hosts,omitempty"`
+	MaxSlopsquatDistance              *int     `json:"max_slopsquat_distance,omitempty"`
+	FlowDiff                          string   `json:"flow_diff,omitempty"`
 }
 
 // ParseProfile validates and normalizes a policy profile name.
@@ -60,6 +61,7 @@ func OptionsForProfile(p Profile) (Options, error) {
 	case ProfileStrict:
 		opts.QuarantineOnAnyAddedCapability = true
 		opts.QuarantineBrandNewWithAnyCap = true
+		opts.QuarantinePlatformBinaryRecompile = true
 	case ProfileAuditOnly:
 		opts.AuditOnly = true
 	}
@@ -119,6 +121,9 @@ func LoadPolicyFile(path string, base Options) (Options, error) {
 	}
 	if pf.QuarantineNewEgressHosts != nil {
 		opts.QuarantineNewEgressHosts = *pf.QuarantineNewEgressHosts
+	}
+	if pf.QuarantinePlatformBinaryRecompile != nil {
+		opts.QuarantinePlatformBinaryRecompile = *pf.QuarantinePlatformBinaryRecompile
 	}
 	for _, host := range pf.AllowedEgressHosts {
 		if trimmed := strings.ToLower(strings.TrimSpace(host)); trimmed != "" {

@@ -383,6 +383,7 @@ func fingerprintFromTarballOpts(pkg, ver string, tgzBytes []byte, limits tarball
 		HasManifest:          res.HasPackage,
 		ManifestName:         res.PackageJSON.Name,
 		ManifestVersion:      res.PackageJSON.Version,
+		HasPlatformTarget:    res.PackageJSON.HasPlatformTarget(),
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,

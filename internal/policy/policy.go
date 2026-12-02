@@ -29,6 +29,7 @@ type Options struct {
 	QuarantineOnAnyAddedCapability    bool
 	QuarantineBrandNewWithAnyCap      bool
 	QuarantineNewEgressHosts          bool
+	QuarantinePlatformBinaryRecompile bool
 	AllowedEgressHosts                []string
 	BlockedPackages                   []string
 	DenyCapabilities                  model.Capability
@@ -379,7 +380,9 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 		reasons = append(reasons, "Phantom Gyp detected (binding.gyp triggers implicit native build execution)")
 	}
 	if len(delta.ChangedBinaries) > 0 {
-		reasons = append(reasons, fmt.Sprintf("native or WebAssembly binary introduced or modified (%s)", strings.Join(delta.ChangedBinaries, ", ")))
+		if !delta.PlatformBinaryRecompile || e.opts.QuarantinePlatformBinaryRecompile || e.opts.QuarantineOnAnyAddedCapability {
+			reasons = append(reasons, fmt.Sprintf("native or WebAssembly binary introduced or modified (%s)", strings.Join(delta.ChangedBinaries, ", ")))
+		}
 	} else if delta.Added.Has(model.CapNativeBinary) || (prev == nil && next.Capabilities.Has(model.CapNativeBinary)) {
 		reasons = append(reasons, "precompiled native binary (.node) introduced")
 	}
@@ -446,6 +449,8 @@ func buildFastLaneReason(prev *model.Fingerprint, delta model.DeltaReport, cves 
 		base = "zero-delta fast lane: no verified baseline, and the package declares no sensitive capabilities"
 	} else if prev == nil {
 		base = "zero-delta fast lane: brand-new package introduces no sensitive capabilities"
+	} else if delta.PlatformBinaryRecompile && len(delta.ChangedBinaries) > 0 {
+		base = fmt.Sprintf("zero-delta fast lane: established platform-binary recompilation vs %s (%s)", prev.Version, strings.Join(delta.ChangedBinaries, ", "))
 	} else {
 		base = fmt.Sprintf("zero-delta fast lane: no new capabilities added vs %s", prev.Version)
 	}
