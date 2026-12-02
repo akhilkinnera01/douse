@@ -92,6 +92,76 @@ _password=dontleakthis
 	}
 }
 
+func TestCLIDoctorRedactsMalformedURLsFragmentsAndHealthErrors(t *testing.T) {
+	// 1. Direct unit checks on redactRegistryURL.
+	for _, tc := range []struct {
+		raw    string
+		secret string
+		want   string
+	}{
+		{"https://user:MALFORMEDSECRET@bad host:9999/npm", "MALFORMEDSECRET", redactedInvalidURL},
+		{"://user:NOSCHEMESECRET@registry.example/npm", "NOSCHEMESECRET", redactedInvalidURL},
+		{"user:NOHOSTSECRET@registry.example/npm", "NOHOSTSECRET", redactedInvalidURL},
+		{"https://registry.example/npm/#token=FRAGSECRET123", "FRAGSECRET123", "https://registry.example/npm/#REDACTED"},
+		{"https://alice:PASSSECRET@registry.example/npm/?k=QSECRET#f=FSECRET", "PASSSECRET", "https://REDACTED@registry.example/npm/?REDACTED#REDACTED"},
+	} {
+		got := redactRegistryURL(tc.raw)
+		if got != tc.want {
+			t.Fatalf("redactRegistryURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		if strings.Contains(got, tc.secret) {
+			t.Fatalf("redactRegistryURL(%q) leaked secret %q in %q", tc.raw, tc.secret, got)
+		}
+	}
+
+	// 2. End-to-end doctor run with malformed .npmrc URL, fragment URL, and
+	//    unreachable local proxy carrying embedded credentials + redirect secret.
+	workDir := t.TempDir()
+	dataDir := t.TempDir()
+	npmrc := `registry=https://user:BADURLSECRET@bad host:1234/npm
+@frag:registry=https://registry.example.org/npm/#access_token=FRAGTOKEN888
+`
+	if err := os.WriteFile(filepath.Join(workDir, ".npmrc"), []byte(npmrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Local server that redirects /healthz to an unreachable credential-bearing URL
+	// so *url.Error itself carries a secret URL.
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://rediruser:REDIRSECRET999@127.0.0.1:1/healthz?tok=QUERYSECRET#frag=FRAG999", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(workDir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	// Inject credentials + query + fragment directly into NPM_CONFIG_REGISTRY.
+	credProxyURL := strings.Replace(redirSrv.URL, "http://", "http://envuser:ENVSECRET777@", 1) + "/?api_key=ENVQ777#tok=ENVF777"
+	t.Setenv("NPM_CONFIG_REGISTRY", credProxyURL)
+
+	var out, errBuf bytes.Buffer
+	_ = run([]string{"doctor", "--data-dir", dataDir, "--osv=false", "--json"}, &out, &errBuf)
+	combined := out.String() + "\n" + errBuf.String()
+	for _, secret := range []string{
+		"BADURLSECRET", "FRAGTOKEN888",
+		"envuser", "ENVSECRET777", "ENVQ777", "ENVF777",
+		"rediruser", "REDIRSECRET999", "QUERYSECRET", "FRAG999",
+	} {
+		if strings.Contains(combined, secret) {
+			t.Fatalf("capgate doctor leaked secret %q in output:\n%s", secret, combined)
+		}
+	}
+	if !strings.Contains(out.String(), redactedInvalidURL) {
+		t.Fatalf("expected %q placeholder for malformed .npmrc URL in output:\n%s", redactedInvalidURL, out.String())
+	}
+}
+
 func TestLockdiffDependencyPathsMarkdownAndPolicyCompare(t *testing.T) {
 	dir := t.TempDir()
 	basePath := filepath.Join(dir, "base.lock.json")
