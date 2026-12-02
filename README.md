@@ -18,24 +18,11 @@ No mandatory multi-day waiting period for every update. No opaque verdicts. Just
 douse run -- npm install
 ```
 
-Try the built-in offline proxy replay right after installing (`douse replay --flow-diff enforce`):
+<p align="left">
+  <img alt="Douse terminal demo showing benign install, incident replay quarantine, and SHA-256 audit verification" src="assets/demo.gif" width="840" />
+</p>
 
-```text
-$ douse replay --flow-diff enforce
-# douse Real-Proxy Incident & Benign Replay Report
-
-- Profile: balanced | Cases: 16 | Errors: 0 | All Passed: true
-- Historical Incident Recall: 10/10 (100.0%)
-- Benign Control Pass Rate: 6/6 allowed (0.00% FPR incl. errors) | Warm CAS Hits: 6/6
-- Audit Hash Chain: valid=true (22 chained events)
-
-incident-ua-parser-js-2021     ua-parser-js 0.7.28 -> 0.7.29         HTTP 403  QUARANTINE       PASS
-incident-mcp-skill-rugpull     @mcp/filesystem-helper 1.2.0 -> 1.2.1 HTTP 403  QUARANTINE       PASS
-flow-solana-web3js-1.95.7      @solana/web3.js-mirror 1.95.5 -> .7   HTTP 403  QUARANTINE       PASS
-flow-postmark-mcp-1.0.16       postmark-mcp-mirror 1.0.15 -> 1.0.16  HTTP 403  QUARANTINE       PASS
-benign-lodash-patch            lodash 4.17.20 -> 4.17.21             HTTP 200  ALLOW_FAST_LANE  PASS
-benign-axios-aged-continuity   axios 1.7.8 -> 1.7.9                  HTTP 200  ALLOW_FAST_LANE  PASS
-```
+> Recorded from real `douse v1.2.0` execution (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce`, and `douse audit --verify`). Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
 
 ---
 
@@ -212,30 +199,25 @@ See the full 11-dimension, dated, and sourced comparison in [docs/COMPARISON.md]
 
 ## Benchmarks
 
-Douse ships with reproducible local benchmarks (`douse bench`, `douse replay`, `douse calibrate`) and a containerized air-gapped malware evaluation harness ([`bench/datadog/`](bench/datadog/README.md)).
+Full methodology, hardware/OS specs, raw JSON datasets, and all five charts for `douse v1.2.0` (`AnalyzerVersion = 21`) are published in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** and [`bench/results/`](bench/results/).
 
-### Streaming memory & latency overhaul (`v1.2.0` / PR `#84`, `AnalyzerVersion = 21`)
+<p align="left">
+  <img alt="Detection effectiveness and differential FPR (Analyzer 21)" src="assets/charts/detection_effectiveness.svg" width="840" />
+</p>
 
-Measured in Linux Docker (`golang:1.26` and `node:24-slim`) comparing the previous buffered architecture (`v1.1.0`) against the current streaming architecture (`v1.2.0`):
+<p align="left">
+  <img alt="Peak memory consumption: buffered v1.1.0 vs streaming v1.2.0" src="assets/charts/memory_streaming.svg" width="840" />
+</p>
 
-| Workload | Metric | Before (`v1.1.0`) | After (`v1.2.0`) | Change |
-|---|---|---:|---:|---:|
-| `lockdiff` (16 × 16 MiB tarballs + 18.3 MiB packuments) | Peak RSS | `854.5 MiB` | **`30.3 MiB`** | **-96.5%** |
-| Same `lockdiff` workload | Wall time | `807 ms` | **`297 ms`** | **-63.2%** |
-| `proxy` (8 × 16 MiB tarballs + 18.3 MiB packuments) | Peak RSS | `383.3 MiB` | **`199.1 MiB`** | **-48.1%** |
-| Same `proxy` workload | Cold / Warm latency | `1,200 ms` / `233 ms` | **`734 ms` / `60 ms`** | **-38.8% / -74.2%** |
-| Live `npm install` (`esbuild@0.28.2` + `typescript@5.8.3`) | Cold / Warm CAS | `33.5 s` / `4.4 s` | **`29.2 s` / `4.3 s`** | **-12.9% / -2.3%** |
-| Stripped static Linux binary (`make build`) | Binary size | `14.3 MiB` | **`9.8 MiB`** | **-31.5%** |
+### Headline `AnalyzerVersion = 21` Highlights
 
-### Historical release-pair calibration snapshots
-
-Earlier analyzer evaluations are preserved transparently (note: these are historical decision distributions on registry release pairs, not current Analyzer 21 ground-truth false-positive rates):
-
-- **Phase 3 (`AnalyzerVersion = 14`, 510 pairs across 102 npm packages):** `balanced` admitted `500/510` (`98.04%`) on the fast lane, `7` warnings (`1.37%`), `3` quarantines (`0.59%`); `strict` admitted `500/510` (`98.04%`), `3` warnings (`0.59%`), `7` quarantines (`1.37%`). See [`bench/phase3/README.md`](bench/phase3/README.md).
-- **Phase 1 (`AnalyzerVersion = 12`, frozen 925-pair snapshot across 185 packages):** `balanced` produced `888` fast-lane, `18` warnings, `19` quarantines. See [docs/research/VERIFICATION_HISTORY.md](docs/research/VERIFICATION_HISTORY.md#phase-1-verification).
-- **v0.8.0 Air-Gapped Datadog Malware & GuardDog Evaluation (`AnalyzerVersion = 6`):** See [docs/WHITEPAPER.md](docs/WHITEPAPER.md) and [docs/CASE_STUDIES.md](docs/CASE_STUDIES.md).
-
-A fresh full `AnalyzerVersion = 21` evaluation with charts and raw datasets is tracked in [ROADMAP.md](ROADMAP.md).
+| Benchmark | Measured Result (`douse v1.2.0`, Linux x86_64) | Details |
+|---|---|---|
+| **External Datadog Malware (`N = 100`) + Benign Upgrades (`N = 20`)** | `balanced`: **83% recall / 0% benign delta FPR**; `strict`: **90% recall / 5% benign delta FPR** *(symmetric 1-ver balanced FPR is 65%, demonstrating the value of ΔCap diffing)* | [docs/BENCHMARKS.md](docs/BENCHMARKS.md#1-detection-effectiveness-and-differential-fpr) |
+| **Live `npm install` Latency (`Node v24.23.0`, 5 interleaved runs)** | Warm CAS `p50`: **-49.8%** faster on `esbuild + typescript` (`3.37s` vs `6.72s`) and **-9.8%** faster on `vite + react` (`7.40s` vs `8.20s`); cold CAS `1.6×–2.9×` | [docs/BENCHMARKS.md](docs/BENCHMARKS.md#2-installation-latency-direct-npm-vs-douse-cold-and-warm-cas) |
+| **Streaming Memory Overhaul (`v1.1.0` → `v1.2.0`)** | `lockdiff` Peak RSS `854.5 → 30.3 MiB` (**-96.5%**), wall time `807 → 297 ms`; `proxy` Peak RSS `383.3 → 199.1 MiB` (**-48.1%**) | [docs/BENCHMARKS.md](docs/BENCHMARKS.md#3-peak-memory-consumption-buffered-v110-vs-streaming-v120) |
+| **Real-World Compatibility (32 packages · 96 pairs across 8 ecosystems)** | `67/72` (**93.1%**) fast-lane across React/AI/MCP/Backend/DB/Build tools (`0` errors); recompiled `.wasm`/native binaries surface for binary-digest review | [docs/BENCHMARKS.md](docs/BENCHMARKS.md#5-real-world-ecosystem-compatibility-8-categories-32-packages-96-pairs) |
+| **Historical Release Snapshots** | Phase 3 (`Analyzer 14`, 510 pairs): `500/510` (`98.04%`) fast-lane; Phase 1 (`Analyzer 12`, 925 pairs): `888/925` fast-lane | [`bench/phase3/README.md`](bench/phase3/README.md) · [Verification History](docs/research/VERIFICATION_HISTORY.md#phase-1-verification) |
 
 ---
 
@@ -257,6 +239,7 @@ Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model,
 
 | Document | Purpose |
 |---|---|
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Fresh `AnalyzerVersion = 21` evaluation, 5 charts, latency/memory/throughput proof, and raw data |
 | [docs/CLI.md](docs/CLI.md) | Complete CLI subcommand, flag, default, and exit-code reference |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Guardrail profiles, JSON policy schema, memory limits, storage, and webhooks |
 | [docs/COMPARISON.md](docs/COMPARISON.md) | Dated, sourced comparison against Socket, Aikido, GuardDog, OSV-Scanner, Endor Labs, and npm/pnpm |
