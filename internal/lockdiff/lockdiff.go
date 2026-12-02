@@ -603,6 +603,26 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		budget = proxy.NewByteBudget(opts.MaxInFlightBytes)
 	}
 
+	var osvPrewarmDone chan struct{}
+	if !opts.Offline && opts.OSVClient != nil && len(changes) > 0 {
+		osvQueries := make([]osv.PackageVersion, 0, len(changes))
+		for _, c := range changes {
+			if c.NonRegistry || c.Package == "" || c.NextVersion == "" {
+				continue
+			}
+			osvQueries = append(osvQueries, osv.PackageVersion{Package: c.Package, Version: c.NextVersion})
+		}
+		if len(osvQueries) > 0 {
+			// Pre-warm OSV advisories in one /v1/querybatch round-trip while
+			// worker goroutines start downloading and fingerprinting tarballs.
+			osvPrewarmDone = make(chan struct{})
+			go func() {
+				defer close(osvPrewarmDone)
+				_, _ = opts.OSVClient.LookupBatch(ctx, osvQueries)
+			}()
+		}
+	}
+
 	sem := make(chan struct{}, opts.Concurrency)
 	var wg sync.WaitGroup
 	for i, ch := range changes {
@@ -621,7 +641,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 				}
 				return
 			}
-			item := evaluateOne(ctx, c, opts, client, regURL, budget)
+			item := evaluateOne(ctx, c, opts, client, regURL, budget, osvPrewarmDone)
 			if head.Graph != nil {
 				item.DependencyPaths, item.Workspaces = head.Graph.TracePaths(c.Package, c.NextVersion, 3)
 			}
@@ -634,6 +654,9 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		}(i, ch)
 	}
 	wg.Wait()
+	if osvPrewarmDone != nil {
+		<-osvPrewarmDone
+	}
 
 	var policyCmp *PolicyComparison
 	var cmpWS map[string]bool
@@ -729,7 +752,7 @@ func decisionRank(d model.DecisionKind) int {
 	}
 }
 
-func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Client, regURL *url.URL, budget *proxy.ByteBudget) ItemResult {
+func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Client, regURL *url.URL, budget *proxy.ByteBudget, osvPrewarmDone <-chan struct{}) ItemResult {
 	var lockReasons []string
 	lockQuarantine := false
 	lockWarn := false
@@ -789,11 +812,45 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 		return item
 	}
 
-	// Online mode: fetch, SRI-verify, manifest-identity-verify, and fingerprint head.
+	// Online mode: overlap base tarball / packument network I/O with head
+	// tarball download and fingerprinting to halve per-package RTT latency.
 	skipFlow := opts.Engine.FlowDiffMode() == flowdiff.ModeOff
 	nextTarURL := resolveTarballURL(c.NextResolved, regURL, c.Package, c.NextVersion)
+
+	type prevFetchRes struct {
+		fp  model.Fingerprint
+		err error
+	}
+	type packFetchRes struct {
+		doc *packumentDoc
+		err error
+	}
+	var prevCh chan prevFetchRes
+	var packCh chan packFetchRes
+
+	if c.PrevVersion != "" && (c.Kind == ChangeUpgrade || c.Kind == ChangeDowngrade) {
+		prevTarURL := resolveTarballURL(c.PrevResolved, regURL, c.Package, c.PrevVersion)
+		prevCh = make(chan prevFetchRes, 1)
+		go func() {
+			fp, err := fetchAndFingerprint(ctx, client, budget, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits, skipFlow)
+			prevCh <- prevFetchRes{fp: fp, err: err}
+		}()
+	} else if c.Kind == ChangeAdded {
+		packCh = make(chan packFetchRes, 1)
+		go func() {
+			doc, err := fetchPackument(ctx, client, regURL, c.Package)
+			packCh <- packFetchRes{doc: doc, err: err}
+		}()
+	}
+
 	nextFP, err := fetchAndFingerprint(ctx, client, budget, nextTarURL, c.Package, c.NextVersion, c.NextSHA512, opts.TarballLimits, skipFlow)
 	if err != nil {
+		if prevCh != nil {
+			<-prevCh
+		}
+		if packCh != nil {
+			<-packCh
+		}
 		reason := "failed to fetch or verify head tarball"
 		if lockQuarantine {
 			reason = strings.Join(append(lockReasons, reason), "; ")
@@ -811,10 +868,9 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 	var packDoc *packumentDoc
 	baselineSource := "none"
 
-	if c.PrevVersion != "" && (c.Kind == ChangeUpgrade || c.Kind == ChangeDowngrade) {
-		prevTarURL := resolveTarballURL(c.PrevResolved, regURL, c.Package, c.PrevVersion)
-		fp, err := fetchAndFingerprint(ctx, client, budget, prevTarURL, c.Package, c.PrevVersion, c.PrevSHA512, opts.TarballLimits, skipFlow)
-		if err != nil {
+	if prevCh != nil {
+		pr := <-prevCh
+		if pr.err != nil {
 			reason := "failed to fetch or verify base tarball"
 			if lockQuarantine {
 				reason = strings.Join(append(lockReasons, reason), "; ")
@@ -823,23 +879,24 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 				Change:           c,
 				Decision:         model.DecisionQuarantine,
 				Reason:           reason,
-				Error:            err.Error(),
-				OperationalError: !lockQuarantine && isOperationalError(err),
+				Error:            pr.err.Error(),
+				OperationalError: !lockQuarantine && isOperationalError(pr.err),
 			}
 		}
-		prevFP = &fp
+		prevFP = &pr.fp
 		baselineSource = "lockfile_base"
-	} else if c.Kind == ChangeAdded {
+	} else if packCh != nil {
 		// For newly added packages, look up an aged (>=72h) strictly older
 		// release from the registry packument (excluding OSV MAL-* releases)
 		// so adding established libraries such as axios is diffed against prior
 		// history instead of being falsely quarantined as brand-new.
-		if doc, err := fetchPackument(ctx, client, regURL, c.Package); err == nil && doc != nil {
-			packDoc = doc
-			if ts, ok := parsePackumentTime(doc, c.NextVersion); ok {
+		pr := <-packCh
+		if pr.err == nil && pr.doc != nil {
+			packDoc = pr.doc
+			if ts, ok := parsePackumentTime(packDoc, c.NextVersion); ok {
 				nextFP.PublishedAt = ts
 			}
-			if agedFP, agedVer, ok := selectAgedPredecessor(ctx, doc, client, budget, c.Package, c.NextVersion, opts); ok {
+			if agedFP, agedVer, ok := selectAgedPredecessor(ctx, packDoc, client, budget, c.Package, c.NextVersion, opts); ok {
 				prevFP = &agedFP
 				c.PrevVersion = agedVer
 				baselineSource = "registry_aged_predecessor"
@@ -888,6 +945,12 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 		}
 	}
 
+	if osvPrewarmDone != nil {
+		select {
+		case <-osvPrewarmDone:
+		case <-ctx.Done():
+		}
+	}
 	polDec := opts.Engine.EvaluateWithContext(ctx, delta, nextFP, prevFP, nil, nil)
 
 	finalDec := polDec.Decision

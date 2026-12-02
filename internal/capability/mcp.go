@@ -27,7 +27,7 @@ const (
 // extractMCPArtifacts scans JS/TS tokens for MCP tool registrations, semantic
 // tool schema literals (inputSchema, required, outputSchema, annotations), and
 // MCP server-level instructions.
-func (s *fileScan) extractMCPArtifacts(filename string, hasMCPMethod bool) []model.MCPArtifact {
+func (s *fileScan) extractMCPArtifacts(filename string, hasMCPMethod, hasDescriptionKey bool) []model.MCPArtifact {
 	tokens := s.tokens
 	var artifacts []model.MCPArtifact
 	// Collecting stops just past either cap, which is enough for
@@ -151,6 +151,10 @@ func (s *fileScan) extractMCPArtifacts(filename string, hasMCPMethod bool) []mod
 
 	// Standalone tool schema object literals: { name: "...", description: "...", inputSchema: ... }
 	// or inside tools: [ { name: "...", description: "..." } ].
+	// Skip entirely when the file contains no "description" key token.
+	if !hasDescriptionKey {
+		return artifacts
+	}
 	n := len(tokens)
 	for i := 0; i < n && !full(); i++ {
 		if tokens[i].Kind != lexer.TokenPunct || tokens[i].Value != "{" {

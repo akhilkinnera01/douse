@@ -315,10 +315,10 @@ func (s *fileScan) analyze(
 	}
 
 	// Track local module bindings, createRequire aliases, imports, download-exec
-	// candidates, and MCP method hints in one fused token pass.
+	// candidates, and MCP method/schema hints in one fused token pass.
 	var osAliases, osFnAliases, vmAliases map[string]bool
 	var impBuf [8]importRef
-	imports, dxNet, dxExec, dxSink, hasMCPMethod := s.prescan(&osAliases, &osFnAliases, &vmAliases, impBuf[:0])
+	imports, dxNet, dxExec, dxSink, hasMCPMethod, hasDescriptionKey := s.prescan(&osAliases, &osFnAliases, &vmAliases, impBuf[:0])
 
 	// 1. Imports & require(...) checks (NetEgress, CodeExec, and imported registry deps).
 	hasDynamicRequire := false
@@ -699,7 +699,10 @@ func (s *fileScan) analyze(
 	}
 
 	fillSnippets(src, evidence)
-	artifacts := s.extractMCPArtifacts(filename, hasMCPMethod)
+	var artifacts []model.MCPArtifact
+	if hasMCPMethod || hasDescriptionKey {
+		artifacts = s.extractMCPArtifacts(filename, hasMCPMethod, hasDescriptionKey)
+	}
 	return evidence, caps, artifacts
 }
 
@@ -1000,7 +1003,7 @@ func buildFingerprint(
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
 		if flow != nil {
-			flow.Add(name, content, tokens, 0)
+			flow.AddWithPairs(name, content, tokens, nextGroups, 0)
 		}
 		clear(tokens)
 		tokBuf = tokens[:0]
@@ -1466,7 +1469,7 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 // pass over s.tokens. When a file declares createRequire aliases, imports are
 // re-extracted via extractImports(tokens, requireAliases) to preserve exact
 // token order for hoisted aliases.
-func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, impDst []importRef) (imports []importRef, dxNet, dxExec, dxSink, hasMCPMethod bool) {
+func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, impDst []importRef) (imports []importRef, dxNet, dxExec, dxSink, hasMCPMethod, hasDescriptionKey bool) {
 	tokens := s.tokens
 	n := len(tokens)
 	imports = impDst
@@ -1502,6 +1505,8 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 				}
 			case "McpServer", "Server", "tool", "registerTool", "addTool":
 				hasMCPMethod = true
+			case "description":
+				hasDescriptionKey = true
 			case "require":
 				if i+1 < n && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
 					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
@@ -1679,6 +1684,9 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 			}
 
 		default:
+			if tok.IsStringLiteral() && tok.Value == "description" {
+				hasDescriptionKey = true
+			}
 			// Template literals holding "{" can also match original collectModuleBindings.
 			if tok.Value == "{" {
 				closeBrace := s.findMatchingBrace(i, n)
@@ -1706,7 +1714,7 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 	if len(requireAliases) > 0 {
 		imports = extractImports(tokens, requireAliases)
 	}
-	return imports, dxNet, dxExec, dxSink, hasMCPMethod
+	return imports, dxNet, dxExec, dxSink, hasMCPMethod, hasDescriptionKey
 }
 
 func extractFirstStringArg(tokens []lexer.Token, openParenIdx int) (string, bool) {

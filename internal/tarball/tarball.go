@@ -17,10 +17,33 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/akhilkinnera01/capgate/internal/lexer"
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
+
+var gzipReaderPool sync.Pool
+
+func acquireGzipReader(r io.Reader) (*gzip.Reader, error) {
+	if v := gzipReaderPool.Get(); v != nil {
+		gz := v.(*gzip.Reader)
+		if err := gz.Reset(r); err != nil {
+			gzipReaderPool.Put(gz)
+			return nil, err
+		}
+		return gz, nil
+	}
+	return gzip.NewReader(r)
+}
+
+func releaseGzipReader(gz *gzip.Reader) {
+	if gz == nil {
+		return
+	}
+	_ = gz.Close()
+	gzipReaderPool.Put(gz)
+}
 
 const (
 	// DefaultMaxCompressedBytes caps compressed .tgz input at 48 MiB
@@ -362,14 +385,14 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 	limits = limits.withDefaults()
 
 	compLR := io.LimitReader(r, limits.MaxCompressedBytes+1).(*io.LimitedReader)
-	gz, err := gzip.NewReader(compLR)
+	gz, err := acquireGzipReader(compLR)
 	if err != nil {
 		if compLR.N <= 0 {
 			return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
 		}
 		return nil, fmt.Errorf("tarball: invalid gzip stream: %w", err)
 	}
-	defer gz.Close()
+	defer releaseGzipReader(gz)
 
 	uncompLR := io.LimitReader(gz, limits.MaxUncompressedBytes+1).(*io.LimitedReader)
 	tr := tar.NewReader(uncompLR)
