@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -11,6 +12,10 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrPackumentRewriteLimit indicates that rewriting tarball URLs in a packument
+// would exceed the configured output byte budget.
+var ErrPackumentRewriteLimit = errors.New("proxy: rewritten packument exceeds size limit")
 
 type packumentMeta struct {
 	name           string
@@ -90,6 +95,26 @@ type bytePatch struct {
 	repl  []byte
 }
 
+type patchCollector struct {
+	patches []bytePatch
+	outLen  int64
+	maxOut  int64
+}
+
+func (pc *patchCollector) add(start, end int, repl []byte) error {
+	next := pc.outLen + int64(len(repl)) - int64(end-start)
+	if pc.maxOut > 0 && next > pc.maxOut {
+		return fmt.Errorf("%w: %d bytes exceeds %d byte limit", ErrPackumentRewriteLimit, next, pc.maxOut)
+	}
+	pc.outLen = next
+	pc.patches = append(pc.patches, bytePatch{
+		start: start,
+		end:   end,
+		repl:  repl,
+	})
+	return nil
+}
+
 // parseAndRewritePackument performs a single-pass, zero-AST streaming rewrite
 // of an upstream npm packument JSON payload. It validates JSON syntax without
 // building a map[string]any tree, extracts only dist-tags, time, and
@@ -102,8 +127,21 @@ func parseAndRewritePackument(
 	baseURL string,
 	isQuarantined func(pkg, version, sha512 string) bool,
 ) ([]byte, *packumentMeta, error) {
+	return parseAndRewritePackumentWithLimit(pkg, raw, baseURL, 0, isQuarantined)
+}
+
+func parseAndRewritePackumentWithLimit(
+	pkg string,
+	raw []byte,
+	baseURL string,
+	maxOutBytes int64,
+	isQuarantined func(pkg, version, sha512 string) bool,
+) ([]byte, *packumentMeta, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil, fmt.Errorf("proxy: empty packument for %s", pkg)
+	}
+	if maxOutBytes > 0 && int64(len(raw)) > maxOutBytes {
+		return nil, nil, fmt.Errorf("%w: %d bytes exceeds %d byte limit", ErrPackumentRewriteLimit, len(raw), maxOutBytes)
 	}
 	if !json.Valid(raw) {
 		return nil, nil, fmt.Errorf("proxy: decode packument for %s: invalid JSON", pkg)
@@ -122,7 +160,10 @@ func parseAndRewritePackument(
 		fetchedAt: time.Now(),
 	}
 	pubTimes := make(map[string]time.Time)
-	var patches []bytePatch
+	pc := patchCollector{
+		outLen: int64(len(raw)),
+		maxOut: maxOutBytes,
+	}
 	latestSpan := [2]int{-1, -1}
 
 	for {
@@ -166,7 +207,7 @@ func parseAndRewritePackument(
 
 		case "versions":
 			if sc.peek() == '{' {
-				if err := scanVersionsObject(&sc, pkg, baseURL, meta.versions, &patches); err != nil {
+				if err := scanVersionsObject(&sc, pkg, baseURL, meta.versions, &pc); err != nil {
 					return nil, nil, fmt.Errorf("proxy: decode versions for %s: %w", pkg, err)
 				}
 			} else if _, _, ok := sc.skipValue(); !ok {
@@ -205,16 +246,14 @@ func parseAndRewritePackument(
 				if err != nil {
 					return nil, nil, err
 				}
-				patches = append(patches, bytePatch{
-					start: latestSpan[0],
-					end:   latestSpan[1],
-					repl:  quoted,
-				})
+				if err := pc.add(latestSpan[0], latestSpan[1], quoted); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}
 
-	rewritten := applyBytePatches(raw, patches)
+	rewritten := applyBytePatches(raw, pc.patches)
 	return rewritten, meta, nil
 }
 
@@ -257,7 +296,7 @@ func scanVersionsObject(
 	sc *jsonByteScanner,
 	pkg, baseURL string,
 	versions map[string]versionMeta,
-	patches *[]bytePatch,
+	pc *patchCollector,
 ) error {
 	if !sc.consumeByte('{') {
 		return fmt.Errorf("expected '{'")
@@ -277,7 +316,7 @@ func scanVersionsObject(
 		}
 		sc.skipWS()
 		if sc.peek() == '{' {
-			vm, err := scanSingleVersionObject(sc, pkg, ver, baseURL, patches)
+			vm, err := scanSingleVersionObject(sc, pkg, ver, baseURL, pc)
 			if err != nil {
 				return err
 			}
@@ -293,7 +332,7 @@ func scanVersionsObject(
 func scanSingleVersionObject(
 	sc *jsonByteScanner,
 	pkg, ver, baseURL string,
-	patches *[]bytePatch,
+	pc *patchCollector,
 ) (versionMeta, error) {
 	vm := versionMeta{version: ver}
 	if !sc.consumeByte('{') {
@@ -314,7 +353,7 @@ func scanSingleVersionObject(
 		}
 		sc.skipWS()
 		if key == "dist" && sc.peek() == '{' {
-			if err := scanDistObject(sc, pkg, ver, baseURL, &vm, patches); err != nil {
+			if err := scanDistObject(sc, pkg, ver, baseURL, &vm, pc); err != nil {
 				return vm, err
 			}
 		} else if _, _, ok := sc.skipValue(); !ok {
@@ -329,7 +368,7 @@ func scanDistObject(
 	sc *jsonByteScanner,
 	pkg, ver, baseURL string,
 	vm *versionMeta,
-	patches *[]bytePatch,
+	pc *patchCollector,
 ) error {
 	if !sc.consumeByte('{') {
 		return fmt.Errorf("expected '{'")
@@ -348,11 +387,9 @@ func scanDistObject(
 				if err != nil {
 					return err
 				}
-				*patches = append(*patches, bytePatch{
-					start: tarballSpan[0],
-					end:   tarballSpan[1],
-					repl:  quoted,
-				})
+				if err := pc.add(tarballSpan[0], tarballSpan[1], quoted); err != nil {
+					return err
+				}
 			} else {
 				vm.tarballFile = defaultTarballFilename(pkg, ver)
 				rewrittenURL := buildProxyTarballURL(baseURL, pkg, vm.tarballFile)
@@ -364,11 +401,9 @@ func scanDistObject(
 				if hasAnyField {
 					prefix = `,"tarball":`
 				}
-				*patches = append(*patches, bytePatch{
-					start: closePos,
-					end:   closePos,
-					repl:  append([]byte(prefix), quoted...),
-				})
+				if err := pc.add(closePos, closePos, append([]byte(prefix), quoted...)); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
