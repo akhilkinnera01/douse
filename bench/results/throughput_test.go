@@ -477,13 +477,13 @@ func TestAnalyzer21ThroughputAndSaturation(t *testing.T) {
 	}
 
 	out := map[string]any{
-		"timestamp_utc":        time.Now().UTC().Format(time.RFC3339),
-		"go_version":           runtime.Version(),
-		"goos":                 runtime.GOOS,
-		"goarch":               runtime.GOARCH,
-		"num_cpu":              runtime.NumCPU(),
-		"concurrency_sweep":    sweep,
-		"budget_saturation":    satRows,
+		"timestamp_utc":     time.Now().UTC().Format(time.RFC3339),
+		"go_version":        runtime.Version(),
+		"goos":              runtime.GOOS,
+		"goarch":            runtime.GOARCH,
+		"num_cpu":           runtime.NumCPU(),
+		"concurrency_sweep": sweep,
+		"budget_saturation": satRows,
 	}
 	b, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
