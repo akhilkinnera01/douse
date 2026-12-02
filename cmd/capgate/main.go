@@ -134,8 +134,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
+  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]
@@ -310,6 +310,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
+	failOnQuarantine := fs.Bool("fail-on-quarantine", true, "exit 1 if Capgate quarantined any package during the run even when the wrapped command exited 0 (set false to explicitly accept an incomplete install)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	auditWebhook := fs.String("audit-webhook", "", "optional external HTTP/HTTPS webhook URL for hash-chained audit events")
@@ -448,12 +449,14 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	_ = srv.Shutdown(shutdownCtx)
 	<-srvErrCh
 
-	printRunSummary(safeStderr, srv.RunSummary(), runSummaryContext{
-		Profile:     strings.ToLower(strings.TrimSpace(*profile)),
-		FlowDiff:    string(engine.FlowDiffMode()),
-		OSVEnabled:  *enableOSV,
-		FailMode:    string(effectiveFailMode),
-		OSVFailMode: string(effectiveOSVFailMode),
+	summary := srv.RunSummary()
+	printRunSummary(safeStderr, summary, runSummaryContext{
+		Profile:          strings.ToLower(strings.TrimSpace(*profile)),
+		FlowDiff:         string(engine.FlowDiffMode()),
+		OSVEnabled:       *enableOSV,
+		FailMode:         string(effectiveFailMode),
+		OSVFailMode:      string(effectiveOSVFailMode),
+		FailOnQuarantine: *failOnQuarantine,
 	}, cmdErr)
 
 	if cmdErr != nil {
@@ -463,15 +466,19 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		}
 		return cmdErr
 	}
+	if *failOnQuarantine && (len(summary.Quarantined) > 0 || summary.Metrics.Quarantines > 0) {
+		return exitCodeError{code: 1}
+	}
 	return nil
 }
 
 type runSummaryContext struct {
-	Profile     string
-	FlowDiff    string
-	OSVEnabled  bool
-	FailMode    string
-	OSVFailMode string
+	Profile          string
+	FlowDiff         string
+	OSVEnabled       bool
+	FailMode         string
+	OSVFailMode      string
+	FailOnQuarantine bool
 }
 
 func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContext, cmdErr error) {
@@ -526,6 +533,13 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 			}
 		}
 		fmt.Fprintln(w, "  Next step: run `capgate explain --last` to inspect evidence and recovery options.")
+		if cmdErr == nil {
+			if ctx.FailOnQuarantine {
+				fmt.Fprintln(w, "  Exiting 1 because Capgate blocked package(s) during this install. Pass --fail-on-quarantine=false to intentionally accept an incomplete install.")
+			} else {
+				fmt.Fprintln(w, "  Allowing exit 0 because --fail-on-quarantine=false was explicitly set.")
+			}
+		}
 	}
 
 	if len(summary.Refusals) > 0 {
