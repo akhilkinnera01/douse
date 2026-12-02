@@ -138,6 +138,15 @@ stateDiagram-v2
 
 A release can reuse a capability it already had to reach somewhere new, such as one more `fetch` to an attacker's host, and still earn `ALLOW_FAST_LANE` above. The flow diff compares the constant destinations at known sinks with those of the trusted predecessor and attaches tiered findings to the delta. It runs in shadow mode by default and can only make a decision stricter. See [FLOWDIFF.md](FLOWDIFF.md) for its modes, tiers and limits.
 
+### (c) Explicit Cold-Cache Trust Bootstrap
+
+Observing or fingerprinting an artifact (`OBSERVED`) never makes it a trusted baseline, and `ALLOW_WARN` decisions (`WARNED`) never promote to a baseline without explicit SHA-512 approval. On a cold cache, an unseen predecessor earns baseline trust only through one of four explicit roots:
+
+1. **Explicit SHA-512 Approval (`APPROVED`):** Operator approved the exact digest via `douse approve <pkg>@<ver> --sha512 <hex>`.
+2. **Lockfile TOFU Seed (`lockfile_seed`):** Operator seeded existing lockfile SHA-512 hashes via `douse seed --lockfile package-lock.json`.
+3. **Standalone Clean Admission (`standalone_clean`):** Predecessor holds no sensitive/coupled capabilities, hooks, native binaries, or disqualifiers. If published less than 72 hours ago (or with unknown publish time), it must also earn `ALLOW_FAST_LANE` against an anchor release public for at least 72 hours, preventing repeated rapid publishes of the same payload from vouching for themselves. With `--require-publish-timestamps=false`, an undated anchor must itself pass verification. The proxy walks up to four predecessor candidates; if none qualifies, the requested version is evaluated without a baseline (while still recognizing an aged unflagged release so brand-new / slopsquatting rules do not fire spuriously).
+4. **Aged Continuity Anchor (`aged_anchor_verified`):** Predecessor holding established sensitive capabilities (e.g., `axios`, `@aws-sdk/*`, `sharp`) passes OSV `MAL-*` screening and exhibits zero capability escalation against an older anchor release aged `>= 72h` (verified using Douse's own `Accept: application/json` full packument fetch so abbreviated `pnpm` clients cannot strip `time` metadata).
+
 ---
 
 ## 3. Realistic Usage Patterns

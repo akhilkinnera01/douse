@@ -1,180 +1,285 @@
-# douse
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg" />
+    <img alt="Douse" src="assets/logo.svg" height="52" />
+  </picture>
+</p>
 
-douse is an npm registry proxy and CLI for reviewing capability changes between package releases, including MCP servers installed through npm. It verifies tarball integrity, compares the requested release with a trusted predecessor when available, and records its decision in a hash-chained audit log.
+### Verify what changes. Before it installs.
 
-The fast lane lets eligible releases install without a fixed cooldown. Registry fetches, advisory checks and static analysis still take time. Policy can allow, warn or quarantine an upgrade. A quarantine returns HTTP 403.
+**Open-source differential supply-chain security.**
+
+Douse (rhymes with *house*) is an open-source security gate that examines security-relevant changes between npm package releases — including npm-distributed MCP servers — and decides whether an update should be allowed, warned about, or quarantined before installation.
+
+No mandatory multi-day waiting period for every update. No opaque verdicts. Just inspectable local evidence, digest-bound approvals, and configurable trust decisions in a single zero-dependency Go binary.
+
+```bash
+douse run -- npm install
+```
+
+Try the built-in offline proxy replay right after installing (`douse replay --flow-diff enforce`):
+
+```text
+$ douse replay --flow-diff enforce
+# douse Real-Proxy Incident & Benign Replay Report
+
+- Profile: balanced | Cases: 16 | Errors: 0 | All Passed: true
+- Historical Incident Recall: 10/10 (100.0%)
+- Benign Control Pass Rate: 6/6 allowed (0.00% FPR incl. errors) | Warm CAS Hits: 6/6
+- Audit Hash Chain: valid=true (22 chained events)
+
+incident-ua-parser-js-2021     ua-parser-js 0.7.28 -> 0.7.29         HTTP 403  QUARANTINE       PASS
+incident-mcp-skill-rugpull     @mcp/filesystem-helper 1.2.0 -> 1.2.1 HTTP 403  QUARANTINE       PASS
+flow-solana-web3js-1.95.7      @solana/web3.js-mirror 1.95.5 -> .7   HTTP 403  QUARANTINE       PASS
+flow-postmark-mcp-1.0.16       postmark-mcp-mirror 1.0.15 -> 1.0.16  HTTP 403  QUARANTINE       PASS
+benign-lodash-patch            lodash 4.17.20 -> 4.17.21             HTTP 200  ALLOW_FAST_LANE  PASS
+benign-axios-aged-continuity   axios 1.7.8 -> 1.7.9                  HTTP 200  ALLOW_FAST_LANE  PASS
+```
 
 ---
 
-## Quick Start
+## The problem
+
+A package you trusted yesterday can become dangerous today.
+
+Maintainer account compromises, hijacked CI publishing workflows, poisoned patch releases, and malicious dependency updates can introduce new behavior into otherwise legitimate software — even when the release carries valid provenance or waits out a cooldown window.
+
+Existing security layers help, but each leaves a distinct gap:
+
+- **Advisory databases** protect against *known* disclosures after a compromise is discovered and published.
+- **Time-based cooldowns** delay legitimate bug fixes and emergency CVE patches while remaining blind to patient attackers.
+- **Single-version static scanners** evaluate packages in isolation and struggle to distinguish legitimate capabilities from newly injected threats.
+
+**Trust should depend on what changed, not just how long ago a package was published.**
+
+---
+
+## Why Douse?
+
+Instead of flagging every package that legitimately uses `child_process` or `fetch`, Douse compares the requested release (`v_next`) against an eligible trusted predecessor (`v_prev`) before `npm` installs it:
+
+- **Zero-delta updates** (bug fixes and clean CVE patches introducing no new security-relevant primitives) take the **fast lane** immediately — no forced 72-hour wait.
+- **Suspicious capability jumps** — such as newly introduced `postinstall` hooks, `binding.gyp` native builds, credential/env access coupled with network egress or execution, download-and-execute patterns, obfuscation + execution, changed native/WASM binaries, or mutated bundled MCP tool instructions — are **quarantined** with exact `file:line` forensic evidence and a digest-bound approval command.
+
+---
+
+## Installation
+
+Douse ships as a single static Go binary (`CGO_ENABLED=0`, zero third-party Go module dependencies).
+
+### Prebuilt binaries (macOS, Linux, Windows)
+
+Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases):
+
+- **macOS (Apple Silicon / Intel):** `douse_<version>_darwin_arm64.tar.gz` or `douse_<version>_darwin_amd64.tar.gz`
+- **Linux (`amd64` / `arm64`):** `douse_<version>_linux_amd64.tar.gz` or `douse_<version>_linux_arm64.tar.gz`
+- **Windows (`amd64`):** `douse_<version>_windows_amd64.zip`
 
 ```bash
-# 1. Build from source (Go 1.26, zero external Go modules)
+# Example (Linux amd64 / macOS arm64 — replace VERSION and OS_ARCH)
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/vVERSION/douse_VERSION_OS_ARCH.tar.gz"
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/vVERSION/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt
+tar -xzf "douse_VERSION_OS_ARCH.tar.gz" douse
+```
+
+### Build from source (Go 1.26)
+
+```bash
+git clone https://github.com/akhilkinnera01/douse.git
+cd douse
 make build
-
-# 2. Wrap an npm install (defaults: --profile balanced, --osv=true, --ignore-scripts=true)
-./bin/douse run -- npm install zod
-
-# 3. Try Douse on a branch or Dependabot/Renovate PR without changing your install workflow
-./bin/douse lockdiff --base origin/main --compare-profile strict
-
-# 4. Scan your existing lockfile for newly disclosed OSV malware/CVEs (<1s via /v1/querybatch)
-./bin/douse scan --lockfile package-lock.json
-
-# 5. Verify shell/IDE routing, store integrity, and loopback 200/403 enforcement
-./bin/douse doctor
-
-# 6. Inspect why any package was blocked or warned (by package or Review ID cg-...)
-./bin/douse explain --last
+./bin/douse version
 ```
 
-`douse run` starts an ephemeral loopback registry proxy, points `NPM_CONFIG_REGISTRY` at it, sets `NPM_CONFIG_IGNORE_SCRIPTS=true` by default (pass `--ignore-scripts=false` to allow install scripts), checks live OSV advisories, prints a plain-English summary at the end, and exits `1` by default whenever any package was quarantined (`--fail-on-quarantine=true`, even if `npm` exits `0` after skipping a quarantined optional dependency; pass `--fail-on-quarantine=false` to explicitly accept an incomplete install).
-
-Common next commands:
+Or install directly with Go once the public release tag is published:
 
 ```bash
-# Seed trusted baselines from an existing lockfile (optional cold-cache TOFU)
-./bin/douse seed --lockfile package-lock.json
-
-# Run the built-in offline incident & benign replay suite through the proxy
-./bin/douse replay
-
-# Inspect & verify the tamper-evident SHA-256 audit log
-./bin/douse audit --limit 20
-./bin/douse audit --verify
+go install github.com/akhilkinnera01/douse/cmd/douse@latest
 ```
 
-Want a persistent proxy daemon or hardened Docker container?
+### Docker (non-root distroless container)
 
 ```bash
-# Local daemon (defaults: 127.0.0.1:4873, fail-closed, OSV enabled)
-./bin/douse start --profile balanced --addr 127.0.0.1:4873
-
-# Non-root read-only distroless container (cap_drop: ALL, 512 MiB memory cap)
 make docker && docker compose up -d
 ```
 
+> Homebrew and additional package-manager distributions will be added once public release publishing workflows are live.
+
 ---
 
-## Evaluation
+## Quick start
 
-| Measurement | What was measured | How to check |
-| --- | --- | --- |
-| Proxy replay | Six simplified reconstructions of reported npm incidents, one constructed MCP scenario and five benign controls. The fixtures run through the HTTP proxy and exercise cold and cached requests. | Build with `make build`, then run `./bin/douse replay` and `./bin/douse replay --profile strict`. [Fixture definitions](internal/eval/replay.go) |
-| Historical single-version malware scan | In v0.8.0 (analyzer 6), balanced quarantined 87 of 100 Datadog archives and strict quarantined 92. With the same single-version setup on 20 benign archives, the counts were 14 and 20. These v0.8.0 figures predate the stricter scoring and paired-comparison updates in `bench/datadog/run_benchmark.py`; rerun the harness for current analyzer measurements. | [Pinned corpus and benchmark harness](bench/datadog/README.md) |
-| Historical benign upgrades | On 20 benign version pairs, v0.8.0 quarantined zero in balanced and two in strict. GuardDog timings from that harness include Python and Semgrep startup. | [v0.8.0 evaluation](docs/WHITEPAPER.md) |
-| Phase 1 calibration | On a frozen snapshot of 925 npm release pairs, analyzer 12 produced 888 fast-lane decisions, 18 warnings and 19 quarantines in balanced. All pairs completed. | [Method, decision changes and limits](NEXT_STEPS.md#phase-1-verification) |
+Wrap any `npm`, `pnpm`, `yarn`, or `npx` command without touching `~/.npmrc`:
 
-## How $\Delta\text{Cap}^+$ & the Trust State Machine Work
+```bash
+# Protect an npm install (starts an ephemeral loopback proxy and sets ignore-scripts=true by default)
+douse run -- npm install zod
 
-```text
-ΔCap           = Capabilities(v_new) \ Capabilities(v_prev)              // 11-bit capability escalation + behavioral source×sink coupling
-ΔFileCoupling  = CoupledFiles(v_new) \ CoupledFiles(v_prev)              // Normalized coupled-file set diff (Rollup/Vite hash & semver aware)
-ΔEgress        = SuspiciousEgress(v_new) \ SuspiciousEgress(v_prev)      // Raw public IPs, webhooks, OAST/C2 + optional allowed_egress_hosts
-ΔDeps          = NonRegistryDeps(v_new) \ NonRegistryDeps(v_prev)        // First-class URL/git/tarball dependency deltas
-ΔScripts       = Mutated(preinstall | install | postinstall)             // Registry-executable lifecycle script body mutations
-ΔMCP           = Diff(SKILL.md, AGENTS.md, CLAUDE.md, .cursor/rules, mcp.json, tool schemas & annotations)
+# Review every transitive dependency change in a branch or Dependabot/Renovate PR
+douse lockdiff --base origin/main --compare-profile strict
+
+# Run the built-in offline incident & benign replay suite
+douse replay
 ```
+
+### Common developer workflows
+
+| Developer goal | Command |
+|---|---|
+| Protect a normal npm installation | `douse run -- npm install` |
+| Install a specific dependency | `douse run -- npm install zod` |
+| Protect an ephemeral MCP server launch | `douse run -- npx -y @org/tool-mcp@latest` |
+| Review a dependency update PR | `douse lockdiff --base origin/main` |
+| Scan existing lockfile for disclosed malware/CVEs | `douse scan` |
+| Understand why a package was blocked or warned | `douse explain --last` |
+| Compare two local package tarballs offline | `douse diff old.tgz new.tgz` |
+| Verify local configuration and proxy routing | `douse doctor` |
+| Run built-in security demonstrations | `douse replay` |
+| Verify the cryptographic audit hash chain | `douse audit --verify` |
+| Start a persistent local or CI registry proxy | `douse start` |
+
+See [docs/CLI.md](docs/CLI.md) for the complete command reference and [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for JSON policies, guardrail profiles, and memory limits.
+
+---
+
+## How it works
+
+1. A developer or CI job requests a package through Douse's local registry proxy (`douse run` or `douse start`).
+2. Douse streams and verifies the requested archive's SHA-512 integrity (spilling archives `> 1 MiB` to private disk temp files so concurrent downloads stay memory-bounded).
+3. Douse locates an eligible trusted predecessor release (`v_prev`) using explicit cold-cache trust rules and aged continuity anchors.
+4. Both releases are statically analyzed for security-relevant capabilities, lifecycle hooks, native/WASM binary digests, non-registry dependencies, and bundled MCP instructions.
+5. Douse evaluates the capability delta (`ΔCap`), intra-file `DOWNLOAD_EXEC` flows, optional destination `flow_diff`, and OSV malware/CVE advisories.
+6. The policy engine emits a deterministic admission decision.
+7. Douse records the decision and supporting `file:line` evidence in its local content-addressed store and SHA-256 hash-chained `audit.jsonl`.
 
 ```mermaid
 flowchart LR
-    Client["npm / pnpm / npx"] -->|"GET packument or .tgz"| Proxy["douse Proxy (:4873)"]
-    Proxy -->|"Streaming JSON rewrite + ETag/304 cache"| PackCache["packRespCache + packCache"]
-    Proxy -->|"5-tuple SHA-256 singleflight + memBudget"| SF["singleflight.Group"]
-    SF -->|"SSRF IP-pinned fetch + same-origin auth + forced Accept: application/json"| Upstream["registry.npmjs.org"]
-    Upstream -->|"Bounded gzip/tar (SRI, duplicate-path & manifest-ID verified)"| Analyzer["lexer + capability delta + mcpdiff"]
-    Proxy -->|"1.5s MAL-* + CVE lookup per requested version and baseline (osv-fail-mode open or closed)"| OSV["api.osv.dev"]
-    Store["CAS Store (~/.douse, OS kernel locks)"] -->|"Strictly older ADMITTED/APPROVED v_prev"| Analyzer
-    Analyzer --> Policy["policy.Engine.Evaluate"]
-    OSV --> Policy
-    Policy -->|"ALLOW_FAST_LANE / APPROVED / WARN"| Allow["200 OK stream .tgz"]
-    Policy -->|"QUARANTINE"| Block["403 Forbidden + ForensicLines + dist-tags.latest rewrite"]
-    Store -->|"MAL-* advisory on record while OSV gives no answer"| Block
-    Allow & Block --> Audit["Fail-closed O(1)-tail SHA-256 audit.jsonl + decisions.json"]
+    Dev["npm / pnpm / npx"] --> Proxy["douse Proxy"]
+    Proxy --> Fetch["Streaming Fetch & SRI Verify"]
+    Fetch --> Diff["Capability, Binary, Flow & MCP Diff (v_prev → v_next)"]
+    OSV["OSV Advisories"] --> Policy["Policy Engine"]
+    Diff --> Policy
+    Policy --> Allow["ALLOW / WARN / APPROVED → 200 OK"]
+    Policy --> Block["QUARANTINE → 403 + Forensic Evidence"]
+    Allow & Block --> Audit["SHA-256 Hash-Chained Audit Log"]
 ```
 
-### Explicit Cold-Cache Trust Bootstrap
+### Possible decisions
 
-Observing or fingerprinting an artifact (`OBSERVED`) never makes it a trusted baseline, and `ALLOW_WARN` decisions (`WARNED`) never promote to a baseline without explicit SHA-512 approval. On a cold cache, an unseen predecessor earns baseline trust only through one of four explicit roots:
+| Decision | HTTP / CLI outcome | Meaning |
+|---|---|---|
+| **Allow** (`ALLOW_FAST_LANE`) | `200 OK` | The release satisfies the configured admission policy with zero unexpected capability jump. |
+| **Warn** (`ALLOW_WARN`) | `200 OK` | Installation is permitted, but notable non-coupled changes are logged and surfaced for review. |
+| **Quarantine** (`QUARANTINE`) | `403 Forbidden` / exit `1` | The release is blocked pending inspection or digest-bound approval (`douse explain --last`). |
+| **Approved** (`ALLOW_APPROVED`) | `200 OK` | An authorized operator explicitly approved the exact tarball SHA-512 (`douse approve`). Does not override `blocked_packages` or active OSV `MAL-*` advisories. |
 
-1. **Explicit SHA-512 Approval (`APPROVED`):** Operator approved the exact digest via `douse approve <pkg>@<ver> --sha512 <hex>`.
-2. **Lockfile TOFU Seed (`lockfile_seed`):** Operator seeded existing lockfile SHA-512 hashes via `douse seed --lockfile package-lock.json`.
-3. **Standalone Clean Admission (`standalone_clean`):** Predecessor holds no sensitive/coupled capabilities, hooks, native binaries, or disqualifiers. If it was published less than 72h ago (or its publish time is unknown), it must also earn `ALLOW_FAST_LANE` against an anchor release that has been public for at least 72h, so a burst of copies of the same payload cannot vouch for itself. That check compares the predecessor with the anchor rather than with its own predecessor, so a capability the anchor already had does not count against it even if a release in between dropped it. With `--require-publish-timestamps=false`, an undated anchor must itself pass verification. The proxy follows up to four predecessor candidates. On an undated registry, seed a reviewed lockfile or approve a release to establish a baseline on a cold cache. If that anchor's tarball cannot be downloaded, the walk skips it and keeps looking for an older baseline instead of failing the install; if none qualifies, the requested version is evaluated with no baseline. A package left without a baseline is still not judged as brand-new if it has an older release published at least 72h ago (with `--require-publish-timestamps=false`, an older release with no publish time also counts): the slopsquatting and brand-new rules then do not apply, and all of its capabilities count as newly added. An aged release that has an OSV `MAL-*` advisory, or that is quarantined, blocked, revoked or warned without an approval, does not count, so a look-alike whose only aged release is flagged as malware is still checked as brand-new. If OSV cannot answer for an aged release, it counts under `--osv-fail-mode open` (the default), and the install is answered with 503 under `closed`. At most four aged releases are looked up, newest first; if all four are flagged, the package is checked as brand-new.
-4. **Aged Continuity Anchor (`aged_anchor_verified`):** Predecessor holding established sensitive capabilities (e.g. `axios`, `@aws-sdk/*`, `sharp`) passes OSV `MAL-*` screening and exhibits zero capability escalation against an older anchor release aged `>= 72h` (verified using `douse`'s own `Accept: application/json` full packument fetch so abbreviated `pnpm` clients cannot strip `time` metadata).
-
----
-
-## CLI Reference
-
-```text
-Usage:
-  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse]
-                [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true]
-                [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true]
-                [--allow-young-platform-binary=false]
-                [--max-cache-mb 1024] [--max-audit-mb 10] [--max-concurrent-fetches 32] [--max-inflight-mb 320]
-                [--max-memory-mb 512]
-                [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256]
-                [--max-files 12000] [--max-file-mb 16]
-                [--max-file-tokens 4000000] [--max-archive-tokens 32000000]
-                [--allow-private-upstream=false] [--allowed-tarball-hosts ""]
-                [--trust-proxy-headers=false] [--log-format text|json]
-  douse run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] [--fail-on-quarantine=true] [--allow-young-platform-binary=false] -- <cmd> [args...]
-  douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
-  douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--fetch-timeout 60s] [--max-inflight-mb 256] [--json|--sarif|--markdown]
-  douse scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]
-  douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.douse]
-  douse doctor [--data-dir ~/.douse] [--osv=true] [--json]
-  douse seed --lockfile package-lock.json [--data-dir ~/.douse] [--json]
-  douse approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.douse]
-  douse revoke <pkg>@<ver> [--data-dir ~/.douse]
-  douse clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.douse]
-  douse allowlist [--json] [--data-dir ~/.douse]
-  douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
-  douse bench [--concurrency 50] [--json]
-  douse replay [--profile balanced|strict] [--flow-diff off|shadow|warn|enforce] [--json]
-  douse calibrate [--packages "..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--json]
-  douse version
-```
-
-`--max-memory-mb` sets the Go soft heap limit (`0` turns it off, and so does a value too large to count in bytes, with a warning). When the flag is not given and `GOMEMLIMIT` is set to a non-empty value, the environment value is used instead.
-
-`douse lockdiff` and `douse scan` use distinct exit codes for CI automation: `0` when the check completes cleanly, `1` when a valid report contains blocking security findings, and `2` on operational errors (missing/malformed lockfile, invalid flags/git ref, zero active scan sources, or OSV outage under fail-closed mode).
+> **Important:** An `ALLOW` decision means the release satisfied the configured static policy relative to its predecessor. It is **not** proof that a package is completely free of malicious behavior. Pair Douse with `ignore-scripts`, lockfile pinning, and runtime isolation.
 
 ---
 
-The default in-flight budget is 320 MiB. Package metadata has a dedicated share (64 MiB by default), leaving 256 MiB for archives. A scan or inspection whose estimated working set exceeds the archive share receives HTTP 502. Queued archives use temporary files in the data directory, limited to one per concurrent target or predecessor slot. Token limits apply independently. The reservation estimates analysis memory. The Go heap soft limit and the container memory limit apply to the process as a whole.
+## Features
 
-## Comparing destinations across upgrades
-
-By default, douse records changes to constant destinations at supported network, mail and code-loading calls in shadow mode. To review a pair, run `douse diff prev.tgz next.tgz --flow-diff shadow --json`. For the proxy, set `flow_diff` in the policy file. The `warn` and `enforce` modes are opt-in. Missing or incomplete comparisons limit coverage. [Modes, evidence and rollout](docs/FLOWDIFF.md)
-
-## Known limitations
-
-`douse` is a fast static capability admission gate, **not** a runtime JavaScript sandbox or distributed consensus system. Operators should understand these explicit boundaries:
-
-- **Capability reuse.** A change inside a file that already has the same privileges and destinations can keep the same fingerprint. Static analysis follows supported literal module edges and bounded flows. Runtime resolution, computation and execution can add behavior the fingerprint cannot see. Download tracking has bounded propagation within one source file. Coverage is incomplete for shell scripts invoked by hooks, closures, properties and data passed between files.
-- **First publishes.** Without a trusted predecessor, policy evaluates the requested tarball on its own. With OSV enabled, the proxy checks the target version on fresh and cached requests. A known malware mark is durable. With the default `--osv-fail-mode open`, an outage can leave a previously unseen advisory unknown. Choose `closed` to require an answer. [Malware advisory handling](internal/proxy/advisories.go)
-- **Added registry dependencies.** On upgrades with a verified predecessor, the proxy checks the release history of newly declared dependencies, including optional dependencies and retargeted npm aliases. Both profiles quarantine when a new dependency has no releases or only releases younger than 72 hours. An established addition with no literal import, or a registry that omits dates, triggers a warning. The proxy checks at most 128 added edges per upgrade. A registry outage returns HTTP 503 in fail-closed mode. Offline diffs and calibration can identify declarations and literal imports. Package age requires registry metadata.
-- **Runtime-Registered MCP Tools:** `douse` statically diffs bundled `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `mcp.json`, and literal `server.tool(...)` / `registerTool(...)` schemas. MCP servers that fetch or synthesize tool descriptions dynamically at runtime can evade static diffs.
-- **Static JS Analysis Scope:** Custom JS bytecode VMs or low-entropy runtime decoders that never reference `globalThis[...]`/`process[...]`/`eval`/`Function` cannot be resolved statically. Newly introduced ordinary C2 domains inside an already-coupled file are logged in `NewEgressHosts` and SARIF; auto-blocking them requires `quarantine_new_egress_hosts: true` + `allowed_egress_hosts` in `policy.json`.
-- **Single-Node Storage Locking:** `decisions.json`, `approvals.json`, and `audit.jsonl` use OS kernel advisory locks (`flock` on Unix, `LockFileEx` on Windows). They are safe across multiple local processes on one host, **not** across multi-replica containers sharing NFS/EFS. Each process caches rewritten package metadata for 30 seconds by default. When one process records a malware mark, another can still advertise that version as latest until its cached response expires. The tarball request checks the durable mark. Next time the metadata is rebuilt, it also checks the mark. Multi-replica deployments should run a single stateful proxy or front a shared read-through cache with centralized persistence.
-- **External Audit Head Anchoring:** `audit.jsonl` is SHA-256 hash-chained and verified fail-closed at startup and via `douse audit --verify`. To detect full-file rewrite by a compromised host/root user, ship audit records or periodic head hashes to an external append-only sink (SIEM, S3 Object Lock, or WORM storage).
-- **Proxy Auth & Upstream Token Forwarding:** `douse` binds to `127.0.0.1:4873` by default; `/healthz` and `/metrics` are unauthenticated local endpoints, and `approve`/`revoke`/`seed` are gated by OS filesystem permissions (`0700`/`0600`) on `--data-dir`. Client `Authorization` / `Npm-Auth-Type` headers are forwarded **same-origin only** to the configured upstream registry and stripped on cross-origin tarball CDN redirects.
+- **Differential release analysis (`ΔCap`):** Tracks 11 static capability classes (`ENV_ACCESS`, `SECRET_PATHS`, `NET_EGRESS`, `CODE_EXEC`, `INSTALL_HOOK`, `PHANTOM_GYP`, `OBFUSCATION`, `MCP_RUG_PULL`, `NATIVE_BINARY`, `DYNAMIC_REFLECTION`, `DOWNLOAD_EXEC`), coupled-file set diffs, and per-path native/WASM binary SHA-256 digests.
+- **Local-first streaming inspection:** Single Go binary with **zero third-party Go module dependencies**; constant-memory 32 KiB streaming packument parser, 1 MiB hybrid spill-to-disk tarball staging, zero-leak pooled gzip readers, and configurable soft heap limits (`--max-memory-mb` / `GOMEMLIMIT`).
+- **Configurable admission policies:** Built-in `balanced`, `strict`, and `audit-only` profiles plus strict JSON policies (`--policy`), egress host allowlists, slopsquatting protection, and experimental intra-file destination `flow_diff` (`off` | `shadow` | `warn` | `enforce`).
+- **Explainable quarantines:** Exact `file:line` snippets, capability deltas, dependency-path attribution via `douse explain --last`, and deterministic Review IDs (`ds-<12hex>`).
+- **Explicit predecessor trust & digest-bound approvals:** Cold-cache trust rules prevent rapid double-publish laundering, and `douse approve` pins approvals to exact SHA-512 digests with optional TTLs and revocation.
+- **Tamper-evident audit history:** Append-only SHA-256 hash-chained `audit.jsonl` verified with `douse audit --verify`, plus optional HMAC-SHA256 signed audit webhooks.
+- **PR lockfile review & scheduled monitoring:** `douse lockdiff` (Git refs, GitHub PR Markdown comments, SARIF 2.1.0, `--compare-profile` dry runs) and `douse scan` (batch OSV + local durable malware marks) with strict CI exit codes (`0` clean / `1` finding / `2` operational error).
+- **Bundled MCP inspection:** Statically diffs `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `mcp.json`, and literal MCP tool schemas/annotations before `npx` runs.
 
 ---
 
-## Documentation & Roadmap
+## Comparison
 
-- **[CI & Automation Recipes (`docs/CI_RECIPES.md`)](docs/CI_RECIPES.md)** — copy-pasteable GitHub Actions workflows for PR comments (`lockdiff --markdown`), daily lockfile monitoring (`scan`), and IDE checks (`doctor`).
-- **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)** — chronological release history (`v0.4.0`–`v1.2.0`).
-- **[Technical Whitepaper (`docs/WHITEPAPER.md`)](docs/WHITEPAPER.md)** — formal $\Delta\text{Cap}^+$ model, Guardrail Catalog, and evaluation methodology.
-- **[Threat Model (`docs/THREAT_MODEL.md`)](docs/THREAT_MODEL.md)** — trust boundaries, attacker scenarios, and residual risks.
-- **[Architecture & Scaling Guide (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)** — internals and scaling path.
-- **[Engineering Case Studies (`docs/CASE_STUDIES.md`)](docs/CASE_STUDIES.md)** — concrete failure → fix → proof narratives.
-- **[Reproducible Air-Gapped Benchmark (`bench/datadog/README.md`)](bench/datadog/README.md)** — Docker-isolated malware evaluation.
-- **Architecture Decision Records:** [ADR-001](docs/adr/ADR-001-zero-wait-capability-delta.md) · [ADR-002](docs/adr/ADR-002-go-zero-dep-cas-jsonl.md) · [ADR-003](docs/adr/ADR-003-static-lexer-over-sandbox.md) · [ADR-004](docs/adr/ADR-004-mcp-rugpull-defense.md) · [ADR-005 (PyPI & ML Ecosystem Roadmap)](docs/adr/ADR-005-pypi-ml-ecosystem-roadmap.md)
+Douse complements advisory scanners, hosted package firewalls, and package-manager cooldowns rather than replacing them:
+
+| Tool | Primary approach | Local version-to-version diff | Install-time enforcement | License |
+|---|---|---|---|---|
+| **Douse** | Local capability-delta analysis and install-time policy gate | **Yes** (core design) | Yes (local proxy / wrapper) | Apache-2.0 |
+| **Socket** (`socket` & `sfw`) | Cloud-backed behavioral analysis, threat intel, and package firewall | Yes (cloud PR diff alerts) | Yes (`sfw` / `socket npm`) | Source-available (`sfw-free`) / SaaS |
+| **Aikido Safe Chain** | Install-time Aikido Intel malware blocking and package-age rules | Not documented as local code diff | Yes (package-manager wrapper) | AGPL-3.0-or-later / Commercial |
+| **Datadog GuardDog** | Open-source static malicious-package scanner (Semgrep + YARA) | No (single-version scan) | No (CLI scanner) | Apache-2.0 |
+| **OSV-Scanner** | Advisory-based vulnerability & `MAL-*` scanner | No (advisory lookup) | No (CLI/CI scanner) | Apache-2.0 |
+| **Endor Labs** | Commercial enterprise supply-chain security & Package Firewall | Cloud PR risk visibility | Yes (Enterprise Firewall) | Proprietary SaaS |
+| **npm & pnpm native controls** | `--ignore-scripts` and release-age cooldowns (`min-release-age` / `minimumReleaseAge`) | No (publish timestamp only) | Yes (built into CLI) | Artistic-2.0 / MIT |
+
+See the full 11-dimension, dated, and sourced comparison in [docs/COMPARISON.md](docs/COMPARISON.md).
+
+---
+
+## Benchmarks
+
+Douse ships with reproducible local benchmarks (`douse bench`, `douse replay`, `douse calibrate`) and a containerized air-gapped malware evaluation harness ([`bench/datadog/`](bench/datadog/README.md)).
+
+### Streaming memory & latency overhaul (`v1.2.0` / PR `#84`, `AnalyzerVersion = 21`)
+
+Measured in Linux Docker (`golang:1.26` and `node:24-slim`) comparing the previous buffered architecture (`v1.1.0`) against the current streaming architecture (`v1.2.0`):
+
+| Workload | Metric | Before (`v1.1.0`) | After (`v1.2.0`) | Change |
+|---|---|---:|---:|---:|
+| `lockdiff` (16 × 16 MiB tarballs + 18.3 MiB packuments) | Peak RSS | `854.5 MiB` | **`30.3 MiB`** | **-96.5%** |
+| Same `lockdiff` workload | Wall time | `807 ms` | **`297 ms`** | **-63.2%** |
+| `proxy` (8 × 16 MiB tarballs + 18.3 MiB packuments) | Peak RSS | `383.3 MiB` | **`199.1 MiB`** | **-48.1%** |
+| Same `proxy` workload | Cold / Warm latency | `1,200 ms` / `233 ms` | **`734 ms` / `60 ms`** | **-38.8% / -74.2%** |
+| Live `npm install` (`esbuild@0.28.2` + `typescript@5.8.3`) | Cold / Warm CAS | `33.5 s` / `4.4 s` | **`29.2 s` / `4.3 s`** | **-12.9% / -2.3%** |
+| Stripped static Linux binary (`make build`) | Binary size | `14.3 MiB` | **`9.8 MiB`** | **-31.5%** |
+
+### Historical release-pair calibration snapshots
+
+Earlier analyzer evaluations are preserved transparently (note: these are historical decision distributions on registry release pairs, not current Analyzer 21 ground-truth false-positive rates):
+
+- **Phase 3 (`AnalyzerVersion = 14`, 510 pairs across 102 npm packages):** `balanced` admitted `500/510` (`98.04%`) on the fast lane, `7` warnings (`1.37%`), `3` quarantines (`0.59%`); `strict` admitted `500/510` (`98.04%`), `3` warnings (`0.59%`), `7` quarantines (`1.37%`). See [`bench/phase3/README.md`](bench/phase3/README.md).
+- **Phase 1 (`AnalyzerVersion = 12`, frozen 925-pair snapshot across 185 packages):** `balanced` produced `888` fast-lane, `18` warnings, `19` quarantines. See [docs/research/VERIFICATION_HISTORY.md](docs/research/VERIFICATION_HISTORY.md#phase-1-verification).
+- **v0.8.0 Air-Gapped Datadog Malware & GuardDog Evaluation (`AnalyzerVersion = 6`):** See [docs/WHITEPAPER.md](docs/WHITEPAPER.md) and [docs/CASE_STUDIES.md](docs/CASE_STUDIES.md).
+
+A fresh full `AnalyzerVersion = 21` evaluation with charts and raw datasets is tracked in [ROADMAP.md](ROADMAP.md).
+
+---
+
+## Limitations
+
+Douse is a fast static admission gate — **not** a runtime JavaScript sandbox, antivirus, or symbolic VM:
+
+- **Static-analysis ceiling:** Heavily virtualized custom JS bytecode VMs, cross-file runtime-assembled destinations, or low-entropy decoders that never touch tracked capability or loader primitives can evade static inspection.
+- **Capability reuse:** Changes inside a file that already holds the same capability bits can stay on the fast lane unless caught by `flow_diff` (`enforce` mode is opt-in) or egress host rules (`quarantine_new_egress_hosts`).
+- **Runtime-synthesized MCP tools:** Douse statically diffs bundled markdown/JSON manifests and literal `server.tool(...)` / `registerTool(...)` definitions, not tool descriptions fetched dynamically at runtime.
+- **Single-node local locking:** Local store locking (`flock` / `LockFileEx`) is safe across processes on one host, not across multi-replica pods sharing NFS/EFS.
+- **Defense in depth:** Always pair Douse with `--ignore-scripts`, lockfile pinning (`npm ci`), egress controls, and human review of quarantines.
+
+Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model, trust boundaries, and residual risks.
+
+---
+
+## Documentation
+
+| Document | Purpose |
+|---|---|
+| [docs/CLI.md](docs/CLI.md) | Complete CLI subcommand, flag, default, and exit-code reference |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Guardrail profiles, JSON policy schema, memory limits, storage, and webhooks |
+| [docs/COMPARISON.md](docs/COMPARISON.md) | Dated, sourced comparison against Socket, Aikido, GuardDog, OSV-Scanner, Endor Labs, and npm/pnpm |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Streaming archive pipeline, trust bootstrap, decision state machine, and scaling path |
+| [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Explicit attacker models, covered loader shapes, and non-goals |
+| [docs/CI_RECIPES.md](docs/CI_RECIPES.md) | Copy-pasteable GitHub Actions workflows for `lockdiff`, `scan`, and `doctor` |
+| [docs/FLOWDIFF.md](docs/FLOWDIFF.md) | Experimental destination flow-diff modes, tiers, and calibration gates |
+| [docs/CASE_STUDIES.md](docs/CASE_STUDIES.md) | Engineering failure → fix → proof narratives (`v0.2.0`–`v1.2.0`) |
+| [docs/WHITEPAPER.md](docs/WHITEPAPER.md) | Historical `v0.8.0` technical report and formal $\Delta\text{Cap}^+$ model |
+| [docs/research/VERIFICATION_HISTORY.md](docs/research/VERIFICATION_HISTORY.md) | Archived Phase 1 verification tables and `v0.4.0`–`v0.8.0` milestones |
+| [ROADMAP.md](ROADMAP.md) | Active engineering and public launch roadmap |
+| [CHANGELOG.md](CHANGELOG.md) | Chronological release history (`v0.4.0`–`v1.2.0`) |
+| **Architecture Decision Records** | [ADR-001](docs/adr/ADR-001-zero-wait-capability-delta.md) · [ADR-002](docs/adr/ADR-002-go-zero-dep-cas-jsonl.md) · [ADR-003](docs/adr/ADR-003-static-lexer-over-sandbox.md) · [ADR-004](docs/adr/ADR-004-mcp-rugpull-defense.md) · [ADR-005](docs/adr/ADR-005-pypi-ml-ecosystem-roadmap.md) |
+
+---
+
+## Contributing
+
+Contributions, false-positive reports, and evasion probes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local development, race/fuzz testing, and PR guidelines.
+
+To report a security vulnerability in Douse itself, please follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+
+---
 
 ## License
 
