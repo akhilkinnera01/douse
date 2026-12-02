@@ -165,6 +165,8 @@ func (s *Server) tryServeFromCAS(
 	}
 
 	start := time.Now()
+	setStage, stopSlow := s.startSlowCheckTimer(pkg, vm.version, "checking release history")
+	defer stopSlow()
 	// A cached tarball was clean when it was stored, but OSV can flag the
 	// version later, so every cache hit asks again (through the client cache).
 	osvResult := s.startTargetLookup(ctx, pkg, vm.version)
@@ -192,14 +194,17 @@ func (s *Server) tryServeFromCAS(
 	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
 	s.enrichWarnedFlowBaseline(&delta, fpCopy, prevFP, meta)
+	setStage("checking dependency history")
 	if err := s.checkDependencyHistory(ctx, &delta, &fpCopy, authHeaders); err != nil {
 		return tarballEvalResult{}, false, err
 	}
+	setStage("checking advisories")
 	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
 		return tarballEvalResult{}, false, err
 	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
+		setStage("checking release history")
 		established, err := s.hasAgedRelease(ctx, pkg, vm.version, meta)
 		if err != nil {
 			if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
@@ -230,7 +235,12 @@ func (s *Server) tryServeFromCAS(
 	}
 
 	if decision.Decision == model.DecisionQuarantine {
-		return tarballEvalResult{decision: decision}, true, nil
+		return tarballEvalResult{
+			decision:       decision,
+			baselineSource: baselineSource,
+			baselineOSV:    baselineOSV,
+			cacheHit:       true,
+		}, true, nil
 	}
 	if f != nil {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -239,10 +249,13 @@ func (s *Server) tryServeFromCAS(
 		closeFile = false
 	}
 	return tarballEvalResult{
-		decision:      decision,
-		tarballSHA512: verifiedSHA,
-		tarballSize:   verifiedSize,
-		file:          f,
+		decision:       decision,
+		tarballSHA512:  verifiedSHA,
+		tarballSize:    verifiedSize,
+		baselineSource: baselineSource,
+		baselineOSV:    baselineOSV,
+		cacheHit:       true,
+		file:           f,
 	}, true, nil
 }
 
@@ -507,6 +520,8 @@ func (s *Server) fetchAndEvaluateTarball(
 	defer releaseSlot()
 
 	start := time.Now()
+	setStage, stopSlow := s.startSlowCheckTimer(pkg, vm.version, "inspecting package")
+	defer stopSlow()
 	s.metrics.upstreamFetches.Add(1)
 
 	tgzBytes, _, err := s.fetchUpstreamBytes(ctx, vm.tarballURL, authHeaders, maxComp)
@@ -573,6 +588,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	tgzBytes = nil
 	releaseInspect()
 
+	setStage("checking release history")
 	prevFP, baselineSource, baselineOSV, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
 	if err != nil {
 		if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
@@ -591,14 +607,17 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
 	s.enrichWarnedFlowBaseline(&delta, fp, prevFP, meta)
+	setStage("checking dependency history")
 	if err := s.checkDependencyHistory(ctx, &delta, &fp, authHeaders); err != nil {
 		return tarballEvalResult{}, err
 	}
+	setStage("checking advisories")
 	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
 		return tarballEvalResult{}, err
 	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
+		setStage("checking release history")
 		established, err := s.hasAgedRelease(ctx, pkg, vm.version, meta)
 		if err != nil {
 			if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
@@ -626,7 +645,11 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 
 	if decision.Decision == model.DecisionQuarantine {
-		return tarballEvalResult{decision: decision}, nil
+		return tarballEvalResult{
+			decision:       decision,
+			baselineSource: baselineSource,
+			baselineOSV:    baselineOSV,
+		}, nil
 	}
 
 	// Only persist approved/allowed tarballs and fingerprints to CAS so
@@ -653,9 +676,11 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 
 	return tarballEvalResult{
-		decision:      decision,
-		tarballSHA512: sha512Hex,
-		tarballSize:   int64(archive.size),
+		decision:       decision,
+		tarballSHA512:  sha512Hex,
+		tarballSize:    int64(archive.size),
+		baselineSource: baselineSource,
+		baselineOSV:    baselineOSV,
 	}, nil
 }
 

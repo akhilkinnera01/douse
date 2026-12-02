@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/akhilkinnera01/capgate/internal/flowdiff"
@@ -19,6 +22,9 @@ import (
 func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("lockdiff", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	baseRef := fs.String("base", "", "git ref for the base lockfile (e.g. origin/main or HEAD~1)")
+	headRef := fs.String("head", "", "optional git ref for the head lockfile (defaults to working tree; requires --base)")
+	lockfilePath := fs.String("lockfile", "package-lock.json", "lockfile path to compare when using --base")
 	offline := fs.Bool("offline", false, "check lockfile metadata only without fetching tarballs")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
@@ -36,29 +42,66 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if len(pos) != 2 {
-		return errors.New("usage: capgate lockdiff <base-lockfile> <head-lockfile> [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif]")
-	}
+	const lockdiffUsage = "usage: capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif]"
+
+	lockfileFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "lockfile" {
+			lockfileFlagSet = true
+		}
+	})
+
 	if *maxInFlightMB <= 0 || *maxInFlightMB > maxMemoryLimitMB {
 		return fmt.Errorf("invalid --max-inflight-mb %d (must be between 1 and %d)", *maxInFlightMB, int64(maxMemoryLimitMB))
 	}
 
-	baseRaw, err := os.ReadFile(pos[0])
-	if err != nil {
-		return fmt.Errorf("read base lockfile %s: %w", pos[0], err)
-	}
-	headRaw, err := os.ReadFile(pos[1])
-	if err != nil {
-		return fmt.Errorf("read head lockfile %s: %w", pos[1], err)
+	var (
+		baseRaw, headRaw     []byte
+		baseLabel, headLabel string
+	)
+	if strings.TrimSpace(*baseRef) != "" {
+		if len(pos) > 1 {
+			return errors.New(lockdiffUsage)
+		}
+		targetLockfile := strings.TrimSpace(*lockfilePath)
+		if len(pos) == 1 {
+			if lockfileFlagSet {
+				return errors.New("capgate lockdiff: specify lockfile path via --lockfile or positional argument, not both")
+			}
+			targetLockfile = strings.TrimSpace(pos[0])
+		}
+		if targetLockfile == "" {
+			targetLockfile = "package-lock.json"
+		}
+		baseRaw, headRaw, baseLabel, headLabel, err = loadGitLockfiles(targetLockfile, strings.TrimSpace(*baseRef), strings.TrimSpace(*headRef))
+		if err != nil {
+			return err
+		}
+	} else {
+		if strings.TrimSpace(*headRef) != "" {
+			return errors.New("capgate lockdiff: --head requires --base")
+		}
+		if len(pos) != 2 {
+			return errors.New(lockdiffUsage)
+		}
+		baseLabel, headLabel = pos[0], pos[1]
+		baseRaw, err = os.ReadFile(pos[0])
+		if err != nil {
+			return fmt.Errorf("read base lockfile %s: %w", pos[0], err)
+		}
+		headRaw, err = os.ReadFile(pos[1])
+		if err != nil {
+			return fmt.Errorf("read head lockfile %s: %w", pos[1], err)
+		}
 	}
 
 	baseLF, err := lockdiff.ParseLockfile(baseRaw)
 	if err != nil {
-		return fmt.Errorf("base lockfile %s: %w", pos[0], err)
+		return fmt.Errorf("base lockfile %s: %w", baseLabel, err)
 	}
 	headLF, err := lockdiff.ParseLockfile(headRaw)
 	if err != nil {
-		return fmt.Errorf("head lockfile %s: %w", pos[1], err)
+		return fmt.Errorf("head lockfile %s: %w", headLabel, err)
 	}
 
 	var osvClient *osv.Client
@@ -97,8 +140,8 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		OSVClient:        osvClient,
 		Profile:          parsedProfile,
 		FlowDiff:         effectiveFlow,
-		BasePath:         pos[0],
-		HeadPath:         pos[1],
+		BasePath:         baseLabel,
+		HeadPath:         headLabel,
 	})
 	if err != nil {
 		return err
@@ -120,6 +163,116 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		return exitCodeError{code: 1}
 	}
 	return nil
+}
+
+func validateGitRef(ref string) error {
+	if ref == "" {
+		return errors.New("git ref must not be empty")
+	}
+	if strings.HasPrefix(ref, "-") {
+		return fmt.Errorf("invalid git ref %q: must not start with '-'", ref)
+	}
+	for i := 0; i < len(ref); i++ {
+		c := ref[i]
+		if c <= 0x20 || c == 0x7f || c == ':' {
+			return fmt.Errorf("invalid git ref %q: contains disallowed character", ref)
+		}
+	}
+	return nil
+}
+
+func loadGitLockfiles(lockfilePath, baseRef, headRef string) (baseRaw, headRaw []byte, baseLabel, headLabel string, err error) {
+	if err := validateGitRef(baseRef); err != nil {
+		return nil, nil, "", "", fmt.Errorf("base ref: %w", err)
+	}
+	if headRef != "" {
+		if err := validateGitRef(headRef); err != nil {
+			return nil, nil, "", "", fmt.Errorf("head ref: %w", err)
+		}
+	}
+
+	absLockfile, err := filepath.Abs(lockfilePath)
+	if err != nil {
+		return nil, nil, "", "", fmt.Errorf("resolve lockfile path %s: %w", lockfilePath, err)
+	}
+	// Resolve symlinks on the nearest existing directory so filepath.Rel matches
+	// `git rev-parse --show-toplevel` on platforms with symlinked temp dirs (e.g. macOS /var -> /private/var).
+	searchDir := filepath.Dir(absLockfile)
+	if resolvedDir, err := filepath.EvalSymlinks(searchDir); err == nil {
+		absLockfile = filepath.Join(resolvedDir, filepath.Base(absLockfile))
+		searchDir = resolvedDir
+	}
+
+	topOut, topErr, err := runGit(searchDir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		msg := strings.TrimSpace(topErr)
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, nil, "", "", fmt.Errorf("locate git repository for %s: %s", lockfilePath, msg)
+	}
+	repoRoot := strings.TrimSpace(string(topOut))
+	if resolvedRoot, err := filepath.EvalSymlinks(repoRoot); err == nil {
+		repoRoot = resolvedRoot
+	}
+
+	relPath, err := filepath.Rel(repoRoot, absLockfile)
+	if err != nil {
+		return nil, nil, "", "", fmt.Errorf("compute repo-relative path for %s: %w", lockfilePath, err)
+	}
+	gitRelPath := filepath.ToSlash(relPath)
+	if gitRelPath == "." || gitRelPath == ".." || strings.HasPrefix(gitRelPath, "../") {
+		return nil, nil, "", "", fmt.Errorf("lockfile %s is outside git repository %s", lockfilePath, repoRoot)
+	}
+
+	baseRaw, err = readGitBlob(repoRoot, baseRef, gitRelPath)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	baseLabel = baseRef + ":" + gitRelPath
+
+	if headRef != "" {
+		headRaw, err = readGitBlob(repoRoot, headRef, gitRelPath)
+		if err != nil {
+			return nil, nil, "", "", err
+		}
+		headLabel = headRef + ":" + gitRelPath
+	} else {
+		headRaw, err = os.ReadFile(absLockfile)
+		if err != nil {
+			return nil, nil, "", "", fmt.Errorf("read working-tree lockfile %s: %w", lockfilePath, err)
+		}
+		headLabel = lockfilePath
+	}
+	return baseRaw, headRaw, baseLabel, headLabel, nil
+}
+
+func readGitBlob(repoRoot, ref, gitRelPath string) ([]byte, error) {
+	if _, errOut, err := runGit(repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"); err != nil {
+		msg := strings.TrimSpace(errOut)
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("resolve git ref %q: %s", ref, msg)
+	}
+	out, errOut, err := runGit(repoRoot, "show", ref+":"+gitRelPath)
+	if err != nil {
+		msg := strings.TrimSpace(errOut)
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("read %s at git ref %q: %s", gitRelPath, ref, msg)
+	}
+	return out, nil
+}
+
+func runGit(dir string, args ...string) ([]byte, string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.Bytes(), stderr.String(), err
 }
 
 func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
