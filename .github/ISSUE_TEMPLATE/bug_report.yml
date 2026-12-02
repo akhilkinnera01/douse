@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a crash, incorrect CLI behavior, or unexpected proxy/CI error
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If you are reporting a security vulnerability in Douse itself, please use [GitHub Security Advisories](https://github.com/akhilkinnera01/douse/security/advisories/new) instead of a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Douse version
+      description: Output of `douse version` (or commit SHA if built from source)
+      placeholder: "douse v1.2.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system, architecture, and Node/npm versions
+      placeholder: "macOS 15 arm64, Node 24.x, npm 11.x"
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and policy configuration
+      description: Exact `douse` command, flags, and any `--policy` JSON (redact secrets/tokens)
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce & observed output
+      description: Include error messages, exit code, and `douse doctor` output if relevant
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true

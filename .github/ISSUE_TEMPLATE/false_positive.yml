@@ -1,0 +1,38 @@
+name: False Positive Quarantine
+description: Report a legitimate npm package release unexpectedly quarantined by Douse
+title: "[false-positive]: "
+labels: ["false-positive", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Real-world compatibility is critical for Douse. Sharing `douse explain` output helps us calibrate analyzer precision without weakening security checks.
+  - type: input
+    id: package
+    attributes:
+      label: Package and version
+      placeholder: "example-pkg@2.3.1 (predecessor: 2.3.0)"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Douse version and profile
+      placeholder: "douse v1.2.0, --profile balanced"
+    validations:
+      required: true
+  - type: textarea
+    id: explain
+    attributes:
+      label: Output of `douse explain`
+      description: Paste the output of `douse explain --last` or `douse explain <pkg>@<ver>`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Why this change appears legitimate
+      description: Link to the package's release notes, commit diff, or explanation of what changed between versions
+    validations:
+      required: false
