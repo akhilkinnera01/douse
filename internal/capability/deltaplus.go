@@ -1202,7 +1202,9 @@ func normalizeBinaryPath(raw string) string {
 }
 
 // maskSemverSegments replaces 3-part numeric semver tokens (`X.Y.Z`, optionally
-// preceded by 'v') bounded by '-', '_', or '.' (or end of stem) with `*`.
+// preceded by 'v' and optionally followed by a recognized prerelease suffix
+// such as `-rc.0`, `-beta.1`, `-alpha.2`, or `-canary.123`) bounded by '-',
+// '_', or '.' (or end of stem) with `*`.
 func maskSemverSegments(stem string) string {
 	for i := 0; i < len(stem); i++ {
 		sep := stem[i]
@@ -1217,11 +1219,63 @@ func maskSemverSegments(stem string) string {
 		if !ok {
 			continue
 		}
+		if end < len(stem) && stem[end] == '-' {
+			if preEnd, preOK := scanSemverPrerelease(stem, end); preOK {
+				end = preEnd
+			}
+		}
 		if end == len(stem) || stem[end] == '.' || stem[end] == '-' || stem[end] == '_' {
 			return stem[:i+1] + "*" + stem[end:]
 		}
 	}
 	return stem
+}
+
+// scanSemverPrerelease advances past a recognized SemVer prerelease suffix
+// starting at `start` (pointing at '-'), such as `-rc.0`, `-beta.2`,
+// `-alpha-1`, or `-canary.20260101`, stopping before a trailing file extension
+// like `.node`, `.so`, `.dll`, `.dylib`, or `.wasm`.
+func scanSemverPrerelease(s string, start int) (int, bool) {
+	if start >= len(s) || s[start] != '-' {
+		return start, false
+	}
+	p := start + 1
+	tagStart := p
+	for p < len(s) && ((s[p] >= 'a' && s[p] <= 'z') || (s[p] >= 'A' && s[p] <= 'Z')) {
+		p++
+	}
+	tag := strings.ToLower(s[tagStart:p])
+	switch tag {
+	case "alpha", "beta", "rc", "canary", "next", "dev", "pre", "nightly", "insiders", "preview", "snapshot", "experimental", "exp", "stage":
+	default:
+		return start, false
+	}
+	// Consume optional trailing prerelease identifiers (`.0`, `.12`, `-abc123`)
+	// while never swallowing known binary/script file extensions.
+	for p < len(s) {
+		if s[p] == '.' || s[p] == '-' {
+			segStart := p + 1
+			segEnd := segStart
+			for segEnd < len(s) && ((s[segEnd] >= '0' && s[segEnd] <= '9') ||
+				(s[segEnd] >= 'a' && s[segEnd] <= 'z') ||
+				(s[segEnd] >= 'A' && s[segEnd] <= 'Z')) {
+				segEnd++
+			}
+			if segEnd == segStart {
+				break
+			}
+			if s[p] == '.' {
+				ext := strings.ToLower(s[segStart:segEnd])
+				if ext == "node" || ext == "so" || ext == "dll" || ext == "dylib" || ext == "wasm" || ext == "exe" || ext == "js" || ext == "mjs" || ext == "cjs" || ext == "ts" || ext == "mts" || ext == "cts" {
+					break
+				}
+			}
+			p = segEnd
+			continue
+		}
+		break
+	}
+	return p, true
 }
 
 func scanSemverTriple(s string, start int) (int, bool) {

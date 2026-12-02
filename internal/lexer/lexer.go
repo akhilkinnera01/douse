@@ -1659,35 +1659,63 @@ func (s *scanner) emitModule(tok Token) {
 			word = "require"
 			// Match bare `require` (not method declarations `function/get/set require`
 			// or arbitrary property access `opts.require`) as well as
-			// `module.require`, `mainModule.require`, `global.require`, `globalThis.require`.
+			// `module.require`, `mainModule.require`, `require.main.require`,
+			// `Module.prototype.require`, `module.parent.require`, `global.require`,
+			// `globalThis.require`.
 			if s.previousModuleWord == "." {
 				isRequireRef = s.prevWasModuleDot
 			} else if s.previousModuleWord != "function" && s.previousModuleWord != "get" && s.previousModuleWord != "set" && s.previousModuleWord != "class" {
 				isRequireRef = true
 			}
-		case "createRequire":
-			word = "createRequire"
-			if s.previousModuleWord != "function" && s.onDynamicModule != nil {
+		case "createRequire", "_load", "_compile":
+			word = ident
+			if s.previousModuleWord != "function" && s.previousModuleWord != "get" && s.previousModuleWord != "set" && s.onDynamicModule != nil {
 				s.onDynamicModule()
 			}
 		case "from":
 			word = "from"
-		case "module", "mainModule", "global", "globalThis", "get", "set":
+		case "module", "Module", "mainModule", "main", "prototype", "parent", "constructor", "global", "globalThis", "get", "set":
 			word = ident
+		}
+	} else if tok.IsStringLiteral() && s.previousModuleWord == "[" && s.onDynamicModule != nil {
+		// Catches bracket loader lookups on arbitrary expressions such as
+		// `require("module")["_load"](x)`, `module["constructor"]["_load"](x)`,
+		// `Module["prototype"]["require"](x)`.
+		if key, ok := decodeRawStringLiteral(s.src[s.tokenStart:s.pos]); ok {
+			switch key {
+			case "require", "createRequire", "_load", "_compile":
+				s.onDynamicModule()
+			}
 		}
 	}
 
 	if isRequireRef {
 		s.requirePending = true
 	}
-	if word == "[" && (s.previousModuleWord == "module" || s.previousModuleWord == "mainModule") && s.onDynamicModule != nil {
-		// Catches `module["require"](x)` and `process.mainModule["req"+"uire"](x)`.
+	if word == "[" && (s.previousModuleWord == "module" ||
+		s.previousModuleWord == "Module" ||
+		s.previousModuleWord == "mainModule" ||
+		s.previousModuleWord == "main" ||
+		s.previousModuleWord == "prototype" ||
+		s.previousModuleWord == "parent" ||
+		s.previousModuleWord == "constructor") && s.onDynamicModule != nil {
+		// Catches `module["require"](x)`, `process.mainModule["req"+"uire"](x)`,
+		// `module.constructor["_load"](x)`, `require.main["require"](x)`,
+		// `Module.prototype["require"](x)`.
 		s.onDynamicModule()
 	}
 	isCallOpen := word == "(" && (s.previousModuleWord == "import" || s.previousModuleWord == "require")
 	s.expectModule = word == "import" || word == "from" || isCallOpen
 	s.inCallModule = isCallOpen
-	s.prevWasModuleDot = word == "." && (s.previousModuleWord == "module" || s.previousModuleWord == "mainModule" || s.previousModuleWord == "global" || s.previousModuleWord == "globalThis")
+	s.prevWasModuleDot = word == "." && (s.previousModuleWord == "module" ||
+		s.previousModuleWord == "Module" ||
+		s.previousModuleWord == "mainModule" ||
+		s.previousModuleWord == "main" ||
+		s.previousModuleWord == "prototype" ||
+		s.previousModuleWord == "parent" ||
+		s.previousModuleWord == "constructor" ||
+		s.previousModuleWord == "global" ||
+		s.previousModuleWord == "globalThis")
 	s.previousModuleWord = word
 }
 

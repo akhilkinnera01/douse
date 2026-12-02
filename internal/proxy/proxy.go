@@ -225,9 +225,9 @@ type Server struct {
 	runTracker     *runSummaryTracker
 	logger         *slog.Logger
 
-	// inspectTarball is tarball.InspectBytes. Tests replace it to make
+	// inspectTarball is tarball.Inspect. Tests replace it to make
 	// inspection fail in ways no real archive can.
-	inspectTarball func([]byte, tarball.Limits) (*tarball.Result, error)
+	inspectTarball func(io.Reader, tarball.Limits) (*tarball.Result, error)
 
 	srvMu   sync.Mutex
 	httpSrv *http.Server
@@ -357,7 +357,7 @@ func NewServer(cfg Config) (*Server, error) {
 		targetStages:   make(chan struct{}, cfg.MaxConcurrentFetches),
 		prevStages:     make(chan struct{}, cfg.MaxConcurrentFetches),
 		logger:         logger,
-		inspectTarball: tarball.InspectBytes,
+		inspectTarball: tarball.Inspect,
 		stopCh:         make(chan struct{}),
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),

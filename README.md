@@ -122,7 +122,7 @@ Usage:
   capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] [--fail-on-quarantine=true] [--allow-young-platform-binary=false] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]
+  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--fetch-timeout 60s] [--max-inflight-mb 256] [--json|--sarif|--markdown]
   capgate scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.capgate] [--json|--sarif|--markdown]
   capgate explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.capgate]
   capgate doctor [--data-dir ~/.capgate] [--osv=true] [--json]
@@ -168,7 +168,7 @@ By default, capgate records changes to constant destinations at supported networ
 ## Documentation & Roadmap
 
 - **[CI & Automation Recipes (`docs/CI_RECIPES.md`)](docs/CI_RECIPES.md)** — copy-pasteable GitHub Actions workflows for PR comments (`lockdiff --markdown`), daily lockfile monitoring (`scan`), and IDE checks (`doctor`).
-- **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)** — chronological release history (`v0.4.0`–`v1.1.0`).
+- **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)** — chronological release history (`v0.4.0`–`v1.1.1`).
 - **[Technical Whitepaper (`docs/WHITEPAPER.md`)](docs/WHITEPAPER.md)** — formal $\Delta\text{Cap}^+$ model, Guardrail Catalog, and evaluation methodology.
 - **[Threat Model (`docs/THREAT_MODEL.md`)](docs/THREAT_MODEL.md)** — trust boundaries, attacker scenarios, and residual risks.
 - **[Architecture & Scaling Guide (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)** — internals and scaling path.

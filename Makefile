@@ -6,7 +6,7 @@ all: vet test build
 
 build:
 	@mkdir -p bin
-	go build -trimpath -o $(BINARY) ./cmd/capgate
+	go build -trimpath -ldflags="-s -w" -o $(BINARY) ./cmd/capgate
 
 test:
 	go test -race -count=1 ./...

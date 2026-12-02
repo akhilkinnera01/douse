@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -254,12 +253,6 @@ func (a *stagedArchive) remove() {
 	os.Remove(a.Name())
 }
 
-func (a *stagedArchive) bytes() ([]byte, error) {
-	b := make([]byte, a.size)
-	_, err := a.ReadAt(b, 0)
-	return b, err
-}
-
 func cleanupStaleTempFiles(dir string, maxAge time.Duration, logger *slog.Logger) {
 	if dir == "" {
 		return
@@ -311,6 +304,14 @@ func (s *Server) minInFlightHintMB(requiredArchiveBytes int64) int64 {
 // token limits, fails as Inspect would fail it, without being inspected.
 // Errors are *httpStatusError.
 func (s *Server) reserveInspection(ctx context.Context, pkg, version, digest string, archive *stagedArchive) (func(), error) {
+	staged := &StagedTarball{
+		file: archive.File,
+		size: int64(archive.size),
+	}
+	return s.reserveInspectionStaged(ctx, pkg, version, digest, staged)
+}
+
+func (s *Server) reserveInspectionStaged(ctx context.Context, pkg, version, digest string, archive *StagedTarball) (func(), error) {
 	saturated := func(err error) error {
 		return &httpStatusError{
 			code: http.StatusServiceUnavailable,
@@ -318,7 +319,8 @@ func (s *Server) reserveInspection(ctx context.Context, pkg, version, digest str
 		}
 	}
 	limits := s.cfg.TarballLimits
-	scanWeight := scanReservation(archive.size, limits)
+	inMem := archive.InMemoryBytes()
+	scanWeight := scanReservation(inMem, limits)
 	if scanWeight > s.memBudget.limit {
 		err := fmt.Errorf("%w: archive scan requires %d estimated bytes, archive budget %d (raise --max-inflight-mb to at least %d)", tarball.ErrLimitExceeded, scanWeight, s.memBudget.limit, s.minInFlightHintMB(scanWeight))
 		s.rememberLimit(digest, err)
@@ -332,7 +334,7 @@ func (s *Server) reserveInspection(ctx context.Context, pkg, version, digest str
 	// from a panic, and a leaked charge would stay taken until a restart.
 	stats, err := func() (tarball.Stats, error) {
 		defer release()
-		return tarball.Scan(io.NewSectionReader(archive, 0, int64(archive.size)), limits)
+		return tarball.Scan(archive.Reader(), limits)
 	}()
 	if err != nil {
 		s.rememberLimit(digest, err)
@@ -341,7 +343,7 @@ func (s *Server) reserveInspection(ctx context.Context, pkg, version, digest str
 			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, version, err),
 		}
 	}
-	weight := inspectionReservation(archive.size, stats)
+	weight := inspectionReservation(inMem, stats)
 	if weight > s.memBudget.limit {
 		err := fmt.Errorf("%w: inspection requires %d estimated bytes, archive budget %d (raise --max-inflight-mb to at least %d)", tarball.ErrLimitExceeded, weight, s.memBudget.limit, s.minInFlightHintMB(weight))
 		s.rememberLimit(digest, err)

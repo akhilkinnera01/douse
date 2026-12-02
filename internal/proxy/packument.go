@@ -36,29 +36,7 @@ type versionMeta struct {
 	publishedAt time.Time
 }
 
-type rawSecurityPackument struct {
-	Name     string                        `json:"name"`
-	DistTags map[string]string             `json:"dist-tags"`
-	Time     map[string]string             `json:"time"`
-	Versions map[string]rawSecurityVersion `json:"versions"`
-}
-
-type rawSecurityVersion struct {
-	Dist struct {
-		Tarball   string `json:"tarball"`
-		Integrity string `json:"integrity"`
-		Shasum    string `json:"shasum"`
-	} `json:"dist"`
-}
-
-// parsePackumentSecurityMeta decodes only the fields needed for proxy security
-// decisions (dist-tags, time, and versions[*].dist.{tarball,integrity,shasum})
-// into compact typed structs, avoiding map[string]any heap expansion.
-func parsePackumentSecurityMeta(pkg string, raw []byte) (*packumentMeta, error) {
-	var doc rawSecurityPackument
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("proxy: decode security packument for %s: %w", pkg, err)
-	}
+func buildPackumentMetaFromSecurityDoc(pkg string, doc *PackumentSecurityDoc) *packumentMeta {
 	meta := &packumentMeta{
 		name:      pkg,
 		distTags:  make(map[string]string, len(doc.DistTags)),
@@ -75,18 +53,18 @@ func parsePackumentSecurityMeta(pkg string, raw []byte) (*packumentMeta, error) 
 		}
 	}
 	meta.hasTimeMap = len(pubTimes) > 0
-	for ver, rv := range doc.Versions {
+	for ver, dist := range doc.Versions {
 		vm := versionMeta{
 			version:     ver,
-			tarballURL:  rv.Dist.Tarball,
-			tarballFile: tarballFilename(pkg, ver, rv.Dist.Tarball),
-			integrity:   rv.Dist.Integrity,
-			shasum:      rv.Dist.Shasum,
+			tarballURL:  dist.Tarball,
+			tarballFile: tarballFilename(pkg, ver, dist.Tarball),
+			integrity:   dist.Integrity,
+			shasum:      dist.Shasum,
 			publishedAt: pubTimes[ver],
 		}
 		meta.versions[ver] = vm
 	}
-	return meta, nil
+	return meta
 }
 
 type bytePatch struct {
@@ -555,6 +533,27 @@ func (s *jsonByteScanner) scanString() (int, int, string, bool) {
 	return 0, 0, "", false
 }
 
+func (s *jsonByteScanner) skipString() (int, int, bool) {
+	if s.pos >= len(s.data) || s.data[s.pos] != '"' {
+		return 0, 0, false
+	}
+	start := s.pos
+	s.pos++
+	for s.pos < len(s.data) {
+		c := s.data[s.pos]
+		if c == '\\' {
+			s.pos += 2
+			continue
+		}
+		if c == '"' {
+			s.pos++
+			return start, s.pos, true
+		}
+		s.pos++
+	}
+	return 0, 0, false
+}
+
 func (s *jsonByteScanner) skipValue() (int, int, bool) {
 	s.skipWS()
 	if s.pos >= len(s.data) {
@@ -563,8 +562,7 @@ func (s *jsonByteScanner) skipValue() (int, int, bool) {
 	start := s.pos
 	switch s.data[s.pos] {
 	case '"':
-		_, end, _, ok := s.scanString()
-		return start, end, ok
+		return s.skipString()
 	case '{', '[':
 		depth := 0
 		inStr := false
