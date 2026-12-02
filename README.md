@@ -122,7 +122,7 @@ Usage:
   capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] [--fail-on-quarantine=true] [--allow-young-platform-binary=false] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]
+  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]
   capgate scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.capgate] [--json|--sarif|--markdown]
   capgate explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.capgate]
   capgate doctor [--data-dir ~/.capgate] [--osv=true] [--json]

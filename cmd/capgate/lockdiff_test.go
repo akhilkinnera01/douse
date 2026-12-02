@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/lockdiff"
 	"github.com/akhilkinnera01/capgate/internal/sarif"
@@ -323,5 +324,85 @@ func TestCLILockdiffOnlineOperationalVsSecurityExitCodes(t *testing.T) {
 	err = run([]string{"lockdiff", basePath, headMixedPath, "--registry", srv.URL, "--allow-private-upstream", "--osv=false", "--json"}, &out, &errBuf)
 	if !errors.As(err, &ec) || ec.code != 1 {
 		t.Fatalf("expected exit 1 when both security finding and operational outage occur, got %T (%v)", err, err)
+	}
+}
+
+func TestCLILockdiffOnlinePlatformBinaryCooldownAndOverride(t *testing.T) {
+	elfV1 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("a"), 64)...)
+	elfV2 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("b"), 64)...)
+	elfV3 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("c"), 64)...)
+	platFields := map[string]any{"os": []string{"linux"}, "cpu": []string{"x64"}}
+
+	v1Tgz, v1SRI := buildTestTarball(t, "@esbuild/linux-x64", "0.25.11", map[string][]byte{"bin/esbuild": elfV1}, platFields)
+	v2Tgz, v2SRI := buildTestTarball(t, "@esbuild/linux-x64", "0.25.12", map[string][]byte{"bin/esbuild": elfV2}, platFields)
+	v3Tgz, v3SRI := buildTestTarball(t, "@esbuild/linux-x64", "0.25.13", map[string][]byte{"bin/esbuild": elfV3}, platFields)
+
+	now := time.Now().UTC()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@esbuild/linux-x64":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"time": map[string]string{
+					"0.25.11": now.Add(-30 * 24 * time.Hour).Format(time.RFC3339),
+					"0.25.12": now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+					"0.25.13": now.Add(-1 * time.Hour).Format(time.RFC3339),
+				},
+			})
+		case "/@esbuild/linux-x64/-/linux-x64-0.25.11.tgz":
+			_, _ = w.Write(v1Tgz)
+		case "/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz":
+			_, _ = w.Write(v2Tgz)
+		case "/@esbuild/linux-x64/-/linux-x64-0.25.13.tgz":
+			_, _ = w.Write(v3Tgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	lockFor := func(name, ver, sri string) string {
+		p := filepath.Join(dir, name)
+		body := `{
+			"lockfileVersion": 3,
+			"packages": {
+				"": {},
+				"node_modules/@esbuild/linux-x64": {
+					"version": "` + ver + `",
+					"resolved": "` + srv.URL + `/@esbuild/linux-x64/-/linux-x64-` + ver + `.tgz",
+					"integrity": "` + sri + `"
+				}
+			}
+		}`
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	l1 := lockFor("l1.json", "0.25.11", v1SRI)
+	l2 := lockFor("l2.json", "0.25.12", v2SRI)
+	l3 := lockFor("l3.json", "0.25.13", v3SRI)
+
+	var out, errBuf bytes.Buffer
+	// Aged platform-binary upgrade -> exit 0.
+	if err := run([]string{"lockdiff", l1, l2, "--registry", srv.URL, "--allow-private-upstream", "--osv=false", "--json"}, &out, &errBuf); err != nil {
+		t.Fatalf("expected aged platform-binary lockdiff to exit 0, got %v (stderr=%s)", err, errBuf.String())
+	}
+
+	// Young (<72h) platform-binary upgrade -> exit 1 by default.
+	out.Reset()
+	errBuf.Reset()
+	err := run([]string{"lockdiff", l2, l3, "--registry", srv.URL, "--allow-private-upstream", "--osv=false", "--json"}, &out, &errBuf)
+	var ec exitCodeError
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected exit 1 for young platform-binary lockdiff by default, got %T (%v)", err, err)
+	}
+
+	// Explicit --allow-young-platform-binary override -> exit 0.
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"lockdiff", l2, l3, "--registry", srv.URL, "--allow-private-upstream", "--osv=false", "--allow-young-platform-binary", "--json"}, &out, &errBuf); err != nil {
+		t.Fatalf("expected exit 0 with --allow-young-platform-binary, got %v (stderr=%s)", err, errBuf.String())
 	}
 }
