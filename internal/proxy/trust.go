@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -1136,8 +1137,20 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 		// install latency without relaxing history verification.
 		var toCheck []versionMeta
 		if anchor.PlatformBinaryPackage {
-			toCheck = append(toCheck, older[len(older)-1])
-			if len(older) > 1 {
+			// Prefer the earliest aged (>=72h) stable release so ancient
+			// placeholder canaries (e.g. @rolldown/binding-* 0.5.0-canary from
+			// 2024) do not permanently poison years of native releases, while
+			// still catching binary-free stable releases (sameelf3) and young
+			// alpha-to-stable promotions.
+			earliest := older[len(older)-1]
+			for idx := len(older) - 1; idx >= 0; idx-- {
+				if !strings.Contains(older[idx].version, "-") && publishedOutsideWindow(older[idx].publishedAt) {
+					earliest = older[idx]
+					break
+				}
+			}
+			toCheck = append(toCheck, earliest)
+			if older[0].version != earliest.version {
 				toCheck = append(toCheck, older[0])
 			}
 		} else {

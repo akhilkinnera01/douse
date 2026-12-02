@@ -169,6 +169,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
@@ -304,6 +305,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
@@ -801,6 +803,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
 	flowDiff := fs.String("flow-diff", "", "flow diff mode (off|shadow|warn|enforce); overrides the policy file")
@@ -1132,10 +1135,16 @@ func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
 
 func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClient *osv.Client) (*policy.Engine, error) {
 	explicitProfile := false
+	explicitAllowYoungBin := false
+	allowYoungBinVal := false
 	if fs != nil {
 		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "profile" {
+			switch f.Name {
+			case "profile":
 				explicitProfile = true
+			case "allow-young-platform-binary":
+				explicitAllowYoungBin = true
+				allowYoungBinVal = strings.EqualFold(f.Value.String(), "true")
 			}
 		})
 	}
@@ -1164,6 +1173,9 @@ func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClie
 			opts.QuarantinePlatformBinaryRecompile = profOpts.QuarantinePlatformBinaryRecompile
 		}
 		opts.OSVClient = osvClient
+	}
+	if explicitAllowYoungBin {
+		opts.AllowYoungPlatformBinaryRecompile = allowYoungBinVal
 	}
 	return policy.NewEngine(opts), nil
 }

@@ -1101,13 +1101,20 @@ func ComputeDelta(prev *model.Fingerprint, next model.Fingerprint) model.DeltaRe
 	}
 	slices.Sort(report.ChangedBinaries)
 	if prev != nil && prev.PlatformBinaryPackage && next.PlatformBinaryPackage &&
-		len(report.ChangedBinaries) > 0 && len(next.BinaryDigests) > 0 {
+		len(report.ChangedBinaries) > 0 && len(next.BinaryDigests) > 0 &&
+		len(next.BinaryDigests) == len(prev.BinaryDigests) {
+		prevNorm := make(map[string]int, len(prev.BinaryDigests))
+		for name := range prev.BinaryDigests {
+			prevNorm[normalizeBinaryPath(name)]++
+		}
 		samePaths := true
 		for name := range next.BinaryDigests {
-			if _, existed := prev.BinaryDigests[name]; !existed {
+			key := normalizeBinaryPath(name)
+			if prevNorm[key] <= 0 {
 				samePaths = false
 				break
 			}
+			prevNorm[key]--
 		}
 		if samePaths {
 			report.PlatformBinaryRecompile = true
