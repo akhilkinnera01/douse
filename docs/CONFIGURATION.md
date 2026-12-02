@@ -81,7 +81,7 @@ Douse enforces strict bounds against zip bombs, giant packuments, and concurrent
 
 | Setting | Default | Scope |
 |---|---|---|
-| `--max-memory-mb` | `384` (`run`, `lockdiff`) / `512` (`start`) | Go soft heap limit (`debug.SetMemoryLimit`). `0` disables; if unset, a non-empty `GOMEMLIMIT` env var is honored instead. |
+| `--max-memory-mb` | `384` (`run`, `lockdiff`) / `512` (`start`) | Go runtime soft heap limit (`debug.SetMemoryLimit`). `0` disables; if unset, a non-empty `GOMEMLIMIT` env var is honored instead. **Note:** This is a Go GC soft target, not a hard OS process RSS ceiling—pair with container memory limits (`mem_limit` / cgroups) in production. |
 | `--max-inflight-mb` | `320` (`start`, `run`) / `256` (`lockdiff`) | Global in-flight inspection memory budget (proxy reserves `64 MiB` dedicated to packument/metadata traffic and the remainder for archives). |
 | `--max-concurrent-fetches` / `--concurrency` | `32` (`start`, `run`) / `8` (`lockdiff`) | Maximum simultaneous upstream fetches and inspections. |
 | `--max-packument-mb` | `64` | Maximum raw upstream packument JSON payload streamed. |
@@ -96,9 +96,9 @@ Large tarballs (`> 1 MiB` compressed, or declaring `Content-Length > 1 MiB`) aut
 
 ---
 
-## 4. Storage Layout & Quotas
+## 4. Storage Layout, Audit Integrity & Upgrades
 
-Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisory locks via `flock` on Unix / `LockFileEx` on Windows).
+Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisory locks via `flock` on Unix / `LockFileEx` on Windows). If `~/.douse` does not exist, Douse transparently falls back to an existing `~/.capgate` store; if **both** exist, `~/.douse` takes precedence. For Docker volume migration (`capgate-data` → `douse-data`) and renamed headers/metrics/SARIF identifiers, see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate-v110--v120).
 
 | Path inside `--data-dir` | Purpose | Default limit |
 |---|---|---|
@@ -108,6 +108,10 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 | `decisions.json` | Durable `TrustState` ledger (`OBSERVED`, `ADMITTED`, `APPROVED`, `QUARANTINED`, `REVOKED`) & malware marks | Compact sorted JSON |
 | `approvals.json` | Digest-bound human approvals (`douse approve` / `douse revoke`) | Atomic temp+fsync+rename |
 | `audit.jsonl` (+ `.1`..`.3`) | Append-only SHA-256 hash-chained audit events | `10 MiB` rotation (`--max-audit-mb`), 3 backups |
+
+> **Audit integrity boundary:** Local SHA-256 hash chaining (`douse audit --verify`) is **tamper-evident** against accidental corruption, truncation, or partial edits. It is **not tamper-proof** against a local attacker with write access to `--data-dir` who rewrites the entire file from genesis. To detect full-log replacement, ship events or head hashes externally via `--audit-webhook` to a SIEM or WORM store.
+
+> **OSV outage behavior:** By default, `douse run` and `douse start` use `--osv-fail-mode open`: if `api.osv.dev` is unreachable, evaluation continues and logs `osv_status: unavailable` (while keeping any version with an already-recorded durable `MAL-*` mark quarantined). For strict CI enforcement where an OSV outage must fail the job, pass `--osv-fail-mode closed` (returns HTTP `503`). `douse scan` defaults to `--osv-fail-mode closed` (exits `2`).
 
 ---
 
@@ -123,11 +127,15 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 
 ---
 
-## 6. Private Registries, Reverse Proxies, and Webhooks
+## 6. Private Registries, Package-Manager Routing, Reverse Proxies, and Webhooks
 
-- **Private / internal registries (Artifactory, Verdaccio, GitHub Packages):** Pass `--upstream https://registry.internal`, add `--allow-private-upstream` if the registry resolves to RFC1918/private IPs, list separate tarball CDN hosts with `--allowed-tarball-hosts "cdn.internal,*.artifacts.internal"`, and set `--require-publish-timestamps=false` if the registry omits the packument `time` map (seed a reviewed baseline with `douse seed`).
+- **Private / internal registries (Artifactory, Verdaccio, GitHub Packages):** Pass `--upstream https://registry.internal`, add `--allow-private-upstream` if the registry resolves to RFC1918/private IPs, list separate tarball CDN hosts with `--allowed-tarball-hosts "cdn.internal,*.artifacts.internal"`, and set `--require-publish-timestamps=false` if the registry omits the packument `time` map (seed a reviewed baseline with `douse seed`). Client `Authorization` / `Npm-Auth-Type` headers are forwarded **same-origin only** to `--upstream` and stripped on cross-origin tarball CDN redirects.
+- **Scoped registries & proxy bypass conditions:** `douse run` sets `NPM_CONFIG_REGISTRY` for the default registry. Requests can still bypass Douse if:
+  1. A project or user `.npmrc` defines a scoped registry override (e.g., `@company:registry=https://npm.pkg.github.com/`) — run `douse doctor` to detect scoped routes and point them through a dedicated Douse instance if needed.
+  2. `package.json` or a lockfile references a direct `git+`, `https://`, or local `file:` dependency URL instead of the registry (use `douse lockdiff` in CI to flag non-registry dependency changes).
+  3. The package manager satisfies a tarball entirely from its local cache without contacting the proxy (`douse run` prints a notice when zero tarballs flowed through the proxy).
 - **Reverse proxy deployment:** Set `--public-base-url https://douse.internal` so rewritten packument tarball URLs always advertise your canonical origin; enable `--trust-proxy-headers` only when running behind a trusted TLS terminator; enable `--verify-warm-cache-auth` on shared multi-tenant proxies to verify upstream archive entitlement even on warm CAS hits.
-- **External audit webhook:** Configure `--audit-webhook https://siem.internal/douse-events` with `DOUSE_AUDIT_WEBHOOK_SECRET` and/or `DOUSE_AUDIT_WEBHOOK_TOKEN`. Events are streamed in lock-ordered sequence with retry/backoff; delivery counters appear in `/metrics`.
+- **External audit webhook:** Configure `--audit-webhook https://siem.internal/douse-events` with `DOUSE_AUDIT_WEBHOOK_SECRET` and/or `DOUSE_AUDIT_WEBHOOK_TOKEN`. Deliveries include `X-Douse-Entry-Hash`, `X-Douse-Prev-Hash`, and (when a secret is set) `X-Douse-Signature-256`, streamed in lock-ordered sequence with retry/backoff; delivery counters appear in `/metrics`.
 
 ---
 

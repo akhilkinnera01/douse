@@ -8,17 +8,21 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 
 ### Exit Codes
 
-CI-facing commands (`lockdiff`, `scan`, `run`) distinguish clean runs, security findings, and operational errors:
+**`douse lockdiff` and `douse scan`** use a strict three-state CI exit contract:
 
 | Exit code | Meaning |
 |---:|---|
-| `0` | Clean — no blocking security findings (or wrapped command succeeded with zero quarantines) |
-| `1` | Security finding / quarantine — one or more packages were quarantined, matched a malware advisory, or failed policy |
+| `0` | Clean — command completed with no blocking security findings |
+| `1` | Security finding — one or more packages were quarantined, matched a malware advisory, or failed policy |
 | `2` | Operational error — invalid flags, missing lockfile, Git failure, network/OSV outage under fail-closed mode, or corrupted store |
+
+**`douse run`** wraps a child command (`npm`, `pnpm`, `yarn`, `npx`):
+- If `--fail-on-quarantine=true` (the default) and Douse quarantined any package during the run, `douse run` exits `1` even when the child command exited `0` (for example, after skipping a quarantined optional dependency).
+- Otherwise, `douse run` propagates the wrapped child command's exit code (so an `npm` network/script/syntax failure returns whatever non-zero code `npm` returned), or exits non-zero on proxy startup/configuration errors.
 
 ### Default Data Directory
 
-By default, Douse stores its content-addressed cache, trust ledger, approvals, and hash-chained audit log in `~/.douse` (owner-only `0700`/`0600` permissions). If `~/.douse` does not yet exist and a legacy `~/.capgate` directory is present, Douse transparently uses `~/.capgate` until overridden with `--data-dir`.
+By default, Douse stores its content-addressed cache, trust ledger, approvals, and hash-chained audit log in `~/.douse` (owner-only `0700`/`0600` permissions). If `~/.douse` does not yet exist and a legacy `~/.capgate` directory is present, Douse transparently falls back to `~/.capgate`. If **both** `~/.douse` and `~/.capgate` exist, `~/.douse` takes precedence — migrate `~/.capgate` or pass `--data-dir` explicitly (see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate-v110--v120)).
 
 ### Review IDs
 
@@ -57,7 +61,7 @@ douse run [flags] -- <command> [args...]
 | `--audit-webhook-allow-private` | `false` | Allow private/RFC1918 webhook targets |
 | `--max-concurrent-fetches` | `32` | Maximum concurrent upstream tarball inspections |
 | `--max-inflight-mb` | `320` | Global in-flight archive memory budget in MiB |
-| `--max-memory-mb` | `384` | Soft Go heap limit in MiB (`0` disables; `GOMEMLIMIT` is honored when unset) |
+| `--max-memory-mb` | `384` | Go runtime soft heap limit in MiB (`0` disables; `GOMEMLIMIT` is honored when unset). Soft GC target, not a hard OS RSS cap. |
 | `--max-packument-mb` | `64` | Maximum upstream packument JSON payload size in MiB |
 | `--max-tarball-mb` | `48` | Maximum compressed tarball size in MiB |
 | `--max-uncompressed-mb` | `256` | Maximum decompressed tarball size in MiB |
@@ -117,7 +121,7 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 | `--concurrency` | `8` | Maximum concurrent tarball inspections |
 | `--fetch-timeout` | `60s` | Per-request timeout for packument and tarball downloads |
 | `--max-inflight-mb` | `256` | Global in-flight archive inspection memory budget in MiB |
-| `--max-memory-mb` | `384` | Soft Go heap limit in MiB (`0` disables; `GOMEMLIMIT` is honored when unset) |
+| `--max-memory-mb` | `384` | Go runtime soft heap limit in MiB (`0` disables; `GOMEMLIMIT` is honored when unset). Soft GC target, not a hard OS RSS cap. |
 | `--json` | `false` | Emit structured JSON report |
 | `--sarif` | `false` | Emit OASIS SARIF 2.1.0 JSON |
 | `--markdown` | `false` | Emit single-comment GitHub PR Markdown with `<!-- douse-lockdiff-comment -->` marker |
