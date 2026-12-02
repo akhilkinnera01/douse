@@ -762,22 +762,6 @@ func (s *Server) fetchUpstreamTarballStaged(
 	return staged, nil
 }
 
-func verifyTarballIntegrity(data []byte, vm versionMeta, requireIntegrity bool) (string, error) {
-	if strings.TrimSpace(vm.integrity) != "" {
-		return store.VerifySRI(data, vm.integrity)
-	}
-	if strings.TrimSpace(vm.shasum) != "" {
-		if err := store.VerifySHA1Hex(data, vm.shasum); err != nil {
-			return "", err
-		}
-		return store.SHA512Hex(data), nil
-	}
-	if requireIntegrity {
-		return "", fmt.Errorf("%w: packument missing dist.integrity and dist.shasum (fail-closed)", store.ErrIntegrityMismatch)
-	}
-	return store.SHA512Hex(data), nil
-}
-
 func verifyTarballIntegrityReader(r io.Reader, vm versionMeta, requireIntegrity bool) (string, int64, error) {
 	if strings.TrimSpace(vm.integrity) != "" {
 		return store.VerifySRIReader(r, vm.integrity)
