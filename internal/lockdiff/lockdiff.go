@@ -48,10 +48,11 @@ const (
 	maxAgedCandidates        = 4
 	maxRunPackCacheEntries   = 256
 	maxRunFPCacheEntries     = 512
+	maxRunCacheBytes         = 16 << 20 // 16 MiB aggregate cap for in-run packument + fingerprint memoization
 )
 
 // evalState coordinates bounded network concurrency, in-run singleflight
-// deduplication, and bounded memoization across one lockdiff.Evaluate run.
+// deduplication, and byte-bounded memoization across one lockdiff.Evaluate run.
 type evalState struct {
 	client   *http.Client
 	regURL   *url.URL
@@ -61,9 +62,53 @@ type evalState struct {
 	packSF singleflight.Group
 	fpSF   singleflight.Group
 
-	cacheMu   sync.RWMutex
-	packCache map[string]*packumentDoc
-	fpCache   map[string]model.Fingerprint
+	cacheMu    sync.RWMutex
+	cacheBytes int64
+	packCache  map[string]*packumentDoc
+	fpCache    map[string]model.Fingerprint
+}
+
+func estimatePackumentDocBytes(doc *packumentDoc) int64 {
+	if doc == nil {
+		return 0
+	}
+	total := int64(128 + len(doc.Name))
+	for k, v := range doc.DistTags {
+		total += int64(len(k) + len(v) + 48)
+	}
+	for k, v := range doc.Time {
+		total += int64(len(k) + len(v) + 48)
+	}
+	for k, d := range doc.Versions {
+		total += int64(len(k) + len(d.Tarball) + len(d.Integrity) + len(d.Shasum) + 96)
+	}
+	return total
+}
+
+func estimateFingerprintBytes(fp model.Fingerprint) int64 {
+	total := int64(512 + len(fp.Package) + len(fp.Version) + len(fp.SHA512) + len(fp.ManifestName) + len(fp.ManifestVersion))
+	for k, v := range fp.Scripts {
+		total += int64(len(k) + len(v) + 48)
+	}
+	for k := range fp.FileCaps {
+		total += int64(len(k) + 48)
+	}
+	for k, v := range fp.BinaryDigests {
+		total += int64(len(k) + len(v) + 48)
+	}
+	for _, ev := range fp.Evidence {
+		total += int64(len(ev.CapName) + len(ev.File) + len(ev.Snippet) + len(ev.Reason) + 64)
+	}
+	for _, h := range fp.EgressHosts {
+		total += int64(len(h) + 24)
+	}
+	for _, a := range fp.MCPArtifacts {
+		total += int64(len(a.Source) + len(a.Path) + len(a.Content) + 64)
+	}
+	for k, v := range fp.RegistryDependencies {
+		total += int64(len(k) + len(v) + 48)
+	}
+	return total
 }
 
 func newEvalState(client *http.Client, regURL *url.URL, budget *proxy.ByteBudget, concurrency int) *evalState {
@@ -123,9 +168,13 @@ func (st *evalState) getPackument(ctx context.Context, pkg string) (*packumentDo
 				return nil, err
 			}
 			if doc != nil {
+				est := estimatePackumentDocBytes(doc)
 				st.cacheMu.Lock()
-				if len(st.packCache) < maxRunPackCacheEntries {
-					st.packCache[pkg] = doc
+				if len(st.packCache) < maxRunPackCacheEntries && st.cacheBytes+est <= maxRunCacheBytes {
+					if _, exists := st.packCache[pkg]; !exists {
+						st.packCache[pkg] = doc
+						st.cacheBytes += est
+					}
 				}
 				st.cacheMu.Unlock()
 			}
@@ -176,9 +225,13 @@ func (st *evalState) getFingerprint(
 			if err != nil {
 				return nil, err
 			}
+			est := estimateFingerprintBytes(fp)
 			st.cacheMu.Lock()
-			if len(st.fpCache) < maxRunFPCacheEntries {
-				st.fpCache[key] = fp
+			if len(st.fpCache) < maxRunFPCacheEntries && st.cacheBytes+est <= maxRunCacheBytes {
+				if _, exists := st.fpCache[key]; !exists {
+					st.fpCache[key] = fp
+					st.cacheBytes += est
+				}
 			}
 			st.cacheMu.Unlock()
 			return fp, nil
