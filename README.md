@@ -57,7 +57,7 @@ Douse ships as a single static Go binary (`CGO_ENABLED=0`, zero third-party Go m
 
 ### Prebuilt binaries (macOS, Linux, Windows)
 
-Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases) (replace `1.2.0` with the published release tag):
+Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases) once the v1.2.0 Douse release is published. Until then, use the source build below:
 
 **Linux (`amd64` / `arm64`):**
 ```bash
