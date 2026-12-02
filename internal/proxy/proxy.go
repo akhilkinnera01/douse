@@ -14,6 +14,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +39,7 @@ const (
 	maxServerHeaderBytes      = 64 << 10 // 64 KiB cap on inbound HTTP headers
 	maxPassthroughReqBytes    = 4 << 20  // 4 MiB cap on audit request bodies
 	maxPassthroughRespBytes   = 16 << 20 // 16 MiB cap on audit/search responses
+	maxOriginHostLen          = 259      // RFC 1035 max hostname (253) + ":65535"
 	defaultAbbreviatedAccept  = "application/vnd.npm.install-v1+json, application/json;q=0.9"
 )
 
@@ -176,8 +179,10 @@ type upstreamFetchMeta struct {
 }
 
 type tarballEvalResult struct {
-	decision model.PolicyDecision
-	data     []byte
+	decision      model.PolicyDecision
+	tarballSHA512 string
+	tarballSize   int64
+	file          *os.File // optional already-verified CAS handle (warm fast-path only)
 }
 
 type httpStatusError struct {
@@ -255,6 +260,16 @@ func NewServer(cfg Config) (*Server, error) {
 		cfg.ListenAddr = defaultListenAddr
 	}
 	cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/")
+	if cfg.PublicBaseURL != "" {
+		parsedBase, err := url.Parse(cfg.PublicBaseURL)
+		if err != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") ||
+			parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
+			return nil, fmt.Errorf("proxy: invalid PublicBaseURL %q", cfg.PublicBaseURL)
+		}
+		if err := validateOriginHost(parsedBase.Host); err != nil {
+			return nil, fmt.Errorf("proxy: invalid PublicBaseURL %q: %w", cfg.PublicBaseURL, err)
+		}
+	}
 	if cfg.UpstreamTimeout <= 0 {
 		cfg.UpstreamTimeout = defaultUpstreamTimeout
 	}
@@ -502,11 +517,27 @@ func isAuditPassthroughPath(p string) bool {
 }
 
 func (s *Server) handleSearchPassthrough(w http.ResponseWriter, r *http.Request) {
+	reserve := min(int64(maxPassthroughRespBytes), s.metadataBudget.Limit())
+	releaseMem, err := s.metadataBudget.Acquire(r.Context(), reserve)
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("proxy memory budget saturated for search: %v", err))
+		return
+	}
+	defer releaseMem()
+
+	releaseSlot, err := s.acquireFetchSlot(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("proxy fetch concurrency saturated for search: %v", err))
+		return
+	}
+	defer releaseSlot()
+
 	targetURL := s.cfg.UpstreamURL + "/-/v1/search"
 	if r.URL.RawQuery != "" {
 		targetURL += "?" + r.URL.RawQuery
 	}
 	data, ct, err := s.fetchUpstreamBytes(r.Context(), targetURL, r.Header, maxPassthroughRespBytes)
+	releaseSlot()
 	if err != nil {
 		s.writeUpstreamError(w, err)
 		return
@@ -522,6 +553,18 @@ func (s *Server) handleSearchPassthrough(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAuditPassthrough(w http.ResponseWriter, r *http.Request, rawPath string) {
+	if r.ContentLength > maxPassthroughReqBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("audit request body exceeds %d byte limit", maxPassthroughReqBytes))
+		return
+	}
+	reqReserve := min(int64(maxPassthroughReqBytes), s.metadataBudget.Limit())
+	releaseReqMem, err := s.metadataBudget.Acquire(r.Context(), reqReserve)
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("proxy memory budget saturated for audit request: %v", err))
+		return
+	}
+	defer releaseReqMem()
+
 	reqBody, err := io.ReadAll(io.LimitReader(r.Body, maxPassthroughReqBytes+1))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("read audit request body: %v", err))
@@ -531,6 +574,13 @@ func (s *Server) handleAuditPassthrough(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("audit request body exceeds %d byte limit", maxPassthroughReqBytes))
 		return
 	}
+
+	releaseSlot, err := s.acquireFetchSlot(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("proxy fetch concurrency saturated for audit: %v", err))
+		return
+	}
+	defer releaseSlot()
 
 	targetURL := s.cfg.UpstreamURL + rawPath
 	if r.URL.RawQuery != "" {
@@ -561,13 +611,27 @@ func (s *Server) handleAuditPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 
 	resp, err := s.httpClient.Do(upReq)
+	// Request body is fully transmitted (or failed); drop and release its
+	// reservation before acquiring the response buffer budget so small budgets
+	// cannot self-deadlock.
+	reqBody = nil
+	releaseReqMem()
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("upstream audit failed: %v", err))
 		return
 	}
 	defer resp.Body.Close()
 
+	respReserve := min(int64(maxPassthroughRespBytes), s.metadataBudget.Limit())
+	releaseRespMem, err := s.metadataBudget.Acquire(r.Context(), respReserve)
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("proxy memory budget saturated for audit response: %v", err))
+		return
+	}
+	defer releaseRespMem()
+
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxPassthroughRespBytes+1))
+	releaseSlot()
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("read upstream audit response: %v", err))
 		return
@@ -640,7 +704,11 @@ func validatePkgName(raw string) (string, error) {
 }
 
 func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg string) {
-	baseURL := s.resolveBaseURL(r)
+	baseURL, err := s.resolveBaseURL(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	curEpoch := s.decisionEpoch.Load()
 	respKey := packRespCacheKey(pkg, r.Header, baseURL, r.URL.RawQuery)
 
@@ -747,7 +815,14 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		return
 	}
 
-	rewritten, meta, err := parseAndRewritePackument(pkg, rawBody, baseURL, s.isVersionQuarantined)
+	rewritten, meta, err := parseAndRewritePackumentWithLimit(
+		pkg,
+		rawBody,
+		baseURL,
+		s.maxPackumentOutputBytes(len(rawBody)),
+		s.isVersionQuarantined,
+	)
+	rawBody = nil
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
@@ -805,7 +880,7 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 
 	// Fast-path CAS check before singleflight when we can identify the stored SHA-512.
 	if cachedSHA := s.lookupCachedSHA512(pkg, vm); cachedSHA != "" {
-		res, hit, err := s.tryServeFromCAS(r.Context(), pkg, vm, cachedSHA, meta, authHeaders, authScope)
+		res, hit, err := s.tryServeFromCAS(r.Context(), pkg, vm, cachedSHA, meta, authHeaders, authScope, true)
 		if err != nil {
 			s.writeUpstreamError(w, err)
 			return
@@ -892,9 +967,22 @@ func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-func (s *Server) resolveBaseURL(r *http.Request) string {
+func (s *Server) maxPackumentOutputBytes(rawLen int) int64 {
+	maxPack := s.cfg.MaxPackumentBytes
+	if maxPack <= 0 {
+		maxPack = defaultMaxPackumentBytes
+	}
+	// Bound both absolute output size (MaxPackumentBytes + bounded headroom)
+	// and relative expansion (4x input + 64 KiB) so adversarial tiny-version
+	// packuments cannot amplify memory past the proxy budget.
+	absLimit := maxPack + min(maxPack/8, 4<<20)
+	relLimit := int64(rawLen)*4 + 64<<10
+	return min(absLimit, relLimit)
+}
+
+func (s *Server) resolveBaseURL(r *http.Request) (string, error) {
 	if s.cfg.PublicBaseURL != "" {
-		return s.cfg.PublicBaseURL
+		return s.cfg.PublicBaseURL, nil
 	}
 	scheme := "http"
 	if r.TLS != nil {
@@ -903,19 +991,54 @@ func (s *Server) resolveBaseURL(r *http.Request) string {
 	if s.cfg.TrustProxyHeaders {
 		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
 			first, _, _ := strings.Cut(proto, ",")
-			if p := strings.TrimSpace(first); p != "" {
-				scheme = p
+			switch strings.ToLower(strings.TrimSpace(first)) {
+			case "http":
+				scheme = "http"
+			case "https":
+				scheme = "https"
 			}
 		}
 	}
-	host := r.Host
+	host := strings.TrimSpace(r.Host)
 	if host == "" {
-		host = s.cfg.ListenAddr
+		host = strings.TrimSpace(s.cfg.ListenAddr)
 		if strings.HasPrefix(host, ":") {
 			host = "127.0.0.1" + host
 		}
 	}
-	return scheme + "://" + host
+	if err := validateOriginHost(host); err != nil {
+		return "", err
+	}
+	return scheme + "://" + host, nil
+}
+
+func validateOriginHost(host string) error {
+	if host == "" {
+		return errors.New("invalid Host header: empty host")
+	}
+	if len(host) > maxOriginHostLen {
+		return fmt.Errorf("invalid Host header: length %d exceeds %d byte limit", len(host), maxOriginHostLen)
+	}
+	if strings.HasSuffix(host, ":") {
+		return errors.New("invalid Host header: empty port")
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' || c == '?' || c == '#' || c == '@' {
+			return errors.New("invalid Host header: disallowed character")
+		}
+	}
+	u, err := url.Parse("http://" + host)
+	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" || u.Host != host {
+		return errors.New("invalid Host header")
+	}
+	if p := u.Port(); p != "" {
+		port, err := strconv.Atoi(p)
+		if err != nil || port < 1 || port > 65535 {
+			return errors.New("invalid Host header: invalid port")
+		}
+	}
+	return nil
 }
 
 func (s *Server) writeUpstreamError(w http.ResponseWriter, err error) {

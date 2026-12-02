@@ -5,15 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/store"
 )
+
+var tarballStreamBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32<<10)
+		return &b
+	},
+}
 
 // quarantineEntry is a version in the in-memory quarantine set. A matching
 // SHA-512 approval normally lifts the quarantine for the packument rewrite and
@@ -593,6 +602,9 @@ func (s *Server) incrementDecisionMetric(d model.DecisionKind) {
 }
 
 func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, res tarballEvalResult) {
+	if res.file != nil {
+		defer res.file.Close()
+	}
 	if res.decision.Decision == model.DecisionQuarantine {
 		summary := strings.Join(res.decision.ForensicLines, "\n")
 		payload := QuarantineResponse{
@@ -616,12 +628,30 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 
+	f := res.file
+	size := res.tarballSize
+	if f == nil {
+		var err error
+		f, size, err = s.cfg.Store.OpenTarball(res.tarballSHA512)
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("cached tarball unavailable: %v", err))
+			return
+		}
+		defer f.Close()
+		if res.tarballSize > 0 && size != res.tarballSize {
+			writeJSONError(w, http.StatusBadGateway, "cached tarball size mismatch")
+			return
+		}
+	}
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Capgate-Decision", string(res.decision.Decision))
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(res.data)))
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(res.data)
+		bufPtr := tarballStreamBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(w, f, *bufPtr)
+		tarballStreamBufPool.Put(bufPtr)
 	}
 }

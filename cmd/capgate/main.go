@@ -165,6 +165,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
+	publicBaseURL := fs.String("public-base-url", "", "fixed public origin URL (e.g. https://capgate.internal) used when rewriting packument tarball URLs")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
 	verifyWarmCacheAuth := fs.Bool("verify-warm-cache-auth", false, "verify upstream archive download entitlement on every warm cache hit, even for unauthenticated requests")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
@@ -222,6 +223,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	srv, err := proxy.NewServer(proxy.Config{
 		UpstreamURL:                   *upstream,
 		ListenAddr:                    *addr,
+		PublicBaseURL:                 *publicBaseURL,
 		Store:                         st,
 		Engine:                        engine,
 		OSVClient:                     osvClient,

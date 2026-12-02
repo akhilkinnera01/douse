@@ -87,6 +87,7 @@ func (s *Server) tryServeFromCAS(
 	meta *packumentMeta,
 	authHeaders http.Header,
 	authScope string,
+	keepOpen bool,
 ) (tarballEvalResult, bool, error) {
 	hasTB, err := s.cfg.Store.HasTarball(sha512Hex)
 	if err != nil || !hasTB {
@@ -118,21 +119,37 @@ func (s *Server) tryServeFromCAS(
 		}
 	}
 
-	tgzBytes, err := s.cfg.Store.GetTarball(sha512Hex)
+	// Stream-verify the cached tarball from disk using a bounded 32 KiB buffer
+	// so warm hits never retain full 48 MiB archives in heap memory.
+	f, size, err := s.cfg.Store.OpenTarball(sha512Hex)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return tarballEvalResult{}, false, nil
+		}
 		return tarballEvalResult{}, false, err
 	}
+	closeFile := true
+	defer func() {
+		if closeFile {
+			_ = f.Close()
+		}
+	}()
 	// Always verify the cached bytes against the current packument's authoritative
 	// integrity/shasum so fail-closed integrity holds identically on warm CAS hits.
-	verifiedSHA, err := verifyTarballIntegrity(tgzBytes, vm, s.cfg.FailMode == FailClosed)
+	verifiedSHA, verifiedSize, err := verifyTarballIntegrityReader(f, vm, s.cfg.FailMode == FailClosed)
 	if err != nil {
 		return tarballEvalResult{}, false, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("warm cache integrity verification failed for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
-	if verifiedSHA != sha512Hex {
+	if verifiedSHA != sha512Hex || verifiedSize != size {
 		return tarballEvalResult{}, false, nil
+	}
+	if !keepOpen {
+		closeFile = false
+		_ = f.Close()
+		f = nil
 	}
 
 	// Enforce fail-closed manifest identity parity on warm CAS hits so a shared
@@ -214,7 +231,18 @@ func (s *Server) tryServeFromCAS(
 	if decision.Decision == model.DecisionQuarantine {
 		return tarballEvalResult{decision: decision}, true, nil
 	}
-	return tarballEvalResult{decision: decision, data: tgzBytes}, true, nil
+	if f != nil {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return tarballEvalResult{}, false, err
+		}
+		closeFile = false
+	}
+	return tarballEvalResult{
+		decision:      decision,
+		tarballSHA512: verifiedSHA,
+		tarballSize:   verifiedSize,
+		file:          f,
+	}, true, nil
 }
 
 // ValidateTarballManifestIdentity verifies that an inspected tarball carries a
@@ -415,7 +443,7 @@ func (s *Server) fetchAndEvaluateTarball(
 ) (tarballEvalResult, error) {
 	// Re-check CAS inside singleflight in case another caller populated it right before.
 	if cachedSHA := s.lookupCachedSHA512(pkg, vm); cachedSHA != "" {
-		if res, hit, err := s.tryServeFromCAS(ctx, pkg, vm, cachedSHA, meta, authHeaders, authScope); err != nil {
+		if res, hit, err := s.tryServeFromCAS(ctx, pkg, vm, cachedSHA, meta, authHeaders, authScope, false); err != nil {
 			return tarballEvalResult{}, err
 		} else if hit {
 			return res, nil
@@ -601,16 +629,15 @@ func (s *Server) fetchAndEvaluateTarball(
 
 	// Only persist approved/allowed tarballs and fingerprints to CAS so
 	// quarantined artifacts are never cached or indexed as safe predecessors.
-	releaseResponse, err := s.memBudget.Acquire(ctx, int64(archive.size))
-	if err != nil {
-		return tarballEvalResult{}, err
+	// Stream the verified staged archive directly into CAS using a bounded
+	// 32 KiB buffer so cold responses never reload or retain full archives in heap.
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return tarballEvalResult{}, &httpStatusError{
+			code: http.StatusInternalServerError,
+			msg:  fmt.Sprintf("rewind staged tarball: %v", err),
+		}
 	}
-	defer releaseResponse()
-	tgzBytes, err = archive.bytes()
-	if err != nil {
-		return tarballEvalResult{}, err
-	}
-	if _, err := s.cfg.Store.PutTarball(sha512Hex, tgzBytes); err != nil {
+	if _, _, err := s.cfg.Store.PutTarballFromReader(sha512Hex, archive); err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusInternalServerError,
 			msg:  fmt.Sprintf("persist tarball in CAS: %v", err),
@@ -623,7 +650,11 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	return tarballEvalResult{decision: decision, data: tgzBytes}, nil
+	return tarballEvalResult{
+		decision:      decision,
+		tarballSHA512: sha512Hex,
+		tarballSize:   int64(archive.size),
+	}, nil
 }
 
 func verifyTarballIntegrity(data []byte, vm versionMeta, requireIntegrity bool) (string, error) {
@@ -640,6 +671,19 @@ func verifyTarballIntegrity(data []byte, vm versionMeta, requireIntegrity bool) 
 		return "", fmt.Errorf("%w: packument missing dist.integrity and dist.shasum (fail-closed)", store.ErrIntegrityMismatch)
 	}
 	return store.SHA512Hex(data), nil
+}
+
+func verifyTarballIntegrityReader(r io.Reader, vm versionMeta, requireIntegrity bool) (string, int64, error) {
+	if strings.TrimSpace(vm.integrity) != "" {
+		return store.VerifySRIReader(r, vm.integrity)
+	}
+	if strings.TrimSpace(vm.shasum) != "" {
+		return store.VerifySHA1HexReader(r, vm.shasum)
+	}
+	if requireIntegrity {
+		return "", 0, fmt.Errorf("%w: packument missing dist.integrity and dist.shasum (fail-closed)", store.ErrIntegrityMismatch)
+	}
+	return store.SHA512HexReader(r)
 }
 
 func parseSHA512FromSRI(integrity string) string {
