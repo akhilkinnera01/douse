@@ -253,12 +253,6 @@ func (a *stagedArchive) remove() {
 	os.Remove(a.Name())
 }
 
-func (a *stagedArchive) bytes() ([]byte, error) {
-	b := make([]byte, a.size)
-	_, err := a.ReadAt(b, 0)
-	return b, err
-}
-
 func cleanupStaleTempFiles(dir string, maxAge time.Duration, logger *slog.Logger) {
 	if dir == "" {
 		return

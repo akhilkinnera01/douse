@@ -12,6 +12,21 @@ import (
 	"time"
 )
 
+type rawSecurityPackument struct {
+	Name     string                        `json:"name"`
+	DistTags map[string]string             `json:"dist-tags"`
+	Time     map[string]string             `json:"time"`
+	Versions map[string]rawSecurityVersion `json:"versions"`
+}
+
+type rawSecurityVersion struct {
+	Dist struct {
+		Tarball   string `json:"tarball"`
+		Integrity string `json:"integrity"`
+		Shasum    string `json:"shasum"`
+	} `json:"dist"`
+}
+
 func TestDecodePackumentSecurityMetaEquivalence(t *testing.T) {
 	cases := []struct {
 		name string

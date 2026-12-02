@@ -36,32 +36,6 @@ type versionMeta struct {
 	publishedAt time.Time
 }
 
-type rawSecurityPackument struct {
-	Name     string                        `json:"name"`
-	DistTags map[string]string             `json:"dist-tags"`
-	Time     map[string]string             `json:"time"`
-	Versions map[string]rawSecurityVersion `json:"versions"`
-}
-
-type rawSecurityVersion struct {
-	Dist struct {
-		Tarball   string `json:"tarball"`
-		Integrity string `json:"integrity"`
-		Shasum    string `json:"shasum"`
-	} `json:"dist"`
-}
-
-// parsePackumentSecurityMeta decodes only the fields needed for proxy security
-// decisions (dist-tags, time, and versions[*].dist.{tarball,integrity,shasum})
-// into compact typed structs, avoiding map[string]any heap expansion.
-func parsePackumentSecurityMeta(pkg string, raw []byte) (*packumentMeta, error) {
-	doc, err := DecodePackumentSecurityMeta(bytes.NewReader(raw), 0)
-	if err != nil {
-		return nil, fmt.Errorf("proxy: decode security packument for %s: %w", pkg, err)
-	}
-	return buildPackumentMetaFromSecurityDoc(pkg, doc), nil
-}
-
 func buildPackumentMetaFromSecurityDoc(pkg string, doc *PackumentSecurityDoc) *packumentMeta {
 	meta := &packumentMeta{
 		name:      pkg,
