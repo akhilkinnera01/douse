@@ -358,7 +358,7 @@ func TestVerifyAuditChainAcceptsFutureFieldsAndDetectsTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate an entry written by a future capgate binary that added an unknown
+	// Simulate an entry written by a future douse binary that added an unknown
 	// field ("future_v12_signal") before "entry_hash".
 	if err := st.AppendAudit(model.AuditEvent{
 		Package:    "pkg-a",

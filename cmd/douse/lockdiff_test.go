@@ -136,7 +136,7 @@ func TestCLILockdiffOfflineAndExitCodes(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &log); err != nil {
 		t.Fatalf("decode SARIF: %v", err)
 	}
-	if len(log.Runs) != 1 || len(log.Runs[0].Results) != 1 || log.Runs[0].Results[0].RuleID != "CAPGATE017" {
+	if len(log.Runs) != 1 || len(log.Runs[0].Results) != 1 || log.Runs[0].Results[0].RuleID != "DOUSE017" {
 		t.Fatalf("unexpected SARIF results: %+v", log)
 	}
 

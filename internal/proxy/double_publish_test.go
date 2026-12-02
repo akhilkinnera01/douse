@@ -104,7 +104,7 @@ func requestDecision(t *testing.T, proxyURL, pkg, version string) string {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if d := resp.Header.Get("X-Capgate-Decision"); d != "" {
+	if d := resp.Header.Get("X-Douse-Decision"); d != "" {
 		return d
 	}
 	if resp.StatusCode == http.StatusForbidden {
@@ -671,7 +671,7 @@ func TestAnchorCloserThan72hToTheYoungPredecessor(t *testing.T) {
 }
 
 // seedAdmitted stores pkg@version's fingerprint and an ADMITTED decision the
-// way an earlier capgate version left them, without running any current check.
+// way an earlier douse version left them, without running any current check.
 func seedAdmitted(t *testing.T, st *store.Store, pkg, version string, tv timedVersion, baselineSource string) {
 	t.Helper()
 	res, err := tarball.InspectBytes(tv.tgz, tarball.Limits{})

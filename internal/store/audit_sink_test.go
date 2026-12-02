@@ -40,7 +40,7 @@ func TestWebhookAuditSinkOrderedChainAndHMAC(t *testing.T) {
 		mac := hmac.New(sha256.New, []byte(secret))
 		mac.Write(body)
 		wantSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-		if got := r.Header.Get("X-Capgate-Signature-256"); got != wantSig {
+		if got := r.Header.Get("X-Douse-Signature-256"); got != wantSig {
 			mu.Lock()
 			sigErrors = append(sigErrors, "signature mismatch: got="+got+" want="+wantSig)
 			mu.Unlock()
@@ -51,7 +51,7 @@ func TestWebhookAuditSinkOrderedChainAndHMAC(t *testing.T) {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
-		if r.Header.Get("X-Capgate-Entry-Hash") != ev.EntryHash || r.Header.Get("X-Capgate-Prev-Hash") != ev.PrevHash {
+		if r.Header.Get("X-Douse-Entry-Hash") != ev.EntryHash || r.Header.Get("X-Douse-Prev-Hash") != ev.PrevHash {
 			mu.Lock()
 			sigErrors = append(sigErrors, "hash headers mismatch")
 			mu.Unlock()

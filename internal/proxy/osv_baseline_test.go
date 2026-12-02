@@ -360,14 +360,14 @@ func TestOSVBaselineCheckOutlivesClientHangUp(t *testing.T) {
 }
 
 // hangUp requests pkg@version with a client that gives up after timeout and
-// leaves capgate to finish the evaluation on its own.
+// leaves douse to finish the evaluation on its own.
 func hangUp(t *testing.T, ts *httptest.Server, pkg, version string, timeout time.Duration) {
 	t.Helper()
 	client := &http.Client{Timeout: timeout}
 	resp, err := client.Get(ts.URL + "/" + pkg + "/-/" + pkg + "-" + version + ".tgz")
 	if err == nil {
 		resp.Body.Close()
-		t.Fatalf("expected the client to give up before capgate answered, got %d", resp.StatusCode)
+		t.Fatalf("expected the client to give up before douse answered, got %d", resp.StatusCode)
 	}
 }
 

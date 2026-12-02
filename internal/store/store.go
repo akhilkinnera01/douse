@@ -154,13 +154,23 @@ type Store struct {
 	opts    Options
 }
 
-// DefaultDir returns the default ~/.capgate directory path.
+// DefaultDir returns the default ~/.douse directory path. If ~/.douse does not
+// exist yet while a legacy ~/.capgate directory exists, it returns ~/.capgate
+// so upgraded installations keep their trust ledger, approvals, and malware marks.
 func DefaultDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("store: resolve home directory: %w", err)
 	}
-	return filepath.Join(home, ".capgate"), nil
+	douseDir := filepath.Join(home, ".douse")
+	if _, err := os.Stat(douseDir); err == nil {
+		return douseDir, nil
+	}
+	legacyDir := filepath.Join(home, ".capgate")
+	if info, err := os.Stat(legacyDir); err == nil && info.IsDir() {
+		return legacyDir, nil
+	}
+	return douseDir, nil
 }
 
 // New initializes a Store at baseDir with default disk quota and audit rotation options.
@@ -1202,7 +1212,7 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	defer unlock()
 
 	// Always read the current chain head under the cross-process lock so
-	// multiple capgate processes sharing baseDir never fork audit.jsonl.
+	// multiple douse processes sharing baseDir never fork audit.jsonl.
 	// CG-05: Fail closed on any audit log read/parse error instead of silently
 	// resetting to genesisAuditHash.
 	headHash, err := s.loadAuditHeadHashLocked()

@@ -20,7 +20,7 @@ import (
 func runScan(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
@@ -31,7 +31,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 	osvTimeout := fs.Duration("osv-timeout", 15*time.Second, "per-request timeout for OSV batch and hydration queries")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailClosed), "OSV failure policy for scan (closed|open): closed exits non-zero when OSV cannot be reached so scheduled jobs do not falsely report clean")
 	failOnCVE := fs.Bool("fail-on-cve", false, "exit non-zero on CVE/GHSA vulnerability advisories in addition to malware and local quarantines")
-	dataDir := fs.String("data-dir", defaultDataDir, "optional capgate data directory to also check durable malware marks and quarantines")
+	dataDir := fs.String("data-dir", defaultDataDir, "optional douse data directory to also check durable malware marks and quarantines")
 	jsonOut := fs.Bool("json", false, "output structured JSON scan report")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 report")
 	markdownOut := fs.Bool("markdown", false, "output GitHub issue-ready Markdown report with stable update marker")
@@ -41,7 +41,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 		return operationalExitError(err)
 	}
 	if len(pos) > 1 {
-		return operationalExitError(errors.New("usage: capgate scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.capgate] [--json|--sarif|--markdown]"))
+		return operationalExitError(errors.New("usage: douse scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]"))
 	}
 	if len(pos) == 1 && strings.TrimSpace(pos[0]) != "" {
 		*lockfilePath = strings.TrimSpace(pos[0])
@@ -122,7 +122,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 	}
 
 	if osvClient == nil && st == nil {
-		return operationalExitError(errors.New("no advisory sources active (--osv=false and no local capgate store available); enable --osv=true or pass an existing --data-dir"))
+		return operationalExitError(errors.New("no advisory sources active (--osv=false and no local douse store available); enable --osv=true or pass an existing --data-dir"))
 	}
 
 	rep, err := lockdiff.ScanLockfile(context.Background(), &lf, lockdiff.ScanOptions{
@@ -166,7 +166,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 }
 
 func printScanReport(w io.Writer, rep *lockdiff.ScanReport) {
-	fmt.Fprintf(w, "capgate scan (%s): %s\n", version, rep.Lockfile)
+	fmt.Fprintf(w, "douse scan (%s): %s\n", version, rep.Lockfile)
 	fmt.Fprintf(w, "Sources: osv=%s | local_store=%s\n", lockdiff.ReportOSVStatus(rep), lockdiff.ReportLocalStoreStatus(rep))
 	fmt.Fprintf(w, "Checked %d unique locked package(s) | malware=%d local_quarantined=%d cves=%d blocking=%d\n",
 		rep.TotalPackages, rep.MalwareCount, rep.LocalQuarantineCount, rep.CVECount, rep.BlockingCount)
@@ -183,7 +183,7 @@ func printScanReport(w io.Writer, rep *lockdiff.ScanReport) {
 		case !rep.OSVEnabled:
 			fmt.Fprintln(w, "No local quarantines or recorded malware marks found (live OSV lookup disabled).")
 		case lockdiff.ReportLocalStoreStatus(rep) != "checked":
-			fmt.Fprintln(w, "All clear: no OSV malware advisories or CVEs found (no local capgate store checked).")
+			fmt.Fprintln(w, "All clear: no OSV malware advisories or CVEs found (no local douse store checked).")
 		default:
 			fmt.Fprintln(w, "All clear: no OSV malware advisories, CVEs, or local quarantines found.")
 		}

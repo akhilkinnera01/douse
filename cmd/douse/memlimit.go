@@ -9,7 +9,7 @@ import (
 	"runtime/debug"
 )
 
-// Default soft heap limits. A cold `capgate run` of a typical app tree peaked
+// Default soft heap limits. A cold `douse run` of a typical app tree peaked
 // near 1 GiB RSS with no limit set, because the Go collector lets the heap
 // grow to twice its live size. The proxy server gets more headroom for
 // concurrent clients; the Docker image sets GOMEMLIMIT=384MiB on its own.
@@ -51,7 +51,7 @@ func applyMemoryLimit(fs *flag.FlagSet, mb int64, stderr io.Writer) {
 		}
 	})
 	if mb > maxMemoryLimitMB {
-		fmt.Fprintf(stderr, "capgate: --max-memory-mb %d is above the largest possible limit (%d); running without a soft memory limit\n", mb, int64(maxMemoryLimitMB))
+		fmt.Fprintf(stderr, "douse: --max-memory-mb %d is above the largest possible limit (%d); running without a soft memory limit\n", mb, int64(maxMemoryLimitMB))
 	}
 	envSet := os.Getenv("GOMEMLIMIT") != ""
 	if limit, apply := resolveMemoryLimit(flagSet, mb, envSet); apply {

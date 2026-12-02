@@ -12,7 +12,7 @@ import (
 
 func TestStreamingIntegrityReadersMatchSliceHelpers(t *testing.T) {
 	// 128 KiB payload exercises multiple 32 KiB streaming chunks.
-	payload := bytes.Repeat([]byte("capgate-streaming-integrity-check-0123456789abcdef\n"), 2600)
+	payload := bytes.Repeat([]byte("douse-streaming-integrity-check-0123456789abcdef\n"), 2600)
 	wantSHA512 := SHA512Hex(payload)
 	wantSHA1 := SHA1Hex(payload)
 

@@ -173,8 +173,11 @@ func TestSharedTokensKeepSummary(t *testing.T) {
 		checkSharedSummary(t, name, files)
 	}
 	// Real tarballs, read as data, when a local corpus is named:
-	// CAPGATE_FLOW_CORPUS=/path/to/evalwork holds <id>/prev.tgz and next.tgz.
-	dir := os.Getenv("CAPGATE_FLOW_CORPUS")
+	// DOUSE_FLOW_CORPUS=/path/to/evalwork holds <id>/prev.tgz and next.tgz.
+	dir := os.Getenv("DOUSE_FLOW_CORPUS")
+	if dir == "" {
+		dir = os.Getenv("CAPGATE_FLOW_CORPUS")
+	}
 	if dir == "" {
 		return
 	}

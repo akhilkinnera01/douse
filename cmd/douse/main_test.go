@@ -135,7 +135,7 @@ func TestCLIInspectAndDiff(t *testing.T) {
 	if err := run([]string{"diff", v1Path, v2Path}, &out, &errBuf); err != nil {
 		t.Fatalf("diff text failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "QUARANTINE") || !strings.Contains(out.String(), "capgate approve demo-pkg@1.0.1") {
+	if !strings.Contains(out.String(), "QUARANTINE") || !strings.Contains(out.String(), "douse approve demo-pkg@1.0.1") {
 		t.Fatalf("unexpected diff text output:\n%s", out.String())
 	}
 }
@@ -203,7 +203,7 @@ func TestCLIApproveAllowlistAuditBenchVersion(t *testing.T) {
 	if err := run([]string{"version"}, &out, &errBuf); err != nil {
 		t.Fatalf("version failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "capgate ") {
+	if !strings.Contains(out.String(), "douse ") {
 		t.Fatalf("unexpected version output: %q", out.String())
 	}
 
@@ -240,7 +240,7 @@ func TestCLIBench(t *testing.T) {
 		t.Fatalf("bench markdown failed: %v (stderr=%s)", err, errBuf.String())
 	}
 	md := out.String()
-	if !strings.Contains(md, "# capgate Offline Fixture Smoke & Latency Suite") || !strings.Contains(md, "10 concurrent workers") {
+	if !strings.Contains(md, "# douse Offline Fixture Smoke & Latency Suite") || !strings.Contains(md, "10 concurrent workers") {
 		t.Fatalf("unexpected bench markdown output:\n%s", md)
 	}
 
@@ -266,7 +266,7 @@ func TestCLIBench(t *testing.T) {
 }
 
 func TestHelperChildProcess(t *testing.T) {
-	if os.Getenv("GO_WANT_CAPGATE_CHILD") != "1" {
+	if os.Getenv("GO_WANT_DOUSE_CHILD") != "1" {
 		return
 	}
 	reg := os.Getenv("NPM_CONFIG_REGISTRY")
@@ -309,7 +309,7 @@ func TestCLIRunEphemeralWrapper(t *testing.T) {
 	defer upstream.Close()
 
 	dataDir := t.TempDir()
-	t.Setenv("GO_WANT_CAPGATE_CHILD", "1")
+	t.Setenv("GO_WANT_DOUSE_CHILD", "1")
 	t.Setenv("WANT_IGNORE_SCRIPTS", "true")
 	t.Setenv("CHILD_EXIT_CODE", "")
 
@@ -323,9 +323,9 @@ func TestCLIRunEphemeralWrapper(t *testing.T) {
 		os.Args[0], "-test.run=^TestHelperChildProcess$",
 	}, &out, &errBuf)
 	if err != nil {
-		t.Fatalf("capgate run failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errBuf.String())
+		t.Fatalf("douse run failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errBuf.String())
 	}
-	if !strings.Contains(errBuf.String(), "[capgate] requests=1") {
+	if !strings.Contains(errBuf.String(), "[douse] requests=1") {
 		t.Fatalf("expected summary line with requests=1 on stderr, got:\n%s", errBuf.String())
 	}
 
@@ -447,7 +447,7 @@ func TestCLISeedSkipsMalwareAdvisoryOnRecord(t *testing.T) {
 // clear-malware-mark takes a version's malware mark away for an operator who
 // has checked the advisory: it needs a reason, writes an audit event naming
 // the advisories it clears before it clears them, keeps the record's state
-// and says that a running capgate keeps refusing the version until it
+// and says that a running douse keeps refusing the version until it
 // restarts.
 func TestCLIClearMalwareMark(t *testing.T) {
 	dataDir := t.TempDir()
@@ -474,7 +474,7 @@ func TestCLIClearMalwareMark(t *testing.T) {
 	if err := run([]string{"clear-malware-mark", "left-pad@1.3.0", "--reason", "vendor confirmed a false positive", "--by", "alice", "--data-dir", dataDir}, &out, &errBuf); err != nil {
 		t.Fatalf("clear-malware-mark failed: %v (stderr=%s)", err, errBuf.String())
 	}
-	for _, want := range []string{"Cleared the malware mark of left-pad@1.3.0 (was OSV malware advisory MAL-2025-1 and 1 more)", "Restart capgate"} {
+	for _, want := range []string{"Cleared the malware mark of left-pad@1.3.0 (was OSV malware advisory MAL-2025-1 and 1 more)", "Restart douse"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("clear-malware-mark output %q, want it to say %q", out.String(), want)
 		}
@@ -587,7 +587,7 @@ func TestCLIInspectTokenLimits(t *testing.T) {
 func TestCLIReplay(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if err := run([]string{"replay", "--json"}, &out, &errBuf); err != nil {
-		t.Fatalf("capgate replay --json failed: %v (stderr=%s)", err, errBuf.String())
+		t.Fatalf("douse replay --json failed: %v (stderr=%s)", err, errBuf.String())
 	}
 	var rep eval.ReplayReport
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
@@ -617,7 +617,7 @@ func TestCLIOSVFailModeFlag(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"name":"child-pkg","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/child-pkg/-/child-pkg-1.0.0.tgz"}}}}`)
 	}))
 	defer upstream.Close()
-	t.Setenv("GO_WANT_CAPGATE_CHILD", "1")
+	t.Setenv("GO_WANT_DOUSE_CHILD", "1")
 	t.Setenv("WANT_IGNORE_SCRIPTS", "true")
 	t.Setenv("CHILD_EXIT_CODE", "")
 
@@ -632,7 +632,7 @@ func TestCLIOSVFailModeFlag(t *testing.T) {
 		os.Args[0], "-test.run=^TestHelperChildProcess$",
 	}, &out, &errBuf)
 	if err != nil {
-		t.Fatalf("capgate run --osv-fail-mode closed failed: %v\nstderr:\n%s", err, errBuf.String())
+		t.Fatalf("douse run --osv-fail-mode closed failed: %v\nstderr:\n%s", err, errBuf.String())
 	}
 	if !strings.Contains(errBuf.String(), osvOffWarning) {
 		t.Fatalf("expected a warning that --osv-fail-mode closed does nothing with --osv=false, got stderr:\n%s", errBuf.String())
@@ -669,7 +669,7 @@ func TestCLIStartPrintsEffectiveFailModes(t *testing.T) {
 			if err := run(args, &out, &errBuf); err == nil {
 				t.Fatal("expected start to fail on an address that is taken")
 			}
-			if line := strings.TrimSpace(out.String()); !strings.HasPrefix(line, "capgate listening on ") || !strings.HasSuffix(line, tc.modes) {
+			if line := strings.TrimSpace(out.String()); !strings.HasPrefix(line, "douse listening on ") || !strings.HasSuffix(line, tc.modes) {
 				t.Fatalf("startup line = %q, want it to end with %q", line, tc.modes)
 			}
 			if got := strings.Contains(errBuf.String(), osvOffWarning); got != tc.warn {

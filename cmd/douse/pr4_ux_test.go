@@ -59,7 +59,7 @@ _password=dontleakthis
 
 	var out, errBuf bytes.Buffer
 	if err := run([]string{"doctor", "--data-dir", dataDir, "--osv=false", "--json"}, &out, &errBuf); err != nil {
-		t.Fatalf("capgate doctor --json failed: %v (stderr=%s)\nstdout:\n%s", err, errBuf.String(), out.String())
+		t.Fatalf("douse doctor --json failed: %v (stderr=%s)\nstdout:\n%s", err, errBuf.String(), out.String())
 	}
 	rawJSON := out.String()
 	// Secrets MUST NEVER appear anywhere in doctor output!
@@ -89,7 +89,7 @@ _password=dontleakthis
 	out.Reset()
 	errBuf.Reset()
 	if err := run([]string{"doctor", "--data-dir", dataDir, "--osv=false"}, &out, &errBuf); err != nil {
-		t.Fatalf("capgate doctor text failed: %v", err)
+		t.Fatalf("douse doctor text failed: %v", err)
 	}
 	if !strings.Contains(out.String(), "[PASS]") || !strings.Contains(out.String(), "loopback_self_check") {
 		t.Fatalf("unexpected doctor text output:\n%s", out.String())
@@ -176,7 +176,7 @@ func TestCLIDoctorRedactsMalformedURLsFragmentsAndHealthErrors(t *testing.T) {
 		"rediruser", "REDIRSECRET999", "QUERYSECRET", "FRAG999",
 	} {
 		if strings.Contains(combined, secret) {
-			t.Fatalf("capgate doctor leaked secret %q in output:\n%s", secret, combined)
+			t.Fatalf("douse doctor leaked secret %q in output:\n%s", secret, combined)
 		}
 	}
 	if !strings.Contains(out.String(), redactedInvalidURL) {
@@ -426,13 +426,13 @@ func TestCLIRunFailOnQuarantineDefaultAndOverride(t *testing.T) {
 	// Re-exec this test binary as the wrapped command: it fetches the quarantined
 	// tarball through NPM_CONFIG_REGISTRY and exits 0 (mimicking npm silently
 	// skipping a quarantined optional dependency).
-	t.Setenv("CAPGATE_TEST_FETCH_OPT_DEP", "1")
+	t.Setenv("DOUSE_TEST_FETCH_OPT_DEP", "1")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Default (--fail-on-quarantine=true): command exits 0, capgate run MUST exit 1!
+	// 1. Default (--fail-on-quarantine=true): command exits 0, douse run MUST exit 1!
 	dataDir1 := t.TempDir()
 	var out, errBuf bytes.Buffer
 	err = run([]string{
@@ -448,7 +448,7 @@ func TestCLIRunFailOnQuarantineDefaultAndOverride(t *testing.T) {
 		t.Fatalf("expected exitCodeError{1}, got %v", err)
 	}
 
-	// 2. Explicit override (--fail-on-quarantine=false): command exits 0, capgate run exits 0!
+	// 2. Explicit override (--fail-on-quarantine=false): command exits 0, douse run exits 0!
 	dataDir2 := t.TempDir()
 	out.Reset()
 	errBuf.Reset()
@@ -474,7 +474,7 @@ func asExitCode(err error, target *exitCodeError) bool {
 }
 
 func TestHelperFetchOptionalTarballAndExitZero(t *testing.T) {
-	if os.Getenv("CAPGATE_TEST_FETCH_OPT_DEP") != "1" {
+	if os.Getenv("DOUSE_TEST_FETCH_OPT_DEP") != "1" {
 		return
 	}
 	reg := strings.TrimRight(os.Getenv("NPM_CONFIG_REGISTRY"), "/")
@@ -487,6 +487,6 @@ func TestHelperFetchOptionalTarballAndExitZero(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 from capgate proxy, got %d", resp.StatusCode)
+		t.Fatalf("expected 403 from douse proxy, got %d", resp.StatusCode)
 	}
 }

@@ -83,7 +83,7 @@ func TestProxyExposesAuditSinkMetrics(t *testing.T) {
 	body, _ := io.ReadAll(mResp.Body)
 	mResp.Body.Close()
 	text := string(body)
-	if !strings.Contains(text, "capgate_audit_sink_sent_total 1") {
-		t.Fatalf("expected capgate_audit_sink_sent_total 1 in prometheus metrics:\n%s", text)
+	if !strings.Contains(text, "douse_audit_sink_sent_total 1") {
+		t.Fatalf("expected douse_audit_sink_sent_total 1 in prometheus metrics:\n%s", text)
 	}
 }

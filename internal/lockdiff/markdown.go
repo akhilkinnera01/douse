@@ -10,12 +10,12 @@ import (
 // MarkdownCommentMarker is embedded at the top of ToMarkdown output so GitHub
 // Actions workflows can update one PR comment in place instead of posting
 // duplicate comments on every push.
-const MarkdownCommentMarker = "<!-- capgate-lockdiff-comment -->"
+const MarkdownCommentMarker = "<!-- douse-lockdiff-comment -->"
 
 // ToMarkdown renders a reviewer-first PR comment summary: leads with blocking
 // changes and affected workspaces, surfaces warnings and optional policy dry-run
 // impact, and collapses clean allowed changes into a <details> block.
-func ToMarkdown(capgateVersion string, rep *Report) string {
+func ToMarkdown(douseVersion string, rep *Report) string {
 	if rep == nil {
 		return ""
 	}
@@ -42,9 +42,9 @@ func ToMarkdown(capgateVersion string, rep *Report) string {
 		statusBadge = fmt.Sprintf("Passed with %d warning(s)", rep.Warned)
 	}
 
-	fmt.Fprintf(&b, "## Capgate Lockfile Review — %s\n\n", statusBadge)
-	fmt.Fprintf(&b, "`capgate %s` · mode: `%s` · profile: `%s` · flow-diff: `%s`  \n",
-		capgateVersion, rep.Mode, rep.Profile, rep.FlowDiff)
+	fmt.Fprintf(&b, "## Douse Lockfile Review — %s\n\n", statusBadge)
+	fmt.Fprintf(&b, "`douse %s` · mode: `%s` · profile: `%s` · flow-diff: `%s`  \n",
+		douseVersion, rep.Mode, rep.Profile, rep.FlowDiff)
 	fmt.Fprintf(&b, "Diff: `%s` → `%s` · **%d changed** (%d added, %d upgraded, %d downgraded, %d integrity mutations, %d removed)\n\n",
 		escapeMDInline(rep.BaseLockfile), escapeMDInline(rep.HeadLockfile),
 		rep.TotalChanged, rep.Added, rep.Upgraded, rep.Downgraded, rep.IntegrityMutations, rep.Removed)
@@ -79,10 +79,10 @@ func ToMarkdown(capgateVersion string, rep *Report) string {
 				fmt.Fprintf(&b, "- `%s`: resolve fetch/verification error (`%s`) and re-run.\n",
 					escapeMDInline(pkgVer), escapeMDInline(it.Error))
 			} else if it.ReviewID != "" {
-				fmt.Fprintf(&b, "- `%s` (`%s`): inspect with `capgate explain %s`; if expected, approve with `capgate approve %s`.\n",
+				fmt.Fprintf(&b, "- `%s` (`%s`): inspect with `douse explain %s`; if expected, approve with `douse approve %s`.\n",
 					escapeMDInline(pkgVer), it.ReviewID, it.ReviewID, it.ReviewID)
 			} else {
-				fmt.Fprintf(&b, "- `%s`: inspect the capability delta before approving (`capgate approve %s`).\n",
+				fmt.Fprintf(&b, "- `%s`: inspect the capability delta before approving (`douse approve %s`).\n",
 					escapeMDInline(pkgVer), escapeMDInline(pkgVer))
 			}
 		}
