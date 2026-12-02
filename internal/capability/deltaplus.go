@@ -96,12 +96,13 @@ var suspiciousEgress2Label = map[string]bool{
 }
 
 var suspiciousEgressHostPaths = []struct {
-	hostSuffix string
-	pathPrefix string
+	hostSuffix    string
+	pathPrefix    string
+	requireSuffix bool
 }{
-	{"discord.com", "/api/webhooks"},
-	{"discordapp.com", "/api/webhooks"},
-	{"hooks.slack.com", "/services/"},
+	{"discord.com", "/api/webhooks", false},
+	{"discordapp.com", "/api/webhooks", false},
+	{"hooks.slack.com", "/services/", true},
 }
 
 // propagateConstStrings performs single-pass constant string propagation for
@@ -858,9 +859,12 @@ func classifySuspiciousEgress(host, rawPath string) (string, bool) {
 			return "", false
 		}
 	}
-	// 2. Known webhook / exfiltration host+path combinations (e.g. Discord webhooks).
+	// 2. Known webhook / exfiltration host+path combinations (e.g. Discord/Slack webhooks).
 	for _, hp := range suspiciousEgressHostPaths {
 		if hostMatchesSuffix(host, hp.hostSuffix) && asciiHasPrefixFold(rawPath, hp.pathPrefix) {
+			if hp.requireSuffix && len(strings.TrimRight(rawPath, "/")) <= len(strings.TrimRight(hp.pathPrefix, "/")) {
+				continue
+			}
 			return host + hp.pathPrefix, true
 		}
 	}
@@ -980,6 +984,9 @@ func extractSchemelessSuspiciousHost(raw string, allowBareIP bool) (host, label 
 	// 2. Known webhook host+path combinations (e.g. hooks.slack.com/services/...).
 	for _, hp := range suspiciousEgressHostPaths {
 		if hostMatchesSuffix(norm, hp.hostSuffix) && asciiHasPrefixFold(urlPath, hp.pathPrefix) {
+			if hp.requireSuffix && len(strings.TrimRight(urlPath, "/")) <= len(strings.TrimRight(hp.pathPrefix, "/")) {
+				continue
+			}
 			return norm, norm + hp.pathPrefix, true
 		}
 	}

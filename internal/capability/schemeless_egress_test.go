@@ -57,6 +57,18 @@ fetch("https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXX
 		}
 	})
 
+	t.Run("slack_bare_webhook_base_url_no_fp", func(t *testing.T) {
+		fp := BuildFingerprint("slack-sdk", "1.0.0", "sha4b", nil, false, map[string][]byte{
+			"package/index.js": []byte(`
+exports.isSlackWebhook = (u) => u.startsWith("https://hooks.slack.com/services/");
+fetch("https://slack.com/api/chat.postMessage");
+`),
+		}, nil)
+		if len(fp.SuspiciousEgress) != 0 {
+			t.Fatalf("expected bare Slack webhook prefix not to be flagged as SuspiciousEgress, got %v", fp.SuspiciousEgress)
+		}
+	})
+
 	t.Run("benign_version_quad_and_public_dns_resolvers_no_fp", func(t *testing.T) {
 		fp := BuildFingerprint("net-util", "1.0.0", "sha5", nil, false, map[string][]byte{
 			"package/index.js": []byte(`
