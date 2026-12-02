@@ -98,7 +98,7 @@ Large tarballs (`> 1 MiB` compressed, or declaring `Content-Length > 1 MiB`) aut
 
 ## 4. Storage Layout, Audit Integrity & Upgrades
 
-Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisory locks via `flock` on Unix / `LockFileEx` on Windows). If `~/.douse` does not exist, Douse transparently falls back to an existing `~/.capgate` store; if **both** exist, `~/.douse` takes precedence. For Docker volume migration (`capgate-data` → `douse-data`) and renamed headers/metrics/SARIF identifiers, see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate-v110--v120).
+Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisory locks via `flock` on Unix / `LockFileEx` on Windows). If `~/.douse` does not exist, Douse transparently falls back to an existing `~/.capgate` store; if **both** exist, `~/.douse` takes precedence. For Docker volume migration (`capgate-data` → `douse-data`) and renamed headers/metrics/SARIF identifiers, see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate).
 
 | Path inside `--data-dir` | Purpose | Default limit |
 |---|---|---|

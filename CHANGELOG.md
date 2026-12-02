@@ -8,7 +8,7 @@ All notable changes to `douse` (formerly `capgate`) are documented in this file.
 - **Repository, Go module & CLI renamed to `douse`:** Renamed the GitHub repository to `github.com/akhilkinnera01/douse`, updated `go.mod` and all Go imports, moved `cmd/capgate` → `cmd/douse` (`bin/douse`), renamed `policy/capgate.strict.json` → `policy/douse.strict.json`, and updated Docker, Compose, GoReleaser, CI workflows, HTTP headers (`X-Douse-*`), Prometheus metrics (`douse_*`), SARIF rules (`DOUSE000`–`DOUSE022`), PR comment markers (`<!-- douse-lockdiff-comment -->`), and Review IDs (`ds-<12hex>`).
 - **Backward compatibility preserved for upgrades:** Audit chain JSON field names remain unchanged so existing hash chains verify cleanly; `store.DefaultDir()` defaults to `~/.douse` and transparently falls back to an existing `~/.capgate` directory when `~/.douse` does not exist; `douse explain` / `douse approve` accept both canonical `ds-` and legacy `cg-` Review IDs; `DOUSE_AUDIT_WEBHOOK_SECRET` / `DOUSE_AUDIT_WEBHOOK_TOKEN` fall back to `CAPGATE_AUDIT_WEBHOOK_*`; and startup temp cleanup removes both `douse-modules-*` and legacy `capgate-modules-*`.
 
-### Upgrading from `capgate` (`v1.1.0` → `v1.2.0`)
+### Upgrading from capgate
 - **Docker named volume migration (`capgate-data` → `douse-data`):** `docker-compose.yml` now mounts `douse-data:/var/lib/douse` instead of `capgate-data:/var/lib/capgate`. Starting Compose without migrating creates a fresh empty store and leaves prior approvals, malware marks, and `audit.jsonl` in the old volume. Migrate before starting `douse`:
   ```bash
   docker compose down
