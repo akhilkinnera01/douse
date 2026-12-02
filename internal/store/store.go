@@ -1370,7 +1370,7 @@ func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte)) error {
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
 	for scanner.Scan() {
-		raw := bytes.TrimSpace(scanner.Bytes())
+		raw := scanner.Bytes()
 		if len(raw) == 0 {
 			continue
 		}
