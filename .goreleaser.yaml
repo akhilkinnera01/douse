@@ -1,15 +1,15 @@
 version: 2
 
-project_name: capgate
+project_name: douse
 
 before:
   hooks:
     - go vet ./...
 
 builds:
-  - id: capgate
-    main: ./cmd/capgate
-    binary: capgate
+  - id: douse
+    main: ./cmd/douse
+    binary: douse
     env:
       - CGO_ENABLED=0
     flags:

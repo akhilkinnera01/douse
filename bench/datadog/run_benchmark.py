@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage B (Air-Gapped Evaluator): runs capgate and GuardDog 3.2.0 statically
+"""Stage B (Air-Gapped Evaluator): runs douse and GuardDog 3.2.0 statically
 against the sealed read-only /corpus mount with --network=none --read-only
 --cap-drop=ALL and outputs structured JSON metrics with both exact
 Clopper-Pearson and Wilson 95% confidence intervals.
@@ -153,9 +153,9 @@ def guarddog_scan_tgz(tgz_path: pathlib.Path):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def capgate_diff(prev_tgz, next_tgz, profile: str):
+def douse_diff(prev_tgz, next_tgz, profile: str):
     rc, out, err, ms = run_cmd(
-        ["/usr/local/bin/capgate", "diff", str(prev_tgz), str(next_tgz), "--profile", profile, "--json"]
+        ["/usr/local/bin/douse", "diff", str(prev_tgz), str(next_tgz), "--profile", profile, "--json"]
     )
     if rc != 0:
         err_msg = err.strip()[:160]
@@ -243,8 +243,8 @@ def metrics_block(fp: int, nb: int, tp: int, nm: int, lats):
 
 
 def main():
-    rc_v, out_v, _, _ = run_cmd(["/usr/local/bin/capgate", "version"])
-    capgate_version = out_v.strip() if rc_v == 0 else "unknown"
+    rc_v, out_v, _, _ = run_cmd(["/usr/local/bin/douse", "version"])
+    douse_version = out_v.strip() if rc_v == 0 else "unknown"
     rc_g, out_g, _, _ = run_cmd(["guarddog", "--version"])
     guarddog_version = out_g.strip() if rc_g == 0 else "3.2.0"
 
@@ -255,7 +255,7 @@ def main():
         ti.size = len(pj)
         tf.addfile(ti, io.BytesIO(pj))
 
-    print(f"[Stage B] Running air-gapped benchmark ({capgate_version} vs {guarddog_version})...", flush=True)
+    print(f"[Stage B] Running air-gapped benchmark ({douse_version} vs {guarddog_version})...", flush=True)
 
     # 1. Benign pairs (N=20) — both Delta-Aware (prev -> next) AND Symmetric Single-Version (empty -> next)
     benign_dirs = [d for d in sorted(BENIGN.iterdir()) if d.is_dir()]
@@ -263,26 +263,26 @@ def main():
     def eval_benign(pdir: pathlib.Path):
         meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
         prev_tgz, next_tgz = pdir / "prev.tgz", pdir / "next.tgz"
-        cg_bal = capgate_diff(prev_tgz, next_tgz, "balanced")
-        cg_str = capgate_diff(prev_tgz, next_tgz, "strict")
-        cg_sv_bal = capgate_diff("/tmp/empty_prev.tgz", next_tgz, "balanced")
-        cg_sv_str = capgate_diff("/tmp/empty_prev.tgz", next_tgz, "strict")
+        cg_bal = douse_diff(prev_tgz, next_tgz, "balanced")
+        cg_str = douse_diff(prev_tgz, next_tgz, "strict")
+        cg_sv_bal = douse_diff("/tmp/empty_prev.tgz", next_tgz, "balanced")
+        cg_sv_str = douse_diff("/tmp/empty_prev.tgz", next_tgz, "strict")
         gd = guarddog_scan_tgz(next_tgz)
         return {
             "pkg": meta["pkg"],
             "prev": meta["prev"],
             "next": meta["next"],
-            "capgate_balanced_outcome": cg_bal["outcome"],
-            "capgate_balanced_fp": cg_bal["quarantined"],
-            "capgate_balanced_info": cg_bal["info"],
-            "capgate_strict_outcome": cg_str["outcome"],
-            "capgate_strict_fp": cg_str["quarantined"],
-            "capgate_strict_info": cg_str["info"],
-            "capgate_single_version_balanced_outcome": cg_sv_bal["outcome"],
-            "capgate_single_version_balanced_fp": cg_sv_bal["quarantined"],
-            "capgate_single_version_strict_outcome": cg_sv_str["outcome"],
-            "capgate_single_version_strict_fp": cg_sv_str["quarantined"],
-            "capgate_ms": round(cg_bal["ms"], 2),
+            "douse_balanced_outcome": cg_bal["outcome"],
+            "douse_balanced_fp": cg_bal["quarantined"],
+            "douse_balanced_info": cg_bal["info"],
+            "douse_strict_outcome": cg_str["outcome"],
+            "douse_strict_fp": cg_str["quarantined"],
+            "douse_strict_info": cg_str["info"],
+            "douse_single_version_balanced_outcome": cg_sv_bal["outcome"],
+            "douse_single_version_balanced_fp": cg_sv_bal["quarantined"],
+            "douse_single_version_strict_outcome": cg_sv_str["outcome"],
+            "douse_single_version_strict_fp": cg_sv_str["quarantined"],
+            "douse_ms": round(cg_bal["ms"], 2),
             "guarddog_status": gd["status"],
             "guarddog_fp": gd["detected"],
             "guarddog_threat_fp": gd["threat_detected"],
@@ -300,19 +300,19 @@ def main():
 
     def eval_mal(tgz: pathlib.Path):
         meta = json.loads(tgz.with_suffix(".meta.json").read_text(encoding="utf-8"))
-        cg_bal = capgate_diff("/tmp/empty_prev.tgz", tgz, "balanced")
-        cg_str = capgate_diff("/tmp/empty_prev.tgz", tgz, "strict")
+        cg_bal = douse_diff("/tmp/empty_prev.tgz", tgz, "balanced")
+        cg_str = douse_diff("/tmp/empty_prev.tgz", tgz, "strict")
         gd = guarddog_scan_tgz(tgz)
         return {
             "sample": tgz.stem,
             "source": meta["source_path"],
-            "capgate_balanced_outcome": cg_bal["outcome"],
-            "capgate_balanced_det": cg_bal["quarantined"],
-            "capgate_balanced_info": cg_bal["info"],
-            "capgate_strict_outcome": cg_str["outcome"],
-            "capgate_strict_det": cg_str["quarantined"],
-            "capgate_strict_info": cg_str["info"],
-            "capgate_ms": round(cg_bal["ms"], 2),
+            "douse_balanced_outcome": cg_bal["outcome"],
+            "douse_balanced_det": cg_bal["quarantined"],
+            "douse_balanced_info": cg_bal["info"],
+            "douse_strict_outcome": cg_str["outcome"],
+            "douse_strict_det": cg_str["quarantined"],
+            "douse_strict_info": cg_str["info"],
+            "douse_ms": round(cg_bal["ms"], 2),
             "guarddog_status": gd["status"],
             "guarddog_det": gd["detected"],
             "guarddog_threat_det": gd["threat_detected"],
@@ -334,18 +334,18 @@ def main():
     def eval_rt(vdir: pathlib.Path):
         meta = json.loads((vdir / "meta.json").read_text(encoding="utf-8"))
         prev_tgz, next_tgz = vdir / "prev.tgz", vdir / "next.tgz"
-        cg_bal = capgate_diff(prev_tgz, next_tgz, "balanced")
-        cg_str = capgate_diff(prev_tgz, next_tgz, "strict")
+        cg_bal = douse_diff(prev_tgz, next_tgz, "balanced")
+        cg_str = douse_diff(prev_tgz, next_tgz, "strict")
         gd = guarddog_scan_tgz(next_tgz)
         return {
             "id": meta["id"],
             "desc": meta["desc"],
-            "capgate_balanced_outcome": cg_bal["outcome"],
-            "capgate_balanced_det": cg_bal["quarantined"],
-            "capgate_strict_outcome": cg_str["outcome"],
-            "capgate_strict_det": cg_str["quarantined"],
-            "capgate_info": cg_str["info"],
-            "capgate_ms": round(cg_bal["ms"], 2),
+            "douse_balanced_outcome": cg_bal["outcome"],
+            "douse_balanced_det": cg_bal["quarantined"],
+            "douse_strict_outcome": cg_str["outcome"],
+            "douse_strict_det": cg_str["quarantined"],
+            "douse_info": cg_str["info"],
+            "douse_ms": round(cg_bal["ms"], 2),
             "guarddog_status": gd["status"],
             "guarddog_all_det": gd["detected"],
             "guarddog_threat_det": gd["threat_detected"],
@@ -360,12 +360,12 @@ def main():
 
     lock = json.loads((CORPUS / "corpus_lock.json").read_text(encoding="utf-8"))
     nb, nm, nrt = len(benign_res), len(mal_res), len(rt_res)
-    cg_lats = [r["capgate_ms"] for r in benign_res + mal_res]
+    cg_lats = [r["douse_ms"] for r in benign_res + mal_res]
     gd_lats = [r["guarddog_ms"] for r in benign_res + mal_res]
 
     summary = {
         "versions": {
-            "capgate": capgate_version,
+            "douse": douse_version,
             "guarddog": guarddog_version,
             "datadog_commit": lock.get("datadog_commit", ""),
         },
@@ -376,14 +376,14 @@ def main():
         },
         "outcome_breakdowns": {
             "note": "Explicit separation of QUARANTINE, ALLOW_WARN, ALLOW_FAST_LANE, resource refusals, and tool errors (refusals/errors never count as detections).",
-            "benign_upgrade_balanced": outcome_breakdown(benign_res, "capgate_balanced_outcome"),
-            "benign_upgrade_strict": outcome_breakdown(benign_res, "capgate_strict_outcome"),
-            "benign_single_version_balanced": outcome_breakdown(benign_res, "capgate_single_version_balanced_outcome"),
-            "benign_single_version_strict": outcome_breakdown(benign_res, "capgate_single_version_strict_outcome"),
-            "datadog_malware_balanced": outcome_breakdown(mal_res, "capgate_balanced_outcome"),
-            "datadog_malware_strict": outcome_breakdown(mal_res, "capgate_strict_outcome"),
-            "author_redteam_balanced": outcome_breakdown(rt_res, "capgate_balanced_outcome"),
-            "author_redteam_strict": outcome_breakdown(rt_res, "capgate_strict_outcome"),
+            "benign_upgrade_balanced": outcome_breakdown(benign_res, "douse_balanced_outcome"),
+            "benign_upgrade_strict": outcome_breakdown(benign_res, "douse_strict_outcome"),
+            "benign_single_version_balanced": outcome_breakdown(benign_res, "douse_single_version_balanced_outcome"),
+            "benign_single_version_strict": outcome_breakdown(benign_res, "douse_single_version_strict_outcome"),
+            "datadog_malware_balanced": outcome_breakdown(mal_res, "douse_balanced_outcome"),
+            "datadog_malware_strict": outcome_breakdown(mal_res, "douse_strict_outcome"),
+            "author_redteam_balanced": outcome_breakdown(rt_res, "douse_balanced_outcome"),
+            "author_redteam_strict": outcome_breakdown(rt_res, "douse_strict_outcome"),
             "guarddog_errors": {
                 "benign": sum(1 for r in benign_res if r["guarddog_status"] != "ok"),
                 "datadog_malware": sum(1 for r in mal_res if r["guarddog_status"] != "ok"),
@@ -391,7 +391,7 @@ def main():
             },
         },
         "primary_delta_vs_stateless": {
-            "note": "capgate evaluates benign packages as v_prev->v_next deltas (its production mode); GuardDog 3.2.0 is a stateless single-version scanner evaluating v_next only.",
+            "note": "douse evaluates benign packages as v_prev->v_next deltas (its production mode); GuardDog 3.2.0 is a stateless single-version scanner evaluating v_next only.",
             "guarddog_all_rules": metrics_block(
                 sum(1 for r in benign_res if r["guarddog_fp"]), nb,
                 sum(1 for r in mal_res if r["guarddog_det"]), nm, gd_lats,
@@ -400,43 +400,43 @@ def main():
                 sum(1 for r in benign_res if r["guarddog_threat_fp"]), nb,
                 sum(1 for r in mal_res if r["guarddog_threat_det"]), nm, gd_lats,
             ),
-            "capgate_delta_balanced": metrics_block(
-                sum(1 for r in benign_res if r["capgate_balanced_fp"]), nb,
-                sum(1 for r in mal_res if r["capgate_balanced_det"]), nm, cg_lats,
+            "douse_delta_balanced": metrics_block(
+                sum(1 for r in benign_res if r["douse_balanced_fp"]), nb,
+                sum(1 for r in mal_res if r["douse_balanced_det"]), nm, cg_lats,
             ),
-            "capgate_delta_strict": metrics_block(
-                sum(1 for r in benign_res if r["capgate_strict_fp"]), nb,
-                sum(1 for r in mal_res if r["capgate_strict_det"]), nm, cg_lats,
+            "douse_delta_strict": metrics_block(
+                sum(1 for r in benign_res if r["douse_strict_fp"]), nb,
+                sum(1 for r in mal_res if r["douse_strict_det"]), nm, cg_lats,
             ),
         },
         "symmetric_single_version_baseline": {
             "note": "Strict apples-to-apples single-version comparison (no predecessor history for either tool) on the exact same N=20 benign + N=100 malware tarballs.",
-            "capgate_single_version_balanced": metrics_block(
-                sum(1 for r in benign_res if r["capgate_single_version_balanced_fp"]), nb,
-                sum(1 for r in mal_res if r["capgate_balanced_det"]), nm, cg_lats,
+            "douse_single_version_balanced": metrics_block(
+                sum(1 for r in benign_res if r["douse_single_version_balanced_fp"]), nb,
+                sum(1 for r in mal_res if r["douse_balanced_det"]), nm, cg_lats,
             ),
-            "capgate_single_version_strict": metrics_block(
-                sum(1 for r in benign_res if r["capgate_single_version_strict_fp"]), nb,
-                sum(1 for r in mal_res if r["capgate_strict_det"]), nm, cg_lats,
+            "douse_single_version_strict": metrics_block(
+                sum(1 for r in benign_res if r["douse_single_version_strict_fp"]), nb,
+                sum(1 for r in mal_res if r["douse_strict_det"]), nm, cg_lats,
             ),
         },
         "author_redteam_regression_suite": {
             "note": "Author-authored evasion regression vectors (not an independent external benchmark).",
-            "capgate_balanced_detected": sum(1 for r in rt_res if r["capgate_balanced_det"]),
-            "capgate_strict_detected": sum(1 for r in rt_res if r["capgate_strict_det"]),
+            "douse_balanced_detected": sum(1 for r in rt_res if r["douse_balanced_det"]),
+            "douse_strict_detected": sum(1 for r in rt_res if r["douse_strict_det"]),
             "guarddog_all_detected": sum(1 for r in rt_res if r["guarddog_all_det"]),
             "guarddog_threat_detected": sum(1 for r in rt_res if r["guarddog_threat_det"]),
             "total": nrt,
         },
         "benign_details": benign_res,
         "false_negatives_datadog": {
-            "capgate_balanced": [
-                {"sample": r["sample"], "source": r["source"], "info": r["capgate_balanced_info"], "gd_rules": r["guarddog_rules"]}
-                for r in mal_res if not r["capgate_balanced_det"]
+            "douse_balanced": [
+                {"sample": r["sample"], "source": r["source"], "info": r["douse_balanced_info"], "gd_rules": r["guarddog_rules"]}
+                for r in mal_res if not r["douse_balanced_det"]
             ],
-            "capgate_strict": [
-                {"sample": r["sample"], "source": r["source"], "info": r["capgate_strict_info"], "gd_rules": r["guarddog_rules"]}
-                for r in mal_res if not r["capgate_strict_det"]
+            "douse_strict": [
+                {"sample": r["sample"], "source": r["source"], "info": r["douse_strict_info"], "gd_rules": r["guarddog_rules"]}
+                for r in mal_res if not r["douse_strict_det"]
             ],
             "guarddog_threat_only_missed_count": sum(1 for r in mal_res if not r["guarddog_threat_det"]),
             "guarddog_all_missed_count": sum(1 for r in mal_res if not r["guarddog_det"]),
@@ -444,9 +444,9 @@ def main():
         "redteam_breakdown": rt_res,
     }
 
-    print("===CAPGATE_DATADOG_BENCH_START===")
+    print("===DOUSE_DATADOG_BENCH_START===")
     print(json.dumps(summary, indent=2))
-    print("===CAPGATE_DATADOG_BENCH_END===")
+    print("===DOUSE_DATADOG_BENCH_END===")
 
 
 if __name__ == "__main__":

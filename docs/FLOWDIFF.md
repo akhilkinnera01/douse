@@ -41,7 +41,7 @@ A comparison that exhausts the flow analysis time budget has status `partial`. T
 
 ## Modes
 
-Set with the `flow_diff` key in a policy file, or `capgate diff --flow-diff`.
+Set with the `flow_diff` key in a policy file, or `douse diff --flow-diff`.
 
 | Mode | Effect on the decision |
 | --- | --- |
@@ -75,9 +75,9 @@ different summary format) and `partial` (one summary hit the time valve).
 
 ## Where findings show up
 
-- `capgate diff`: a `Flow Baseline` line and a `Flow Findings` list;
+- `douse diff`: a `Flow Baseline` line and a `Flow Findings` list;
   `--json` carries `delta.flow_findings` and `delta.flow_baseline`.
-- SARIF: Tier 1 and Tier 2 findings as rule `CAPGATE016`.
+- SARIF: Tier 1 and Tier 2 findings as rule `DOUSE016`.
 - The audit log: an optional `flow_findings` list per event, in every mode
   including shadow. Incomplete comparisons record `flow_baseline` as `partial` or `unavailable`. Ordinary events without either condition or findings retain the earlier audit format.
 
@@ -100,7 +100,7 @@ different summary format) and `partial` (one summary hit the time valve).
   detections.
 - `internal/eval/testdata/flowregress_manifest.tsv` with the `flowregress`
   build tag: 95 real corpus pairs pinned by sha256, run from a local
-  directory named by `CAPGATE_FLOW_CORPUS`. Under `enforce`, 8 of the 9
+  directory named by `DOUSE_FLOW_CORPUS`. Under `enforce`, 8 of the 9
   analyzable capability-reuse pairs get a Tier 1 finding. Seven of them
   (`@solana/web3.js`, five `xrpl` releases from one incident, and the
   `postmark-mcp` reconstruction) are served on the fast lane today and
@@ -120,7 +120,7 @@ Local Docker calibration compared analyzer 13 with the [phase 1 snapshot](../NEX
 | Strict | Shadow | 0 | 0 | 18 | 0 |
 | Strict | Enforce | 0 | 0 | 18 | 1 |
 
-Reproduce with `capgate calibrate --registry <snapshot-url> --packages-file bench/calibration/packages.txt --pairs 5 --concurrency 3 --profile balanced --flow-diff shadow --json`. The time budget makes partial counts load-dependent. These counts describe observed policy decisions. They do not measure overall detection recall. To run the offline proxy scenarios, use `capgate replay --flow-diff shadow` or `capgate replay --flow-diff enforce`.
+Reproduce with `douse calibrate --registry <snapshot-url> --packages-file bench/calibration/packages.txt --pairs 5 --concurrency 3 --profile balanced --flow-diff shadow --json`. The time budget makes partial counts load-dependent. These counts describe observed policy decisions. They do not measure overall detection recall. To run the offline proxy scenarios, use `douse replay --flow-diff shadow` or `douse replay --flow-diff enforce`.
 
 **Rollback.** The phase 1 binary verified a log containing ordinary events. After analyzer 13 wrote a flow finding, analyzer 13 verified the chain and the phase 1 binary refused fail-closed startup against that directory. Preserve the original snapshot and follow the [rollback procedure](../CHANGELOG.md#upgrade-and-rollback).
 
@@ -137,7 +137,7 @@ From the design review, all of these must hold first:
 - `NEW_GLOBAL_HOOK` is raised above Tier 3 only after its alias and guard
   handling passes the `axios` and `postmark-mcp` controls on real releases.
 
-Use `capgate calibrate --flow-diff shadow --json` to record per-pair coverage and findings. The
+Use `douse calibrate --flow-diff shadow --json` to record per-pair coverage and findings. The
 email classifier accepts made-up top-level domains (Tier 3 noise only);
 the original fingerprint benchmark measured 39% overhead at p90 with shared tokens.
 On the phase 3 sample, two runs measured 52.7% and 49.5% at p90. Shadow remains the default while performance varies around the 50% gate. [Phase 3 results and measurements](../bench/phase3/README.md)
@@ -188,5 +188,5 @@ On the phase 3 sample, two runs measured 52.7% and 49.5% at p90. Shadow remains 
 - Older binaries reject a policy file that sets `flow_diff` (the decoder
   disallows unknown keys).
 - Older binaries re-hash audit events without the `flow_findings` key, so
-  their `capgate audit --verify` reports a log with flow findings as
+  their `douse audit --verify` reports a log with flow findings as
   tampered. Verify with this release or later.

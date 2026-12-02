@@ -7,21 +7,21 @@ COPY go.mod ./
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/capgate ./cmd/capgate
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/douse ./cmd/douse
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
-LABEL org.opencontainers.image.title="capgate" \
+LABEL org.opencontainers.image.title="douse" \
       org.opencontainers.image.description="Zero-wait capability-delta security proxy for npm and MCP packages" \
-      org.opencontainers.image.source="https://github.com/akhilkinnera01/capgate"
+      org.opencontainers.image.source="https://github.com/akhilkinnera01/douse"
 
 USER nonroot:nonroot
-WORKDIR /var/lib/capgate
+WORKDIR /var/lib/douse
 ENV GOMEMLIMIT=384MiB
 
-COPY --from=builder /out/capgate /capgate
+COPY --from=builder /out/douse /douse
 
 EXPOSE 4873
-VOLUME ["/var/lib/capgate"]
+VOLUME ["/var/lib/douse"]
 
-ENTRYPOINT ["/capgate"]
-CMD ["start", "--addr", "0.0.0.0:4873", "--data-dir", "/var/lib/capgate", "--fail-mode", "closed", "--log-format", "json"]
+ENTRYPOINT ["/douse"]
+CMD ["start", "--addr", "0.0.0.0:4873", "--data-dir", "/var/lib/douse", "--fail-mode", "closed", "--log-format", "json"]

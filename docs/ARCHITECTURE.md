@@ -1,6 +1,6 @@
-# `capgate` Architecture
+# `douse` Architecture
 
-**`capgate`** is a local-first, zero-dependency Go security proxy for npm and Model Context Protocol (`npx` / MCP) registries. Instead of blindly imposing multi-day publish cooldowns, `capgate` performs **Zero-Wait Capability Delta (`ΔCap`) Analysis** on every requested package tarball in real time, gating installs on *what new security-relevant primitives were introduced* rather than *how many hours ago the tarball was published*.
+**`douse`** is a local-first, zero-dependency Go security proxy for npm and Model Context Protocol (`npx` / MCP) registries. Instead of blindly imposing multi-day publish cooldowns, `douse` performs **Zero-Wait Capability Delta (`ΔCap`) Analysis** on every requested package tarball in real time, gating installs on *what new security-relevant primitives were introduced* rather than *how many hours ago the tarball was published*.
 
 ---
 
@@ -18,7 +18,7 @@ Time-based publish cooldowns (e.g., `minimumReleaseAge: 4320` minutes in `pnpm` 
 
 ### How Zero-Wait `ΔCap` Solves Capability-Intent Ambiguity
 
-When `pkg@v_new` is published, `capgate` compares its static capability `Fingerprint` against the last known-good version `pkg@v_prev` (or evaluates it from scratch if `v_prev` is absent):
+When `pkg@v_new` is published, `douse` compares its static capability `Fingerprint` against the last known-good version `pkg@v_prev` (or evaluates it from scratch if `v_prev` is absent):
 
 ```
 ΔCap = Capabilities(v_new) &^ Capabilities(v_prev)
@@ -52,8 +52,8 @@ Using the `Capability` bitmask defined in [`internal/model/model.go`](../interna
 
 ```mermaid
 flowchart LR
-    Client["npm / pnpm / npx -y client"] -->|"GET /pkg/-/pkg-ver.tgz or packument"| Proxy["capgate HTTP Proxy"]
-    Proxy -->|"Check approval by exact SHA-512"| StoreRead["CAS Store (~/.capgate)"]
+    Client["npm / pnpm / npx -y client"] -->|"GET /pkg/-/pkg-ver.tgz or packument"| Proxy["douse HTTP Proxy"]
+    Proxy -->|"Check approval by exact SHA-512"| StoreRead["CAS Store (~/.douse)"]
     Proxy -->|"Coalesce concurrent requests by pkg@ver"| SF["singleflight.Group"]
     SF -->|"1 leader fetches if cache miss"| Upstream["Upstream npm Registry"]
     Upstream -->|"Bounded io.LimitReader .tgz stream"| Tar["tarball Inspector (compress/gzip + archive/tar)"]
@@ -71,18 +71,18 @@ flowchart LR
 
 #### Component Responsibilities
 
-1. **HTTP Proxy & Packument Rewriter:** Accepts npm registry HTTP requests from `npm`, `pnpm`, `yarn`, or `npx`. Packument metadata responses are rewritten so tarball download URLs route back through `capgate`, while `dist.integrity` (`sha512-...`) is preserved for SRI verification.
+1. **HTTP Proxy & Packument Rewriter:** Accepts npm registry HTTP requests from `npm`, `pnpm`, `yarn`, or `npx`. Packument metadata responses are rewritten so tarball download URLs route back through `douse`, while `dist.integrity` (`sha512-...`) is preserved for SRI verification.
 2. **Coalescing (`internal/singleflight`):** When `npm install` or CI workers resolve the same artifact concurrently across dozens of goroutines, `singleflight.Group.Do` keys on the 5-tuple `SHA-256(upstreamOrigin|pkg|ver|digest|authScope)` (preventing cross-tenant/cross-digest collisions) and executes upstream fetch, decompression, and static analysis **once** per key (with panic recovery and a global `320 MiB` default cancellable in-flight `byteBudget`, including a `64 MiB` dedicated metadata share and `256 MiB` archive share).
 3. **Streaming Tarball Inspector (`internal/tarball`):** Processes `.tgz` streams with stdlib `compress/gzip` and `archive/tar`, never invoking `tar` subprocesses. Enforces configurable zip-bomb and analysis bounds (`48 MiB` compressed, `256 MiB` uncompressed, `12,000` entries, `16 MiB` per file, `4M` tokens per file, `32M` tokens per archive), stages reachable unconventional modules referenced by `package.json` or literal relative imports in a bounded scratch file, fingerprints executables by content magic (ELF, Mach-O, PE, WASM), rejects `..`, absolute paths, escaping symlinks/hardlinks, and duplicate archive paths (`ErrDuplicatePath`), and enforces fail-closed `package.json` `name`/`version` identity validation.
 4. **Zero-Dep Lexer, Capability Analyzer & Flow Diff (`internal/lexer`, `internal/capability`, `internal/flowdiff`, `AnalyzerVersion = 15`):** Strips `//` and `/* ... */` comments with accurate 1-based line tracking, decodes ECMAScript Unicode identifier escapes (`ev\u0061l`, `\u{72}equire`), skips compile-time-only `.d.ts` ambient declarations, folds adjacent string concatenation, `[...].join()`/`.reverse().join()`, and local `const` strings, statically decodes `base64`/`hex` payloads, normalizes egress hosts per WHATWG/IDNA rules, computes full normalized coupled-file set diffs (`nextCoupled \ prevCoupled`, Rollup/Vite Base64URL & hex chunk-hash aware), tracks first-class `NonRegistryDeps`, `BinaryDigests`, and newly added registry dependencies, detects `CapDynamicReflection` and `CapDownloadExec` (including `process.getBuiltinModule`, `Module._load`, and inline `createRequire`), and builds compact per-fingerprint `FlowSummary` destination records (shipped in `shadow` mode by default; see [`docs/FLOWDIFF.md`](FLOWDIFF.md)).
-5. **Semantic MCP Diff & OSV Advisories (`internal/mcpdiff`, `internal/osv`):** Diffs agent-facing artifacts (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `mcp.json`, server `instructions`, and registered MCP tool input/output schemas & privilege annotations) using bounded order-preserving LCS alignment. The proxy looks up the requested `v_next` in `api.osv.dev` on every evaluation, fresh fetch or CAS cache hit (1.5s timeout, 10-minute TTL cache, failures never cached). All pages share the lookup deadline. The client reads up to 16 pages of at most 2 MiB each and caches only complete lookups. A confirmed malware advisory remains actionable if a later page fails. An OpenSSF `MAL-*` advisory quarantines it in every profile, ahead of SHA-512 approvals and audit-only mode, and every `v_prev` candidate is checked as well: a release carrying one is never trusted as `v_prev` when OSV answers for it. Other advisories are kept apart as CVEs, and zero-delta upgrades also query `v_prev` to classify `CVE_REMEDIATED` vs. `CVE_PERSISTS` / `CVE_INTRODUCED` (fail-open). Advisory IDs are validated, and at most 32 valid IDs of each kind are listed; the rest, and records with no valid ID, are only counted. When OSV cannot answer for the requested version or for the malware check on an older release that its verdict depends on (a `v_prev` candidate, the continuity anchor that an unseen candidate is verified against, or the aged release that keeps a request without a baseline from being judged brand-new), the failure is logged and counted in `capgate_osv_lookup_errors_total`. With `--osv-fail-mode closed` the request then answers `503`, and no audit event or decision is recorded for the requested version. With `open` (the default) the requested version is evaluated without OSV and recorded with `osv_status: unavailable`, and an older release is treated as it would be without OSV, so a candidate can still become the baseline, an anchor is still used and an aged release still counts; if the candidate becomes the baseline, the audit event records `baseline_osv_status: unavailable`. A version already quarantined for a malware advisory is the exception: under `open`, and with `--osv=false`, the proxy answers `403` for it without asking the policy engine and leaves its record in `decisions.json` as it is, so it stays off `dist-tags.latest` and out of the baseline walk, across restarts, until an OSV lookup for that version is answered without the advisory; OSV's query API leaves withdrawn advisories out, so the first answer after a withdrawal clears it. None of these lookups is cut short when the client hangs up; the OSV client's timeout bounds each one. No approval or policy file clears a malware advisory: the record keeps the advisories in `malware_advisories` through every write that is not such an answer (a revocation, a blocklist verdict, the baseline walk), each version's verdicts and walk writes are committed under a per-version lock, and the 403 and audit event of a refusal kept this way list them in `malware_advisories_on_record`. When `decisions.json` holds no records, a restart replays `audit.jsonl` and writes the malware marks it ends with back to `decisions.json`. An operator who has checked the advisory while OSV cannot answer can clear it with `capgate clear-malware-mark <pkg>@<ver> --reason "..."`, which first writes a `MALWARE_MARK_CLEARED` audit event, and then restart capgate. `--osv=false` turns off every OSV lookup, so no version is checked any more, but it does not lift a malware quarantine already recorded.
-6. **Content-Addressed Store, Trust Ledger & Tamper-Evident Audit Log (`internal/store`):** Pure Go, zero-CGO storage layout under a configurable `baseDir` (default `~/.capgate`, owner-only `0700`/`0600` permissions, per-subsystem `RWMutex`es + zero-dependency OS kernel advisory locks via `syscall.Flock` on Unix and `LockFileEx` on Windows):
+5. **Semantic MCP Diff & OSV Advisories (`internal/mcpdiff`, `internal/osv`):** Diffs agent-facing artifacts (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `mcp.json`, server `instructions`, and registered MCP tool input/output schemas & privilege annotations) using bounded order-preserving LCS alignment. The proxy looks up the requested `v_next` in `api.osv.dev` on every evaluation, fresh fetch or CAS cache hit (1.5s timeout, 10-minute TTL cache, failures never cached). All pages share the lookup deadline. The client reads up to 16 pages of at most 2 MiB each and caches only complete lookups. A confirmed malware advisory remains actionable if a later page fails. An OpenSSF `MAL-*` advisory quarantines it in every profile, ahead of SHA-512 approvals and audit-only mode, and every `v_prev` candidate is checked as well: a release carrying one is never trusted as `v_prev` when OSV answers for it. Other advisories are kept apart as CVEs, and zero-delta upgrades also query `v_prev` to classify `CVE_REMEDIATED` vs. `CVE_PERSISTS` / `CVE_INTRODUCED` (fail-open). Advisory IDs are validated, and at most 32 valid IDs of each kind are listed; the rest, and records with no valid ID, are only counted. When OSV cannot answer for the requested version or for the malware check on an older release that its verdict depends on (a `v_prev` candidate, the continuity anchor that an unseen candidate is verified against, or the aged release that keeps a request without a baseline from being judged brand-new), the failure is logged and counted in `douse_osv_lookup_errors_total`. With `--osv-fail-mode closed` the request then answers `503`, and no audit event or decision is recorded for the requested version. With `open` (the default) the requested version is evaluated without OSV and recorded with `osv_status: unavailable`, and an older release is treated as it would be without OSV, so a candidate can still become the baseline, an anchor is still used and an aged release still counts; if the candidate becomes the baseline, the audit event records `baseline_osv_status: unavailable`. A version already quarantined for a malware advisory is the exception: under `open`, and with `--osv=false`, the proxy answers `403` for it without asking the policy engine and leaves its record in `decisions.json` as it is, so it stays off `dist-tags.latest` and out of the baseline walk, across restarts, until an OSV lookup for that version is answered without the advisory; OSV's query API leaves withdrawn advisories out, so the first answer after a withdrawal clears it. None of these lookups is cut short when the client hangs up; the OSV client's timeout bounds each one. No approval or policy file clears a malware advisory: the record keeps the advisories in `malware_advisories` through every write that is not such an answer (a revocation, a blocklist verdict, the baseline walk), each version's verdicts and walk writes are committed under a per-version lock, and the 403 and audit event of a refusal kept this way list them in `malware_advisories_on_record`. When `decisions.json` holds no records, a restart replays `audit.jsonl` and writes the malware marks it ends with back to `decisions.json`. An operator who has checked the advisory while OSV cannot answer can clear it with `douse clear-malware-mark <pkg>@<ver> --reason "..."`, which first writes a `MALWARE_MARK_CLEARED` audit event, and then restart douse. `--osv=false` turns off every OSV lookup, so no version is checked any more, but it does not lift a malware quarantine already recorded.
+6. **Content-Addressed Store, Trust Ledger & Tamper-Evident Audit Log (`internal/store`):** Pure Go, zero-CGO storage layout under a configurable `baseDir` (default `~/.douse`, owner-only `0700`/`0600` permissions, per-subsystem `RWMutex`es + zero-dependency OS kernel advisory locks via `syscall.Flock` on Unix and `LockFileEx` on Windows):
    - `tarballs/sha512/<2hex>/<hex>.tgz` (bounded by configurable LRU disk quota `--max-cache-mb`, default `1024 MiB`, re-verified with SHA-512 on read)
    - `fingerprints/sha512/<2hex>/<hex>.json` (stamped with `AnalyzerVersion = 15`, bounded by `256 MiB` LRU quota)
    - `latest_index.json` (`pkg@version` -> `sha512` hex, capped at `50,000` entries, strictly ordered older semver lookups)
    - `decisions.json` (durable `TrustState` lifecycle ledger—`OBSERVED`, `ADMITTED`, `APPROVED`, `QUARANTINED`, `REVOKED`—surviving `audit.jsonl` rotation)
-   - `approvals.json` (atomic temp-file + `Sync()` + `os.Rename` persistence of `model.ApprovalRecord` with optional `ExpiresAt` TTL and `capgate revoke`)
-   - `audit.jsonl` (append-only SHA-256 `prev_hash -> entry_hash` chained `model.AuditEvent` stream with fail-closed $O(1)$ reverse-seek tail reader, startup verification, size rotation `--max-audit-mb`, and `capgate audit --verify`)
+   - `approvals.json` (atomic temp-file + `Sync()` + `os.Rename` persistence of `model.ApprovalRecord` with optional `ExpiresAt` TTL and `douse revoke`)
+   - `audit.jsonl` (append-only SHA-256 `prev_hash -> entry_hash` chained `model.AuditEvent` stream with fail-closed $O(1)$ reverse-seek tail reader, startup verification, size rotation `--max-audit-mb`, and `douse audit --verify`)
 7. **Resilience, Egress Guardrails & Observability (`internal/proxy`, `internal/policy`):** `net.Dialer.Control` SSRF IP guard (blocking loopback/RFC1918/CGNAT/cloud metadata `169.254.169.254` against DNS rebinding), redirect host allowlist + HTTPS downgrade rejection, same-origin tarball auth forwarding with strict cross-origin stripping, `64 MiB` byte-bounded auth-partitioned `packCache`, fail-closed SRI verification on both cold and warm hits, detached `singleflight` contexts, concurrency semaphore (`--max-concurrent-fetches`), global `byteBudget` (`--max-inflight-mb`), declarative policy profiles (`--profile balanced|strict|audit-only`, `--policy`, `quarantine_new_egress_hosts`, `allowed_egress_hosts`), and Prometheus exposition at `GET /metrics?format=prometheus`.
 
 ---
@@ -129,8 +129,8 @@ stateDiagram-v2
 
 | `model.DecisionKind` Constant | String Value | HTTP Outcome | Trigger Condition | Operational Meaning |
 | --- | --- | --- | --- | --- |
-| `DecisionAllowApproved` | `ALLOW_APPROVED` | `200 OK` | `approval != nil && approval.SHA512 == next.SHA512`, with no blocklist match and no OSV `MAL-*` advisory | Human explicitly audited and pinned this exact tarball digest via `capgate approve <pkg>@<ver> --sha512 <hash>`. |
-| `DecisionQuarantine` | `QUARANTINE` | `403 Forbidden` | OSV `MAL-*` advisory on the exact version (or one recorded for it, while OSV gives no answer) or blocklist match (in every profile, whatever the approvals), behavioral coupling, new install hook/`binding.gyp`, obfuscation+exec, MCP rug-pull diff, or risky brand-new/slopsquat package | Blocked immediately regardless of package age or Sigstore status. Emits up to five `ForensicLines` (file, line, reason and code snippet for each finding) plus the exact approval command. A malware advisory or blocklist match lists the advisory IDs or the matching pattern instead, with no approval command, because no approval clears it. A refusal kept for a malware advisory on record says what clears it: an answered OSV lookup, or `capgate clear-malware-mark` and a restart. |
+| `DecisionAllowApproved` | `ALLOW_APPROVED` | `200 OK` | `approval != nil && approval.SHA512 == next.SHA512`, with no blocklist match and no OSV `MAL-*` advisory | Human explicitly audited and pinned this exact tarball digest via `douse approve <pkg>@<ver> --sha512 <hash>`. |
+| `DecisionQuarantine` | `QUARANTINE` | `403 Forbidden` | OSV `MAL-*` advisory on the exact version (or one recorded for it, while OSV gives no answer) or blocklist match (in every profile, whatever the approvals), behavioral coupling, new install hook/`binding.gyp`, obfuscation+exec, MCP rug-pull diff, or risky brand-new/slopsquat package | Blocked immediately regardless of package age or Sigstore status. Emits up to five `ForensicLines` (file, line, reason and code snippet for each finding) plus the exact approval command. A malware advisory or blocklist match lists the advisory IDs or the matching pattern instead, with no approval command, because no approval clears it. A refusal kept for a malware advisory on record says what clears it: an answered OSV lookup, or `douse clear-malware-mark` and a restart. |
 | `DecisionAllowWarn` | `ALLOW_WARN` | `200 OK` | Non-zero `delta.Added` without hard-quarantine triggers (e.g., adding `CapEnvAccess` alone) | Allowed with a logged warning in `audit.jsonl` and `PolicyDecision.Reason`. |
 | `DecisionAllowFastLane` | `ALLOW_FAST_LANE` | `200 OK` | `delta.Added == 0` and no `MCPDiffs` / brand-new hard triggers | Zero new capabilities introduced vs. `v_prev`. Instant 0-minute pass (and notes `CVEList` context when `len(cves) > 0`). |
 
@@ -142,18 +142,18 @@ A release can reuse a capability it already had to reach somewhere new, such as 
 
 ## 3. Realistic Usage Patterns
 
-### Ephemeral Wrapper (`capgate run -- <cmd>`)
+### Ephemeral Wrapper (`douse run -- <cmd>`)
 
-For zero-config daily use without mutating `~/.npmrc` (and without interfering with `npm publish` or private registries), `capgate run` binds an ephemeral loopback listener (`127.0.0.1:0`), injects `NPM_CONFIG_REGISTRY` and `NPM_CONFIG_IGNORE_SCRIPTS=true`, runs the wrapped command, prints a decision summary, and shuts down cleanly while preserving the child exit code:
+For zero-config daily use without mutating `~/.npmrc` (and without interfering with `npm publish` or private registries), `douse run` binds an ephemeral loopback listener (`127.0.0.1:0`), injects `NPM_CONFIG_REGISTRY` and `NPM_CONFIG_IGNORE_SCRIPTS=true`, runs the wrapped command, prints a decision summary, and shuts down cleanly while preserving the child exit code:
 
 ```bash
-capgate run -- npm install lodash zod
-capgate run -- npx -y @org/tool-mcp@latest
+douse run -- npm install lodash zod
+douse run -- npx -y @org/tool-mcp@latest
 ```
 
 ### Local Developer Daemon (`~/.npmrc`)
 
-Run `capgate start --addr 127.0.0.1:4873 --fail-mode closed` on loopback and point npm/pnpm at it (read-only passthrough is enabled for `/-/ping`, `/-/v1/search`, and `/-/npm/v1/security/*` audit endpoints, while `PUT`/`DELETE` publish calls return `405 Method Not Allowed`):
+Run `douse start --addr 127.0.0.1:4873 --fail-mode closed` on loopback and point npm/pnpm at it (read-only passthrough is enabled for `/-/ping`, `/-/v1/search`, and `/-/npm/v1/security/*` audit endpoints, while `PUT`/`DELETE` publish calls return `405 Method Not Allowed`):
 
 ```ini
 # ~/.npmrc
@@ -163,7 +163,7 @@ registry=http://127.0.0.1:4873/
 When a routine install hits a blocked update, the developer inspects the `file:line` forensic output and, if legitimate, pins an approval to that exact SHA-512:
 
 ```bash
-capgate approve acme-mcp-server@1.4.2 --sha512 <sha512-hex> --reason "Reviewed telemetry addition in src/client.ts:42"
+douse approve acme-mcp-server@1.4.2 --sha512 <sha512-hex> --reason "Reviewed telemetry addition in src/client.ts:42"
 ```
 
 Because approvals bind to `SHA512`—not just `pkg@version`—an attacker who unpublishes/re-publishes or serves a different tarball under the same version tag invalidates the approval automatically.
@@ -176,25 +176,25 @@ MCP clients (Claude Desktop, Cursor, Antigravity, Codex) frequently spawn server
 NPM_CONFIG_REGISTRY=http://127.0.0.1:4873/ npx -y @org/tool-mcp@latest
 ```
 
-`capgate` inspects both the JavaScript bundle *and* any bundled `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `mcp.json`, or `server.tool(...)` descriptions before `npx` ever executes the downloaded package.
+`douse` inspects both the JavaScript bundle *and* any bundled `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `mcp.json`, or `server.tool(...)` descriptions before `npx` ever executes the downloaded package.
 
 ### Ephemeral CI/CD Proxy
 
-In GitHub Actions or self-hosted runners, start `capgate` as a background step bound to `127.0.0.1`, cache `~/.capgate/fingerprints` and `~/.capgate/tarballs` across workflow runs (keyed by workflow/lockfile), and point `npm ci` / `pnpm install --frozen-lockfile` at the local proxy. On `QUARANTINE`, CI fails deterministically with `ForensicLines` in the job log, and `audit.jsonl` can be uploaded as a build artifact.
+In GitHub Actions or self-hosted runners, start `douse` as a background step bound to `127.0.0.1`, cache `~/.douse/fingerprints` and `~/.douse/tarballs` across workflow runs (keyed by workflow/lockfile), and point `npm ci` / `pnpm install --frozen-lockfile` at the local proxy. On `QUARANTINE`, CI fails deterministically with `ForensicLines` in the job log, and `audit.jsonl` can be uploaded as a build artifact.
 
 ---
 
 ## 4. Scaling Path: Laptop Daemon to Organization-Wide CI Mirror
 
-`capgate` intentionally keeps the single-node developer experience free of Docker, SQLite/CGO, or Redis. Every subsystem maps cleanly to a distributed equivalent when scaling from one MacBook Air to an enterprise CI mirror:
+`douse` intentionally keeps the single-node developer experience free of Docker, SQLite/CGO, or Redis. Every subsystem maps cleanly to a distributed equivalent when scaling from one MacBook Air to an enterprise CI mirror:
 
-| Subsystem | Single-Node Daemon (`~/.capgate`) | Org-Wide CI Registry Mirror |
+| Subsystem | Single-Node Daemon (`~/.douse`) | Org-Wide CI Registry Mirror |
 | --- | --- | --- |
-| **Ingress / TLS / Auth** | Direct `http.Server` on `127.0.0.1:4873` | Stateless Go `capgate` replicas behind **Envoy / AWS ALB** terminating mTLS or OIDC workload tokens |
+| **Ingress / TLS / Auth** | Direct `http.Server` on `127.0.0.1:4873` | Stateless Go `douse` replicas behind **Envoy / AWS ALB** terminating mTLS or OIDC workload tokens |
 | **Request Coalescing** | In-process `internal/singleflight.Group` | **Envoy consistent-hash routing** by `pkg@ver` (for cache locality) backed by a **Redis `SET NX PX` distributed lock** + pub/sub waiter |
 | **Tarball & Fingerprint CAS** | Local filesystem `tarballs/sha512/<2hex>/<hex>.tgz` & `fingerprints/...` | **S3 / GCS bucket** with content-addressed keys (`sha512/<2hex>/<hex>.tgz`) + local NVMe LRU read-through cache on each pod |
 | **Capability & Approval Ledger** | `latest_index.json` + atomic `approvals.json` + `audit.jsonl` | **PostgreSQL** (`fingerprints`, `latest_index`, `approvals` tables with `(package, version, sha512)` primary key) + **Kafka / OpenTelemetry** audit sink |
-| **Quarantine Workflow** | CLI `capgate approve ... --sha512 ...` | **Slack / GitHub PR Approval Webhook** posting `ForensicLines` to `#sec-supply-chain` and writing signed `ApprovalRecord` rows to PostgreSQL upon security sign-off |
+| **Quarantine Workflow** | CLI `douse approve ... --sha512 ...` | **Slack / GitHub PR Approval Webhook** posting `ForensicLines` to `#sec-supply-chain` and writing signed `ApprovalRecord` rows to PostgreSQL upon security sign-off |
 
 Because the static analyzer (`lexer`, `capability`, `mcpdiff`) is pure deterministic Go with zero shared mutable state, horizontal scaling requires **no coordination during analysis**—only coalescing the initial fetch and persisting the immutable SHA-512 fingerprint once.
 
@@ -204,15 +204,15 @@ Because the static analyzer (`lexer`, `capability`, `mcpdiff`) is pure determini
 
 Honest engineering requires stating clearly where static `ΔCap` hurts UX or misses attacks:
 
-1. **Minified / Bundled JS False Positives:** Webpack/Rollup/esbuild bundles often compress runtime code onto 1–3 lines exceeding 10 KB with short identifier names and embedded base64 source maps or WASM blobs. That can trigger `CapObfuscation` (`OBFUSCATION`). When coupled with `CapCodeExec` (e.g., a legitimate CLI wrapper that shells out to `git` and ships a minified bundle), `capgate` will `QUARANTINE` the update and require a one-time `--sha512` approval.
+1. **Minified / Bundled JS False Positives:** Webpack/Rollup/esbuild bundles often compress runtime code onto 1–3 lines exceeding 10 KB with short identifier names and embedded base64 source maps or WASM blobs. That can trigger `CapObfuscation` (`OBFUSCATION`). When coupled with `CapCodeExec` (e.g., a legitimate CLI wrapper that shells out to `git` and ships a minified bundle), `douse` will `QUARANTINE` the update and require a one-time `--sha512` approval.
    - *How to be careful:* Review the exact `file:line` snippet in `ForensicLines`. Prefer packages that publish unminified ESM/CJS with separate `.map` files, or pre-approve verified vendor bundles via `approvals.json`.
-2. **Dynamic Runtime-Computed Evasion Without Root Subscripting:** `capgate v0.8.0` now catches Unicode identifier escapes (`ev\u0061l`), `[...].join()` / `.reverse().join()`, local `const` string propagation, static `base64`/`hex` decoding, computed `globalThis[...]`/`process[...]`/`module[...]` dynamic reflection, and array `String.fromCharCode` decoders (`.map`, `.apply`, spread, arithmetic/XOR). However, `capgate` is still a static analyzer—not a JavaScript symbolic interpreter or VM sandbox. Heavily virtualized custom JS bytecode VMs or runtime XOR decoders that never touch `globalThis[...]`/`process[...]` and stay below entropy thresholds can evade static matching.
-   - *How to be careful:* Treat `capgate` as a high-signal static admission gate paired with runtime isolation, never as a solo runtime sandbox.
+2. **Dynamic Runtime-Computed Evasion Without Root Subscripting:** `douse v0.8.0` now catches Unicode identifier escapes (`ev\u0061l`), `[...].join()` / `.reverse().join()`, local `const` string propagation, static `base64`/`hex` decoding, computed `globalThis[...]`/`process[...]`/`module[...]` dynamic reflection, and array `String.fromCharCode` decoders (`.map`, `.apply`, spread, arithmetic/XOR). However, `douse` is still a static analyzer—not a JavaScript symbolic interpreter or VM sandbox. Heavily virtualized custom JS bytecode VMs or runtime XOR decoders that never touch `globalThis[...]`/`process[...]` and stay below entropy thresholds can evade static matching.
+   - *How to be careful:* Treat `douse` as a high-signal static admission gate paired with runtime isolation, never as a solo runtime sandbox.
 3. **Lockfile Exact-Pin Mismatch UX:** When `package-lock.json` or `pnpm-lock.yaml` pins a newly quarantined version, `npm ci` will fail with a `403 Forbidden` (instead of silently falling back to `v_prev`, because lockfile integrity pins forbid silent version substitution).
    - *How to be careful:* In CI, fail fast on `403` and surface `ForensicLines` directly in the PR check; do not configure `npm` to retry indefinitely against `403`.
-4. **Cold-Cache First-Fetch Latency:** On a brand-new machine or wiped CI cache, `capgate` must stream and inspect every tarball in the dependency tree (and for updates, fetch `v_prev` if not yet fingerprinted) before returning `200 OK`. Large monorepo installs (`1,000+` packages) will see higher first-run latency than a pass-through CDN, though warm CAS hits bypass analysis completely.
-   - *How to be careful:* Persist `~/.capgate/fingerprints` and `~/.capgate/tarballs` in CI caches alongside `node_modules` / npm cache.
-5. **Defense-in-Depth Is Mandatory:** `capgate` inspects packages *before* `npm` writes them to `node_modules`, **not** while Node.js executes them. It is **not** a substitute for:
+4. **Cold-Cache First-Fetch Latency:** On a brand-new machine or wiped CI cache, `douse` must stream and inspect every tarball in the dependency tree (and for updates, fetch `v_prev` if not yet fingerprinted) before returning `200 OK`. Large monorepo installs (`1,000+` packages) will see higher first-run latency than a pass-through CDN, though warm CAS hits bypass analysis completely.
+   - *How to be careful:* Persist `~/.douse/fingerprints` and `~/.douse/tarballs` in CI caches alongside `node_modules` / npm cache.
+5. **Defense-in-Depth Is Mandatory:** `douse` inspects packages *before* `npm` writes them to `node_modules`, **not** while Node.js executes them. It is **not** a substitute for:
    - Setting `ignore-scripts=true` in `.npmrc` for untrusted environments (blocking install hooks even for pre-approved packages).
    - OS/container network egress policies (firewall / Cilium / sandbox) in CI and agent runtimes.
    - Lockfile enforcement (`npm ci` / `--frozen-lockfile`) and OS-level isolation for MCP servers.

@@ -1,6 +1,6 @@
-# `capgate` Engineering Case Studies
+# `douse` Engineering Case Studies
 
-Real failures, independent security audit findings, concrete code fixes, and verified Docker benchmark proof collected while hardening `capgate` from `v0.2.0` through `v0.8.0`.
+Real failures, independent security audit findings, concrete code fixes, and verified Docker benchmark proof collected while hardening `douse` from `v0.2.0` through `v0.8.0`.
 
 ---
 
@@ -10,8 +10,8 @@ Real failures, independent security audit findings, concrete code fixes, and ver
 Synthetic fixtures cannot capture multi-megabyte production npm packages (`@anthropic-ai/sdk`, `react-dom`, `zod`, `vite`, `vitest`, `playwright-core`, `webpack`, `ioredis`, `mysql2`). Single-version static scanners flag legitimate capability-rich libraries at 25%–85% FPR, making inline blocking unusable.
 
 ### Iterative Real-World Discovery & Resolution
-1. **`v0.3.0` Live `npm install` (`function-bind@1.1.2`):** Live `capgate run --profile strict -- npm install lodash zod axios` quarantined `function-bind@1.1.2` (~100M weekly downloads) because it added `"prepublish"`. Per the npm 5+ spec, `prepublish` never executes on registry tarball installs. Removing `prepublish` eliminated the false positive while keeping `preinstall`, `install`, and `postinstall` strictly gated. Also split global `Store.mu` into per-subsystem `RWMutex`es after observing `zod@4.6.7` waiting ~7.8s behind CAS disk walks.
-2. **`v0.4.0` `N = 60` Calibration (`uuid@14.0.1` & `uuid@14.0.3`):** Quarantined `uuid` (~160M weekly downloads) at `3.3%` FPR because `uuid` migrated `"prepare"` from `husky` to `lefthook`. Per `npm/arborist`, `prepare` never runs on published registry tarballs (only local repos or git URLs, which `capgate` independently blocks via `NonRegistryDeps`).
+1. **`v0.3.0` Live `npm install` (`function-bind@1.1.2`):** Live `douse run --profile strict -- npm install lodash zod axios` quarantined `function-bind@1.1.2` (~100M weekly downloads) because it added `"prepublish"`. Per the npm 5+ spec, `prepublish` never executes on registry tarball installs. Removing `prepublish` eliminated the false positive while keeping `preinstall`, `install`, and `postinstall` strictly gated. Also split global `Store.mu` into per-subsystem `RWMutex`es after observing `zod@4.6.7` waiting ~7.8s behind CAS disk walks.
+2. **`v0.4.0` `N = 60` Calibration (`uuid@14.0.1` & `uuid@14.0.3`):** Quarantined `uuid` (~160M weekly downloads) at `3.3%` FPR because `uuid` migrated `"prepare"` from `husky` to `lefthook`. Per `npm/arborist`, `prepare` never runs on published registry tarballs (only local repos or git URLs, which `douse` independently blocks via `NonRegistryDeps`).
 3. **`v0.8.0` `N = 905` Production Calibration (`160` packages × `5` consecutive pairs):** Scaling calibration 15× surfaced three subtle bugs that `N = 60` had never hit:
    - **Rollup/Vite/esbuild 8-char Base64URL chunk hashes (`tsx`, `vitest`, `playwright-core`):** `normalizeCoupledFilePath` split on the first `.` and only matched hex hashes, triggering `CG-03` on every release (`base.CYbb9pQW.js -> base.CzXt2BO_.js`, `register-loq3nxmB.mjs -> register-C4vWVmug.mjs`).
    - **TypeScript `.d.ts` ambient declarations (`ioredis`):** `RedisCommander.d.ts` interface declarations of `eval(...)` emitted runtime `CODE_EXEC`.
@@ -53,11 +53,11 @@ To ensure zero host contamination and complete external reproducibility (`CG-17`
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | GuardDog 3.2.0 (`all rules`, stateless) | 17/20 | 85.0% `[62.1%, 96.8%]` | 78/100 | 78.0% `[68.6%, 85.7%]` | 82.1% | 80.0% | 513.3 / 1,468.0 ms |
 | GuardDog 3.2.0 (`threat-*`, stateless) | 5/20 | 25.0% `[8.7%, 49.1%]` | 66/100 | 66.0% `[55.9%, 75.2%]` | 93.0% | 77.2% | 513.3 / 1,468.0 ms |
-| `capgate v0.8.0` (`balanced`, single-version no `v_prev`) | 14/20 | 70.0% `[45.7%, 88.1%]` | 87/100 | 87.0% `[78.8%, 92.9%]` | 86.1% | 86.6% | 4.7 / 191.1 ms |
-| `capgate v0.8.0` (`balanced`, **delta $\Delta\text{Cap}^+$**) | **0/20** | **0.0%** `[0.0%, 16.8%]` | **87/100** | **87.0%** `[78.8%, 92.9%]` | **100.0%** | **93.1%** | **4.7 / 191.1 ms** |
-| `capgate v0.8.0` (`strict`, **delta $\Delta\text{Cap}^+$**) | 2/20 | 10.0% `[1.2%, 31.7%]` | **92/100** | **92.0%** `[84.8%, 96.5%]` | **97.9%** | **94.9%** | **4.7 / 191.1 ms** |
+| `douse v0.8.0` (`balanced`, single-version no `v_prev`) | 14/20 | 70.0% `[45.7%, 88.1%]` | 87/100 | 87.0% `[78.8%, 92.9%]` | 86.1% | 86.6% | 4.7 / 191.1 ms |
+| `douse v0.8.0` (`balanced`, **delta $\Delta\text{Cap}^+$**) | **0/20** | **0.0%** `[0.0%, 16.8%]` | **87/100** | **87.0%** `[78.8%, 92.9%]` | **100.0%** | **93.1%** | **4.7 / 191.1 ms** |
+| `douse v0.8.0` (`strict`, **delta $\Delta\text{Cap}^+$**) | 2/20 | 10.0% `[1.2%, 31.7%]` | **92/100** | **92.0%** `[84.8%, 96.5%]` | **97.9%** | **94.9%** | **4.7 / 191.1 ms** |
 
 ### Honest Takeaway
-- Comparing the single-version row (`70%` FPR) against the delta row (`0%` FPR) demonstrates empirically that **historical $\Delta\text{Cap}^+$ diffing**—not relaxed detection—drives `capgate`'s low false-positive rate.
-- On the 100 real Datadog samples, 7 of `capgate strict`'s 8 misses also produced zero findings in GuardDog `all rules` (zero-code transitive wrappers/placeholders), while 1 (`@wizloft/harness`) triggered GuardDog non-threat capability rules.
-- Running `capgate` inline as the zero-wait registry proxy paired with `npm config set ignore-scripts true`, frozen lockfiles, and offline deep scanners provides the strongest defense-in-depth posture.
+- Comparing the single-version row (`70%` FPR) against the delta row (`0%` FPR) demonstrates empirically that **historical $\Delta\text{Cap}^+$ diffing**—not relaxed detection—drives `douse`'s low false-positive rate.
+- On the 100 real Datadog samples, 7 of `douse strict`'s 8 misses also produced zero findings in GuardDog `all rules` (zero-code transitive wrappers/placeholders), while 1 (`@wizloft/harness`) triggered GuardDog non-threat capability rules.
+- Running `douse` inline as the zero-wait registry proxy paired with `npm config set ignore-scripts true`, frozen lockfiles, and offline deep scanners provides the strongest defense-in-depth posture.

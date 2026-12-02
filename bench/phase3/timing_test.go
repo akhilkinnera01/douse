@@ -13,15 +13,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/store"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 func TestMeasurePhaseThreeFingerprintTime(t *testing.T) {
-	cache := os.Getenv("CAPGATE_PHASE3_CACHE")
+	cache := os.Getenv("DOUSE_PHASE3_CACHE")
 	if cache == "" {
-		t.Fatal("set CAPGATE_PHASE3_CACHE to the verified snapshot directory")
+		cache = os.Getenv("CAPGATE_PHASE3_CACHE")
+	}
+	if cache == "" {
+		t.Fatal("set DOUSE_PHASE3_CACHE to the verified snapshot directory")
 	}
 	file, err := os.Open("releases.tsv")
 	if err != nil {
