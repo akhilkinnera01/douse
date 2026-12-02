@@ -19,6 +19,7 @@ const (
 	defaultMaxSlopsquatDistance = 2
 	maxForensicEvidenceLines    = 5
 	maxSnippetLen               = 80
+	platformBinaryCooldown      = 72 * time.Hour
 )
 
 // Options configures policy Engine behavior.
@@ -30,6 +31,7 @@ type Options struct {
 	QuarantineBrandNewWithAnyCap      bool
 	QuarantineNewEgressHosts          bool
 	QuarantinePlatformBinaryRecompile bool
+	AllowYoungPlatformBinaryRecompile bool
 	AllowedEgressHosts                []string
 	BlockedPackages                   []string
 	DenyCapabilities                  model.Capability
@@ -389,6 +391,14 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if len(delta.ChangedBinaries) > 0 {
 		if !delta.PlatformBinaryRecompile || e.opts.QuarantinePlatformBinaryRecompile || e.opts.QuarantineOnAnyAddedCapability {
 			reasons = append(reasons, fmt.Sprintf("native or WebAssembly binary introduced or modified (%s)", strings.Join(delta.ChangedBinaries, ", ")))
+		} else if !e.opts.AllowYoungPlatformBinaryRecompile {
+			now := time.Now()
+			if e.opts.Now != nil {
+				now = e.opts.Now()
+			}
+			if next.PublishedAt.IsZero() || now.Sub(next.PublishedAt) < platformBinaryCooldown {
+				reasons = append(reasons, fmt.Sprintf("platform binary recompiled in release younger than 72h (%s); approve with `capgate approve` or override with --allow-young-platform-binary", strings.Join(delta.ChangedBinaries, ", ")))
+			}
 		}
 	} else if delta.Added.Has(model.CapNativeBinary) || (prev == nil && next.Capabilities.Has(model.CapNativeBinary)) {
 		reasons = append(reasons, "precompiled native binary (.node) introduced")

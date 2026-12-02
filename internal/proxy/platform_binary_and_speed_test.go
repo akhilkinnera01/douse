@@ -90,6 +90,7 @@ func TestPlatformBinaryPackageContinuityAndGuards(t *testing.T) {
 	v02510 := buildPlatformBinaryTarball(t, pkg, "0.25.10", osSel, cpuSel, nil, map[string][]byte{"bin/esbuild": makeFakeELF("0.25.10")})
 	v02511 := buildPlatformBinaryTarball(t, pkg, "0.25.11", osSel, cpuSel, nil, map[string][]byte{"bin/esbuild": makeFakeELF("0.25.11")})
 	v02512 := buildPlatformBinaryTarball(t, pkg, "0.25.12", osSel, cpuSel, nil, map[string][]byte{"bin/esbuild": makeFakeELF("0.25.12")})
+	v02516Young := buildPlatformBinaryTarball(t, pkg, "0.25.16", osSel, cpuSel, nil, map[string][]byte{"bin/esbuild": makeFakeELF("0.25.16-young-swap")})
 	// Attack variants built on top of legitimate 0.25.11:
 	v02513ExtraBin := buildPlatformBinaryTarball(t, pkg, "0.25.13", osSel, cpuSel, nil, map[string][]byte{
 		"bin/esbuild": makeFakeELF("0.25.13"),
@@ -121,6 +122,7 @@ func TestPlatformBinaryPackageContinuityAndGuards(t *testing.T) {
 		"/@esbuild/linux-x64/-/linux-x64-0.25.10.tgz":    v02510,
 		"/@esbuild/linux-x64/-/linux-x64-0.25.11.tgz":    v02511,
 		"/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz":    v02512,
+		"/@esbuild/linux-x64/-/linux-x64-0.25.16.tgz":    v02516Young,
 		"/@esbuild/linux-x64/-/linux-x64-0.25.13.tgz":    v02513ExtraBin,
 		"/@esbuild/linux-x64/-/linux-x64-0.25.14.tgz":    v02514Postinstall,
 		"/@esbuild/linux-x64/-/linux-x64-0.25.15.tgz":    v02515JSNet,
@@ -158,11 +160,12 @@ func TestPlatformBinaryPackageContinuityAndGuards(t *testing.T) {
 				"time": map[string]string{
 					"0.14.0":  now.Add(-900 * time.Hour).Format(time.RFC3339),
 					"0.25.10": now.Add(-300 * time.Hour).Format(time.RFC3339),
-					"0.25.11": now.Add(-150 * time.Hour).Format(time.RFC3339),
-					"0.25.12": now.Add(-10 * time.Hour).Format(time.RFC3339),
-					"0.25.13": now.Add(-4 * time.Hour).Format(time.RFC3339),
-					"0.25.14": now.Add(-3 * time.Hour).Format(time.RFC3339),
-					"0.25.15": now.Add(-2 * time.Hour).Format(time.RFC3339),
+					"0.25.11": now.Add(-200 * time.Hour).Format(time.RFC3339),
+					"0.25.12": now.Add(-96 * time.Hour).Format(time.RFC3339),
+					"0.25.13": now.Add(-90 * time.Hour).Format(time.RFC3339),
+					"0.25.14": now.Add(-85 * time.Hour).Format(time.RFC3339),
+					"0.25.15": now.Add(-80 * time.Hour).Format(time.RFC3339),
+					"0.25.16": now.Add(-1 * time.Hour).Format(time.RFC3339),
 				},
 				"versions": map[string]any{
 					"0.14.0":  packEntry(pkg, "0.14.0", "/@esbuild/linux-x64/-/linux-x64-0.14.0.tgz"),
@@ -172,6 +175,7 @@ func TestPlatformBinaryPackageContinuityAndGuards(t *testing.T) {
 					"0.25.13": packEntry(pkg, "0.25.13", "/@esbuild/linux-x64/-/linux-x64-0.25.13.tgz"),
 					"0.25.14": packEntry(pkg, "0.25.14", "/@esbuild/linux-x64/-/linux-x64-0.25.14.tgz"),
 					"0.25.15": packEntry(pkg, "0.25.15", "/@esbuild/linux-x64/-/linux-x64-0.25.15.tgz"),
+					"0.25.16": packEntry(pkg, "0.25.16", "/@esbuild/linux-x64/-/linux-x64-0.25.16.tgz"),
 				},
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -271,6 +275,7 @@ func TestPlatformBinaryPackageContinuityAndGuards(t *testing.T) {
 		{"added_js_network_egress", "/@esbuild/linux-x64/-/linux-x64-0.25.15.tgz"},
 		{"sameelf3_binary_laundering_with_os_cpu", "/sameelf-platform/-/sameelf-platform-1.0.3.tgz"},
 		{"brand_new_platform_binary_lt_72h", "/@fresh/linux-x64/-/linux-x64-1.0.1.tgz"},
+		{"young_1h_platform_binary_swap_quarantines_by_default", "/@esbuild/linux-x64/-/linux-x64-0.25.16.tgz"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := get(bal, tc.path)
@@ -278,6 +283,39 @@ func TestPlatformBinaryPackageContinuityAndGuards(t *testing.T) {
 				t.Fatalf("%s: status = %d, want 403 QUARANTINE (body=%s)", tc.name, r.Code, r.Body.String())
 			}
 		})
+	}
+
+	// 2b. Developer override (--allow-young-platform-binary) allows 1h-old same-path recompile in Balanced mode,
+	//     but Strict mode STILL quarantines even with AllowYoungPlatformBinaryRecompile set.
+	newProxyWithOverride := func(t *testing.T, prof policy.Profile) *Server {
+		t.Helper()
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts, err := policy.OptionsForProfile(prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.AllowYoungPlatformBinaryRecompile = true
+		srv, err := NewServer(Config{
+			UpstreamURL:          upstream.URL,
+			Store:                st,
+			Engine:               policy.NewEngine(opts),
+			AllowPrivateUpstream: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv
+	}
+	balOverride := newProxyWithOverride(t, policy.ProfileBalanced)
+	if r := get(balOverride, "/@esbuild/linux-x64/-/linux-x64-0.25.16.tgz"); r.Code != http.StatusOK {
+		t.Fatalf("balanced override on 1h-old platform binary swap = %d, want 200 (body=%s)", r.Code, r.Body.String())
+	}
+	strictOverride := newProxyWithOverride(t, policy.ProfileStrict)
+	if r := get(strictOverride, "/@esbuild/linux-x64/-/linux-x64-0.25.16.tgz"); r.Code != http.StatusForbidden {
+		t.Fatalf("strict override on 1h-old platform binary swap = %d, want 403", r.Code)
 	}
 
 	// 3. Strict mode STILL quarantines @esbuild/linux-x64@0.25.12!
@@ -488,6 +526,137 @@ func TestTwoReleaseAgedGenesisPlatformBinaryPackage(t *testing.T) {
 	strict, _ := newSrv(t, policy.ProfileStrict, osv.NewClient(osv.Options{BaseURL: cleanOSV.URL, Timeout: time.Second}))
 	if r := get(strict, "/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz"); r.Code != http.StatusForbidden {
 		t.Fatalf("strict 2-release aged genesis platform binary = %d, want 403", r.Code)
+	}
+}
+
+func TestSharpSemverBinaryAndRolldownCanaryContinuity(t *testing.T) {
+	now := time.Now().UTC()
+	osSel := []string{"linux"}
+	cpuSel := []string{"x64"}
+
+	// Sharp-style version-stamped .node binary filenames (sharp-linux-x64-0.35.X.node).
+	sharpPkg := "@img/sharp-linux-x64"
+	sh34 := buildPlatformBinaryTarball(t, sharpPkg, "0.35.4", osSel, cpuSel, nil, map[string][]byte{"lib/sharp-linux-x64-0.35.4.node": makeFakeELF("s34")})
+	sh35 := buildPlatformBinaryTarball(t, sharpPkg, "0.35.5", osSel, cpuSel, nil, map[string][]byte{"lib/sharp-linux-x64-0.35.5.node": makeFakeELF("s35")})
+	sh36 := buildPlatformBinaryTarball(t, sharpPkg, "0.35.6", osSel, cpuSel, nil, map[string][]byte{"lib/sharp-linux-x64-0.35.6.node": makeFakeELF("s36")})
+	sh37Extra := buildPlatformBinaryTarball(t, sharpPkg, "0.35.7", osSel, cpuSel, nil, map[string][]byte{
+		"lib/sharp-linux-x64-0.35.7.node": makeFakeELF("s37"),
+		"lib/extra-0.35.7.node":           makeFakeELF("evil"),
+	})
+
+	// Rolldown-style package: ancient empty 0.5.0-canary followed by years of native releases.
+	rollPkg := "@rolldown/binding-linux-x64-gnu"
+	rCanary := buildPlatformBinaryTarball(t, rollPkg, "0.5.0-canary-20240325", osSel, cpuSel, nil, map[string][]byte{"README.md": []byte("# canary\n")})
+	r100 := buildPlatformBinaryTarball(t, rollPkg, "1.0.0", osSel, cpuSel, nil, map[string][]byte{"rolldown-binding.linux-x64-gnu.node": makeFakeELF("r100")})
+	r132 := buildPlatformBinaryTarball(t, rollPkg, "1.3.2", osSel, cpuSel, nil, map[string][]byte{"rolldown-binding.linux-x64-gnu.node": makeFakeELF("r132")})
+	r133 := buildPlatformBinaryTarball(t, rollPkg, "1.3.3", osSel, cpuSel, nil, map[string][]byte{"rolldown-binding.linux-x64-gnu.node": makeFakeELF("r133")})
+	r134 := buildPlatformBinaryTarball(t, rollPkg, "1.3.4", osSel, cpuSel, nil, map[string][]byte{"rolldown-binding.linux-x64-gnu.node": makeFakeELF("r134")})
+
+	tarballs := map[string][]byte{
+		"/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.4.tgz":                        sh34,
+		"/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz":                        sh35,
+		"/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz":                        sh36,
+		"/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.7.tgz":                        sh37Extra,
+		"/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-0.5.0-canary.tgz": rCanary,
+		"/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.0.0.tgz":        r100,
+		"/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.3.2.tgz":        r132,
+		"/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.3.3.tgz":        r133,
+		"/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.3.4.tgz":        r134,
+	}
+
+	var upstream *httptest.Server
+	packEntry := func(name, ver, tgzPath string) map[string]any {
+		return map[string]any{
+			"name":    name,
+			"version": ver,
+			"dist": map[string]any{
+				"tarball":   upstream.URL + tgzPath,
+				"integrity": platformTestSRI(tarballs[tgzPath]),
+			},
+		}
+	}
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if data, ok := tarballs[r.URL.Path]; ok {
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(data)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/@img/sharp-linux-x64", "/@img%2fsharp-linux-x64", "/@img%2Fsharp-linux-x64":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      sharpPkg,
+				"dist-tags": map[string]string{"latest": "0.35.6"},
+				"time": map[string]string{
+					"0.35.4": now.Add(-600 * time.Hour).Format(time.RFC3339),
+					"0.35.5": now.Add(-400 * time.Hour).Format(time.RFC3339),
+					"0.35.6": now.Add(-120 * time.Hour).Format(time.RFC3339),
+					"0.35.7": now.Add(-100 * time.Hour).Format(time.RFC3339),
+				},
+				"versions": map[string]any{
+					"0.35.4": packEntry(sharpPkg, "0.35.4", "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.4.tgz"),
+					"0.35.5": packEntry(sharpPkg, "0.35.5", "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz"),
+					"0.35.6": packEntry(sharpPkg, "0.35.6", "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz"),
+					"0.35.7": packEntry(sharpPkg, "0.35.7", "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.7.tgz"),
+				},
+			})
+		case "/@rolldown/binding-linux-x64-gnu", "/@rolldown%2fbinding-linux-x64-gnu", "/@rolldown%2Fbinding-linux-x64-gnu":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      rollPkg,
+				"dist-tags": map[string]string{"latest": "1.3.4"},
+				"time": map[string]string{
+					"0.5.0-canary-20240325": now.Add(-12000 * time.Hour).Format(time.RFC3339),
+					"1.0.0":                 now.Add(-4000 * time.Hour).Format(time.RFC3339),
+					"1.3.2":                 now.Add(-400 * time.Hour).Format(time.RFC3339),
+					"1.3.3":                 now.Add(-200 * time.Hour).Format(time.RFC3339),
+					"1.3.4":                 now.Add(-100 * time.Hour).Format(time.RFC3339),
+				},
+				"versions": map[string]any{
+					"0.5.0-canary-20240325": packEntry(rollPkg, "0.5.0-canary-20240325", "/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-0.5.0-canary.tgz"),
+					"1.0.0":                 packEntry(rollPkg, "1.0.0", "/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.0.0.tgz"),
+					"1.3.2":                 packEntry(rollPkg, "1.3.2", "/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.3.2.tgz"),
+					"1.3.3":                 packEntry(rollPkg, "1.3.3", "/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.3.3.tgz"),
+					"1.3.4":                 packEntry(rollPkg, "1.3.4", "/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.3.4.tgz"),
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := policy.OptionsForProfile(policy.ProfileBalanced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{
+		UpstreamURL:          upstream.URL,
+		Store:                st,
+		Engine:               policy.NewEngine(opts),
+		AllowPrivateUpstream: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(p string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873"+p, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if r := get("/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz"); r.Code != http.StatusOK {
+		t.Fatalf("sharp semver binary continuity = %d, want 200 (body=%s)", r.Code, r.Body.String())
+	}
+	if r := get("/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.7.tgz"); r.Code != http.StatusForbidden {
+		t.Fatalf("sharp added extra binary = %d, want 403", r.Code)
+	}
+	if r := get("/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.3.4.tgz"); r.Code != http.StatusOK {
+		t.Fatalf("rolldown ancient canary continuity = %d, want 200 (body=%s)", r.Code, r.Body.String())
 	}
 }
 

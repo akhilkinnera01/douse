@@ -30,6 +30,7 @@ type PolicyFile struct {
 	QuarantineBrandNewWithAnyCap      *bool    `json:"quarantine_brand_new_with_any_cap,omitempty"`
 	QuarantineNewEgressHosts          *bool    `json:"quarantine_new_egress_hosts,omitempty"`
 	QuarantinePlatformBinaryRecompile *bool    `json:"quarantine_platform_binary_recompile,omitempty"`
+	AllowYoungPlatformBinaryRecompile *bool    `json:"allow_young_platform_binary_recompile,omitempty"`
 	AllowedEgressHosts                []string `json:"allowed_egress_hosts,omitempty"`
 	MaxSlopsquatDistance              *int     `json:"max_slopsquat_distance,omitempty"`
 	FlowDiff                          string   `json:"flow_diff,omitempty"`
@@ -124,6 +125,9 @@ func LoadPolicyFile(path string, base Options) (Options, error) {
 	}
 	if pf.QuarantinePlatformBinaryRecompile != nil {
 		opts.QuarantinePlatformBinaryRecompile = *pf.QuarantinePlatformBinaryRecompile
+	}
+	if pf.AllowYoungPlatformBinaryRecompile != nil {
+		opts.AllowYoungPlatformBinaryRecompile = *pf.AllowYoungPlatformBinaryRecompile
 	}
 	for _, host := range pf.AllowedEgressHosts {
 		if trimmed := strings.ToLower(strings.TrimSpace(host)); trimmed != "" {
