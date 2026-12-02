@@ -285,6 +285,148 @@ func TestPlatformBinaryPackageContinuityAndGuards(t *testing.T) {
 	}
 }
 
+func TestTwoReleaseAgedGenesisPlatformBinaryPackage(t *testing.T) {
+	now := time.Now().UTC()
+	osSel := []string{"linux"}
+	cpuSel := []string{"x64"}
+
+	// Two-release aged genesis platform binary (e.g. @typescript/typescript-linux-x64: 7.0.1-rc -> 7.0.2).
+	tsPkg := "@typescript/typescript-linux-x64"
+	tsRC := buildPlatformBinaryTarball(t, tsPkg, "7.0.1-rc", osSel, cpuSel, nil, map[string][]byte{"lib/tsc": makeFakeELF("tsc-7.0.1-rc")})
+	ts702 := buildPlatformBinaryTarball(t, tsPkg, "7.0.2", osSel, cpuSel, nil, map[string][]byte{"lib/tsc": makeFakeELF("tsc-7.0.2")})
+
+	// Single-release aged platform binary with no predecessor must STILL quarantine.
+	singlePkg := "@single/linux-x64"
+	single100 := buildPlatformBinaryTarball(t, singlePkg, "1.0.0", osSel, cpuSel, nil, map[string][]byte{"bin/one": makeFakeELF("one")})
+
+	// Escalation with an unavailable binary-free 0.9.0 in packument must NOT treat 1.0.0 as genesis!
+	missingOrigPkg := "@missing-orig/linux-x64"
+	mo100 := buildPlatformBinaryTarball(t, missingOrigPkg, "1.0.0", osSel, cpuSel, nil, map[string][]byte{"bin/x": makeFakeELF("m1")})
+	mo101 := buildPlatformBinaryTarball(t, missingOrigPkg, "1.0.1", osSel, cpuSel, nil, map[string][]byte{"bin/x": makeFakeELF("m2")})
+
+	tarballs := map[string][]byte{
+		"/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.1-rc.tgz": tsRC,
+		"/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz":    ts702,
+		"/@single/linux-x64/-/linux-x64-1.0.0.tgz":                              single100,
+		"/@missing-orig/linux-x64/-/linux-x64-1.0.0.tgz":                        mo100,
+		"/@missing-orig/linux-x64/-/linux-x64-1.0.1.tgz":                        mo101,
+	}
+
+	var upstream *httptest.Server
+	packEntry := func(name, ver, tgzPath string) map[string]any {
+		dist := map[string]any{
+			"tarball": upstream.URL + tgzPath,
+		}
+		if raw, ok := tarballs[tgzPath]; ok {
+			dist["integrity"] = platformTestSRI(raw)
+		} else {
+			dist["integrity"] = platformTestSRI([]byte("missing-0.9.0"))
+		}
+		return map[string]any{
+			"name":    name,
+			"version": ver,
+			"dist":    dist,
+		}
+	}
+
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if data, ok := tarballs[r.URL.Path]; ok {
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(data)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/@typescript/typescript-linux-x64", "/@typescript%2ftypescript-linux-x64", "/@typescript%2Ftypescript-linux-x64":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      tsPkg,
+				"dist-tags": map[string]string{"latest": "7.0.2"},
+				"time": map[string]string{
+					"7.0.1-rc": now.Add(-120 * 24 * time.Hour).Format(time.RFC3339),
+					"7.0.2":    now.Add(-90 * 24 * time.Hour).Format(time.RFC3339),
+				},
+				"versions": map[string]any{
+					"7.0.1-rc": packEntry(tsPkg, "7.0.1-rc", "/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.1-rc.tgz"),
+					"7.0.2":    packEntry(tsPkg, "7.0.2", "/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz"),
+				},
+			})
+		case "/@single/linux-x64", "/@single%2flinux-x64", "/@single%2Flinux-x64":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      singlePkg,
+				"dist-tags": map[string]string{"latest": "1.0.0"},
+				"time": map[string]string{
+					"1.0.0": now.Add(-120 * 24 * time.Hour).Format(time.RFC3339),
+				},
+				"versions": map[string]any{
+					"1.0.0": packEntry(singlePkg, "1.0.0", "/@single/linux-x64/-/linux-x64-1.0.0.tgz"),
+				},
+			})
+		case "/@missing-orig/linux-x64", "/@missing-orig%2flinux-x64", "/@missing-orig%2Flinux-x64":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      missingOrigPkg,
+				"dist-tags": map[string]string{"latest": "1.0.1"},
+				"time": map[string]string{
+					"0.9.0": now.Add(-200 * 24 * time.Hour).Format(time.RFC3339),
+					"1.0.0": now.Add(-120 * 24 * time.Hour).Format(time.RFC3339),
+					"1.0.1": now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+				},
+				"versions": map[string]any{
+					"0.9.0": packEntry(missingOrigPkg, "0.9.0", "/@missing-orig/linux-x64/-/linux-x64-0.9.0.tgz"), // 404 unavailable
+					"1.0.0": packEntry(missingOrigPkg, "1.0.0", "/@missing-orig/linux-x64/-/linux-x64-1.0.0.tgz"),
+					"1.0.1": packEntry(missingOrigPkg, "1.0.1", "/@missing-orig/linux-x64/-/linux-x64-1.0.1.tgz"),
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	newSrv := func(t *testing.T, prof policy.Profile) *Server {
+		t.Helper()
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts, err := policy.OptionsForProfile(prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL:          upstream.URL,
+			Store:                st,
+			Engine:               policy.NewEngine(opts),
+			AllowPrivateUpstream: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv
+	}
+	get := func(srv *Server, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873"+path, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	bal := newSrv(t, policy.ProfileBalanced)
+	if r := get(bal, "/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz"); r.Code != http.StatusOK {
+		t.Fatalf("balanced 2-release aged genesis platform binary = %d, want 200 (body=%s)", r.Code, r.Body.String())
+	}
+	if r := get(bal, "/@single/linux-x64/-/linux-x64-1.0.0.tgz"); r.Code != http.StatusForbidden {
+		t.Fatalf("balanced single-release aged platform binary = %d, want 403", r.Code)
+	}
+	if r := get(bal, "/@missing-orig/linux-x64/-/linux-x64-1.0.1.tgz"); r.Code == http.StatusOK {
+		t.Fatalf("balanced unavailable 0.9.0 must not bypass genesis check, got 200")
+	}
+
+	strict := newSrv(t, policy.ProfileStrict)
+	if r := get(strict, "/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz"); r.Code != http.StatusForbidden {
+		t.Fatalf("strict 2-release aged genesis platform binary = %d, want 403", r.Code)
+	}
+}
+
 func TestConcurrentSmallPackumentsAndMegaPackumentEscalation(t *testing.T) {
 	var inFlight atomic.Int32
 	var maxInFlight atomic.Int32

@@ -16,9 +16,15 @@ make build
 ./bin/capgate run -- npm install zod
 
 # 3. Try Capgate on a branch or Dependabot/Renovate PR without changing your install workflow
-./bin/capgate lockdiff --base origin/main
+./bin/capgate lockdiff --base origin/main --compare-profile strict
 
-# 4. Inspect why any package was blocked or warned and what to do next
+# 4. Scan your existing lockfile for newly disclosed OSV malware/CVEs (<1s via /v1/querybatch)
+./bin/capgate scan --lockfile package-lock.json
+
+# 5. Verify shell/IDE routing, store integrity, and loopback 200/403 enforcement
+./bin/capgate doctor
+
+# 6. Inspect why any package was blocked or warned (by package or Review ID cg-...)
 ./bin/capgate explain --last
 ```
 
@@ -115,10 +121,12 @@ Usage:
   capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif]
-  capgate explain [--last | <pkg>@<ver>] [--json] [--data-dir ~/.capgate]
+  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]
+  capgate scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.capgate] [--json|--sarif|--markdown]
+  capgate explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.capgate]
+  capgate doctor [--data-dir ~/.capgate] [--osv=true] [--json]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
-  capgate approve <pkg>@<ver> [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
+  capgate approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
   capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]
   capgate allowlist [--json] [--data-dir ~/.capgate]
@@ -156,6 +164,7 @@ By default, capgate records changes to constant destinations at supported networ
 
 ## Documentation & Roadmap
 
+- **[CI & Automation Recipes (`docs/CI_RECIPES.md`)](docs/CI_RECIPES.md)** — copy-pasteable GitHub Actions workflows for PR comments (`lockdiff --markdown`), daily lockfile monitoring (`scan`), and IDE checks (`doctor`).
 - **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)** — chronological release history (`v0.4.0`–`v1.0.0`).
 - **[Technical Whitepaper (`docs/WHITEPAPER.md`)](docs/WHITEPAPER.md)** — formal $\Delta\text{Cap}^+$ model, Guardrail Catalog, and evaluation methodology.
 - **[Threat Model (`docs/THREAT_MODEL.md`)](docs/THREAT_MODEL.md)** — trust boundaries, attacker scenarios, and residual risks.

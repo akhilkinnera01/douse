@@ -560,6 +560,9 @@ func (s *Server) needsReverification(rec model.DecisionRecord, fp *model.Fingerp
 	if rec.State != model.TrustAdmitted || rec.BaselineSource == "lockfile_seed" {
 		return false
 	}
+	if rec.BaselineSource == "aged_platform_binary_genesis" && s.cfg.Engine.QuarantinesPlatformBinaryRecompile() {
+		return true
+	}
 	if rec.TrustRules < 3 && fp.Capabilities.Has(model.CapDownloadExec) {
 		return true
 	}
@@ -895,6 +898,30 @@ func (s *Server) verifyPredecessorTrust(
 	}
 
 	if anchorMeta == nil {
+		// Consistent with anchorVouches (where an aged first release of a
+		// native-binary package anchors on age alone), a pure OS+CPU
+		// PlatformBinaryPackage that IS the package's genesis release (no
+		// strictly older version exists in the registry, so it never escalated
+		// from a binary-free release) and has been public >= 72h with OSV
+		// clear can serve as a baseline for subsequent same-path recompiles
+		// when policy allows PlatformBinaryRecompile (e.g. balanced mode for
+		// two-release native toolchains like @typescript/typescript-linux-x64).
+		if fp.PlatformBinaryPackage && publishedOutsideWindow(fp.PublishedAt) &&
+			w != nil && !hasStrictlyOlderVersion(w.versions, fp.Version) &&
+			!s.cfg.Engine.QuarantinesPlatformBinaryRecompile() {
+			if err := s.recordCandidate(model.DecisionRecord{
+				Package:        pkg,
+				Version:        fp.Version,
+				SHA512:         fp.SHA512,
+				State:          model.TrustAdmitted,
+				BaselineSource: "aged_platform_binary_genesis",
+				Reason:         fmt.Sprintf("predecessor is aged (>=72h) genesis pure platform-binary release (%s)", fp.Version),
+				TrustRules:     trustRules,
+			}, false); err != nil {
+				return false, false, "", err
+			}
+			return true, false, "aged_platform_binary_genesis", nil
+		}
 		return false, false, "unapproved predecessor holds sensitive capabilities without older continuity anchor", nil
 	}
 	anchorFP, hard, reason, err := s.loadContinuityAnchor(ctx, pkg, fp, anchorMeta, authHeaders, authScope)
@@ -975,6 +1002,15 @@ const continuityWindow = 72 * time.Hour
 // inside the window.
 func publishedOutsideWindow(publishedAt time.Time) bool {
 	return !publishedAt.IsZero() && time.Since(publishedAt) >= continuityWindow
+}
+
+func hasStrictlyOlderVersion(versions map[string]versionMeta, target string) bool {
+	for _, vm := range versions {
+		if compareSemver(vm.version, target) < 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // loadContinuityAnchor fetches and vets the older release that an unseen
