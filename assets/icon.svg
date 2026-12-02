@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="Douse icon">
+  <rect width="64" height="64" rx="14" fill="#111111"/>
+  <!-- Left boundary gate pillar (baseline v_prev) -->
+  <rect x="13" y="13" width="8" height="38" rx="1.75" fill="#F4F4F5"/>
+  <!-- Right release arc (candidate v_next), uniform 8px wall -->
+  <path d="M26 13H32C42.4934 13 51 21.5066 51 32C51 42.4934 42.4934 51 32 51H26V43H32C38.0751 43 43 38.0751 43 32C43 25.9249 38.0751 21 32 21H26V13Z" fill="#F4F4F5"/>
+  <!-- Intercepted ember spark halted inside the differential boundary -->
+  <path d="M32 25.25L38.75 32L32 38.75L25.25 32L32 25.25Z" fill="#FF694D"/>
+</svg>
