@@ -16,8 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/capgate/internal/osv"
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/capgate/internal/tarball"
 )
 
 func buildPlatformBinaryTarball(t *testing.T, pkg, ver string, osList, cpuList []string, scripts map[string]string, files map[string][]byte) []byte {
@@ -382,7 +385,18 @@ func TestTwoReleaseAgedGenesisPlatformBinaryPackage(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	newSrv := func(t *testing.T, prof policy.Profile) *Server {
+	cleanOSV := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"vulns":[]}`))
+	}))
+	defer cleanOSV.Close()
+
+	downOSV := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer downOSV.Close()
+
+	newSrv := func(t *testing.T, prof policy.Profile, osvClient *osv.Client) (*Server, *store.Store) {
 		t.Helper()
 		st, err := store.New(t.TempDir())
 		if err != nil {
@@ -392,16 +406,19 @@ func TestTwoReleaseAgedGenesisPlatformBinaryPackage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		opts.OSVClient = osvClient
 		srv, err := NewServer(Config{
 			UpstreamURL:          upstream.URL,
 			Store:                st,
 			Engine:               policy.NewEngine(opts),
+			OSVClient:            osvClient,
+			OSVFailMode:          FailOpen,
 			AllowPrivateUpstream: true,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return srv
+		return srv, st
 	}
 	get := func(srv *Server, path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873"+path, nil)
@@ -410,9 +427,9 @@ func TestTwoReleaseAgedGenesisPlatformBinaryPackage(t *testing.T) {
 		return rec
 	}
 
-	bal := newSrv(t, policy.ProfileBalanced)
+	bal, _ := newSrv(t, policy.ProfileBalanced, osv.NewClient(osv.Options{BaseURL: cleanOSV.URL, Timeout: time.Second}))
 	if r := get(bal, "/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz"); r.Code != http.StatusOK {
-		t.Fatalf("balanced 2-release aged genesis platform binary = %d, want 200 (body=%s)", r.Code, r.Body.String())
+		t.Fatalf("balanced 2-release aged genesis platform binary with answered OSV = %d, want 200 (body=%s)", r.Code, r.Body.String())
 	}
 	if r := get(bal, "/@single/linux-x64/-/linux-x64-1.0.0.tgz"); r.Code != http.StatusForbidden {
 		t.Fatalf("balanced single-release aged platform binary = %d, want 403", r.Code)
@@ -421,7 +438,54 @@ func TestTwoReleaseAgedGenesisPlatformBinaryPackage(t *testing.T) {
 		t.Fatalf("balanced unavailable 0.9.0 must not bypass genesis check, got 200")
 	}
 
-	strict := newSrv(t, policy.ProfileStrict)
+	// Without OSV (--osv=false), aged genesis trust MUST NOT be granted or persisted.
+	balNoOSV, stNoOSV := newSrv(t, policy.ProfileBalanced, nil)
+	if r := get(balNoOSV, "/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz"); r.Code != http.StatusForbidden {
+		t.Fatalf("balanced aged genesis without OSV = %d, want 403", r.Code)
+	}
+	if rec, err := stNoOSV.GetDecision(tsPkg, "7.0.1-rc"); err == nil && rec != nil && rec.State == model.TrustAdmitted {
+		t.Fatalf("7.0.1-rc must not be persisted as TrustAdmitted when OSV is disabled: %+v", rec)
+	}
+
+	// Under fail-open with OSV unreachable (503), aged genesis trust MUST NOT be granted or persisted.
+	balDownOSV, stDownOSV := newSrv(t, policy.ProfileBalanced, osv.NewClient(osv.Options{BaseURL: downOSV.URL, Timeout: time.Second}))
+	if r := get(balDownOSV, "/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz"); r.Code != http.StatusForbidden {
+		t.Fatalf("balanced aged genesis with OSV 503 fail-open = %d, want 403", r.Code)
+	}
+	if rec, err := stDownOSV.GetDecision(tsPkg, "7.0.1-rc"); err == nil && rec != nil && rec.State == model.TrustAdmitted {
+		t.Fatalf("7.0.1-rc must not be persisted as TrustAdmitted when OSV is unavailable: %+v", rec)
+	}
+
+	// Stale legacy TrustAdmitted (TrustRules < 4) native-binary record must be reverified.
+	balStale, stStale := newSrv(t, policy.ProfileBalanced, osv.NewClient(osv.Options{BaseURL: cleanOSV.URL, Timeout: time.Second}))
+	mo100Res, err := tarball.InspectBytes(mo100, tarball.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mo100SHA := store.SHA512Hex(mo100)
+	mo100FP, err := fingerprintFromTarballResult(missingOrigPkg, "1.0.0", mo100SHA, mo100Res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mo100FP.PublishedAt = now.Add(-120 * 24 * time.Hour)
+	if err := stStale.PutFingerprint(mo100FP); err != nil {
+		t.Fatal(err)
+	}
+	if err := stStale.PutDecision(model.DecisionRecord{
+		Package:        missingOrigPkg,
+		Version:        "1.0.0",
+		SHA512:         mo100SHA,
+		State:          model.TrustAdmitted,
+		BaselineSource: "aged_anchor_verified",
+		TrustRules:     3, // stale pre-v4 record
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r := get(balStale, "/@missing-orig/linux-x64/-/linux-x64-1.0.1.tgz"); r.Code == http.StatusOK {
+		t.Fatalf("stale TrustRules=3 native-binary record must be reverified and blocked, got 200")
+	}
+
+	strict, _ := newSrv(t, policy.ProfileStrict, osv.NewClient(osv.Options{BaseURL: cleanOSV.URL, Timeout: time.Second}))
 	if r := get(strict, "/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz"); r.Code != http.StatusForbidden {
 		t.Fatalf("strict 2-release aged genesis platform binary = %d, want 403", r.Code)
 	}
