@@ -35,7 +35,7 @@ var fileScratchPool = sync.Pool{
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 20
+const AnalyzerVersion = 21
 
 const (
 	maxSnippetLen      = 160
@@ -1337,6 +1337,14 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 						refs = append(refs, importRef{module: mod, line: tok.Line})
 					} else if isNonEmptyCall(tokens, i+1) {
 						refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+					} else if i+3 < n && tokens[i+1].Value == "." && tokens[i+2].Kind == lexer.TokenIdent &&
+						(tokens[i+2].Value == "call" || tokens[i+2].Value == "apply" || tokens[i+2].Value == "bind") &&
+						tokens[i+3].Value == "(" {
+						if mod, ok := extractSecondArgString(tokens, i+3); ok {
+							refs = append(refs, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+						} else if isNonEmptyCall(tokens, i+3) {
+							refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+						}
 					}
 					continue
 				case "createRequire":
@@ -1373,9 +1381,12 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 					}
 					continue
 				case "_load":
-					if i >= 2 && tokens[i-1].Value == "." && (tokens[i-2].Value == "module" || tokens[i-2].Value == "Module") {
+					if i >= 2 && tokens[i-1].Value == "." &&
+						(tokens[i-2].Value == "module" || tokens[i-2].Value == "Module" || tokens[i-2].Value == "constructor" || tokens[i-2].Value == ")") {
 						if mod, ok := extractFirstStringArg(tokens, i+1); ok {
 							refs = append(refs, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+						} else if isNonEmptyCall(tokens, i+1) {
+							refs = append(refs, importRef{line: tok.Line, isDynamic: true})
 						}
 					}
 					if hasReqAliases && requireAliases[v] {
@@ -1498,6 +1509,14 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 					} else if isNonEmptyCall(tokens, i+1) {
 						imports = append(imports, importRef{line: tok.Line, isDynamic: true})
 					}
+				} else if i+3 < n && tokens[i+1].Value == "." && tokens[i+2].Kind == lexer.TokenIdent &&
+					(tokens[i+2].Value == "call" || tokens[i+2].Value == "apply" || tokens[i+2].Value == "bind") &&
+					tokens[i+3].Value == "(" {
+					if mod, ok := extractSecondArgString(tokens, i+3); ok {
+						imports = append(imports, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+					} else if isNonEmptyCall(tokens, i+3) {
+						imports = append(imports, importRef{line: tok.Line, isDynamic: true})
+					}
 				}
 			case "createRequire":
 				if i+1 < n && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
@@ -1520,9 +1539,11 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 				}
 			case "_load":
 				if i >= 2 && i+1 < n && tokens[i-1].Value == "." && tokens[i+1].Value == "(" &&
-					(tokens[i-2].Value == "module" || tokens[i-2].Value == "Module") {
+					(tokens[i-2].Value == "module" || tokens[i-2].Value == "Module" || tokens[i-2].Value == "constructor" || tokens[i-2].Value == ")") {
 					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
 						imports = append(imports, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+					} else if isNonEmptyCall(tokens, i+1) {
+						imports = append(imports, importRef{line: tok.Line, isDynamic: true})
 					}
 				}
 			}
@@ -1691,6 +1712,43 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 func extractFirstStringArg(tokens []lexer.Token, openParenIdx int) (string, bool) {
 	val, _, ok := firstStringArg(tokens, openParenIdx)
 	return val, ok
+}
+
+// extractSecondArgString extracts a literal string from the second argument of
+// `fn.call(thisArg, "mod")` / `fn.bind(thisArg, "mod")` or from the first
+// element of `fn.apply(thisArg, ["mod"])`.
+func extractSecondArgString(tokens []lexer.Token, openParenIdx int) (string, bool) {
+	if openParenIdx < 0 || openParenIdx >= len(tokens) || tokens[openParenIdx].Value != "(" {
+		return "", false
+	}
+	depth := 0
+	limit := min(len(tokens), openParenIdx+32)
+	for j := openParenIdx + 1; j < limit; j++ {
+		v := tokens[j].Value
+		if tokens[j].Kind == lexer.TokenPunct {
+			switch v {
+			case "(", "[", "{":
+				depth++
+			case ")", "]", "}":
+				if depth == 0 {
+					return "", false
+				}
+				depth--
+			case ",":
+				if depth == 0 && j+1 < len(tokens) {
+					next := j + 1
+					if tokens[next].Kind == lexer.TokenPunct && tokens[next].Value == "[" && next+1 < len(tokens) {
+						next++
+					}
+					if tokens[next].IsStringLiteral() {
+						return tokens[next].Value, true
+					}
+					return "", false
+				}
+			}
+		}
+	}
+	return "", false
 }
 
 // firstStringArg is extractFirstStringArg, also returning the index of the
