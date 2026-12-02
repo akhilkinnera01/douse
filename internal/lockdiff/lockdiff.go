@@ -555,6 +555,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		}
 		polOpts.FlowDiff = opts.FlowDiff
 		polOpts.OSVClient = opts.OSVClient
+		polOpts.Now = opts.Now
 		opts.Engine = policy.NewEngine(polOpts)
 	}
 	if opts.CompareProfile != "" && opts.CompareEngine == nil {
@@ -564,6 +565,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		}
 		cmpOpts.FlowDiff = opts.FlowDiff
 		cmpOpts.OSVClient = opts.OSVClient
+		cmpOpts.Now = opts.Now
 		opts.CompareEngine = policy.NewEngine(cmpOpts)
 	}
 
@@ -806,6 +808,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 	}
 
 	var prevFP *model.Fingerprint
+	var packDoc *packumentDoc
 	baselineSource := "none"
 
 	if c.PrevVersion != "" && (c.Kind == ChangeUpgrade || c.Kind == ChangeDowngrade) {
@@ -831,21 +834,60 @@ func evaluateOne(ctx context.Context, c Change, opts Options, client *http.Clien
 		// release from the registry packument (excluding OSV MAL-* releases)
 		// so adding established libraries such as axios is diffed against prior
 		// history instead of being falsely quarantined as brand-new.
-		if agedFP, agedVer, ok := fetchAgedPredecessor(ctx, client, budget, regURL, c.Package, c.NextVersion, opts); ok {
-			prevFP = &agedFP
-			c.PrevVersion = agedVer
-			baselineSource = "registry_aged_predecessor"
-			// If the aged predecessor already had install scripts, clear the
-			// lockfile-level "newly added install script" flag so delta policy
-			// governs consistently.
-			if len(agedFP.Scripts) > 0 && c.InstallScriptAdded {
-				c.InstallScriptAdded = false
-				lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(c, opts.Profile)
+		if doc, err := fetchPackument(ctx, client, regURL, c.Package); err == nil && doc != nil {
+			packDoc = doc
+			if ts, ok := parsePackumentTime(doc, c.NextVersion); ok {
+				nextFP.PublishedAt = ts
+			}
+			if agedFP, agedVer, ok := selectAgedPredecessor(ctx, doc, client, budget, c.Package, c.NextVersion, opts); ok {
+				prevFP = &agedFP
+				c.PrevVersion = agedVer
+				baselineSource = "registry_aged_predecessor"
+				// If the aged predecessor already had install scripts, clear the
+				// lockfile-level "newly added install script" flag so delta policy
+				// governs consistently.
+				if len(agedFP.Scripts) > 0 && c.InstallScriptAdded {
+					c.InstallScriptAdded = false
+					lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(c, opts.Profile)
+				}
 			}
 		}
 	}
 
 	delta := proxy.ComputeFullDelta(prevFP, &nextFP)
+	// Populate release publication timestamps from the registry packument when
+	// evaluating a platform-binary recompile so online lockdiff enforces the
+	// same 72h native-binary cooldown as the registry proxy instead of leaving
+	// PublishedAt zero (which conservatively quarantines even aged binaries).
+	if delta.PlatformBinaryRecompile && nextFP.PublishedAt.IsZero() {
+		if packDoc == nil {
+			doc, err := fetchPackument(ctx, client, regURL, c.Package)
+			if err != nil {
+				reason := "failed to fetch packument metadata for platform-binary publish timestamp"
+				if lockQuarantine {
+					reason = strings.Join(append(lockReasons, reason), "; ")
+				}
+				return ItemResult{
+					Change:           c,
+					BaselineSource:   baselineSource,
+					Decision:         model.DecisionQuarantine,
+					Reason:           reason,
+					Error:            err.Error(),
+					OperationalError: !lockQuarantine && isOperationalError(err),
+				}
+			}
+			packDoc = doc
+		}
+		if ts, ok := parsePackumentTime(packDoc, c.NextVersion); ok {
+			nextFP.PublishedAt = ts
+		}
+		if prevFP != nil && prevFP.PublishedAt.IsZero() {
+			if ts, ok := parsePackumentTime(packDoc, c.PrevVersion); ok {
+				prevFP.PublishedAt = ts
+			}
+		}
+	}
+
 	polDec := opts.Engine.EvaluateWithContext(ctx, delta, nextFP, prevFP, nil, nil)
 
 	finalDec := polDec.Decision
@@ -923,59 +965,93 @@ type packumentDoc struct {
 	} `json:"versions"`
 }
 
-// fetchAgedPredecessor checks the registry packument for an established
-// (published >= 72h ago) strictly older release of pkg to serve as a
-// continuity baseline for ChangeAdded. Candidates flagged with an OSV MAL-*
-// advisory are skipped.
-func fetchAgedPredecessor(
+// fetchPackument fetches the full npm registry packument (including the time
+// map) for pkg. Transport errors and transient upstream status codes (429/5xx)
+// are returned as operationalError; 404 or missing/unparseable metadata return
+// (nil, nil) so callers can degrade conservatively.
+func fetchPackument(
 	ctx context.Context,
 	client *http.Client,
-	budget *proxy.ByteBudget,
 	regURL *url.URL,
-	pkg, targetVer string,
-	opts Options,
-) (model.Fingerprint, string, bool) {
+	pkg string,
+) (*packumentDoc, error) {
 	packURL := strings.TrimRight(regURL.String(), "/") + "/" + escapePackageName(pkg)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, packURL, nil)
 	if err != nil {
-		return model.Fingerprint{}, "", false
+		return nil, operationalError{err: err}
 	}
 	// Force full packument so registry includes the time map.
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return model.Fingerprint{}, "", false
+		return nil, operationalError{err: fmt.Errorf("fetch packument %s: %w", pkg, err)}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusInternalServerError || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, operationalError{err: fmt.Errorf("fetch packument %s: HTTP %d", pkg, resp.StatusCode)}
+	}
 	if resp.StatusCode != http.StatusOK {
-		return model.Fingerprint{}, "", false
+		return nil, nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxPackumentBytes+1))
-	if err != nil || int64(len(raw)) > defaultMaxPackumentBytes {
-		return model.Fingerprint{}, "", false
+	if err != nil {
+		return nil, operationalError{err: fmt.Errorf("read packument %s: %w", pkg, err)}
+	}
+	if int64(len(raw)) > defaultMaxPackumentBytes {
+		return nil, nil
 	}
 	var doc packumentDoc
-	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Time) == 0 {
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, nil
+	}
+	return &doc, nil
+}
+
+func parsePackumentTime(doc *packumentDoc, ver string) (time.Time, bool) {
+	if doc == nil || len(doc.Time) == 0 || ver == "" {
+		return time.Time{}, false
+	}
+	tsRaw, ok := doc.Time[ver]
+	if !ok || strings.TrimSpace(tsRaw) == "" {
+		return time.Time{}, false
+	}
+	pubAt, err := time.Parse(time.RFC3339, strings.TrimSpace(tsRaw))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return pubAt.UTC(), true
+}
+
+// selectAgedPredecessor inspects a fetched registry packument for an
+// established (published >= 72h ago) strictly older release of pkg to serve as
+// a continuity baseline for ChangeAdded. Candidates flagged with an OSV MAL-*
+// advisory are skipped.
+func selectAgedPredecessor(
+	ctx context.Context,
+	doc *packumentDoc,
+	client *http.Client,
+	budget *proxy.ByteBudget,
+	pkg, targetVer string,
+	opts Options,
+) (model.Fingerprint, string, bool) {
+	if doc == nil || len(doc.Time) == 0 {
 		return model.Fingerprint{}, "", false
 	}
 
 	now := opts.Now().UTC()
 	type candidate struct {
-		version   string
-		tarball   string
-		sha512Hex string
+		version     string
+		tarball     string
+		sha512Hex   string
+		publishedAt time.Time
 	}
 	var cands []candidate
 	for ver, meta := range doc.Versions {
 		if ver == targetVer || cmpSemver(ver, targetVer) >= 0 {
 			continue
 		}
-		tsRaw, ok := doc.Time[ver]
-		if !ok {
-			continue
-		}
-		pubAt, err := time.Parse(time.RFC3339, tsRaw)
-		if err != nil || now.Sub(pubAt) < agedPredecessorWindow {
+		pubAt, ok := parsePackumentTime(doc, ver)
+		if !ok || now.Sub(pubAt) < agedPredecessorWindow {
 			continue
 		}
 		tarURL := strings.TrimSpace(meta.Dist.Tarball)
@@ -983,7 +1059,7 @@ func fetchAgedPredecessor(
 		if tarURL == "" {
 			continue
 		}
-		cands = append(cands, candidate{version: ver, tarball: tarURL, sha512Hex: shaHex})
+		cands = append(cands, candidate{version: ver, tarball: tarURL, sha512Hex: shaHex, publishedAt: pubAt})
 	}
 	if len(cands) == 0 {
 		return model.Fingerprint{}, "", false
@@ -1005,6 +1081,7 @@ func fetchAgedPredecessor(
 		if err != nil {
 			continue
 		}
+		fp.PublishedAt = cand.publishedAt
 		return fp, cand.version, true
 	}
 	return model.Fingerprint{}, "", false
