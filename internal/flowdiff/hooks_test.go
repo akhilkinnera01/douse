@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 func hookKeys(src string) []string {

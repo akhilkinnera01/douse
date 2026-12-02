@@ -10,12 +10,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/mcpdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/osv"
-	"github.com/akhilkinnera01/capgate/internal/store"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/mcpdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/osv"
+	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 const maxPredecessorBootstrapHops = 4
@@ -761,7 +761,7 @@ func (s *Server) verifyPredecessorTrust(
 		}
 	}
 
-	// 2. Lockfile TOFU seed matching exact SHA-512 (populated via `capgate seed --lockfile`).
+	// 2. Lockfile TOFU seed matching exact SHA-512 (populated via `douse seed --lockfile`).
 	if existing, err := s.cfg.Store.GetDecision(pkg, fp.Version); err == nil && existing != nil {
 		if existing.State == model.TrustAdmitted && existing.BaselineSource == "lockfile_seed" &&
 			existing.SHA512 != "" && existing.SHA512 == fp.SHA512 {

@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/lockdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 func runGitOrFail(t *testing.T, dir string, args ...string) {
@@ -38,7 +38,7 @@ func TestCLILockdiffGitBaseRef(t *testing.T) {
 	repo := t.TempDir()
 	runGitOrFail(t, repo, "init")
 	runGitOrFail(t, repo, "config", "user.email", "dev@example.com")
-	runGitOrFail(t, repo, "config", "user.name", "Capgate Test")
+	runGitOrFail(t, repo, "config", "user.name", "Douse Test")
 
 	subDir := filepath.Join(repo, "apps", "web")
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
@@ -133,7 +133,7 @@ func TestCLILockdiffGitBaseRef(t *testing.T) {
 }
 
 func TestHelperUXChildProcess(t *testing.T) {
-	mode := os.Getenv("GO_WANT_CAPGATE_UX_CHILD")
+	mode := os.Getenv("GO_WANT_DOUSE_UX_CHILD")
 	if mode == "" {
 		return
 	}
@@ -220,15 +220,15 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 	// 1. Zero registry requests -> explicit zero-download notice.
 	t.Run("zero_requests_notice", func(t *testing.T) {
 		dataDir := t.TempDir()
-		t.Setenv("GO_WANT_CAPGATE_UX_CHILD", "noop")
+		t.Setenv("GO_WANT_DOUSE_UX_CHILD", "noop")
 		var out, errBuf bytes.Buffer
 		if err := run([]string{
 			"run", "--upstream", upstream.URL, "--data-dir", dataDir, "--osv=false",
 			"--", os.Args[0], "-test.run=^TestHelperUXChildProcess$",
 		}, &out, &errBuf); err != nil {
-			t.Fatalf("capgate run failed: %v\nstderr:\n%s", err, errBuf.String())
+			t.Fatalf("douse run failed: %v\nstderr:\n%s", err, errBuf.String())
 		}
-		if !strings.Contains(errBuf.String(), "npm made no registry requests. Capgate inspected no downloads on this run.") {
+		if !strings.Contains(errBuf.String(), "npm made no registry requests. Douse inspected no downloads on this run.") {
 			t.Fatalf("expected explicit zero-request message, got:\n%s", errBuf.String())
 		}
 	})
@@ -236,7 +236,7 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 	// 2. Wrapped command exits 0 despite 403 optional dependency -> loud "Install incomplete" banner + explain --last + digest-assisted approve.
 	t.Run("optional_dep_403_incomplete_and_explain_approve", func(t *testing.T) {
 		dataDir := t.TempDir()
-		t.Setenv("GO_WANT_CAPGATE_UX_CHILD", "fetch_optional_403_exit_0")
+		t.Setenv("GO_WANT_DOUSE_UX_CHILD", "fetch_optional_403_exit_0")
 		var out, errBuf bytes.Buffer
 		err := run([]string{
 			"run", "--upstream", upstream.URL, "--data-dir", dataDir, "--osv=false",
@@ -250,14 +250,14 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 		for _, want := range []string{
 			"WARNING: Install incomplete",
 			"opt-bin@1.0.0",
-			"capgate explain --last",
+			"douse explain --last",
 		} {
 			if !strings.Contains(stderrStr, want) {
 				t.Fatalf("expected %q in stderr summary, got:\n%s", want, stderrStr)
 			}
 		}
 
-		// capgate explain --last explains the quarantine and suggests approving opt-bin@1.0.0.
+		// douse explain --last explains the quarantine and suggests approving opt-bin@1.0.0.
 		out.Reset()
 		errBuf.Reset()
 		if err := run([]string{"explain", "--last", "--data-dir", dataDir}, &out, &errBuf); err != nil {
@@ -268,14 +268,14 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 			"Package:    opt-bin@1.0.0",
 			"Decision:   QUARANTINE",
 			"SHA-512:    " + badSHA,
-			"capgate approve opt-bin@1.0.0",
+			"douse approve opt-bin@1.0.0",
 		} {
 			if !strings.Contains(expText, want) {
 				t.Fatalf("expected %q in explain output, got:\n%s", want, expText)
 			}
 		}
 
-		// capgate approve opt-bin@1.0.0 WITHOUT --sha512 resolves the exact recorded digest!
+		// douse approve opt-bin@1.0.0 WITHOUT --sha512 resolves the exact recorded digest!
 		out.Reset()
 		errBuf.Reset()
 		if err := run([]string{"approve", "opt-bin@1.0.0", "--by", "alice", "--reason", "verified binary", "--data-dir", dataDir}, &out, &errBuf); err != nil {
@@ -293,13 +293,13 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 		defer func() { runSlowCheckAfter = orig }()
 
 		dataDir := t.TempDir()
-		t.Setenv("GO_WANT_CAPGATE_UX_CHILD", "fetch_slow_clean")
+		t.Setenv("GO_WANT_DOUSE_UX_CHILD", "fetch_slow_clean")
 		var out, errBuf bytes.Buffer
 		if err := run([]string{
 			"run", "--upstream", upstream.URL, "--data-dir", dataDir, "--osv=false",
 			"--", os.Args[0], "-test.run=^TestHelperUXChildProcess$",
 		}, &out, &errBuf); err != nil {
-			t.Fatalf("capgate run failed: %v\nstderr:\n%s", err, errBuf.String())
+			t.Fatalf("douse run failed: %v\nstderr:\n%s", err, errBuf.String())
 		}
 		if !strings.Contains(errBuf.String(), "for slow-pkg@1.0.0...") {
 			t.Fatalf("expected slow-check progress line on stderr, got:\n%s", errBuf.String())

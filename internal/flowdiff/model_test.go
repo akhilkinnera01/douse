@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // The model package has no tests of its own; the flow types are checked here,

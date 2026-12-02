@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/lockdiff"
-	"github.com/akhilkinnera01/capgate/internal/sarif"
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
+	"github.com/akhilkinnera01/douse/internal/sarif"
 )
 
 func buildTestTarball(t *testing.T, pkg, ver string, files map[string][]byte, extraPkgFields map[string]any) ([]byte, string) {
@@ -136,7 +136,7 @@ func TestCLILockdiffOfflineAndExitCodes(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &log); err != nil {
 		t.Fatalf("decode SARIF: %v", err)
 	}
-	if len(log.Runs) != 1 || len(log.Runs[0].Results) != 1 || log.Runs[0].Results[0].RuleID != "CAPGATE017" {
+	if len(log.Runs) != 1 || len(log.Runs[0].Results) != 1 || log.Runs[0].Results[0].RuleID != "DOUSE017" {
 		t.Fatalf("unexpected SARIF results: %+v", log)
 	}
 

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Reproducible, strictly air-gapped Docker benchmark harness for capgate vs GuardDog 3.2.0.
+# Reproducible, strictly air-gapped Docker benchmark harness for douse vs GuardDog 3.2.0.
 # Zero malware touches the host filesystem; ephemeral Docker volume and evaluator image are
 # destroyed automatically on exit.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-VOL_NAME="capgate-dd-corpus-$$"
-IMG_NAME="capgate-dd-eval:local"
+VOL_NAME="douse-dd-corpus-$$"
+IMG_NAME="douse-dd-eval:local"
 
 cleanup() {
   docker volume rm -f "${VOL_NAME}" >/dev/null 2>&1 || true
@@ -16,8 +16,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "[1/4] Building capgate:local image..."
-docker build -t capgate:local "${REPO_ROOT}"
+echo "[1/4] Building douse:local image..."
+docker build -t douse:local "${REPO_ROOT}"
 
 echo "[2/4] Building hardened evaluator image (${IMG_NAME}, zero Node/npm)..."
 docker build -t "${IMG_NAME}" "${SCRIPT_DIR}"

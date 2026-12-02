@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // downloadExecReason returns the reason of the first DOWNLOAD_EXEC evidence.

@@ -20,8 +20,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // pooledGzipReader pairs a *gzip.Reader with a reusable *bufio.Reader.

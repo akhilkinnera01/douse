@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 func TestVerifySRIAndHexHelpers(t *testing.T) {
@@ -539,7 +539,7 @@ func TestStoreAuditPrefixTruncationAndMultiStoreConcurrency(t *testing.T) {
 	hash := SHA512Hex([]byte("multi-store"))
 
 	// Two independent Store instances sharing the same directory (simulating two
-	// concurrent capgate processes) must NOT fork the audit hash chain.
+	// concurrent douse processes) must NOT fork the audit hash chain.
 	var wg sync.WaitGroup
 	for i := range 10 {
 		wg.Add(2)

@@ -3,7 +3,7 @@ package flowdiff
 import (
 	"fmt"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // Reasons renders the findings at or below maxTier as one line each, for

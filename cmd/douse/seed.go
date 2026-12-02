@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 type npmLockfile struct {
@@ -45,7 +45,7 @@ type seedSummary struct {
 func runSeed(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
@@ -58,7 +58,7 @@ func runSeed(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if strings.TrimSpace(*lockfilePath) == "" {
-		return errors.New("usage: capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]")
+		return errors.New("usage: douse seed --lockfile package-lock.json [--data-dir ~/.douse] [--json]")
 	}
 
 	raw, err := os.ReadFile(*lockfilePath)

@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/sarif"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/sarif"
 )
 
 func TestFromDecision_ValidSARIF210(t *testing.T) {
@@ -44,7 +44,7 @@ func TestFromDecision_ValidSARIF210(t *testing.T) {
 		t.Fatalf("expected 1 run, got %d", len(log.Runs))
 	}
 	run := log.Runs[0]
-	if run.Tool.Driver.Name != "capgate" {
+	if run.Tool.Driver.Name != "douse" {
 		t.Fatalf("unexpected driver name: %q", run.Tool.Driver.Name)
 	}
 	if len(run.Results) != 4 {
@@ -82,7 +82,7 @@ func TestFromDecision_FlowFindings(t *testing.T) {
 		log := sarif.FromDecision("0.4.0", model.PolicyDecision{Decision: d, Delta: model.DeltaReport{Package: "p", NewVersion: "1.0.1", FlowFindings: findings}})
 		var out []string
 		for _, r := range log.Runs[0].Results {
-			if r.RuleID != "CAPGATE016" {
+			if r.RuleID != "DOUSE016" {
 				t.Fatalf("unexpected rule %s", r.RuleID)
 			}
 			out = append(out, r.Level)
@@ -106,7 +106,7 @@ func TestFromDecision_FlowFindings(t *testing.T) {
 
 // TestDownloadExecEvidenceGetsItsOwnRule checks that download-and-execute
 // evidence, which also carries NET_EGRESS and CODE_EXEC, is reported under its
-// own rule rather than as plain code execution, and that capgate inspect
+// own rule rather than as plain code execution, and that douse inspect
 // reports it as an error.
 func TestDownloadExecEvidenceGetsItsOwnRule(t *testing.T) {
 	bits := model.CapDownloadExec | model.CapNetEgress | model.CapCodeExec
@@ -128,8 +128,8 @@ func TestDownloadExecEvidenceGetsItsOwnRule(t *testing.T) {
 		t.Fatalf("expected 1 result, got %d", len(run.Results))
 	}
 	r := run.Results[0]
-	if r.RuleID != "CAPGATE015" {
-		t.Fatalf("rule %s, want CAPGATE015", r.RuleID)
+	if r.RuleID != "DOUSE015" {
+		t.Fatalf("rule %s, want DOUSE015", r.RuleID)
 	}
 	if r.Level != "error" {
 		t.Fatalf("level %s, want error", r.Level)

@@ -3,7 +3,7 @@ package flowdiff
 import (
 	"strings"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
 // Sink classes. A sink id is the class, a colon and a fixed name from the

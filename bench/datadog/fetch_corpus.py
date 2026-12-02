@@ -25,7 +25,7 @@ def sha256_hex(data: bytes) -> str:
 
 
 def http_get(url: str, headers=None, timeout: int = 30) -> bytes:
-    req = urllib.request.Request(url, headers=headers or {"User-Agent": "capgate-bench/0.8"})
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": "douse-bench/0.8"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
@@ -71,7 +71,7 @@ def main():
         try:
             doc = json.loads(http_get(f"https://registry.npmjs.org/{pkg}", {
                 "Accept": "application/vnd.npm.install-v1+json, application/json;q=0.9",
-                "User-Agent": "capgate-bench/0.8",
+                "User-Agent": "douse-bench/0.8",
             }))
             stable = [v for v in doc.get("versions", {}) if "-" not in v]
             stable.sort(key=ver_key)

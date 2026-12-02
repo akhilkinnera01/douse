@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/akhilkinnera01/capgate/internal/lexer"
+	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
 // Download-and-execute detection (DOWNLOAD_EXEC).

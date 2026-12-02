@@ -1,4 +1,4 @@
-// Package policy implements the capgate zero-wait capability-delta decision
+// Package policy implements the douse zero-wait capability-delta decision
 // engine, evaluating static fingerprints, behavioral coupling, MCP rug-pull
 // diffs, slopsquatting proximity, OSV malware and emergency CVE advisories,
 // and SHA-512 approvals.
@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/osv"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/osv"
 )
 
 const (
@@ -204,7 +204,7 @@ func (e *Engine) EvaluateWithContext(
 			reasons = append(reasons, unverifiedHistoryNote)
 		}
 		lines := withFlowEvidence(flowQ, buildEvidenceLines(delta, next, true))
-		lines = append(lines, fmt.Sprintf("capgate approve %s@%s --sha512 %s", next.Package, next.Version, next.SHA512))
+		lines = append(lines, fmt.Sprintf("douse approve %s@%s --sha512 %s", next.Package, next.Version, next.SHA512))
 		if e.opts.AuditOnly {
 			return model.PolicyDecision{
 				Decision:      model.DecisionAllowWarn,
@@ -397,7 +397,7 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 				now = e.opts.Now()
 			}
 			if next.PublishedAt.IsZero() || now.Sub(next.PublishedAt) < platformBinaryCooldown {
-				reasons = append(reasons, fmt.Sprintf("platform binary recompiled in release younger than 72h (%s); approve with `capgate approve` or override with --allow-young-platform-binary", strings.Join(delta.ChangedBinaries, ", ")))
+				reasons = append(reasons, fmt.Sprintf("platform binary recompiled in release younger than 72h (%s); approve with `douse approve` or override with --allow-young-platform-binary", strings.Join(delta.ChangedBinaries, ", ")))
 			}
 		}
 	} else if delta.Added.Has(model.CapNativeBinary) || (prev == nil && next.Capabilities.Has(model.CapNativeBinary)) {

@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/flowdiff"
-	"github.com/akhilkinnera01/capgate/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/policy"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 // In the default shadow mode a release that adds a constant destination is
@@ -67,8 +67,8 @@ func TestShadowFlowFindingsReachTheAuditLog(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s: status %d", v, resp.StatusCode)
 		}
-		if v == "1.0.1" && resp.Header.Get("X-Capgate-Decision") != string(model.DecisionAllowFastLane) {
-			t.Fatalf("shadow changed the decision: %s", resp.Header.Get("X-Capgate-Decision"))
+		if v == "1.0.1" && resp.Header.Get("X-Douse-Decision") != string(model.DecisionAllowFastLane) {
+			t.Fatalf("shadow changed the decision: %s", resp.Header.Get("X-Douse-Decision"))
 		}
 	}
 

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 func TestEgressGuardBlocksSSRFTargets(t *testing.T) {

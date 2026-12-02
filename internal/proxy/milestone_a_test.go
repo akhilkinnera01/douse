@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/osv"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/store"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/osv"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 // TestA1_AbbreviatedPackumentCannotBypassTemporalAnchor reproduces the confirmed
 // pnpm / install-v1+json bypass where abbreviated packuments omit `time`. Even
 // when the client sends Accept: application/vnd.npm.install-v1+json on both the
-// packument and tarball requests, capgate must fetch its own full security
+// packument and tarball requests, douse must fetch its own full security
 // metadata (Accept: application/json) and quarantine the rapid-fire burst.
 func TestA1_AbbreviatedPackumentCannotBypassTemporalAnchor(t *testing.T) {
 	v100Clean := buildTestTarball(t, "burst-abbr", "1.0.0", nil, map[string]string{

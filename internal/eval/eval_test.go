@@ -4,11 +4,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akhilkinnera01/capgate/internal/capability"
-	"github.com/akhilkinnera01/capgate/internal/mcpdiff"
-	"github.com/akhilkinnera01/capgate/internal/model"
-	"github.com/akhilkinnera01/capgate/internal/policy"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/mcpdiff"
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
@@ -28,10 +28,10 @@ func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
 	}
 
 	if report.BenignFalsePositives != 0 || report.FalsePositiveRate != 0 {
-		t.Errorf("capgate false positives = %d (rate %.3f), want 0", report.BenignFalsePositives, report.FalsePositiveRate)
+		t.Errorf("douse false positives = %d (rate %.3f), want 0", report.BenignFalsePositives, report.FalsePositiveRate)
 	}
 	if report.MaliciousDetected != 11 || report.Recall != 1.0 {
-		t.Errorf("capgate recall = %d/11 (%.3f), want 11/11 (1.0)", report.MaliciousDetected, report.Recall)
+		t.Errorf("douse recall = %d/11 (%.3f), want 11/11 (1.0)", report.MaliciousDetected, report.Recall)
 	}
 
 	if report.P50ColdMs <= 0 {
@@ -68,7 +68,7 @@ func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
 		byName[c.Name] = c
 	}
 
-	// Emergency CVE patch published 5m ago must be fast-laned by capgate and blocked by 72h cooldown.
+	// Emergency CVE patch published 5m ago must be fast-laned by douse and blocked by 72h cooldown.
 	cveCase, ok := byName["emergency-cve-patch"]
 	if !ok {
 		t.Fatalf("missing emergency-cve-patch case")
@@ -86,13 +86,13 @@ func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
 		t.Errorf("expected Single-Version Static Scanner to false-positive block emergency-cve-patch")
 	}
 
-	// Sleeper (>72h old) must be quarantined by capgate and missed by Plain 72h Cooldown.
+	// Sleeper (>72h old) must be quarantined by douse and missed by Plain 72h Cooldown.
 	sleeper, ok := byName["sleeper-provenance"]
 	if !ok {
 		t.Fatalf("missing sleeper-provenance case")
 	}
-	if !sleeper.CapgateQuarantined || sleeper.Decision != model.DecisionQuarantine {
-		t.Errorf("sleeper-provenance should be quarantined by capgate, got %s", sleeper.Decision)
+	if !sleeper.DouseQuarantined || sleeper.Decision != model.DecisionQuarantine {
+		t.Errorf("sleeper-provenance should be quarantined by douse, got %s", sleeper.Decision)
 	}
 	if sleeper.Cooldown72hQuarantined {
 		t.Errorf("expected Plain 72h Cooldown to miss sleeper-provenance (>72h old)")
@@ -142,9 +142,9 @@ func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
 		t.Errorf("unexpected Single-Version Static Scanner baseline: %+v", staticScan)
 	}
 
-	capgateStats := baselineByName["capgate (Zero-Wait ΔCap)"]
-	if capgateStats.BenignFP != 0 || capgateStats.AttackDetected != 11 {
-		t.Errorf("unexpected capgate baseline: %+v", capgateStats)
+	douseStats := baselineByName["douse (Zero-Wait ΔCap)"]
+	if douseStats.BenignFP != 0 || douseStats.AttackDetected != 11 {
+		t.Errorf("unexpected douse baseline: %+v", douseStats)
 	}
 }
 
@@ -165,12 +165,12 @@ func TestRun_CustomConcurrencyAndMarkdown(t *testing.T) {
 
 	md := FormatMarkdown(report)
 	for _, needle := range []string{
-		"# capgate Offline Fixture Smoke & Latency Suite",
+		"# douse Offline Fixture Smoke & Latency Suite",
 		"Full-Stack Proxy (Cold",
 		"Full-Stack Proxy (Warm",
 		"Plain 72h Cooldown",
 		"Single-Version Static Scanner",
-		"capgate (Zero-Wait ΔCap)",
+		"douse (Zero-Wait ΔCap)",
 		"emergency-cve-patch",
 		"shai-hulud-worm",
 		"phantom-gyp-miasma",

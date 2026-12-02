@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akhilkinnera01/capgate/internal/store"
-	"github.com/akhilkinnera01/capgate/internal/tarball"
+	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 func TestB1_StreamingRewriterPreservesFieldsAndHandlesEdgeCases(t *testing.T) {
@@ -196,7 +196,7 @@ func TestB1_PackumentCacheHitETag304AndEpochInvalidation(t *testing.T) {
 
 	// 1. Cold MISS (also verify client's bogus If-None-Match is stripped).
 	resp1, doc1 := getPack(map[string]string{"If-None-Match": `"bogus-client-etag"`})
-	if got := resp1.Header.Get("X-Capgate-Packument-Cache"); got != "MISS" {
+	if got := resp1.Header.Get("X-Douse-Packument-Cache"); got != "MISS" {
 		t.Fatalf("1st cache header = %q, want MISS", got)
 	}
 	if sawBogusClientETag.Load() {
@@ -211,7 +211,7 @@ func TestB1_PackumentCacheHitETag304AndEpochInvalidation(t *testing.T) {
 
 	// 2. Warm HIT within TTL (zero upstream calls).
 	resp2, _ := getPack(nil)
-	if got := resp2.Header.Get("X-Capgate-Packument-Cache"); got != "HIT" {
+	if got := resp2.Header.Get("X-Douse-Packument-Cache"); got != "HIT" {
 		t.Fatalf("2nd cache header = %q, want HIT", got)
 	}
 	if upstreamHits.Load() != 1 {
@@ -221,7 +221,7 @@ func TestB1_PackumentCacheHitETag304AndEpochInvalidation(t *testing.T) {
 	// 3. After TTL expiry, proxy revalidates via If-None-Match -> 304 -> REVALIDATED.
 	time.Sleep(80 * time.Millisecond)
 	resp3, doc3 := getPack(nil)
-	if got := resp3.Header.Get("X-Capgate-Packument-Cache"); got != "REVALIDATED" {
+	if got := resp3.Header.Get("X-Douse-Packument-Cache"); got != "REVALIDATED" {
 		t.Fatalf("3rd cache header = %q, want REVALIDATED", got)
 	}
 	if sawIfNoneMatch.Load() != 1 {
@@ -234,7 +234,7 @@ func TestB1_PackumentCacheHitETag304AndEpochInvalidation(t *testing.T) {
 	// 4. Mark 2.0.0 quarantined -> decisionEpoch increments -> cache invalidated immediately!
 	srv.markQuarantined("etag-pkg", "2.0.0", "deadbeef")
 	resp4, doc4 := getPack(nil)
-	if got := resp4.Header.Get("X-Capgate-Packument-Cache"); got != "MISS" {
+	if got := resp4.Header.Get("X-Douse-Packument-Cache"); got != "MISS" {
 		t.Fatalf("4th cache header after quarantine = %q, want MISS", got)
 	}
 	if doc4["dist-tags"].(map[string]any)["latest"] != "1.0.0" {
