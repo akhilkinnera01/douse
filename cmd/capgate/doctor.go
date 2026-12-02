@@ -9,6 +9,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -127,8 +128,8 @@ func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 		regSource = ".npmrc"
 	}
 	if activeReg == "" {
-		activeReg = "https://registry.npmjs.org (npm default)"
-		regSource = "default"
+		activeReg = "https://registry.npmjs.org"
+		regSource = "npm default"
 	}
 	rep.ActiveRegistry = redactRegistryURL(activeReg)
 
@@ -238,7 +239,7 @@ func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 	// 5. Configured daemon health check (if a local proxy URL is configured) +
 	//    harmless in-process loopback end-to-end quarantine self-check.
 	if isLocalProxy {
-		healthURL := strings.TrimRight(activeReg, "/") + "/healthz"
+		healthURL := buildSanitizedHealthURL(activeReg)
 		client := &http.Client{Timeout: 2 * time.Second}
 		resp, err := client.Get(healthURL)
 		if err != nil {
@@ -246,7 +247,7 @@ func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 			rep.Checks = append(rep.Checks, doctorCheck{
 				Name:    "configured_proxy",
 				Status:  doctorFail,
-				Summary: fmt.Sprintf("configured local registry %s is unreachable: %v", rep.ActiveRegistry, err),
+				Summary: fmt.Sprintf("configured local registry %s is unreachable: %s", rep.ActiveRegistry, sanitizeDoctorURLError(err)),
 			})
 			rep.Recommendations = append(rep.Recommendations, "Start the proxy (`capgate start`) or unset `NPM_CONFIG_REGISTRY` when using `capgate run`.")
 		} else {
@@ -382,11 +383,16 @@ func inspectNPMRCFiles(cwd string) (routes []npmrcRoute, defaultReg string, reda
 	return routes, defaultReg, redactedCount
 }
 
+const redactedInvalidURL = "<redacted-invalid-url>"
+
 func redactRegistryURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return trimmed
+		return redactedInvalidURL
 	}
 	if u.User != nil {
 		u.User = url.User("REDACTED")
@@ -394,7 +400,40 @@ func redactRegistryURL(raw string) string {
 	if u.RawQuery != "" {
 		u.RawQuery = "REDACTED"
 	}
+	if u.Fragment != "" || u.RawFragment != "" {
+		u.Fragment = "REDACTED"
+		u.RawFragment = ""
+	}
 	return u.String()
+}
+
+func buildSanitizedHealthURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "http://127.0.0.1/healthz"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.RawFragment = ""
+	u.RawPath = ""
+	u.Path = strings.TrimRight(u.Path, "/") + "/healthz"
+	return u.String()
+}
+
+func sanitizeDoctorURLError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		safeURL := redactRegistryURL(ue.URL)
+		if ue.Err != nil {
+			return fmt.Sprintf("%s %q: %v", ue.Op, safeURL, ue.Err)
+		}
+		return fmt.Sprintf("%s %q", ue.Op, safeURL)
+	}
+	return err.Error()
 }
 
 func looksLikeLocalProxyURL(raw string) bool {
