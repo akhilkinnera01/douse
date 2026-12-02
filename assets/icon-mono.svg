@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="Douse monochrome icon">
+  <rect x="8" y="8" width="10" height="48" rx="2" fill="currentColor"/>
+  <path d="M24 8H32C45.2548 8 56 18.7452 56 32C56 45.2548 45.2548 56 32 56H24V46H32C39.732 46 46 39.732 46 32C46 24.268 39.732 18 32 18H24V8Z" fill="currentColor"/>
+  <path d="M32 23.5L40.5 32L32 40.5L23.5 32L32 23.5Z" fill="currentColor"/>
+</svg>

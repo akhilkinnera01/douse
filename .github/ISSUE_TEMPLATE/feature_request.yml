@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new capability, lockfile format, ecosystem integration, or workflow improvement
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or supply-chain risk are you trying to address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the CLI UX, policy option, or integration you envision
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Have you tried existing workarounds or complementary tools?
+    validations:
+      required: false

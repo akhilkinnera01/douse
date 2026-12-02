@@ -26,18 +26,13 @@ release and changes no decision until you turn it on.
    - global APIs the package replaces (`window.fetch`,
      `XMLHttpRequest.prototype.open`, `ethereum.request`, `Module._load`).
 
-   Each file path is stored once per summary. On 104 real benign package
-   versions the stored summary is 247 B at the median, 1,617 B at p90 and
-   28,883 B at the maximum (`viem`, about 1,600 inventory identities and
-   380 wallet addresses, mostly as hashes). Only `viem` has more than 256
-   inventory identities among the 873 benign versions measured. Extraction runs
-   under a time valve; a summary that hit it is marked `Partial`.
+   Each file path is stored once per summary. Extraction runs under a deterministic linear step budget (`65,536 + 32` steps per token) backed by precomputed $O(N)$ bracket pairing shared from `capability`, so deeply nested calls cannot exhaust analysis time; a summary that stops early emits Tier 1 `FLOW_SUMMARY_INCOMPLETE` and is marked `Partial`. When `flow_diff` is set to `off`, flow summarization is skipped completely (`FlowSkipped: true`) and rebuilt automatically if re-enabled later.
 2. The policy engine diffs the release's summary against its **trusted
-   predecessor's** and attaches the findings to the decision's delta. Continuity checks that run the policy engine also apply the configured flow mode.
+   predecessor's** (including warned `ALLOW_WARN` predecessors for destination comparison without relaxing capability baselines) and attaches the findings to the decision's delta. Continuity checks that run the policy engine also apply the configured flow mode.
 
-Analyzer revision 14 rebuilds cached target and predecessor fingerprints from earlier analyzers on use. Enforcement compares an upgrade with its trusted predecessor. A first publish has no comparison. Changing modes does not retrospectively revoke approvals or admissions.
+Current analyzer revision **21** automatically recomputes cached target and predecessor fingerprints from earlier analyzer versions on use. Enforcement compares an upgrade with its trusted predecessor; a first publish has no comparison. Changing modes does not retrospectively revoke approvals or admissions.
 
-A comparison that exhausts the flow analysis time budget has status `partial`. The other policy checks still run, and the audit event records the incomplete comparison. Under load, the same package can reach the time budget on one run and complete on another.
+A comparison whose summary hits the step budget has status `partial`. The other policy checks still run, and the audit event records the incomplete comparison.
 
 ## Modes
 
@@ -65,6 +60,7 @@ decision, their reasons and evidence lines come first. Hosts in
 | 1 | `NEW_REMOTE_CODE_SOURCE` | A code sink (`import()`, a script element, a worker, `eval` of fetched text) gained a constant remote source. |
 | 1 | `NEW_WALLET_ADDRESSES` | A burst of new checksum-valid wallet addresses in a package that had almost none. |
 | 1 | `FLOW_SUMMARY_OVERFLOW` | The summary overflowed where the predecessor's did not, so new destinations may be hidden. |
+| 1 | `FLOW_SUMMARY_INCOMPLETE` | The release's flow summary hit the deterministic step budget before finishing. |
 | 2 | `NEW_RECIPIENT_LITERAL` | A new email literal under a recipient key outside a recognized mail sink. |
 | 3 | `NEW_INVENTORY_LITERAL` | A new host, email or wallet literal outside any recognized sink. |
 | 3 | `NEW_GLOBAL_HOOK` | The release replaces a global API its predecessor did not. Capped at Tier 3 until calibrated. |
@@ -109,9 +105,17 @@ different summary format) and `partial` (one summary hit the time valve).
   of the 38 benign pairs gets a Tier 1 or Tier 2 finding, and no decision
   on the new-capability pairs changes. Tarballs are not committed.
 
-## Phase 2 integration results
+## Historical Evaluations
 
-Local Docker calibration compared analyzer 13 with the [phase 1 snapshot](../NEXT_STEPS.md#phase-1-verification) of 1,110 archives from 185 packages. Each run evaluated the same 925 successive release pairs with zero errors. A partial comparison can report findings from a partially scanned target. A partial predecessor cannot establish which destinations are new.
+> The measurements below are preserved verbatim from the Phase 2 (`AnalyzerVersion = 13`) and Phase 3 (`AnalyzerVersion = 14`) calibration snapshots. Subsequent releases (`AnalyzerVersion = 21`) replaced the wall-clock valve with a deterministic linear step budget, shared precomputed bracket tables from `capability`, and reduced flow-summarizer allocations by 97%–99% in microbenchmarks.
+
+### Summary Size Sample (Analyzer 13–14)
+
+On 104 real benign package versions, the stored summary was `247 B` at the median, `1,617 B` at p90, and `28,883 B` at the maximum (`viem`, ~1,600 inventory identities and 380 wallet addresses, mostly as hashes). Only `viem` exceeded 256 inventory identities among the 873 benign versions measured.
+
+### Phase 2 Integration Results (Analyzer 13)
+
+Local Docker calibration compared analyzer 13 with the [phase 1 snapshot](research/VERIFICATION_HISTORY.md#phase-1-verification) of 1,110 archives from 185 packages. Each run evaluated the same 925 successive release pairs with zero errors. A partial comparison can report findings from a partially scanned target. A partial predecessor cannot establish which destinations are new.
 
 | Profile | Mode | Decisions changed from phase 1 | Pairs with Tier 1 or 2 | Pairs with Tier 3 | Partial comparisons |
 | --- | --- | ---: | ---: | ---: | ---: |
