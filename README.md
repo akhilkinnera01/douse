@@ -6,23 +6,34 @@ The fast lane lets eligible releases install without a fixed cooldown. Registry 
 
 ---
 
-## 30-Second Quick Start
+## Quick Start
 
 ```bash
 # 1. Build from source (Go 1.26, zero external Go modules)
 make build
 
-# 2. Wrap any npm / npx command behind an ephemeral loopback proxy
-#    (sets NPM_CONFIG_REGISTRY and NPM_CONFIG_IGNORE_SCRIPTS=true automatically)
-./bin/capgate run --profile balanced -- npm install react express zod axios
+# 2. Wrap an npm install (defaults: --profile balanced, --osv=true, --ignore-scripts=true)
+./bin/capgate run -- npm install zod
 
-# 3. Run the built-in offline fixture suite through the proxy
-./bin/capgate replay
+# 3. Try Capgate on a branch or Dependabot/Renovate PR without changing your install workflow
+./bin/capgate lockdiff --base origin/main
 
-# 4. Seed trusted baselines directly from an existing lockfile (optional cold-cache TOFU)
+# 4. Inspect why any package was blocked or warned and what to do next
+./bin/capgate explain --last
+```
+
+`capgate run` starts an ephemeral loopback registry proxy, points `NPM_CONFIG_REGISTRY` at it, sets `NPM_CONFIG_IGNORE_SCRIPTS=true` by default (pass `--ignore-scripts=false` to allow install scripts), checks live OSV advisories, and prints a plain-English summary at the end—including an explicit warning if `npm` exits `0` while skipping a quarantined optional dependency.
+
+Common next commands:
+
+```bash
+# Seed trusted baselines from an existing lockfile (optional cold-cache TOFU)
 ./bin/capgate seed --lockfile package-lock.json
 
-# 5. Inspect & verify the tamper-evident SHA-256 audit log
+# Run the built-in offline incident & benign replay suite through the proxy
+./bin/capgate replay
+
+# Inspect & verify the tamper-evident SHA-256 audit log
 ./bin/capgate audit --limit 20
 ./bin/capgate audit --verify
 ```
@@ -104,8 +115,10 @@ Usage:
   capgate run [proxy flags...] [--max-memory-mb 384] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
+  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif]
+  capgate explain [--last | <pkg>@<ver>] [--json] [--data-dir ~/.capgate]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
-  capgate approve <pkg>@<ver> --sha512 <hex> [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
+  capgate approve <pkg>@<ver> [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
   capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]
   capgate allowlist [--json] [--data-dir ~/.capgate]
@@ -132,7 +145,7 @@ By default, capgate records changes to constant destinations at supported networ
 
 - **Capability reuse.** A change inside a file that already has the same privileges and destinations can keep the same fingerprint. Static analysis follows supported literal module edges and bounded flows. Runtime resolution, computation and execution can add behavior the fingerprint cannot see. Download tracking has bounded propagation within one source file. Coverage is incomplete for shell scripts invoked by hooks, closures, properties and data passed between files.
 - **First publishes.** Without a trusted predecessor, policy evaluates the requested tarball on its own. With OSV enabled, the proxy checks the target version on fresh and cached requests. A known malware mark is durable. With the default `--osv-fail-mode open`, an outage can leave a previously unseen advisory unknown. Choose `closed` to require an answer. [Malware advisory handling](internal/proxy/advisories.go)
-- **Added registry dependencies.** On upgrades with a verified predecessor, the proxy checks the release history of newly declared dependencies, including optional dependencies and retargeted npm aliases. Both profiles quarantine when a new dependency has no releases or only releases younger than 72 hours. An established addition with no literal import, or a registry that omits dates, triggers a warning. The proxy checks at most 32 added edges per upgrade. A registry outage returns HTTP 503 in fail-closed mode. Offline diffs and calibration can identify declarations and literal imports. Package age requires registry metadata.
+- **Added registry dependencies.** On upgrades with a verified predecessor, the proxy checks the release history of newly declared dependencies, including optional dependencies and retargeted npm aliases. Both profiles quarantine when a new dependency has no releases or only releases younger than 72 hours. An established addition with no literal import, or a registry that omits dates, triggers a warning. The proxy checks at most 128 added edges per upgrade. A registry outage returns HTTP 503 in fail-closed mode. Offline diffs and calibration can identify declarations and literal imports. Package age requires registry metadata.
 - **Runtime-Registered MCP Tools:** `capgate` statically diffs bundled `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `mcp.json`, and literal `server.tool(...)` / `registerTool(...)` schemas. MCP servers that fetch or synthesize tool descriptions dynamically at runtime can evade static diffs.
 - **Static JS Analysis Scope:** Custom JS bytecode VMs or low-entropy runtime decoders that never reference `globalThis[...]`/`process[...]`/`eval`/`Function` cannot be resolved statically. Newly introduced ordinary C2 domains inside an already-coupled file are logged in `NewEgressHosts` and SARIF; auto-blocking them requires `quarantine_new_egress_hosts: true` + `allowed_egress_hosts` in `policy.json`.
 - **Single-Node Storage Locking:** `decisions.json`, `approvals.json`, and `audit.jsonl` use OS kernel advisory locks (`flock` on Unix, `LockFileEx` on Windows). They are safe across multiple local processes on one host, **not** across multi-replica containers sharing NFS/EFS. Each process caches rewritten package metadata for 30 seconds by default. When one process records a malware mark, another can still advertise that version as latest until its cached response expires. The tarball request checks the durable mark. Next time the metadata is rebuilt, it also checks the mark. Multi-replica deployments should run a single stateful proxy or front a shared read-through cache with centralized persistence.
