@@ -6,11 +6,23 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/lexer"
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
+
+const maxPooledBracketCap = 1 << 18 // 256K tokens (~1 MiB int32)
+
+type bracketScratch struct {
+	pairs []int32
+	stack []int32
+}
+
+var bracketScratchPool = sync.Pool{
+	New: func() any { return &bracketScratch{} },
+}
 
 // Caps on what one summary may hold. They bound both the stored size and the
 // memory an adversarial package can make Summarize use.
@@ -138,6 +150,13 @@ func NewSummarizer(fe Frontend, lim Limits) *Summarizer {
 // src, and lexTime is what producing them took (used only when a wall-clock
 // valve is explicitly configured in Limits).
 func (s *Summarizer) Add(name string, src []byte, toks []lexer.Token, lexTime time.Duration) {
+	s.AddWithPairs(name, src, toks, nil, lexTime)
+}
+
+// AddWithPairs is Add when the caller has already computed the matching
+// bracket index table (`pairs[open] == close`, `-1` otherwise) for toks.
+// Passing nil falls back to pooled computeBracketPairs internally.
+func (s *Summarizer) AddWithPairs(name string, src []byte, toks []lexer.Token, pairs []int32, lexTime time.Duration) {
 	b := s.b
 	if b.partial {
 		return
@@ -153,9 +172,16 @@ func (s *Summarizer) Add(name string, src []byte, toks []lexer.Token, lexTime ti
 		}
 		b.scanStart, b.scanning = time.Now(), true
 	}
-	b.pairsBuf, b.stackBuf = computeBracketPairs(toks, b.pairsBuf, b.stackBuf)
-	f := file{name: name, src: src, toks: toks, pairs: b.pairsBuf, fixture: fixturePath(name)}
-	b.scanFile(&f)
+	if len(pairs) != len(toks) {
+		if b.scratch == nil {
+			b.scratch = bracketScratchPool.Get().(*bracketScratch)
+		}
+		b.scratch.pairs, b.scratch.stack = computeBracketPairs(toks, b.scratch.pairs, b.scratch.stack)
+		pairs = b.scratch.pairs
+	}
+	b.curFile = file{name: name, src: src, toks: toks, pairs: pairs, fixture: fixturePath(name)}
+	b.scanFile(&b.curFile)
+	b.curFile = file{}
 	if b.hasClock {
 		b.walk += time.Since(b.scanStart)
 		b.scanning = false
@@ -164,7 +190,18 @@ func (s *Summarizer) Add(name string, src []byte, toks []lexer.Token, lexTime ti
 
 // Finish returns the summary of the files added so far.
 func (s *Summarizer) Finish() *model.FlowSummary {
-	return s.b.finish()
+	out := s.b.finish()
+	if sc := s.b.scratch; sc != nil {
+		s.b.scratch = nil
+		if cap(sc.pairs) > maxPooledBracketCap {
+			sc.pairs = nil
+		}
+		if cap(sc.stack) > maxPooledBracketCap {
+			sc.stack = nil
+		}
+		bracketScratchPool.Put(sc)
+	}
+	return out
 }
 
 type invSeenKey struct {
@@ -196,8 +233,8 @@ type builder struct {
 	scanStart  time.Time     // start of the scan in progress
 	scanning   bool
 	partial    bool
-	pairsBuf   []int32
-	stackBuf   []int32
+	scratch    *bracketScratch
+	curFile    file
 
 	sinks      factSet
 	recipients factSet
@@ -216,7 +253,6 @@ func newBuilder(fe Frontend, lim Limits) *builder {
 		stepBudget: lim.BaseSteps,
 		sinks:      newFactSet(maxSinkFacts),
 		recipients: newFactSet(maxRecipientFacts),
-		sinkProv:   make(map[string]uint16),
 		inventory:  newInventorySet(),
 		hooks:      newFactSet(maxHookFacts),
 	}
@@ -326,14 +362,22 @@ type fileTable struct {
 }
 
 func newFileTable(sets ...[]sited) fileTable {
-	t := fileTable{index: map[string]int{}}
+	var t fileTable
 	for _, set := range sets {
 		for _, x := range set {
-			if x.file != "" && t.index[x.file] == 0 {
-				t.index[x.file] = -1
-				t.paths = append(t.paths, x.file)
+			if x.file != "" {
+				if t.index == nil {
+					t.index = make(map[string]int, 8)
+				}
+				if t.index[x.file] == 0 {
+					t.index[x.file] = -1
+					t.paths = append(t.paths, x.file)
+				}
 			}
 		}
+	}
+	if len(t.paths) == 0 {
+		return t
 	}
 	slices.Sort(t.paths)
 	for i, p := range t.paths {
@@ -479,7 +523,7 @@ type inventoryAcc struct {
 }
 
 func newInventorySet() inventorySet {
-	return inventorySet{named: newFactSet(maxInventoryFacts), byHash: make(map[uint64]*inventoryAcc)}
+	return inventorySet{named: newFactSet(maxInventoryFacts)}
 }
 
 const (
@@ -512,6 +556,9 @@ func (s *inventorySet) add(key, file string, line int) {
 		}
 		return
 	}
+	if s.byHash == nil {
+		s.byHash = make(map[uint64]*inventoryAcc, 8)
+	}
 	s.byHash[h] = &inventoryAcc{site: model.FlowSite{Key: strings.Clone(key), File: file, Line: line, Files: 1}, lastFile: file}
 	if len(s.byHash) > 2*maxInventoryHashes {
 		s.prune()
@@ -538,8 +585,14 @@ func (s *inventorySet) finish() ([]sited, []byte, []model.FlowSite, bool) {
 		s.prune()
 	}
 	named, _ := s.named.facts()
-	isNamed := make(map[string]bool, len(named))
-	var sites []model.FlowSite
+	if len(named) == 0 && len(s.byHash) == 0 {
+		return nil, nil, nil, s.truncated
+	}
+	var isNamed map[string]bool
+	if len(named) > 0 {
+		isNamed = make(map[string]bool, len(named))
+	}
+	sites := make([]model.FlowSite, 0, len(s.byHash))
 	for i, x := range named {
 		isNamed[x.fact.Key] = true
 		if s.byHash[inventoryHash(x.fact.Key)] == nil {
@@ -548,9 +601,12 @@ func (s *inventorySet) finish() ([]sited, []byte, []model.FlowSite, bool) {
 		}
 		named[i] = sited{fact: model.FlowFact{Key: x.fact.Key}}
 	}
-	rest := map[uint64]bool{}
+	var rest map[uint64]bool
 	for h, a := range s.byHash {
 		if !isNamed[a.site.Key] {
+			if rest == nil {
+				rest = make(map[uint64]bool)
+			}
 			rest[h] = true
 		}
 		sites = append(sites, a.site)
@@ -635,7 +691,7 @@ type factAcc struct {
 }
 
 func newFactSet(cap int) factSet {
-	return factSet{cap: cap, m: make(map[string]*factAcc)}
+	return factSet{cap: cap}
 }
 
 // add records a site for key. The first site wins, and mk builds its fact
@@ -656,6 +712,9 @@ func (s *factSet) add(key, file string, mk func() model.FlowFact) {
 	fact.Slot = strings.Clone(fact.Slot)
 	fact.Snippet = strings.Clone(fact.Snippet)
 	fact.Files = 1
+	if s.m == nil {
+		s.m = make(map[string]*factAcc, 8)
+	}
 	s.m[fact.Key] = &factAcc{fact: fact, file: file, lastFile: file}
 	if len(s.m) > 2*s.cap {
 		s.prune()

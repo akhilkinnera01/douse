@@ -35,7 +35,7 @@ var fileScratchPool = sync.Pool{
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 20
+const AnalyzerVersion = 21
 
 const (
 	maxSnippetLen      = 160
@@ -315,10 +315,10 @@ func (s *fileScan) analyze(
 	}
 
 	// Track local module bindings, createRequire aliases, imports, download-exec
-	// candidates, and MCP method hints in one fused token pass.
+	// candidates, and MCP method/schema hints in one fused token pass.
 	var osAliases, osFnAliases, vmAliases map[string]bool
 	var impBuf [8]importRef
-	imports, dxNet, dxExec, dxSink, hasMCPMethod := s.prescan(&osAliases, &osFnAliases, &vmAliases, impBuf[:0])
+	imports, dxNet, dxExec, dxSink, hasMCPMethod, hasDescriptionKey := s.prescan(&osAliases, &osFnAliases, &vmAliases, impBuf[:0])
 
 	// 1. Imports & require(...) checks (NetEgress, CodeExec, and imported registry deps).
 	hasDynamicRequire := false
@@ -699,7 +699,10 @@ func (s *fileScan) analyze(
 	}
 
 	fillSnippets(src, evidence)
-	artifacts := s.extractMCPArtifacts(filename, hasMCPMethod)
+	var artifacts []model.MCPArtifact
+	if hasMCPMethod || hasDescriptionKey {
+		artifacts = s.extractMCPArtifacts(filename, hasMCPMethod, hasDescriptionKey)
+	}
 	return evidence, caps, artifacts
 }
 
@@ -959,6 +962,9 @@ func buildFingerprint(
 	groupsBuf := scratch.groups
 	defer func() {
 		if cap(tokBuf) <= maxPooledTokens {
+			// Always clear backing capacity so neither error paths nor panics
+			// can return pooled token slices pinning source string data.
+			clear(tokBuf[:cap(tokBuf)])
 			scratch.tokens = tokBuf[:0]
 		} else {
 			scratch.tokens = nil
@@ -1000,7 +1006,7 @@ func buildFingerprint(
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
 		if flow != nil {
-			flow.Add(name, content, tokens, 0)
+			flow.AddWithPairs(name, content, tokens, nextGroups, 0)
 		}
 		clear(tokens)
 		tokBuf = tokens[:0]
@@ -1337,6 +1343,14 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 						refs = append(refs, importRef{module: mod, line: tok.Line})
 					} else if isNonEmptyCall(tokens, i+1) {
 						refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+					} else if i+3 < n && tokens[i+1].Value == "." && tokens[i+2].Kind == lexer.TokenIdent &&
+						(tokens[i+2].Value == "call" || tokens[i+2].Value == "apply" || tokens[i+2].Value == "bind") &&
+						tokens[i+3].Value == "(" {
+						if mod, ok := extractSecondArgString(tokens, i+3); ok {
+							refs = append(refs, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+						} else if isNonEmptyCall(tokens, i+3) {
+							refs = append(refs, importRef{line: tok.Line, isDynamic: true})
+						}
 					}
 					continue
 				case "createRequire":
@@ -1373,9 +1387,12 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 					}
 					continue
 				case "_load":
-					if i >= 2 && tokens[i-1].Value == "." && (tokens[i-2].Value == "module" || tokens[i-2].Value == "Module") {
+					if i >= 2 && tokens[i-1].Value == "." &&
+						(tokens[i-2].Value == "module" || tokens[i-2].Value == "Module" || tokens[i-2].Value == "constructor" || tokens[i-2].Value == ")") {
 						if mod, ok := extractFirstStringArg(tokens, i+1); ok {
 							refs = append(refs, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+						} else if isNonEmptyCall(tokens, i+1) {
+							refs = append(refs, importRef{line: tok.Line, isDynamic: true})
 						}
 					}
 					if hasReqAliases && requireAliases[v] {
@@ -1455,7 +1472,7 @@ func extractImports(tokens []lexer.Token, requireAliases map[string]bool) []impo
 // pass over s.tokens. When a file declares createRequire aliases, imports are
 // re-extracted via extractImports(tokens, requireAliases) to preserve exact
 // token order for hoisted aliases.
-func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, impDst []importRef) (imports []importRef, dxNet, dxExec, dxSink, hasMCPMethod bool) {
+func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, impDst []importRef) (imports []importRef, dxNet, dxExec, dxSink, hasMCPMethod, hasDescriptionKey bool) {
 	tokens := s.tokens
 	n := len(tokens)
 	imports = impDst
@@ -1491,11 +1508,21 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 				}
 			case "McpServer", "Server", "tool", "registerTool", "addTool":
 				hasMCPMethod = true
+			case "description":
+				hasDescriptionKey = true
 			case "require":
 				if i+1 < n && tokens[i+1].Kind == lexer.TokenPunct && tokens[i+1].Value == "(" {
 					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
 						imports = append(imports, importRef{module: mod, line: tok.Line})
 					} else if isNonEmptyCall(tokens, i+1) {
+						imports = append(imports, importRef{line: tok.Line, isDynamic: true})
+					}
+				} else if i+3 < n && tokens[i+1].Value == "." && tokens[i+2].Kind == lexer.TokenIdent &&
+					(tokens[i+2].Value == "call" || tokens[i+2].Value == "apply" || tokens[i+2].Value == "bind") &&
+					tokens[i+3].Value == "(" {
+					if mod, ok := extractSecondArgString(tokens, i+3); ok {
+						imports = append(imports, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+					} else if isNonEmptyCall(tokens, i+3) {
 						imports = append(imports, importRef{line: tok.Line, isDynamic: true})
 					}
 				}
@@ -1520,9 +1547,11 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 				}
 			case "_load":
 				if i >= 2 && i+1 < n && tokens[i-1].Value == "." && tokens[i+1].Value == "(" &&
-					(tokens[i-2].Value == "module" || tokens[i-2].Value == "Module") {
+					(tokens[i-2].Value == "module" || tokens[i-2].Value == "Module" || tokens[i-2].Value == "constructor" || tokens[i-2].Value == ")") {
 					if mod, ok := extractFirstStringArg(tokens, i+1); ok {
 						imports = append(imports, importRef{module: strings.TrimPrefix(mod, "node:"), line: tok.Line})
+					} else if isNonEmptyCall(tokens, i+1) {
+						imports = append(imports, importRef{line: tok.Line, isDynamic: true})
 					}
 				}
 			}
@@ -1658,6 +1687,9 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 			}
 
 		default:
+			if tok.IsStringLiteral() && tok.Value == "description" {
+				hasDescriptionKey = true
+			}
 			// Template literals holding "{" can also match original collectModuleBindings.
 			if tok.Value == "{" {
 				closeBrace := s.findMatchingBrace(i, n)
@@ -1685,12 +1717,49 @@ func (s *fileScan) prescan(osAliases, osFnAliases, vmAliases *map[string]bool, i
 	if len(requireAliases) > 0 {
 		imports = extractImports(tokens, requireAliases)
 	}
-	return imports, dxNet, dxExec, dxSink, hasMCPMethod
+	return imports, dxNet, dxExec, dxSink, hasMCPMethod, hasDescriptionKey
 }
 
 func extractFirstStringArg(tokens []lexer.Token, openParenIdx int) (string, bool) {
 	val, _, ok := firstStringArg(tokens, openParenIdx)
 	return val, ok
+}
+
+// extractSecondArgString extracts a literal string from the second argument of
+// `fn.call(thisArg, "mod")` / `fn.bind(thisArg, "mod")` or from the first
+// element of `fn.apply(thisArg, ["mod"])`.
+func extractSecondArgString(tokens []lexer.Token, openParenIdx int) (string, bool) {
+	if openParenIdx < 0 || openParenIdx >= len(tokens) || tokens[openParenIdx].Value != "(" {
+		return "", false
+	}
+	depth := 0
+	limit := min(len(tokens), openParenIdx+32)
+	for j := openParenIdx + 1; j < limit; j++ {
+		v := tokens[j].Value
+		if tokens[j].Kind == lexer.TokenPunct {
+			switch v {
+			case "(", "[", "{":
+				depth++
+			case ")", "]", "}":
+				if depth == 0 {
+					return "", false
+				}
+				depth--
+			case ",":
+				if depth == 0 && j+1 < len(tokens) {
+					next := j + 1
+					if tokens[next].Kind == lexer.TokenPunct && tokens[next].Value == "[" && next+1 < len(tokens) {
+						next++
+					}
+					if tokens[next].IsStringLiteral() {
+						return tokens[next].Value, true
+					}
+					return "", false
+				}
+			}
+		}
+	}
+	return "", false
 }
 
 // firstStringArg is extractFirstStringArg, also returning the index of the

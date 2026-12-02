@@ -124,7 +124,7 @@ func TestAnalysisWorkLimitRefusesQuadraticScans(t *testing.T) {
 		want model.Capability
 	}{
 		{"nested calls", strings.Repeat("String.fromCharCode(", depth) + "c ^ 1" + strings.Repeat(")", depth) + ";\n", model.CapDynamicReflection | model.CapObfuscation},
-		{"long keys", strings.Repeat(`{"`+key+`": "v")`, objects) + strings.Repeat("}", objects) + "\n", 0},
+		{"long keys", "const description = 1;\n" + strings.Repeat(`{"`+key+`": "v")`, objects) + strings.Repeat("}", objects) + "\n", 0},
 	} {
 		files := map[string][]byte{"package/index.js": []byte(tc.src)}
 		_, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{

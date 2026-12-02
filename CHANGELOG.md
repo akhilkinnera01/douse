@@ -2,6 +2,25 @@
 
 All notable changes to `capgate` are documented in this file. The project follows [Semantic Versioning](https://semver.org/) and preserves its complete, un-squashed commit history.
 
+## [v1.1.1] - Unreleased
+
+### Security
+- **Provably V8-unparseable oversized asset validation (`internal/tarball`):** Replaced the loose `{` and ASCII-magic checks in `isOversizedSafeAsset` with `isStrictJSONObjectPrefix` (requiring strict `{"<key>":<val>}` for `.map`/`.tsbuildinfo`, which unconditionally throws V8 `SyntaxError: Unexpected token ':'`) and `hasFatalJSSyntaxPrefix` + container-length checks for media/font/PDF formats (blocking Node.js-executable oversized polyglots across `.map`, `.tsbuildinfo`, `.gif`, `.woff`, `.woff2`, `.otf`, `.ogg`, `.mp3`, `.mp4`, `.avif`, `.webp`, `.wav`, `.bmp`, and ASCII `MZ:` `.dat`). Also hardened `expandDynamic()` to fail closed (`ErrLimitExceeded`) on any oversized member not marked provably non-JS.
+- **Closed leftover dynamic loader shapes (`AnalyzerVersion = 21`):** Extended `lexer.emitModule`, `capability.extractImports`/`prescan`, and `capability/downloadexec` to cover `module.constructor._load`, `require('module')._load`, `require.main.require.call`, `Module.prototype.require.call`, `module.parent.require`, `_compile`, and bracket variants (`require('module')['_load']`, `module.constructor['_load']`), verified end-to-end through the HTTP proxy in `flow_diff: enforce` mode. Updated [THREAT_MODEL.md](docs/THREAT_MODEL.md) to reflect exact loader coverage and the static-gate boundary.
+
+### Fixed
+- **`lockdiff` parity with proxy on `@img/sharp-*` & multi-platform packages:** `selectAgedPredecessor` now prefers aged stable releases ahead of prereleases when the target release is stable (matching `proxy/trust.go`), and `normalizeBinaryPath` / `maskSemverSegments` now masks recognized SemVer prerelease suffixes (`-rc.0`, `-beta.1`, `-alpha.2`, `-canary.*`) while still rejecting arbitrary suffixes (`-backdoor`). Raised default `lockdiff` fetch timeout to `60s` and added `--fetch-timeout`.
+- **CI install recipes (`docs/CI_RECIPES.md`):** Documented verified GitHub Release tarball + `checksums.txt` installation alongside `go install` (which requires public repo access or `GOPRIVATE` auth) and source builds, pinned to `v1.1.1`.
+
+### Performance, Memory & Binary Size
+- **FlowDiff & Fingerprinting memory/CPU:** Shared `capability`'s already-computed bracket table directly with `flowdiff.Summarizer.AddWithPairs`, pooled `flowdiff` bracket scratch buffers, replaced per-file `lineOffsets` slice allocation with a zero-allocation `bytes.IndexByte` forward line cursor, made `flowdiff` fact/inventory/file maps lazy, embedded per-file scratch on `builder`, and skipped `extractMCPArtifacts`'s standalone object-literal pass when no `"description"` key token exists in the file (cutting `BenchmarkSummarizerUtility` allocations by **98.8%**, `BenchmarkSummarizerBrowserSDK` by **97.9%**, and `BenchmarkFullFingerprint` by **78.8%** with identical verdicts and step budgets).
+- **Zero-Leak Gzip Pooling & Streaming Binary Hashing (`internal/tarball`):** Paired pooled `*gzip.Reader`s with reusable `*bufio.Reader`s (`br.Reset(nil)` + `gz.Header = gzip.Header{}` on release; discarded on error), eliminating both per-call `bufio.NewReader` allocations and up-to-48 MiB input / 64 KiB header retention (verified via Go 1.26 `runtime.AddCleanup`). Native/WASM binaries `> 64 KiB` now stream-hash in 32 KiB chunks instead of buffering up to 16 MiB whole during both `Scan` and `Inspect`.
+- **Constant-Memory Streaming Packuments & Hybrid Tarball Staging (`internal/proxy`, `internal/lockdiff`):** Added a strict RFC 8259 32 KiB streaming packument metadata decoder (`DecodePackumentSecurityMeta`) that byte-skips READMEs, descriptions, and dependency graphs with zero heap allocation, fixed `jsonByteScanner.skipValue` to skip strings without allocation, and replaced in-memory tarball `io.ReadAll` + `archive.bytes()` reloads with hybrid 1 MiB spill-to-disk streaming (`StageTarballFromReader`, direct spill on `Content-Length > 1 MiB`) and open-fd `tarball.Inspect` — cutting concurrent large-package `lockdiff` Peak RSS by **96.5%** (`854.5 MiB` → `30.3 MiB`) and proxy Peak RSS by **48.1%** (`383.3 MiB` → `199.1 MiB`) while running faster.
+- **Online `lockdiff` Concurrency, Deduplication & Soft Heap Limit:** Bounded simultaneous HTTP fetches with `fetchSem`, immediately cancelled sibling base/packument fetches on early head failure, added in-run `singleflight` deduplication for packuments and verified tarballs, pre-warmed OSV advisories via async `/v1/querybatch` with `MaxIdleConnsPerHost: 16`, and added `--max-memory-mb` (default `384`, honoring `GOMEMLIMIT`) to `capgate lockdiff`.
+- **Smaller Local Binary (`Makefile`):** Added `-ldflags="-s -w"` to `make build` (matching `.goreleaser.yaml`), shrinking the static binary from `14 MiB` to `9.8 MiB` (**-30%**).
+
+---
+
 ## [v1.1.0] - 2026-12-02
 
 ### Highlights

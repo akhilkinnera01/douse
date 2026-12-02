@@ -745,3 +745,98 @@ func TestOnlineLockdiffPlatformBinaryPublishTimestamps(t *testing.T) {
 		t.Fatalf("expected packument 503 to report operational error, got %+v", repPackOutage)
 	}
 }
+
+func TestOnlineLockdiffSharpPrereleaseParityAndSemverBinaryMasking(t *testing.T) {
+	elfA := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("a"), 64)...)
+	elfB := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("b"), 64)...)
+	elfC := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("c"), 64)...)
+
+	const pkg = "@img/sharp-linux-x64"
+	vStablePrevTgz, vStablePrevSRI := makePlatformBinaryTarball(t, pkg, "0.35.5", "lib/sharp-linux-x64-0.35.5.node", elfA)
+	vRCTgz, vRCSRI := makePlatformBinaryTarball(t, pkg, "0.35.6-rc.0", "lib/sharp-linux-x64-0.35.6-rc.0.node", elfB)
+	vFinalTgz, vFinalSRI := makePlatformBinaryTarball(t, pkg, "0.35.6", "lib/sharp-linux-x64-0.35.6.node", elfC)
+	vBackdoorTgz, vBackdoorSRI := makePlatformBinaryTarball(t, pkg, "0.35.7", "lib/sharp-linux-x64-0.35.7-backdoor.node", elfC)
+
+	fixedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	includeStablePrev := true
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@img/sharp-linux-x64":
+			w.Header().Set("Content-Type", "application/json")
+			times := map[string]string{
+				"0.35.6-rc.0": fixedNow.Add(-14 * 24 * time.Hour).Format(time.RFC3339),
+				"0.35.6":      fixedNow.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+				"0.35.7":      fixedNow.Add(-9 * 24 * time.Hour).Format(time.RFC3339),
+			}
+			versions := map[string]any{
+				"0.35.6-rc.0": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6-rc.0.tgz", "integrity": vRCSRI}},
+				"0.35.6":      map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz", "integrity": vFinalSRI}},
+				"0.35.7":      map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.7.tgz", "integrity": vBackdoorSRI}},
+			}
+			if includeStablePrev {
+				times["0.35.5"] = fixedNow.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+				versions["0.35.5"] = map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz", "integrity": vStablePrevSRI}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"time": times, "versions": versions})
+		case "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz":
+			_, _ = w.Write(vStablePrevTgz)
+		case "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6-rc.0.tgz":
+			_, _ = w.Write(vRCTgz)
+		case "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz":
+			_, _ = w.Write(vFinalTgz)
+		case "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.7.tgz":
+			_, _ = w.Write(vBackdoorTgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	finalEntry := Entry{Package: pkg, Version: "0.35.6", Resolved: srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz", Integrity: vFinalSRI, SHA512: ParseIntegritySHA512(vFinalSRI)}
+
+	// 1. When both stable 0.35.5 and prerelease 0.35.6-rc.0 exist, stable target
+	// 0.35.6 prefers stable 0.35.5 (matching proxy) and passes fast-lane.
+	repStable, err := Evaluate(context.Background(), Lockfile{}, Lockfile{Entries: []Entry{finalEntry}}, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+		Now:         func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repStable.Passed || repStable.Items[0].Change.PrevVersion != "0.35.5" {
+		t.Fatalf("expected stable predecessor 0.35.5 and ALLOW_FAST_LANE, got %+v", repStable)
+	}
+
+	// 2. When only aged prerelease 0.35.6-rc.0 exists, prerelease filename
+	// suffix `-rc.0` is masked so 0.35.6-rc.0 -> 0.35.6 still passes fast-lane.
+	includeStablePrev = false
+	repRC, err := Evaluate(context.Background(), Lockfile{}, Lockfile{Entries: []Entry{finalEntry}}, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+		Now:         func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repRC.Passed || repRC.Items[0].Change.PrevVersion != "0.35.6-rc.0" {
+		t.Fatalf("expected prerelease fallback 0.35.6-rc.0 to normalize and pass, got %+v", repRC)
+	}
+
+	// 3. Unrecognized non-prerelease suffix (`-backdoor`) must NOT be masked and
+	// must still quarantine.
+	backdoorEntry := Entry{Package: pkg, Version: "0.35.7", Resolved: srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.7.tgz", Integrity: vBackdoorSRI, SHA512: ParseIntegritySHA512(vBackdoorSRI)}
+	repBad, err := Evaluate(context.Background(), Lockfile{Entries: []Entry{finalEntry}}, Lockfile{Entries: []Entry{backdoorEntry}}, Options{
+		RegistryURL: srv.URL,
+		Profile:     policy.ProfileBalanced,
+		Now:         func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repBad.Passed || repBad.Quarantined != 1 {
+		t.Fatalf("expected unrecognized -backdoor binary suffix to quarantine, got %+v", repBad)
+	}
+}

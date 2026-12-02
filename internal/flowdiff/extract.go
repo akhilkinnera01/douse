@@ -94,8 +94,9 @@ type extractor struct {
 	aliases      aliases
 	childProcess bool // the file names child_process, so a bare exec( is one
 	mailgun      bool // the file imports a Mailgun SDK
-	lines        []int
-	lastScript   int // token index of the last createElement("script"), or -1
+	lastLine     int  // 1-based line cursor for zero-alloc snippet lookup
+	lastOff      int  // byte offset of lastLine in f.src
+	lastScript   int  // token index of the last createElement("script"), or -1
 	lastNet      netSite
 	binds        *bindings // built on first use; see objects.go
 }
@@ -528,6 +529,9 @@ func (x *extractor) record(s sink, prov uint16, lits []literal, slot string, at 
 	if prov == 0 {
 		prov = provExpr
 	}
+	if x.b.sinkProv == nil {
+		x.b.sinkProv = make(map[string]uint16, 4)
+	}
 	x.b.sinkProv[s.id] |= prov
 	cls := s.class()
 	for _, l := range lits {
@@ -609,20 +613,46 @@ func (x *extractor) addRecipients(v []lexer.Token, slot string, at lexer.Token) 
 
 // snippet returns up to snippetLen bytes of the token's line, centered on
 // the token, so a site in a minified bundle shows the call and not the
-// start of a megabyte-long line.
+// start of a megabyte-long line. Uses a forward SIMD bytes.IndexByte cursor
+// so no per-file []int line-offset table is allocated.
 func (x *extractor) snippet(at lexer.Token) string {
-	if x.lines == nil {
-		x.lines = lineOffsets(x.f.src)
+	line := at.Line
+	if line < 1 {
+		return ""
 	}
-	return snippetAt(x.f.src, x.lines, at.Line, at.Col)
+	src := x.f.src
+	curLine := x.lastLine
+	off := x.lastOff
+	if curLine <= 0 || line < curLine {
+		curLine = 1
+		off = 0
+	}
+	for curLine < line {
+		nl := bytes.IndexByte(src[off:], '\n')
+		if nl < 0 {
+			return ""
+		}
+		off += nl + 1
+		curLine++
+	}
+	x.lastLine = curLine
+	x.lastOff = off
+	end := len(src)
+	if nl := bytes.IndexByte(src[off:], '\n'); nl >= 0 {
+		end = off + nl
+	}
+	return snippetRange(src, off, end, at.Col)
 }
 
 func lineOffsets(src []byte) []int {
 	offs := []int{0}
-	for i, c := range src {
-		if c == '\n' {
-			offs = append(offs, i+1)
+	for i := 0; i < len(src); {
+		nl := bytes.IndexByte(src[i:], '\n')
+		if nl < 0 {
+			break
 		}
+		i += nl + 1
+		offs = append(offs, i)
 	}
 	return offs
 }
@@ -635,6 +665,11 @@ func snippetAt(src []byte, lines []int, line, col int) string {
 	if line < len(lines) {
 		end = lines[line] - 1
 	}
+	return snippetRange(src, start, end, col)
+}
+
+func snippetRange(src []byte, lineStart, end, col int) string {
+	start := lineStart
 	for start < end && (src[start] == ' ' || src[start] == '\t') {
 		start++
 	}
@@ -642,7 +677,7 @@ func snippetAt(src []byte, lines []int, line, col int) string {
 		end--
 	}
 	if end-start > snippetLen {
-		center := lines[line-1] + col - 1
+		center := lineStart + col - 1
 		lo := max(center-snippetLen/2, start)
 		hi := min(lo+snippetLen, end)
 		lo = max(hi-snippetLen, start)

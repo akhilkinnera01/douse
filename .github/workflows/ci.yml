@@ -38,6 +38,7 @@ jobs:
           go test -fuzz=FuzzDiffArtifacts -fuzztime=20000x -fuzzminimizetime=100x ./internal/mcpdiff
           go test -fuzz=FuzzCapabilityExtraction -fuzztime=10000x -fuzzminimizetime=100x ./internal/capability
           go test -run=^$ -fuzz=FuzzPackumentRewrite -fuzztime=20000x -fuzzminimizetime=100x ./internal/proxy
+          go test -run=^$ -fuzz=FuzzDecodePackumentSecurityMeta -fuzztime=20000x -fuzzminimizetime=100x ./internal/proxy
       - name: Build, offline benchmark, and real-proxy incident replay
         run: |
           make build

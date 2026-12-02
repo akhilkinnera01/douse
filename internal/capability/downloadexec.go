@@ -1453,27 +1453,42 @@ func (a *dxAnalysis) requireCallAt(i, depth int) (string, int, bool) {
 	n := len(t)
 	if i+3 < n && t[i].Kind == lexer.TokenIdent && (t[i].Value == "require" || a.requireAliases[t[i].Value]) &&
 		t[i+1].Value == "(" && t[i+2].Kind == lexer.TokenString && t[i+3].Value == ")" {
-		// Handle chained require("module").createRequire(...)("m").
+		// Handle chained require("module").createRequire(...)("m") and require("module")._load("m").
 		end := i + 4
 		if end+3 < n && t[end].Value == "." && t[end+1].Kind == lexer.TokenIdent && t[end+1].Value == "createRequire" && t[end+2].Value == "(" {
 			if mod, after, ok := a.inlineCreateRequireAt(end + 1); ok {
 				return mod, after, true
 			}
 		}
+		if end+5 < n && t[end].Value == "." && t[end+1].Kind == lexer.TokenIdent && t[end+1].Value == "_load" &&
+			t[end+2].Value == "(" && t[end+3].Kind == lexer.TokenString {
+			if m := a.matchOf(end + 2); m > end+3 {
+				return t[end+3].Value, m + 1, true
+			}
+		}
 		return t[i+2].Value, end, true
 	}
-	// process.getBuiltinModule("m") / module._load("m") / Module._load("m")
-	// and globalThis.process.getBuiltinModule("m").
+	// process.getBuiltinModule("m") / module._load("m") / Module._load("m") /
+	// module.constructor._load("m") and globalThis.process.getBuiltinModule("m").
 	base := i
 	if base+2 < n && t[base].Kind == lexer.TokenIdent && isGlobalObject(t[base].Value) && t[base+1].Value == "." {
 		base += 2
 	}
+	if base+2 < n && t[base].Kind == lexer.TokenIdent && t[base].Value == "module" &&
+		t[base+1].Value == "." && t[base+2].Kind == lexer.TokenIdent && t[base+2].Value == "constructor" {
+		base += 2
+	}
 	if base+5 < n && t[base].Kind == lexer.TokenIdent && t[base+1].Value == "." &&
 		t[base+2].Kind == lexer.TokenIdent && t[base+3].Value == "(" &&
-		t[base+4].Kind == lexer.TokenString && t[base+5].Value == ")" &&
+		t[base+4].Kind == lexer.TokenString &&
 		((t[base].Value == "process" && t[base+2].Value == "getBuiltinModule") ||
-			((t[base].Value == "module" || t[base].Value == "Module") && t[base+2].Value == "_load")) {
+			((t[base].Value == "module" || t[base].Value == "Module" || t[base].Value == "constructor") && t[base+2].Value == "_load")) {
 		end := base + 6
+		if m := a.matchOf(base + 3); m > base+4 {
+			end = m + 1
+		} else if t[base+5].Value != ")" {
+			return "", 0, false
+		}
 		// Handle chained process.getBuiltinModule("module").createRequire(...)("m").
 		if end+3 < n && t[end].Value == "." && t[end+1].Kind == lexer.TokenIdent && t[end+1].Value == "createRequire" && t[end+2].Value == "(" {
 			if mod, after, ok := a.inlineCreateRequireAt(end + 1); ok {
