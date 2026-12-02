@@ -47,6 +47,7 @@ checksum:
 
 sboms:
   - artifacts: archive
+    args: ["$artifact", "--output", "cyclonedx-json=$document"]
     documents:
       - "{{ .ArtifactName }}.cdx.json"
 
