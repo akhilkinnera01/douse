@@ -4,6 +4,7 @@ package tarball
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -23,26 +24,61 @@ import (
 	"github.com/akhilkinnera01/capgate/internal/model"
 )
 
-var gzipReaderPool sync.Pool
-
-func acquireGzipReader(r io.Reader) (*gzip.Reader, error) {
-	if v := gzipReaderPool.Get(); v != nil {
-		gz := v.(*gzip.Reader)
-		if err := gz.Reset(r); err != nil {
-			gzipReaderPool.Put(gz)
-			return nil, err
-		}
-		return gz, nil
-	}
-	return gzip.NewReader(r)
+// pooledGzipReader pairs a *gzip.Reader with a reusable *bufio.Reader.
+// Because *bufio.Reader implements flate.Reader (io.Reader + io.ByteReader),
+// both gzip.Reader.r and flate.decompressor.r point strictly to br and never
+// directly to the caller's underlying reader. Resetting br to nil and zeroing
+// gz.Header on release severs all references to input buffers, file handles,
+// and attacker-controlled gzip headers while eliminating per-call bufio.Reader
+// allocations.
+type pooledGzipReader struct {
+	gz *gzip.Reader
+	br *bufio.Reader
 }
 
-func releaseGzipReader(gz *gzip.Reader) {
-	if gz == nil {
+var gzipReaderPool sync.Pool
+
+var streamCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32<<10)
+		return &b
+	},
+}
+
+const streamBinaryThreshold int64 = 64 << 10
+
+func acquireGzipReader(r io.Reader) (*pooledGzipReader, error) {
+	if v := gzipReaderPool.Get(); v != nil {
+		p := v.(*pooledGzipReader)
+		p.br.Reset(r)
+		if err := p.gz.Reset(p.br); err != nil {
+			// Detach and discard on error so neither the failed input reader
+			// nor any custom z.err value can be retained in the pool.
+			p.br.Reset(nil)
+			p.gz.Header = gzip.Header{}
+			return nil, err
+		}
+		return p, nil
+	}
+	br := bufio.NewReaderSize(r, 4<<10)
+	gz, err := gzip.NewReader(br)
+	if err != nil {
+		br.Reset(nil)
+		return nil, err
+	}
+	return &pooledGzipReader{gz: gz, br: br}, nil
+}
+
+func releaseGzipReader(p *pooledGzipReader, reuse bool) {
+	if p == nil {
 		return
 	}
-	_ = gz.Close()
-	gzipReaderPool.Put(gz)
+	_ = p.gz.Close()
+	p.br.Reset(nil)
+	p.gz.Header = gzip.Header{}
+	if reuse {
+		gzipReaderPool.Put(p)
+	}
 }
 
 const (
@@ -378,23 +414,25 @@ func ScanMemory(limits Limits) int64 {
 
 // inspect implements Inspect, and Scan when keep is false: Scan reads only
 // what token counting needs, into one reused buffer, and keeps nothing.
-func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
+func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 	if r == nil {
 		return nil, errors.New("tarball: nil reader")
 	}
 	limits = limits.withDefaults()
 
 	compLR := io.LimitReader(r, limits.MaxCompressedBytes+1).(*io.LimitedReader)
-	gz, err := acquireGzipReader(compLR)
+	pgz, err := acquireGzipReader(compLR)
 	if err != nil {
 		if compLR.N <= 0 {
 			return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
 		}
 		return nil, fmt.Errorf("tarball: invalid gzip stream: %w", err)
 	}
-	defer releaseGzipReader(gz)
+	defer func() {
+		releaseGzipReader(pgz, retErr == nil)
+	}()
 
-	uncompLR := io.LimitReader(gz, limits.MaxUncompressedBytes+1).(*io.LimitedReader)
+	uncompLR := io.LimitReader(pgz.gz, limits.MaxUncompressedBytes+1).(*io.LimitedReader)
 	tr := tar.NewReader(uncompLR)
 
 	graph := newModuleGraph(limits)
@@ -411,8 +449,19 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 		manifestDir      string
 		seenPaths        = make(map[string]bool)
 		scratch          []byte
-		streamBuf        []byte
+		streamBufPtr     *[]byte
 	)
+	defer func() {
+		if streamBufPtr != nil {
+			streamCopyBufPool.Put(streamBufPtr)
+		}
+	}()
+	getStreamBuf := func() []byte {
+		if streamBufPtr == nil {
+			streamBufPtr = streamCopyBufPool.Get().(*[]byte)
+		}
+		return *streamBufPtr
+	}
 
 	for {
 		hdr, err := tr.Next()
@@ -536,9 +585,6 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			if !isBinary && !safeAsset {
 				return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxSingleFileBytes)
 			}
-			if streamBuf == nil {
-				streamBuf = make([]byte, 32<<10)
-			}
 			var dst io.Writer = io.Discard
 			var hasher hash.Hash
 			if isBinary && keep {
@@ -546,7 +592,8 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 				_, _ = hasher.Write(head)
 				dst = hasher
 			}
-			copied, err := io.CopyBuffer(dst, tr, streamBuf)
+			sbuf := getStreamBuf()
+			copied, err := io.CopyBuffer(dst, tr, sbuf)
 			if compLR.N <= 0 {
 				return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
 			}
@@ -557,7 +604,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 				return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
 			}
 			n := headLen + copied
-			res.Stats.ScratchBytes = max(res.Stats.ScratchBytes, min(n, int64(len(streamBuf))))
+			res.Stats.ScratchBytes = max(res.Stats.ScratchBytes, min(n, int64(len(sbuf))))
 			res.TotalBytes += n
 			if res.TotalBytes > limits.MaxUncompressedBytes {
 				return nil, fmt.Errorf("%w: total file bytes %d exceeds limit %d", ErrLimitExceeded, res.TotalBytes, limits.MaxUncompressedBytes)
@@ -580,6 +627,63 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			}
 			continue
 		}
+		var prefix []byte
+		var prefixBuf [512]byte
+		if hdr.Size > streamBinaryThreshold && !(isSource || isExactPkg || isTopLevelPkg || isRootPackageJSON(cleanName) || isArtifact) {
+			headLen := min(hdr.Size, int64(len(prefixBuf)))
+			if _, err := io.ReadFull(tr, prefixBuf[:headLen]); err != nil {
+				if compLR.N <= 0 {
+					return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
+				}
+				if uncompLR.N <= 0 {
+					return nil, fmt.Errorf("%w: uncompressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxUncompressedBytes)
+				}
+				return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
+			}
+			head := prefixBuf[:headLen]
+			format := binaryFormatSize(head, hdr.Size)
+			isWasm := ext == ".wasm" || format == "wasm"
+			isBinary := isWasm || ext == ".node" || format != ""
+			if isBinary {
+				var dst io.Writer = io.Discard
+				var hasher hash.Hash
+				if keep {
+					hasher = sha256.New()
+					_, _ = hasher.Write(head)
+					dst = hasher
+				}
+				sbuf := getStreamBuf()
+				copied, err := io.CopyBuffer(dst, tr, sbuf)
+				if compLR.N <= 0 {
+					return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
+				}
+				if uncompLR.N <= 0 {
+					return nil, fmt.Errorf("%w: uncompressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxUncompressedBytes)
+				}
+				if err != nil {
+					return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
+				}
+				n := headLen + copied
+				res.Stats.ScratchBytes = max(res.Stats.ScratchBytes, min(n, int64(len(sbuf))))
+				res.TotalBytes += n
+				if res.TotalBytes > limits.MaxUncompressedBytes {
+					return nil, fmt.Errorf("%w: total file bytes %d exceeds limit %d", ErrLimitExceeded, res.TotalBytes, limits.MaxUncompressedBytes)
+				}
+				if keep {
+					if res.BinaryDigests == nil {
+						res.BinaryDigests = make(map[string]string)
+					}
+					res.BinaryDigests[cleanName] = hex.EncodeToString(hasher.Sum(nil))
+					if isWasm {
+						res.WasmModules = append(res.WasmModules, cleanName)
+					} else {
+						res.NativeBinaries = append(res.NativeBinaries, cleanName)
+					}
+				}
+				continue
+			}
+			prefix = head
+		}
 		reuse := !keep || !(isSource || isExecCandidate || isArtifact || isExactPkg || isTopLevelPkg)
 		var buf []byte
 		if reuse {
@@ -590,7 +694,11 @@ func inspect(r io.Reader, limits Limits, keep bool) (*Result, error) {
 			}
 			buf = scratch
 		}
-		n, content, err := readBoundedEntry(tr, hdr.Size, limits.MaxSingleFileBytes, true, buf)
+		entryReader := io.Reader(tr)
+		if len(prefix) > 0 {
+			entryReader = io.MultiReader(bytes.NewReader(prefix), tr)
+		}
+		n, content, err := readBoundedEntry(entryReader, hdr.Size, limits.MaxSingleFileBytes, true, buf)
 		if reuse && cap(content) > cap(scratch) {
 			scratch = content
 		}

@@ -962,6 +962,9 @@ func buildFingerprint(
 	groupsBuf := scratch.groups
 	defer func() {
 		if cap(tokBuf) <= maxPooledTokens {
+			// Always clear backing capacity so neither error paths nor panics
+			// can return pooled token slices pinning source string data.
+			clear(tokBuf[:cap(tokBuf)])
 			scratch.tokens = tokBuf[:0]
 		} else {
 			scratch.tokens = nil
