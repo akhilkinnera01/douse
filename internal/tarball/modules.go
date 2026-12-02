@@ -278,7 +278,7 @@ func (g *moduleGraph) close() {
 func (g *moduleGraph) save(name string, data []byte) error {
 	if g.file == nil {
 		var err error
-		g.file, err = os.CreateTemp(g.limits.ScratchDir, "capgate-modules-*")
+		g.file, err = os.CreateTemp(g.limits.ScratchDir, "douse-modules-*")
 		if err != nil {
 			return fmt.Errorf("stage archive modules: %w", err)
 		}

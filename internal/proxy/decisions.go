@@ -34,7 +34,7 @@ var tarballStreamBufPool = sync.Pool{
 // malware advisories on record in decisions.json, which every write keeps, or
 // from the retained audit log when its decision record is missing. A commit rebuilds
 // a mark that decisions.json lists and this process lacks (markFromRecord),
-// such as one that another capgate on the same data directory recorded.
+// such as one that another douse on the same data directory recorded.
 type quarantineEntry struct {
 	sha512  string
 	malware bool
@@ -130,7 +130,7 @@ func (s *Server) seedDecision(rec model.DecisionRecord) {
 //
 // A refusal kept with nothing on record still counts one advisory not
 // listed (keptMalwareQuarantine), and so does one kept for a record that
-// lists none by ID. After a clear, such a count comes from a capgate that
+// lists none by ID. After a clear, such a count comes from a douse that
 // kept refusing with the mark it held until it restarted, so it does not
 // mark the version again; a refusal that lists the advisories on record
 // does.
@@ -236,7 +236,7 @@ type commitHooks struct {
 // without an answer from OSV is kept as the malware quarantine when the
 // version holds a malware mark by then: one that a concurrent evaluation
 // recorded after this one checked for it, or one rebuilt here from a malware
-// advisory that decisions.json lists, which another capgate on the same data
+// advisory that decisions.json lists, which another douse on the same data
 // directory may have recorded. A verdict whose baseline holds a mark by then,
 // recorded meanwhile or rebuilt from decisions.json where OSV gave no answer
 // for the baseline, is a 503 with no audit event or durable decision, and the
@@ -245,7 +245,7 @@ type commitHooks struct {
 // closed, a failed audit write, or a decisions.json that cannot be read for
 // those checks, is returned as a 500 and nothing else is written.
 //
-// Another capgate can still record an advisory after that check and before
+// Another douse can still record an advisory after that check and before
 // the durable write. The write of a verdict reached without an answer from
 // OSV then refuses it (store.ErrMalwareOnRecord), and the verdict, already in
 // the audit log, is replaced by the malware quarantine, which is logged after
@@ -461,7 +461,7 @@ func (s *Server) hasMalwareMark(pkg, version string) bool {
 
 // markFromRecord rebuilds the malware marks of those of the given versions of
 // pkg that decisions.json lists with an advisory and this process holds no
-// mark for, such as one that another capgate on the same data directory
+// mark for, such as one that another douse on the same data directory
 // recorded. It reads decisions.json once, and not at all when every version
 // holds a mark. The caller holds the version locks.
 func (s *Server) markFromRecord(pkg string, versions ...string) error {
@@ -484,7 +484,7 @@ func (s *Server) markFromRecord(pkg string, versions ...string) error {
 
 // rebuildRecordedMarks rebuilds the malware marks of the versions of pkg that
 // decisions.json lists with an advisory and this process holds no mark for,
-// such as marks that another capgate on the same data directory recorded.
+// such as marks that another douse on the same data directory recorded.
 // The versions are read again under their version locks (markFromRecord), so
 // a verdict committed meanwhile is not undone. A rebuilt mark moves
 // decisionEpoch.
@@ -609,7 +609,7 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 		summary := strings.Join(res.decision.ForensicLines, "\n")
 		payload := QuarantineResponse{
 			Error: fmt.Sprintf(
-				"capgate quarantined %s@%s: %s\n%s",
+				"douse quarantined %s@%s: %s\n%s",
 				res.decision.Delta.Package,
 				res.decision.Delta.NewVersion,
 				res.decision.Reason,
@@ -646,7 +646,7 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Capgate-Decision", string(res.decision.Decision))
+	w.Header().Set("X-Douse-Decision", string(res.decision.Decision))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {

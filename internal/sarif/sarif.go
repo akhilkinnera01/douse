@@ -21,13 +21,13 @@ type Log struct {
 	Runs    []Run  `json:"runs"`
 }
 
-// Run captures one capgate analysis invocation.
+// Run captures one douse analysis invocation.
 type Run struct {
 	Tool    Tool     `json:"tool"`
 	Results []Result `json:"results"`
 }
 
-// Tool describes the capgate static analysis driver.
+// Tool describes the douse static analysis driver.
 type Tool struct {
 	Driver Driver `json:"driver"`
 }
@@ -89,7 +89,7 @@ type Region struct {
 	Snippet   *Message `json:"snippet,omitempty"`
 }
 
-// FromDecision converts a capgate PolicyDecision into an OASIS SARIF 2.1.0 Log.
+// FromDecision converts a douse PolicyDecision into an OASIS SARIF 2.1.0 Log.
 func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 	level := "note"
 	switch dec.Decision {
@@ -121,7 +121,7 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 	// Emit evidence findings (added evidence for diffs, or all evidence when brand-new).
 	for _, ev := range dec.Delta.AddedEvidence {
 		ruleID, ruleName := ruleForCapability(ev.Capability)
-		addRule(ruleID, ruleName, "capgate static capability detection: "+ruleName)
+		addRule(ruleID, ruleName, "douse static capability detection: "+ruleName)
 		file := ev.File
 		if file == "" {
 			file = "package.json"
@@ -149,10 +149,10 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 	}
 
 	if dec.Delta.FileCouplingAdded {
-		addRule("CAPGATE010", "CapabilityShadowing", "Intra-file source+sink capability co-location introduced despite zero package-level delta")
+		addRule("DOUSE010", "CapabilityShadowing", "Intra-file source+sink capability co-location introduced despite zero package-level delta")
 		for _, f := range dec.Delta.CoupledFilesAdded {
 			results = append(results, Result{
-				RuleID:  "CAPGATE010",
+				RuleID:  "DOUSE010",
 				Level:   "error",
 				Message: Message{Text: fmt.Sprintf("Intra-file capability shadowing coupling introduced in %s (%s@%s)", f, dec.Delta.Package, dec.Delta.NewVersion)},
 				Locations: []Location{{
@@ -167,9 +167,9 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 	}
 
 	if len(dec.Delta.NewSuspiciousEgress) > 0 {
-		addRule("CAPGATE011", "SuspiciousEgressSink", "Newly introduced raw public IP, webhook, OAST, or C2 egress destination")
+		addRule("DOUSE011", "SuspiciousEgressSink", "Newly introduced raw public IP, webhook, OAST, or C2 egress destination")
 		results = append(results, Result{
-			RuleID:  "CAPGATE011",
+			RuleID:  "DOUSE011",
 			Level:   "error",
 			Message: Message{Text: fmt.Sprintf("Suspicious egress destination(s) introduced: %s (%s@%s)", strings.Join(dec.Delta.NewSuspiciousEgress, ", "), dec.Delta.Package, dec.Delta.NewVersion)},
 			Locations: []Location{{
@@ -183,10 +183,10 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 	}
 
 	if len(dec.Delta.AddedNonRegistryDeps) > 0 {
-		addRule("CAPGATE014", "NonRegistryDependency", "Non-registry URL, git, or local file dependency introduced or modified")
+		addRule("DOUSE014", "NonRegistryDependency", "Non-registry URL, git, or local file dependency introduced or modified")
 		for k, v := range dec.Delta.AddedNonRegistryDeps {
 			results = append(results, Result{
-				RuleID:  "CAPGATE014",
+				RuleID:  "DOUSE014",
 				Level:   "error",
 				Message: Message{Text: fmt.Sprintf("Non-registry dependency %q set to %q (%s@%s)", k, v, dec.Delta.Package, dec.Delta.NewVersion)},
 				Locations: []Location{{
@@ -201,13 +201,13 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 	}
 
 	for _, md := range dec.Delta.MCPDiffs {
-		addRule("CAPGATE008", "MCPRugPull", "Suspicious mutation in bundled agent rules or MCP tool schema")
+		addRule("DOUSE008", "MCPRugPull", "Suspicious mutation in bundled agent rules or MCP tool schema")
 		src := md.Source
 		if src == "" {
 			src = "SKILL.md"
 		}
 		results = append(results, Result{
-			RuleID:  "CAPGATE008",
+			RuleID:  "DOUSE008",
 			Level:   "error",
 			Message: Message{Text: fmt.Sprintf("MCP rug-pull [%s]: %s (%s@%s)", md.Kind, md.Detail, dec.Delta.Package, dec.Delta.NewVersion)},
 			Locations: []Location{{
@@ -221,9 +221,9 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 	}
 
 	if dec.Delta.SlopsquatMatch != "" {
-		addRule("CAPGATE012", "Slopsquatting", "Brand-new package name is within edit distance of a popular package")
+		addRule("DOUSE012", "Slopsquatting", "Brand-new package name is within edit distance of a popular package")
 		results = append(results, Result{
-			RuleID:  "CAPGATE012",
+			RuleID:  "DOUSE012",
 			Level:   "error",
 			Message: Message{Text: fmt.Sprintf("Potential slopsquatting: %q is edit distance %d from %q", dec.Delta.Package, dec.Delta.SlopsquatDist, dec.Delta.SlopsquatMatch)},
 			Locations: []Location{{
@@ -240,7 +240,7 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 		if f.Tier > 2 {
 			continue // Tier 3 is information only
 		}
-		addRule("CAPGATE016", "FlowDiff", "Release sends data to a new constant destination, recipient or code source through capabilities it already had")
+		addRule("DOUSE016", "FlowDiff", "Release sends data to a new constant destination, recipient or code source through capabilities it already had")
 		results = append(results, flowResult(f, dec, fpMap))
 	}
 
@@ -254,7 +254,7 @@ func FromDecision(toolVersion string, dec model.PolicyDecision) Log {
 		Runs: []Run{{
 			Tool: Tool{
 				Driver: Driver{
-					Name:           "capgate",
+					Name:           "douse",
 					Version:        toolVersion,
 					InformationURI: "https://github.com/akhilkinnera01/douse",
 					Rules:          rules,
@@ -288,7 +288,7 @@ func flowResult(f model.FlowFinding, dec model.PolicyDecision, fpMap map[string]
 		snippet = &Message{Text: s}
 	}
 	return Result{
-		RuleID:  "CAPGATE016",
+		RuleID:  "DOUSE016",
 		Level:   level,
 		Message: Message{Text: fmt.Sprintf("[flowdiff tier %d] %s: %s (%s@%s)", f.Tier, f.Rule, f.Reason, dec.Delta.Package, dec.Delta.NewVersion)},
 		Locations: []Location{{
@@ -301,7 +301,7 @@ func flowResult(f model.FlowFinding, dec model.PolicyDecision, fpMap map[string]
 	}
 }
 
-// FromFingerprint converts a standalone capgate inspect Fingerprint into SARIF 2.1.0.
+// FromFingerprint converts a standalone douse inspect Fingerprint into SARIF 2.1.0.
 func FromFingerprint(toolVersion string, fp model.Fingerprint) Log {
 	dec := model.PolicyDecision{
 		Decision: model.DecisionAllowWarn,
@@ -323,29 +323,29 @@ func FromFingerprint(toolVersion string, fp model.Fingerprint) Log {
 func ruleForCapability(c model.Capability) (string, string) {
 	switch {
 	case c.Has(model.CapDownloadExec):
-		return "CAPGATE015", "DownloadExecute"
+		return "DOUSE015", "DownloadExecute"
 	case c.Has(model.CapInstallHook):
-		return "CAPGATE005", "InstallHook"
+		return "DOUSE005", "InstallHook"
 	case c.Has(model.CapPhantomGyp):
-		return "CAPGATE006", "PhantomGyp"
+		return "DOUSE006", "PhantomGyp"
 	case c.Has(model.CapNativeBinary):
-		return "CAPGATE009", "NativeBinary"
+		return "DOUSE009", "NativeBinary"
 	case c.Has(model.CapMCPRugPull):
-		return "CAPGATE008", "MCPRugPull"
+		return "DOUSE008", "MCPRugPull"
 	case c.Has(model.CapCodeExec):
-		return "CAPGATE004", "CodeExecution"
+		return "DOUSE004", "CodeExecution"
 	case c.Has(model.CapSecretPaths):
-		return "CAPGATE002", "SecretPathAccess"
+		return "DOUSE002", "SecretPathAccess"
 	case c.Has(model.CapNetEgress):
-		return "CAPGATE003", "NetworkEgress"
+		return "DOUSE003", "NetworkEgress"
 	case c.Has(model.CapObfuscation):
-		return "CAPGATE007", "Obfuscation"
+		return "DOUSE007", "Obfuscation"
 	case c.Has(model.CapDynamicReflection):
-		return "CAPGATE013", "DynamicReflection"
+		return "DOUSE013", "DynamicReflection"
 	case c.Has(model.CapEnvAccess):
-		return "CAPGATE001", "EnvironmentAccess"
+		return "DOUSE001", "EnvironmentAccess"
 	default:
-		return "CAPGATE000", "CapabilityDelta"
+		return "DOUSE000", "CapabilityDelta"
 	}
 }
 

@@ -1621,9 +1621,9 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 		}
 
 		if it.Change.Kind == ChangeIntegrityMutation {
-			addRule("CAPGATE017", "LockfileIntegrityMutation", "Resolved SHA-512 integrity digest changed for an existing package version")
+			addRule("DOUSE017", "LockfileIntegrityMutation", "Resolved SHA-512 integrity digest changed for an existing package version")
 			results = append(results, sarif.Result{
-				RuleID:  "CAPGATE017",
+				RuleID:  "DOUSE017",
 				Level:   "error",
 				Message: sarif.Message{Text: fmt.Sprintf("Lockfile integrity mutation for %s@%s: %s", it.Change.Package, it.Change.NextVersion, it.Reason)},
 				Locations: []sarif.Location{{
@@ -1634,9 +1634,9 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 			})
 		}
 		if it.Change.NonRegistry {
-			addRule("CAPGATE018", "LockfileNonRegistryDependency", "Non-registry URL or git dependency introduced in lockfile")
+			addRule("DOUSE018", "LockfileNonRegistryDependency", "Non-registry URL or git dependency introduced in lockfile")
 			results = append(results, sarif.Result{
-				RuleID:  "CAPGATE018",
+				RuleID:  "DOUSE018",
 				Level:   "error",
 				Message: sarif.Message{Text: fmt.Sprintf("Non-registry resolved URL for %s@%s: %s", it.Change.Package, it.Change.NextVersion, it.Change.NextResolved)},
 				Locations: []sarif.Location{{
@@ -1647,9 +1647,9 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 			})
 		}
 		if it.Error != "" {
-			addRule("CAPGATE019", "LockfileInspectionError", "Failed to fetch, verify, or inspect package referenced by lockfile")
+			addRule("DOUSE019", "LockfileInspectionError", "Failed to fetch, verify, or inspect package referenced by lockfile")
 			results = append(results, sarif.Result{
-				RuleID:  "CAPGATE019",
+				RuleID:  "DOUSE019",
 				Level:   "error",
 				Message: sarif.Message{Text: fmt.Sprintf("Lockfile inspection error for %s@%s: %s", it.Change.Package, it.Change.NextVersion, it.Error)},
 				Locations: []sarif.Location{{
@@ -1660,9 +1660,9 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 			})
 		}
 		if it.Change.InstallScriptAdded && (it.Decision == model.DecisionQuarantine || it.Decision == model.DecisionAllowWarn) {
-			addRule("CAPGATE020", "LockfileInstallScriptAdded", "Lockfile metadata indicates a newly introduced install script (hasInstallScript=true)")
+			addRule("DOUSE020", "LockfileInstallScriptAdded", "Lockfile metadata indicates a newly introduced install script (hasInstallScript=true)")
 			results = append(results, sarif.Result{
-				RuleID:  "CAPGATE020",
+				RuleID:  "DOUSE020",
 				Level:   level,
 				Message: sarif.Message{Text: fmt.Sprintf("Install script added in lockfile metadata for %s@%s", it.Change.Package, it.Change.NextVersion)},
 				Locations: []sarif.Location{{
@@ -1673,9 +1673,9 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 			})
 		}
 		if it.Change.MissingIntegrity && (it.Decision == model.DecisionQuarantine || it.Decision == model.DecisionAllowWarn) {
-			addRule("CAPGATE021", "LockfileMissingIntegrity", "Head lockfile entry is missing a sha512 integrity digest")
+			addRule("DOUSE021", "LockfileMissingIntegrity", "Head lockfile entry is missing a sha512 integrity digest")
 			results = append(results, sarif.Result{
-				RuleID:  "CAPGATE021",
+				RuleID:  "DOUSE021",
 				Level:   level,
 				Message: sarif.Message{Text: fmt.Sprintf("Missing sha512 integrity digest in head lockfile for %s@%s", it.Change.Package, it.Change.NextVersion)},
 				Locations: []sarif.Location{{
@@ -1699,7 +1699,7 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 		Runs: []sarif.Run{{
 			Tool: sarif.Tool{
 				Driver: sarif.Driver{
-					Name:           "capgate",
+					Name:           "douse",
 					Version:        toolVersion,
 					InformationURI: "https://github.com/akhilkinnera01/douse",
 					Rules:          rules,

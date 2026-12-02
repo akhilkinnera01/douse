@@ -761,7 +761,7 @@ func (s *Server) verifyPredecessorTrust(
 		}
 	}
 
-	// 2. Lockfile TOFU seed matching exact SHA-512 (populated via `capgate seed --lockfile`).
+	// 2. Lockfile TOFU seed matching exact SHA-512 (populated via `douse seed --lockfile`).
 	if existing, err := s.cfg.Store.GetDecision(pkg, fp.Version); err == nil && existing != nil {
 		if existing.State == model.TrustAdmitted && existing.BaselineSource == "lockfile_seed" &&
 			existing.SHA512 != "" && existing.SHA512 == fp.SHA512 {

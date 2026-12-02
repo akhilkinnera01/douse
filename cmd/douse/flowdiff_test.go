@@ -72,7 +72,7 @@ func TestCLIDiffFlowModes(t *testing.T) {
 	if err := run([]string{"diff", v1, v2, "--flow-diff", "enforce", "--sarif"}, &out, &errBuf); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), `"ruleId": "CAPGATE016"`) {
+	if !strings.Contains(out.String(), `"ruleId": "DOUSE016"`) {
 		t.Fatalf("SARIF lacks the flow finding:\n%s", out.String())
 	}
 	if err := run([]string{"diff", v1, v2, "--flow-diff", "block"}, &out, &errBuf); err == nil {

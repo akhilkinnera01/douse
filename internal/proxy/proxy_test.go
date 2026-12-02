@@ -365,8 +365,8 @@ func TestZeroDeltaFastLaneAndCacheHit(t *testing.T) {
 	if r2.StatusCode != http.StatusOK || !bytes.Equal(b2, v2) {
 		t.Fatalf("1.0.1 status=%d, want 200", r2.StatusCode)
 	}
-	if got := r2.Header.Get("X-Capgate-Decision"); got != string(model.DecisionAllowFastLane) {
-		t.Fatalf("X-Capgate-Decision = %q, want %q", got, model.DecisionAllowFastLane)
+	if got := r2.Header.Get("X-Douse-Decision"); got != string(model.DecisionAllowFastLane) {
+		t.Fatalf("X-Douse-Decision = %q, want %q", got, model.DecisionAllowFastLane)
 	}
 
 	// Second fetch of 1.0.1 must serve from CAS without hitting upstream.
@@ -447,7 +447,7 @@ func TestEscalationQuarantinesAndPackumentLatestRewritesAndApprovalUnblocks(t *t
 	if qResp.Decision != model.DecisionQuarantine {
 		t.Fatalf("decision = %q, want QUARANTINE", qResp.Decision)
 	}
-	if !strings.Contains(qResp.Summary, "index.js:1 —") || !strings.Contains(qResp.Summary, "capgate approve color-pad@1.0.1 --sha512 "+v2SHA) {
+	if !strings.Contains(qResp.Summary, "index.js:1 —") || !strings.Contains(qResp.Summary, "douse approve color-pad@1.0.1 --sha512 "+v2SHA) {
 		t.Fatalf("forensic summary missing expected lines:\n%s", qResp.Summary)
 	}
 
@@ -489,8 +489,8 @@ func TestEscalationQuarantinesAndPackumentLatestRewritesAndApprovalUnblocks(t *t
 	if r3.StatusCode != http.StatusOK || !bytes.Equal(b3, v2) {
 		t.Fatalf("approved 1.0.1 status=%d, want 200", r3.StatusCode)
 	}
-	if got := r3.Header.Get("X-Capgate-Decision"); got != string(model.DecisionAllowApproved) {
-		t.Fatalf("X-Capgate-Decision = %q, want ALLOW_APPROVED", got)
+	if got := r3.Header.Get("X-Douse-Decision"); got != string(model.DecisionAllowApproved) {
+		t.Fatalf("X-Douse-Decision = %q, want ALLOW_APPROVED", got)
 	}
 
 	// Packument dist-tags.latest restores to 1.0.1 once approved.
@@ -1030,7 +1030,7 @@ func TestPackumentSweeperAndPrometheusMetrics(t *testing.T) {
 	if !strings.Contains(mResp.Header.Get("Content-Type"), "text/plain") {
 		t.Fatalf("prometheus content-type = %q", mResp.Header.Get("Content-Type"))
 	}
-	if !strings.Contains(string(mBody), "capgate_requests_total 1") {
+	if !strings.Contains(string(mBody), "douse_requests_total 1") {
 		t.Fatalf("unexpected prometheus body:\n%s", mBody)
 	}
 

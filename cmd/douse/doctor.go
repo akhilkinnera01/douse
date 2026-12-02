@@ -53,7 +53,7 @@ type npmrcRoute struct {
 }
 
 type doctorReport struct {
-	CapgateVersion  string            `json:"capgate_version"`
+	DouseVersion  string            `json:"douse_version"`
 	WorkingDir      string            `json:"working_dir"`
 	DataDir         string            `json:"data_dir"`
 	ActiveRegistry  string            `json:"active_registry"`
@@ -69,7 +69,7 @@ type doctorReport struct {
 func runDoctor(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
@@ -101,7 +101,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) error {
 
 func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 	rep := doctorReport{
-		CapgateVersion: version,
+		DouseVersion: version,
 		WorkingDir:     cwd,
 		DataDir:        dataDir,
 		DetectedTools:  make(map[string]string),
@@ -143,7 +143,7 @@ func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 	if ignoreScripts != "" {
 		envDetails = append(envDetails, fmt.Sprintf("NPM_CONFIG_IGNORE_SCRIPTS=%s", ignoreScripts))
 	} else {
-		envDetails = append(envDetails, "NPM_CONFIG_IGNORE_SCRIPTS is unset (use `capgate run` to default to true)")
+		envDetails = append(envDetails, "NPM_CONFIG_IGNORE_SCRIPTS is unset (use `douse run` to default to true)")
 	}
 	if isLocalProxy {
 		rep.Checks = append(rep.Checks, doctorCheck{
@@ -156,11 +156,11 @@ func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 		rep.Checks = append(rep.Checks, doctorCheck{
 			Name:    "registry_routing",
 			Status:  doctorWarn,
-			Summary: fmt.Sprintf("this shell/IDE environment routes directly to %s (not through Capgate)", rep.ActiveRegistry),
+			Summary: fmt.Sprintf("this shell/IDE environment routes directly to %s (not through Douse)", rep.ActiveRegistry),
 			Details: envDetails,
 		})
 		rep.Recommendations = append(rep.Recommendations,
-			"Wrap installs with `capgate run -- npm install ...`, or start `capgate start` and point `NPM_CONFIG_REGISTRY=http://127.0.0.1:4873` (or project `.npmrc`) at it.",
+			"Wrap installs with `douse run -- npm install ...`, or start `douse start` and point `NPM_CONFIG_REGISTRY=http://127.0.0.1:4873` (or project `.npmrc`) at it.",
 		)
 	}
 
@@ -242,7 +242,7 @@ func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 	//    harmless in-process loopback end-to-end quarantine self-check.
 	if isLocalProxy {
 		healthURL := buildSanitizedHealthURL(activeReg)
-		// Never follow redirects when probing /healthz: a real Capgate proxy
+		// Never follow redirects when probing /healthz: a real Douse proxy
 		// answers HTTP 200 directly, and refusing redirects prevents untrusted
 		// Location headers from being fetched or embedded in HTTP errors.
 		client := &http.Client{
@@ -259,7 +259,7 @@ func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 				Status:  doctorFail,
 				Summary: fmt.Sprintf("configured local registry %s is unreachable: %s", rep.ActiveRegistry, sanitizeDoctorURLError(err)),
 			})
-			rep.Recommendations = append(rep.Recommendations, "Start the proxy (`capgate start`) or unset `NPM_CONFIG_REGISTRY` when using `capgate run`.")
+			rep.Recommendations = append(rep.Recommendations, "Start the proxy (`douse start`) or unset `NPM_CONFIG_REGISTRY` when using `douse run`.")
 		} else {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
@@ -273,7 +273,7 @@ func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 				rep.Checks = append(rep.Checks, doctorCheck{
 					Name:    "configured_proxy",
 					Status:  doctorWarn,
-					Summary: fmt.Sprintf("configured proxy %s returned HTTP %d on /healthz (may be a non-Capgate local registry)", rep.ActiveRegistry, resp.StatusCode),
+					Summary: fmt.Sprintf("configured proxy %s returned HTTP %d on /healthz (may be a non-Douse local registry)", rep.ActiveRegistry, resp.StatusCode),
 				})
 			}
 		}
@@ -523,7 +523,7 @@ func looksLikeLocalProxyURL(raw string) bool {
 // synthetic upstream registry to confirm that benign archives pass (200) and
 // coupled exfil archives are quarantined (403) in this environment.
 func runLoopbackSelfCheck() error {
-	tmpDir, err := os.MkdirTemp("", "capgate-doctor-*")
+	tmpDir, err := os.MkdirTemp("", "douse-doctor-*")
 	if err != nil {
 		return err
 	}
@@ -626,7 +626,7 @@ func buildDoctorTarball(pkg, ver, indexJS string) ([]byte, error) {
 }
 
 func printDoctorReport(w io.Writer, rep doctorReport) {
-	fmt.Fprintf(w, "capgate doctor (%s)\n", rep.CapgateVersion)
+	fmt.Fprintf(w, "douse doctor (%s)\n", rep.DouseVersion)
 	fmt.Fprintf(w, "Environment: cwd=%s | data-dir=%s\n\n", rep.WorkingDir, rep.DataDir)
 	for _, c := range rep.Checks {
 		tag := "PASS"

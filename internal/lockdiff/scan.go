@@ -15,7 +15,7 @@ import (
 
 // ScanCommentMarker is embedded at the top of ScanToMarkdown output so
 // scheduled GitHub Actions jobs can open, update, or close one issue in place.
-const ScanCommentMarker = "<!-- capgate-lockfile-scan -->"
+const ScanCommentMarker = "<!-- douse-lockfile-scan -->"
 
 // ScanSeverity classifies a finding in a lockfile advisory/quarantine scan.
 type ScanSeverity string
@@ -371,7 +371,7 @@ func ReportLocalStoreStatus(rep *ScanReport) string {
 
 // ScanToMarkdown renders a scheduled-monitor Markdown report suitable for
 // opening, updating, or closing a GitHub issue in place via ScanCommentMarker.
-func ScanToMarkdown(capgateVersion string, rep *ScanReport) string {
+func ScanToMarkdown(douseVersion string, rep *ScanReport) string {
 	if rep == nil {
 		return ""
 	}
@@ -388,13 +388,13 @@ func ScanToMarkdown(capgateVersion string, rep *ScanReport) string {
 		statusBadge = fmt.Sprintf("%d CVE advisory finding(s) (non-blocking)", rep.CVECount)
 	}
 
-	fmt.Fprintf(&b, "## Capgate Lockfile Monitor — %s\n\n", statusBadge)
+	fmt.Fprintf(&b, "## Douse Lockfile Monitor — %s\n\n", statusBadge)
 	lockName := rep.Lockfile
 	if lockName == "" {
 		lockName = "package-lock.json"
 	}
-	fmt.Fprintf(&b, "`capgate %s` · lockfile: `%s` · sources: `osv=%s`, `local_store=%s` · packages checked: **%d** · malware: **%d** · local quarantines: **%d** · CVEs: **%d**\n\n",
-		capgateVersion, escapeMDInline(lockName), ReportOSVStatus(rep), ReportLocalStoreStatus(rep), rep.TotalPackages, rep.MalwareCount, rep.LocalQuarantineCount, rep.CVECount)
+	fmt.Fprintf(&b, "`douse %s` · lockfile: `%s` · sources: `osv=%s`, `local_store=%s` · packages checked: **%d** · malware: **%d** · local quarantines: **%d** · CVEs: **%d**\n\n",
+		douseVersion, escapeMDInline(lockName), ReportOSVStatus(rep), ReportLocalStoreStatus(rep), rep.TotalPackages, rep.MalwareCount, rep.LocalQuarantineCount, rep.CVECount)
 
 	if rep.OSVUnavailable {
 		fmt.Fprintf(&b, "> **Warning:** OSV lookup was incomplete (`%s`). Results below reflect local decisions and any completed OSV batches only.\n\n",
@@ -421,7 +421,7 @@ func ScanToMarkdown(capgateVersion string, rep *ScanReport) string {
 		case !rep.OSVEnabled:
 			b.WriteString("No locally quarantined packages or recorded malware marks found in this lockfile (live OSV lookup was disabled).\n")
 		case ReportLocalStoreStatus(rep) != "checked":
-			b.WriteString("No newly disclosed OSV malware advisories or CVEs found in this lockfile (no local capgate store checked).\n")
+			b.WriteString("No newly disclosed OSV malware advisories or CVEs found in this lockfile (no local douse store checked).\n")
 		default:
 			b.WriteString("No newly disclosed OSV malware advisories, CVEs, or locally quarantined packages found in this lockfile.\n")
 		}
@@ -439,7 +439,7 @@ func ScanToMarkdown(capgateVersion string, rep *ScanReport) string {
 				fmt.Fprintf(&b, "- `%s` (`%s`): **OSV malware advisory** — remove or upgrade immediately and rotate credentials exposed in CI/developer environments; do not approve.\n",
 					escapeMDInline(pkgVer), f.ReviewID)
 			case ScanSeverityQuarantined:
-				fmt.Fprintf(&b, "- `%s` (`%s`): locally quarantined — inspect with `capgate explain %s` and upgrade or remove.\n",
+				fmt.Fprintf(&b, "- `%s` (`%s`): locally quarantined — inspect with `douse explain %s` and upgrade or remove.\n",
 					escapeMDInline(pkgVer), f.ReviewID, f.ReviewID)
 			default:
 				fmt.Fprintf(&b, "- `%s` (`%s`): upgrade past affected CVE version(s).\n",
@@ -527,17 +527,17 @@ func ScanToSARIF(toolVersion string, rep *ScanReport) sarif.Log {
 			var ruleID, ruleName, ruleDesc, level string
 			switch f.Severity {
 			case ScanSeverityMalware:
-				ruleID = "CAPGATE018"
+				ruleID = "DOUSE018"
 				ruleName = "MalwareAdvisory"
 				ruleDesc = "Locked package matches a known OpenSSF Malicious Packages (MAL-*) advisory"
 				level = "error"
 			case ScanSeverityQuarantined:
-				ruleID = "CAPGATE022"
+				ruleID = "DOUSE022"
 				ruleName = "LocalQuarantinedPackage"
-				ruleDesc = "Locked package is marked quarantined or revoked in local capgate decisions"
+				ruleDesc = "Locked package is marked quarantined or revoked in local douse decisions"
 				level = "error"
 			default:
-				ruleID = "CAPGATE019"
+				ruleID = "DOUSE019"
 				ruleName = "VulnerabilityAdvisory"
 				ruleDesc = "Locked package matches a known OSV vulnerability advisory (CVE/GHSA)"
 				level = "warning"
@@ -575,7 +575,7 @@ func ScanToSARIF(toolVersion string, rep *ScanReport) sarif.Log {
 		Runs: []sarif.Run{{
 			Tool: sarif.Tool{
 				Driver: sarif.Driver{
-					Name:           "capgate",
+					Name:           "douse",
 					Version:        toolVersion,
 					InformationURI: "https://github.com/akhilkinnera01/douse",
 					Rules:          rules,

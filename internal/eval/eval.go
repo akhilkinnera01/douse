@@ -1,5 +1,5 @@
 // Package eval implements an offline, deterministic, zero-network evaluation
-// corpus and benchmark harness comparing capgate (Zero-Wait ΔCap) against
+// corpus and benchmark harness comparing douse (Zero-Wait ΔCap) against
 // plain 72h cooldown and single-version static scanning baselines.
 package eval
 
@@ -41,12 +41,12 @@ type Options struct {
 	Concurrency int
 }
 
-// CaseResult holds the per-case evaluation output across capgate and baselines.
+// CaseResult holds the per-case evaluation output across douse and baselines.
 type CaseResult struct {
 	Name                   string
 	Category               string
 	ExpectedQuarantine     bool
-	CapgateQuarantined     bool
+	DouseQuarantined     bool
 	Cooldown72hQuarantined bool
 	SingleScanQuarantined  bool
 	Decision               model.DecisionKind
@@ -103,7 +103,7 @@ func Run(opts Options) (Report, error) {
 		return Report{}, err
 	}
 
-	tmpDir, err := os.MkdirTemp("", "capgate-eval-cas-*")
+	tmpDir, err := os.MkdirTemp("", "douse-eval-cas-*")
 	if err != nil {
 		return Report{}, fmt.Errorf("eval: create temp cas dir: %w", err)
 	}
@@ -125,8 +125,8 @@ func Run(opts Options) (Report, error) {
 		totalBenign    int
 		totalMalicious int
 
-		capgateBenignFP       int
-		capgateAttackDetected int
+		douseBenignFP       int
+		douseAttackDetected int
 
 		cooldownBenignFP       int
 		cooldownAttackDetected int
@@ -151,7 +151,7 @@ func Run(opts Options) (Report, error) {
 			}
 		}
 
-		// Measure cold end-to-end capgate pipeline for incoming v_next tarball.
+		// Measure cold end-to-end douse pipeline for incoming v_next tarball.
 		coldStart := time.Now()
 		nextFP, delta, decision, err := evaluateTarball(
 			engine,
@@ -204,14 +204,14 @@ func Run(opts Options) (Report, error) {
 		cachedMs := elapsedMs(cachedStart)
 		cachedLatencies = append(cachedLatencies, cachedMs)
 
-		capgateQuarantined := decision.Decision == model.DecisionQuarantine
+		douseQuarantined := decision.Decision == model.DecisionQuarantine
 		cooldownQuarantined := f.spec.AgeHours < cooldownHours
 		singleScanQuarantined := evalSingleVersionStatic(nextFP.Capabilities)
 
 		if f.spec.ExpectedQuarantine {
 			totalMalicious++
-			if capgateQuarantined {
-				capgateAttackDetected++
+			if douseQuarantined {
+				douseAttackDetected++
 			}
 			if cooldownQuarantined {
 				cooldownAttackDetected++
@@ -221,8 +221,8 @@ func Run(opts Options) (Report, error) {
 			}
 		} else {
 			totalBenign++
-			if capgateQuarantined {
-				capgateBenignFP++
+			if douseQuarantined {
+				douseBenignFP++
 			}
 			if cooldownQuarantined {
 				cooldownBenignFP++
@@ -236,7 +236,7 @@ func Run(opts Options) (Report, error) {
 			Name:                   f.spec.Name,
 			Category:               f.spec.Category,
 			ExpectedQuarantine:     f.spec.ExpectedQuarantine,
-			CapgateQuarantined:     capgateQuarantined,
+			DouseQuarantined:     douseQuarantined,
 			Cooldown72hQuarantined: cooldownQuarantined,
 			SingleScanQuarantined:  singleScanQuarantined,
 			Decision:               decision.Decision,
@@ -259,16 +259,16 @@ func Run(opts Options) (Report, error) {
 	baselines := []BaselineStats{
 		buildBaselineStats("Plain 72h Cooldown", cooldownBenignFP, totalBenign, cooldownAttackDetected, totalMalicious),
 		buildBaselineStats("Single-Version Static Scanner", singleBenignFP, totalBenign, singleAttackDetected, totalMalicious),
-		buildBaselineStats("capgate (Zero-Wait ΔCap)", capgateBenignFP, totalBenign, capgateAttackDetected, totalMalicious),
+		buildBaselineStats("douse (Zero-Wait ΔCap)", douseBenignFP, totalBenign, douseAttackDetected, totalMalicious),
 	}
 
 	return Report{
 		TotalBenign:          totalBenign,
-		BenignFalsePositives: capgateBenignFP,
-		FalsePositiveRate:    safeRate(capgateBenignFP, totalBenign),
+		BenignFalsePositives: douseBenignFP,
+		FalsePositiveRate:    safeRate(douseBenignFP, totalBenign),
 		TotalMalicious:       totalMalicious,
-		MaliciousDetected:    capgateAttackDetected,
-		Recall:               safeRate(capgateAttackDetected, totalMalicious),
+		MaliciousDetected:    douseAttackDetected,
+		Recall:               safeRate(douseAttackDetected, totalMalicious),
 		P50ColdMs:            percentile(coldLatencies, 0.50),
 		P95ColdMs:            percentile(coldLatencies, 0.95),
 		P50CachedMs:          percentile(cachedLatencies, 0.50),
@@ -289,8 +289,8 @@ func Run(opts Options) (Report, error) {
 func FormatMarkdown(r Report) string {
 	var b strings.Builder
 
-	b.WriteString("# capgate Offline Fixture Smoke & Latency Suite\n\n")
-	b.WriteString("> **Scope Note:** Runs 21 deterministic synthetic regression fixtures for CI smoke verification and latency tier profiling (not an independent malware benchmark; use `bench/datadog/` and `capgate calibrate` for real-world evaluation).\n\n")
+	b.WriteString("# douse Offline Fixture Smoke & Latency Suite\n\n")
+	b.WriteString("> **Scope Note:** Runs 21 deterministic synthetic regression fixtures for CI smoke verification and latency tier profiling (not an independent malware benchmark; use `bench/datadog/` and `douse calibrate` for real-world evaluation).\n\n")
 	b.WriteString("## Summary Metrics\n\n")
 	fmt.Fprintf(&b, "- **Synthetic Benign Fixtures:** %d updates | False Positives: %d (%.1f%% FPR)\n",
 		r.TotalBenign, r.BenignFalsePositives, r.FalsePositiveRate*100)
@@ -317,14 +317,14 @@ func FormatMarkdown(r Report) string {
 	}
 
 	b.WriteString("\n## Per-Case Results\n\n")
-	b.WriteString("| Case | Category | Expected | capgate | 72h Cooldown | Static Scan | Added Caps | Latency (ms) | Decision |\n")
+	b.WriteString("| Case | Category | Expected | douse | 72h Cooldown | Static Scan | Added Caps | Latency (ms) | Decision |\n")
 	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | ---: | --- |\n")
 	for _, c := range r.Cases {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %.3f | `%s` |\n",
 			c.Name,
 			c.Category,
 			boolLabel(c.ExpectedQuarantine),
-			boolLabel(c.CapgateQuarantined),
+			boolLabel(c.DouseQuarantined),
 			boolLabel(c.Cooldown72hQuarantined),
 			boolLabel(c.SingleScanQuarantined),
 			c.AddedCaps,
@@ -618,7 +618,7 @@ func measureProxyLatencyTiers(fixtures []builtFixture) (coldP50, coldP95, warmP5
 	}))
 	defer upstream.Close()
 
-	tmpDir, err := os.MkdirTemp("", "capgate-eval-proxy-*")
+	tmpDir, err := os.MkdirTemp("", "douse-eval-proxy-*")
 	if err != nil {
 		return 0, 0, 0, 0, 0, fmt.Errorf("eval: create proxy temp dir: %w", err)
 	}

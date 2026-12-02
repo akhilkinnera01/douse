@@ -48,7 +48,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return operationalExitError(err)
 	}
-	const lockdiffUsage = "usage: capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]"
+	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]"
 
 	outFormats := 0
 	if *jsonOut {
@@ -87,7 +87,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		targetLockfile := strings.TrimSpace(*lockfilePath)
 		if len(pos) == 1 {
 			if lockfileFlagSet {
-				return operationalExitError(errors.New("capgate lockdiff: specify lockfile path via --lockfile or positional argument, not both"))
+				return operationalExitError(errors.New("douse lockdiff: specify lockfile path via --lockfile or positional argument, not both"))
 			}
 			targetLockfile = strings.TrimSpace(pos[0])
 		}
@@ -100,7 +100,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		}
 	} else {
 		if strings.TrimSpace(*headRef) != "" {
-			return operationalExitError(errors.New("capgate lockdiff: --head requires --base"))
+			return operationalExitError(errors.New("douse lockdiff: --head requires --base"))
 		}
 		if len(pos) != 2 {
 			return operationalExitError(errors.New(lockdiffUsage))
@@ -329,7 +329,7 @@ func runGit(dir string, args ...string) ([]byte, string, error) {
 }
 
 func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
-	fmt.Fprintf(w, "capgate lockdiff (%s, profile=%s, flow-diff=%s)\n", rep.Mode, rep.Profile, rep.FlowDiff)
+	fmt.Fprintf(w, "douse lockdiff (%s, profile=%s, flow-diff=%s)\n", rep.Mode, rep.Profile, rep.FlowDiff)
 	fmt.Fprintf(w, "Base: %s | Head: %s\n", rep.BaseLockfile, rep.HeadLockfile)
 	fmt.Fprintf(w, "Changed: %d (added=%d, upgraded=%d, downgraded=%d, integrity-mutations=%d, removed=%d)\n",
 		rep.TotalChanged, rep.Added, rep.Upgraded, rep.Downgraded, rep.IntegrityMutations, rep.Removed)

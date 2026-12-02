@@ -1,7 +1,7 @@
 // Command pslgen writes the public suffix subset that flowdiff uses to find
 // registrable domains on shared infrastructure.
 //
-// flowdiff must not fetch anything at build or test time and capgate takes no
+// flowdiff must not fetch anything at build or test time and douse takes no
 // dependencies, so the subset is generated from a local copy of the public
 // suffix list and checked in. To refresh it, from internal/flowdiff:
 //

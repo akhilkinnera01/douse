@@ -16,7 +16,7 @@ const (
 )
 
 // RunEvent captures the outcome of a single evaluated tarball request for
-// end-of-run developer summaries (such as `capgate run`).
+// end-of-run developer summaries (such as `douse run`).
 type RunEvent struct {
 	Package           string              `json:"package"`
 	Version           string              `json:"version"`

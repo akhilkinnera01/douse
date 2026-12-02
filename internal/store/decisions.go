@@ -262,7 +262,7 @@ func (s *Store) GetDecisions(pkg string, versions ...string) (map[string]model.D
 // MalwareAdvisoryVersions returns, in semver order, the versions of pkg that
 // decisions.json lists with an OSV malware advisory, legacy reasons included.
 // It checks the on-disk file metadata so it sees advisories that another
-// capgate sharing the data directory recorded, while serving repeated lookups
+// douse sharing the data directory recorded, while serving repeated lookups
 // from the stat-validated in-memory index in O(1).
 func (s *Store) MalwareAdvisoryVersions(pkg string) ([]string, error) {
 	var versions []string

@@ -54,7 +54,7 @@ const (
 	FailOpen   FailMode = "open"
 )
 
-// Config configures a capgate npm registry proxy Server.
+// Config configures a douse npm registry proxy Server.
 type Config struct {
 	UpstreamURL          string
 	ListenAddr           string
@@ -109,7 +109,7 @@ type Config struct {
 	// this flag.
 	VerifyWarmCacheAuth bool
 	// TrackRunSummary records notable per-tarball decisions and refusals in
-	// memory for Server.RunSummary (used by ephemeral `capgate run` sessions).
+	// memory for Server.RunSummary (used by ephemeral `douse run` sessions).
 	TrackRunSummary bool
 	// SlowCheckAfter sets how long an in-flight tarball inspection may run
 	// before OnSlowCheck is invoked (defaults to 3s when OnSlowCheck is set).
@@ -206,7 +206,7 @@ func (e *httpStatusError) Error() string {
 	return e.msg
 }
 
-// Server is the capgate npm registry proxy implementing http.Handler.
+// Server is the douse npm registry proxy implementing http.Handler.
 type Server struct {
 	cfg            Config
 	upstreamOrigin string
@@ -482,7 +482,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeJSONError(w, http.StatusMethodNotAllowed, "capgate is a read-only security proxy; publish directly to the upstream registry")
+		writeJSONError(w, http.StatusMethodNotAllowed, "douse is a read-only security proxy; publish directly to the upstream registry")
 		return
 	}
 
@@ -625,7 +625,7 @@ func (s *Server) handleAuditPassthrough(w http.ResponseWriter, r *http.Request, 
 		upReq.Header.Set("Content-Encoding", ce)
 	}
 	if upReq.Header.Get("User-Agent") == "" {
-		upReq.Header.Set("User-Agent", "capgate-proxy/0.10")
+		upReq.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
 
 	resp, err := s.httpClient.Do(upReq)
@@ -747,7 +747,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 					w.Header().Set("ETag", entry.etag)
 				}
 				w.Header().Set("Content-Type", ct)
-				w.Header().Set("X-Capgate-Packument-Cache", "HIT")
+				w.Header().Set("X-Douse-Packument-Cache", "HIT")
 				w.WriteHeader(http.StatusOK)
 				if r.Method != http.MethodHead {
 					_, _ = w.Write(entry.rewritten)
@@ -761,7 +761,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		}
 	}
 
-	// Another capgate on the same data directory may have recorded malware
+	// Another douse on the same data directory may have recorded malware
 	// advisories that this process holds no mark for. Rebuild those marks
 	// before the rewrite, so dist-tags.latest never names a version with an
 	// advisory on record. A rebuilt mark moves decisionEpoch, and a rewrite
@@ -786,7 +786,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	}
 
 	headers := cloneHeadersWithDefaultAccept(r.Header)
-	// Never forward client conditional headers: capgate owns conditional 304
+	// Never forward client conditional headers: douse owns conditional 304
 	// revalidation against its own rewritten cache entry.
 	headers.Del("If-None-Match")
 	headers.Del("If-Modified-Since")
@@ -815,7 +815,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 			w.Header().Set("ETag", staleEntry.etag)
 		}
 		w.Header().Set("Content-Type", ct)
-		w.Header().Set("X-Capgate-Packument-Cache", "REVALIDATED")
+		w.Header().Set("X-Douse-Packument-Cache", "REVALIDATED")
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
 			_, _ = w.Write(staleEntry.rewritten)
@@ -863,7 +863,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		w.Header().Set("ETag", upMeta.etag)
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("X-Capgate-Packument-Cache", "MISS")
+	w.Header().Set("X-Douse-Packument-Cache", "MISS")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(rewritten)
@@ -938,39 +938,39 @@ func wantsPrometheusMetrics(r *http.Request) bool {
 func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	m := s.Metrics()
 	var b strings.Builder
-	b.WriteString("# HELP capgate_requests_total Total registry requests served.\n")
-	b.WriteString("# TYPE capgate_requests_total counter\n")
-	fmt.Fprintf(&b, "capgate_requests_total %d\n", m.RequestsTotal)
-	b.WriteString("# HELP capgate_cache_hits_total Total CAS tarball cache hits.\n")
-	b.WriteString("# TYPE capgate_cache_hits_total counter\n")
-	fmt.Fprintf(&b, "capgate_cache_hits_total %d\n", m.CacheHits)
-	b.WriteString("# HELP capgate_decisions_total Policy decisions emitted by verdict.\n")
-	b.WriteString("# TYPE capgate_decisions_total counter\n")
-	fmt.Fprintf(&b, "capgate_decisions_total{decision=\"ALLOW_FAST_LANE\"} %d\n", m.FastLaneAllows)
-	fmt.Fprintf(&b, "capgate_decisions_total{decision=\"ALLOW_WARN\"} %d\n", m.Warns)
-	fmt.Fprintf(&b, "capgate_decisions_total{decision=\"ALLOW_APPROVED\"} %d\n", m.Approvals)
-	fmt.Fprintf(&b, "capgate_decisions_total{decision=\"QUARANTINE\"} %d\n", m.Quarantines)
-	b.WriteString("# HELP capgate_upstream_fetches_total Upstream tarball fetches initiated.\n")
-	b.WriteString("# TYPE capgate_upstream_fetches_total counter\n")
-	fmt.Fprintf(&b, "capgate_upstream_fetches_total %d\n", m.UpstreamFetches)
-	b.WriteString("# HELP capgate_singleflight_shared_total Requests coalesced onto an in-flight singleflight call.\n")
-	b.WriteString("# TYPE capgate_singleflight_shared_total counter\n")
-	fmt.Fprintf(&b, "capgate_singleflight_shared_total %d\n", m.SingleflightShared)
-	b.WriteString("# HELP capgate_prev_fetch_errors_total Predecessor baseline fetch failures.\n")
-	b.WriteString("# TYPE capgate_prev_fetch_errors_total counter\n")
-	fmt.Fprintf(&b, "capgate_prev_fetch_errors_total %d\n", m.PrevFetchErrors)
-	b.WriteString("# HELP capgate_osv_lookup_errors_total OSV advisory lookups that got no answer, for requested versions and for the baseline candidates, continuity anchors and aged releases their verdicts depend on.\n")
-	b.WriteString("# TYPE capgate_osv_lookup_errors_total counter\n")
-	fmt.Fprintf(&b, "capgate_osv_lookup_errors_total %d\n", m.OSVLookupErrors)
-	b.WriteString("# HELP capgate_audit_sink_sent_total Hash-chained audit events delivered to the external audit sink.\n")
-	b.WriteString("# TYPE capgate_audit_sink_sent_total counter\n")
-	fmt.Fprintf(&b, "capgate_audit_sink_sent_total %d\n", m.AuditSinkSent)
-	b.WriteString("# HELP capgate_audit_sink_dropped_total Audit events dropped because the external audit sink queue was full or closed.\n")
-	b.WriteString("# TYPE capgate_audit_sink_dropped_total counter\n")
-	fmt.Fprintf(&b, "capgate_audit_sink_dropped_total %d\n", m.AuditSinkDropped)
-	b.WriteString("# HELP capgate_audit_sink_errors_total External audit sink delivery failures after retries.\n")
-	b.WriteString("# TYPE capgate_audit_sink_errors_total counter\n")
-	fmt.Fprintf(&b, "capgate_audit_sink_errors_total %d\n", m.AuditSinkErrors)
+	b.WriteString("# HELP douse_requests_total Total registry requests served.\n")
+	b.WriteString("# TYPE douse_requests_total counter\n")
+	fmt.Fprintf(&b, "douse_requests_total %d\n", m.RequestsTotal)
+	b.WriteString("# HELP douse_cache_hits_total Total CAS tarball cache hits.\n")
+	b.WriteString("# TYPE douse_cache_hits_total counter\n")
+	fmt.Fprintf(&b, "douse_cache_hits_total %d\n", m.CacheHits)
+	b.WriteString("# HELP douse_decisions_total Policy decisions emitted by verdict.\n")
+	b.WriteString("# TYPE douse_decisions_total counter\n")
+	fmt.Fprintf(&b, "douse_decisions_total{decision=\"ALLOW_FAST_LANE\"} %d\n", m.FastLaneAllows)
+	fmt.Fprintf(&b, "douse_decisions_total{decision=\"ALLOW_WARN\"} %d\n", m.Warns)
+	fmt.Fprintf(&b, "douse_decisions_total{decision=\"ALLOW_APPROVED\"} %d\n", m.Approvals)
+	fmt.Fprintf(&b, "douse_decisions_total{decision=\"QUARANTINE\"} %d\n", m.Quarantines)
+	b.WriteString("# HELP douse_upstream_fetches_total Upstream tarball fetches initiated.\n")
+	b.WriteString("# TYPE douse_upstream_fetches_total counter\n")
+	fmt.Fprintf(&b, "douse_upstream_fetches_total %d\n", m.UpstreamFetches)
+	b.WriteString("# HELP douse_singleflight_shared_total Requests coalesced onto an in-flight singleflight call.\n")
+	b.WriteString("# TYPE douse_singleflight_shared_total counter\n")
+	fmt.Fprintf(&b, "douse_singleflight_shared_total %d\n", m.SingleflightShared)
+	b.WriteString("# HELP douse_prev_fetch_errors_total Predecessor baseline fetch failures.\n")
+	b.WriteString("# TYPE douse_prev_fetch_errors_total counter\n")
+	fmt.Fprintf(&b, "douse_prev_fetch_errors_total %d\n", m.PrevFetchErrors)
+	b.WriteString("# HELP douse_osv_lookup_errors_total OSV advisory lookups that got no answer, for requested versions and for the baseline candidates, continuity anchors and aged releases their verdicts depend on.\n")
+	b.WriteString("# TYPE douse_osv_lookup_errors_total counter\n")
+	fmt.Fprintf(&b, "douse_osv_lookup_errors_total %d\n", m.OSVLookupErrors)
+	b.WriteString("# HELP douse_audit_sink_sent_total Hash-chained audit events delivered to the external audit sink.\n")
+	b.WriteString("# TYPE douse_audit_sink_sent_total counter\n")
+	fmt.Fprintf(&b, "douse_audit_sink_sent_total %d\n", m.AuditSinkSent)
+	b.WriteString("# HELP douse_audit_sink_dropped_total Audit events dropped because the external audit sink queue was full or closed.\n")
+	b.WriteString("# TYPE douse_audit_sink_dropped_total counter\n")
+	fmt.Fprintf(&b, "douse_audit_sink_dropped_total %d\n", m.AuditSinkDropped)
+	b.WriteString("# HELP douse_audit_sink_errors_total External audit sink delivery failures after retries.\n")
+	b.WriteString("# TYPE douse_audit_sink_errors_total counter\n")
+	fmt.Fprintf(&b, "douse_audit_sink_errors_total %d\n", m.AuditSinkErrors)
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

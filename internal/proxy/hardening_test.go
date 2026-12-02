@@ -116,7 +116,7 @@ func TestNewServerCleansUpStaleTempFiles(t *testing.T) {
 	}
 
 	staleInspection := filepath.Join(dir, ".inspection-stale.tgz")
-	staleModules := filepath.Join(dir, "capgate-modules-stale")
+	staleModules := filepath.Join(dir, "douse-modules-stale")
 	freshInspection := filepath.Join(dir, ".inspection-fresh.tgz")
 	unrelated := filepath.Join(dir, "keep-me.txt")
 
@@ -144,7 +144,7 @@ func TestNewServerCleansUpStaleTempFiles(t *testing.T) {
 		t.Fatalf("expected stale .inspection-*.tgz to be removed")
 	}
 	if _, err := os.Stat(staleModules); !os.IsNotExist(err) {
-		t.Fatalf("expected stale capgate-modules-* to be removed")
+		t.Fatalf("expected stale douse-modules-* to be removed")
 	}
 	if _, err := os.Stat(freshInspection); err != nil {
 		t.Fatalf("expected fresh .inspection-*.tgz to be preserved: %v", err)

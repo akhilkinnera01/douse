@@ -1,4 +1,4 @@
-// Command capgate provides the CLI for the capgate zero-wait npm security proxy,
+// Command douse provides the CLI for the douse zero-wait npm security proxy,
 // local tarball capability inspection/diffing, human SHA-512 approvals, and audit logs.
 package main
 
@@ -36,7 +36,7 @@ import (
 
 const version = "v1.1.1"
 
-// runSlowCheckAfter controls how long a single package check in `capgate run`
+// runSlowCheckAfter controls how long a single package check in `douse run`
 // may take before printing a single-line progress message on stderr.
 var runSlowCheckAfter = 3 * time.Second
 
@@ -82,11 +82,11 @@ func main() {
 		var ec exitCodeError
 		if errors.As(err, &ec) {
 			if ec.msg != "" {
-				fmt.Fprintf(os.Stderr, "capgate: %s\n", ec.msg)
+				fmt.Fprintf(os.Stderr, "douse: %s\n", ec.msg)
 			}
 			os.Exit(ec.code)
 		}
-		fmt.Fprintf(os.Stderr, "capgate: %v\n", err)
+		fmt.Fprintf(os.Stderr, "douse: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -136,7 +136,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "calibrate":
 		return runCalibrate(rest, stdout, stderr)
 	case "version", "-v", "--version":
-		fmt.Fprintf(stdout, "capgate %s\n", version)
+		fmt.Fprintf(stdout, "douse %s\n", version)
 		return nil
 	case "help", "-h", "--help":
 		printUsage(stdout)
@@ -148,34 +148,34 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `capgate — zero-wait capability-delta security proxy for npm
+	fmt.Fprint(w, `douse — zero-wait capability-delta security proxy for npm
 
 Usage:
-  capgate start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
-  capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
-  capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--json|--sarif|--markdown]
-  capgate scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.capgate] [--json|--sarif|--markdown]
-  capgate explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.capgate]
-  capgate doctor [--data-dir ~/.capgate] [--osv=true] [--json]
-  capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
-  capgate approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
-  capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
-  capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]   # after checking an OSV malware advisory; restart capgate afterwards
-  capgate allowlist [--json] [--data-dir ~/.capgate]
-  capgate audit [--limit 20] [--verify] [--json] [--data-dir ~/.capgate]
-  capgate bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
-  capgate replay [--profile balanced|strict] [--flow-diff off|shadow|warn|enforce] [--json]   # end-to-end real-proxy incident & benign replay suite
-  capgate calibrate [--packages "lodash,axios,..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
-  capgate version
+  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
+  douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
+  douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
+  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--json|--sarif|--markdown]
+  douse scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]
+  douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.douse]
+  douse doctor [--data-dir ~/.douse] [--osv=true] [--json]
+  douse seed --lockfile package-lock.json [--data-dir ~/.douse] [--json]
+  douse approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.douse]
+  douse revoke <pkg>@<ver> [--data-dir ~/.douse]
+  douse clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.douse]   # after checking an OSV malware advisory; restart douse afterwards
+  douse allowlist [--json] [--data-dir ~/.douse]
+  douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
+  douse bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
+  douse replay [--profile balanced|strict] [--flow-diff off|shadow|warn|enforce] [--json]   # end-to-end real-proxy incident & benign replay suite
+  douse calibrate [--packages "lodash,axios,..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
+  douse version
 `)
 }
 
 func runStart(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
@@ -193,8 +193,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	auditWebhook := fs.String("audit-webhook", "", "optional external HTTP/HTTPS webhook URL for hash-chained audit events")
-	auditWebhookSecretEnv := fs.String("audit-webhook-secret-env", "CAPGATE_AUDIT_WEBHOOK_SECRET", "env var holding optional HMAC-SHA256 signing secret for --audit-webhook")
-	auditWebhookTokenEnv := fs.String("audit-webhook-token-env", "CAPGATE_AUDIT_WEBHOOK_TOKEN", "env var holding optional Bearer token for --audit-webhook")
+	auditWebhookSecretEnv := fs.String("audit-webhook-secret-env", "DOUSE_AUDIT_WEBHOOK_SECRET", "env var holding optional HMAC-SHA256 signing secret for --audit-webhook")
+	auditWebhookTokenEnv := fs.String("audit-webhook-token-env", "DOUSE_AUDIT_WEBHOOK_TOKEN", "env var holding optional Bearer token for --audit-webhook")
 	auditWebhookAllowPrivate := fs.Bool("audit-webhook-allow-private", false, "allow private/RFC1918 targets for --audit-webhook")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 320, "global in-flight archive memory budget in MiB")
@@ -208,7 +208,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
-	publicBaseURL := fs.String("public-base-url", "", "fixed public origin URL (e.g. https://capgate.internal) used when rewriting packument tarball URLs")
+	publicBaseURL := fs.String("public-base-url", "", "fixed public origin URL (e.g. https://douse.internal) used when rewriting packument tarball URLs")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
 	verifyWarmCacheAuth := fs.Bool("verify-warm-cache-auth", false, "verify upstream archive download entitlement on every warm cache hit, even for unauthenticated requests")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
@@ -288,7 +288,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	}
 
 	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
-	fmt.Fprintf(stdout, "capgate listening on %s -> %s (data-dir: %s, osv: %v, osv-fail-mode: %s, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, effectiveOSVFailMode, effectiveFailMode)
+	fmt.Fprintf(stdout, "douse listening on %s -> %s (data-dir: %s, osv: %v, osv-fail-mode: %s, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, effectiveOSVFailMode, effectiveFailMode)
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -312,7 +312,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 func runRun(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
@@ -327,12 +327,12 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
-	failOnQuarantine := fs.Bool("fail-on-quarantine", true, "exit 1 if Capgate quarantined any package during the run even when the wrapped command exited 0 (set false to explicitly accept an incomplete install)")
+	failOnQuarantine := fs.Bool("fail-on-quarantine", true, "exit 1 if Douse quarantined any package during the run even when the wrapped command exited 0 (set false to explicitly accept an incomplete install)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	auditWebhook := fs.String("audit-webhook", "", "optional external HTTP/HTTPS webhook URL for hash-chained audit events")
-	auditWebhookSecretEnv := fs.String("audit-webhook-secret-env", "CAPGATE_AUDIT_WEBHOOK_SECRET", "env var holding optional HMAC-SHA256 signing secret for --audit-webhook")
-	auditWebhookTokenEnv := fs.String("audit-webhook-token-env", "CAPGATE_AUDIT_WEBHOOK_TOKEN", "env var holding optional Bearer token for --audit-webhook")
+	auditWebhookSecretEnv := fs.String("audit-webhook-secret-env", "DOUSE_AUDIT_WEBHOOK_SECRET", "env var holding optional HMAC-SHA256 signing secret for --audit-webhook")
+	auditWebhookTokenEnv := fs.String("audit-webhook-token-env", "DOUSE_AUDIT_WEBHOOK_TOKEN", "env var holding optional Bearer token for --audit-webhook")
 	auditWebhookAllowPrivate := fs.Bool("audit-webhook-allow-private", false, "allow private/RFC1918 targets for --audit-webhook")
 	maxConcFetches := fs.Int("max-concurrent-fetches", 32, "maximum concurrent upstream tarball inspections")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 320, "global in-flight archive memory budget in MiB")
@@ -357,7 +357,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 	if len(cmdArgs) == 0 {
-		return errors.New("usage: capgate run [flags] -- <cmd> [args...]")
+		return errors.New("usage: douse run [flags] -- <cmd> [args...]")
 	}
 
 	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles, *maxFileTokens, *maxArchiveTokens)
@@ -428,7 +428,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		TrackRunSummary:               true,
 		SlowCheckAfter:                runSlowCheckAfter,
 		OnSlowCheck: func(pkg, ver, stage string) {
-			fmt.Fprintf(safeStderr, "[capgate] %s for %s@%s...\n", stage, pkg, ver)
+			fmt.Fprintf(safeStderr, "[douse] %s for %s@%s...\n", stage, pkg, ver)
 		},
 		Logger: logger,
 	})
@@ -500,7 +500,7 @@ type runSummaryContext struct {
 
 func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContext, cmdErr error) {
 	m := summary.Metrics
-	fmt.Fprintf(w, "[capgate] requests=%d fast_lane=%d warns=%d approved=%d quarantined=%d cache_hits=%d upstream=%d\n",
+	fmt.Fprintf(w, "[douse] requests=%d fast_lane=%d warns=%d approved=%d quarantined=%d cache_hits=%d upstream=%d\n",
 		m.RequestsTotal, m.FastLaneAllows, m.Warns, m.Approvals, m.Quarantines, m.CacheHits, m.UpstreamFetches)
 
 	osvState := "off"
@@ -512,14 +512,14 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 			osvState = "on"
 		}
 	}
-	fmt.Fprintf(w, "[capgate] %s | profile=%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
+	fmt.Fprintf(w, "[douse] %s | profile=%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
 		version, ctx.Profile, ctx.FlowDiff, osvState, ctx.FailMode)
 
 	if summary.TarballDecisions == 0 && len(summary.Refusals) == 0 {
 		if m.RequestsTotal == 0 {
-			fmt.Fprintln(w, "[capgate] npm made no registry requests. Capgate inspected no downloads on this run.")
+			fmt.Fprintln(w, "[douse] npm made no registry requests. Douse inspected no downloads on this run.")
 		} else {
-			fmt.Fprintln(w, "[capgate] No package tarballs were downloaded through Capgate on this run (metadata requests only; package-manager cache may have satisfied archives).")
+			fmt.Fprintln(w, "[douse] No package tarballs were downloaded through Douse on this run (metadata requests only; package-manager cache may have satisfied archives).")
 		}
 		return
 	}
@@ -528,9 +528,9 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 
 	if len(summary.Quarantined) > 0 {
 		if cmdErr == nil {
-			fmt.Fprintf(w, "[capgate] WARNING: Install incomplete — command exited 0, but Capgate blocked %d package(s) (likely optional dependencies):\n", len(summary.Quarantined))
+			fmt.Fprintf(w, "[douse] WARNING: Install incomplete — command exited 0, but Douse blocked %d package(s) (likely optional dependencies):\n", len(summary.Quarantined))
 		} else {
-			fmt.Fprintf(w, "[capgate] Install blocked by Capgate (%d quarantined package(s)):\n", len(summary.Quarantined))
+			fmt.Fprintf(w, "[douse] Install blocked by Douse (%d quarantined package(s)):\n", len(summary.Quarantined))
 		}
 		for _, ev := range summary.Quarantined {
 			base := "none"
@@ -549,10 +549,10 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 				}
 			}
 		}
-		fmt.Fprintln(w, "  Next step: run `capgate explain --last` to inspect evidence and recovery options.")
+		fmt.Fprintln(w, "  Next step: run `douse explain --last` to inspect evidence and recovery options.")
 		if cmdErr == nil {
 			if ctx.FailOnQuarantine {
-				fmt.Fprintln(w, "  Exiting 1 because Capgate blocked package(s) during this install. Pass --fail-on-quarantine=false to intentionally accept an incomplete install.")
+				fmt.Fprintln(w, "  Exiting 1 because Douse blocked package(s) during this install. Pass --fail-on-quarantine=false to intentionally accept an incomplete install.")
 			} else {
 				fmt.Fprintln(w, "  Allowing exit 0 because --fail-on-quarantine=false was explicitly set.")
 			}
@@ -561,9 +561,9 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 
 	if len(summary.Refusals) > 0 {
 		if cmdErr == nil {
-			fmt.Fprintf(w, "[capgate] WARNING: Install may be incomplete — command exited 0, but Capgate could not complete inspection for %d package(s):\n", len(summary.Refusals))
+			fmt.Fprintf(w, "[douse] WARNING: Install may be incomplete — command exited 0, but Douse could not complete inspection for %d package(s):\n", len(summary.Refusals))
 		} else {
-			fmt.Fprintf(w, "[capgate] Inspection failed for %d package(s):\n", len(summary.Refusals))
+			fmt.Fprintf(w, "[douse] Inspection failed for %d package(s):\n", len(summary.Refusals))
 		}
 		for _, ref := range summary.Refusals {
 			fmt.Fprintf(w, "  - %s@%s (HTTP %d) — %s\n", ref.Package, ref.Version, ref.StatusCode, ref.Message)
@@ -571,7 +571,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	}
 
 	if len(summary.Warned) > 0 {
-		fmt.Fprintf(w, "[capgate] Installed with warnings (%d):\n", len(summary.Warned))
+		fmt.Fprintf(w, "[douse] Installed with warnings (%d):\n", len(summary.Warned))
 		for _, ev := range summary.Warned {
 			base := "none"
 			if ev.PrevVersion != "" {
@@ -589,7 +589,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 				}
 			}
 		}
-		fmt.Fprintln(w, "  Details: run `capgate explain --last` (or `capgate explain <pkg>@<ver>`).")
+		fmt.Fprintln(w, "  Details: run `douse explain --last` (or `douse explain <pkg>@<ver>`).")
 	}
 }
 
@@ -749,9 +749,15 @@ func buildAuditSink(rawURL, secretEnv, tokenEnv string, allowPrivate bool, logge
 	var secret, token string
 	if name := strings.TrimSpace(secretEnv); name != "" {
 		secret = os.Getenv(name)
+		if secret == "" && name == "DOUSE_AUDIT_WEBHOOK_SECRET" {
+			secret = os.Getenv("CAPGATE_AUDIT_WEBHOOK_SECRET")
+		}
 	}
 	if name := strings.TrimSpace(tokenEnv); name != "" {
 		token = os.Getenv(name)
+		if token == "" && name == "DOUSE_AUDIT_WEBHOOK_TOKEN" {
+			token = os.Getenv("CAPGATE_AUDIT_WEBHOOK_TOKEN")
+		}
 	}
 	return store.NewWebhookAuditSink(store.WebhookSinkConfig{
 		URL:          rawURL,
@@ -775,7 +781,7 @@ func runInspect(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]")
+		return errors.New("usage: douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]")
 	}
 	limits, err := withTokenLimits(tarball.DefaultLimits(), *maxFileTokens, *maxArchiveTokens)
 	if err != nil {
@@ -844,7 +850,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 2 {
-		return errors.New("usage: capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]")
+		return errors.New("usage: douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]")
 	}
 
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, nil)
@@ -920,7 +926,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 func runApprove(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
@@ -936,7 +942,7 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: capgate approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason \"...\"] [--data-dir ~/.capgate]")
+		return errors.New("usage: douse approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason \"...\"] [--data-dir ~/.douse]")
 	}
 	if *ttl < 0 {
 		return errors.New("ttl must be non-negative")
@@ -1072,7 +1078,7 @@ func isValidSHA512Hex(s string) bool {
 func runRevoke(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("revoke", flag.ContinueOnError)
@@ -1084,7 +1090,7 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]")
+		return errors.New("usage: douse revoke <pkg>@<ver> [--data-dir ~/.douse]")
 	}
 
 	pkg, ver, err := parsePkgVersion(pos[0])
@@ -1109,13 +1115,13 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 // version, which keep it quarantined while OSV gives no answer for it, after
 // an operator has checked them: for an advisory that OSV withdrew while it
 // could not be reached, or with OSV turned off. It writes an audit event
-// naming the advisories before it clears them. A running capgate holds the
+// naming the advisories before it clears them. A running douse holds the
 // mark in memory and keeps refusing the version until it restarts, and an
 // answer from OSV that still lists an advisory records it again.
 func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("clear-malware-mark", flag.ContinueOnError)
@@ -1129,7 +1135,7 @@ func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 || strings.TrimSpace(*reason) == "" {
-		return errors.New("usage: capgate clear-malware-mark <pkg>@<ver> --reason \"...\" [--by user] [--data-dir ~/.capgate]")
+		return errors.New("usage: douse clear-malware-mark <pkg>@<ver> --reason \"...\" [--by user] [--data-dir ~/.douse]")
 	}
 	pkg, ver, err := parsePkgVersion(pos[0])
 	if err != nil {
@@ -1160,7 +1166,7 @@ func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "Cleared the malware mark of %s@%s (was %s) and recorded it in the audit log.\n", pkg, ver, was)
-	fmt.Fprintln(stdout, "Restart capgate: a running proxy keeps refusing the version until then. An OSV answer that still lists an advisory marks it again.")
+	fmt.Fprintln(stdout, "Restart douse: a running proxy keeps refusing the version until then. An OSV answer that still lists an advisory marks it again.")
 	return nil
 }
 
@@ -1214,7 +1220,7 @@ func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClie
 func runAllowlist(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("allowlist", flag.ContinueOnError)
@@ -1258,7 +1264,7 @@ func runAllowlist(args []string, stdout, stderr io.Writer) error {
 func runAudit(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
@@ -1524,7 +1530,7 @@ func parsePkgVersion(spec string) (string, string, error) {
 }
 
 // parseInterspersedFlags parses flags with fs even when positional arguments
-// appear before flags (e.g. `capgate inspect pkg.tgz --json`).
+// appear before flags (e.g. `douse inspect pkg.tgz --json`).
 func parseInterspersedFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	var flagArgs []string
 	var posArgs []string

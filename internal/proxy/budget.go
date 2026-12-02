@@ -177,7 +177,7 @@ func (b *byteBudget) InUse() int64 {
 // does not count and which adds a quarter to a file just over 32 KiB.
 // Between collections the heap also holds garbage, which under the default
 // GOGC took it past the reservation for most of the npm packages, and to 2.4
-// times it for a crafted archive. The soft memory limit that capgate run and
+// times it for a crafted archive. The soft memory limit that douse run and
 // start set (--max-memory-mb) bounds the heap as a whole, by collecting more
 // often as it nears the limit.
 const (
@@ -270,6 +270,7 @@ func cleanupStaleTempFiles(dir string, maxAge time.Duration, logger *slog.Logger
 		name := entry.Name()
 		isStaged := (strings.HasPrefix(name, ".inspection-") && strings.HasSuffix(name, ".tgz")) ||
 			(strings.HasPrefix(name, ".packument-") && strings.HasSuffix(name, ".json")) ||
+			strings.HasPrefix(name, "douse-modules-") ||
 			strings.HasPrefix(name, "capgate-modules-")
 		if !isStaged {
 			continue

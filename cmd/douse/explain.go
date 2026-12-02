@@ -23,9 +23,9 @@ const (
 )
 
 type explainReport struct {
-	CapgateVersion string         `json:"capgate_version"`
-	DataDir        string         `json:"data_dir"`
-	Entries        []explainEntry `json:"entries"`
+	DouseVersion string         `json:"douse_version"`
+	DataDir      string         `json:"data_dir"`
+	Entries      []explainEntry `json:"entries"`
 }
 
 type explainEntry struct {
@@ -69,7 +69,7 @@ type explainEntry struct {
 func runExplain(args []string, stdout, stderr io.Writer) error {
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
-		defaultDataDir = ".capgate"
+		defaultDataDir = ".douse"
 	}
 
 	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
@@ -84,7 +84,7 @@ func runExplain(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) > 1 || (*last && len(pos) > 0) {
-		return errors.New("usage: capgate explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.capgate]")
+		return errors.New("usage: douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.douse]")
 	}
 
 	st, err := store.New(*dataDir)
@@ -142,9 +142,9 @@ func runExplain(args []string, stdout, stderr io.Writer) error {
 	}
 
 	rep := explainReport{
-		CapgateVersion: version,
-		DataDir:        *dataDir,
-		Entries:        entries,
+		DouseVersion: version,
+		DataDir:      *dataDir,
+		Entries:      entries,
 	}
 	if *jsonOut {
 		return writePrettyJSON(stdout, rep)
@@ -175,7 +175,7 @@ func lookupPackageByReviewID(st *store.Store, events []model.AuditEvent, reviewI
 		if ev.Package == "" || ev.NewVersion == "" || ev.Decision == model.DecisionMalwareMarkCleared {
 			continue
 		}
-		if model.ReviewID(ev.Package, ev.NewVersion, ev.SHA512) == want {
+		if model.MatchReviewID(ev.Package, ev.NewVersion, ev.SHA512, want) {
 			return ev.Package, ev.NewVersion, true, nil
 		}
 	}
@@ -184,7 +184,7 @@ func lookupPackageByReviewID(st *store.Store, events []model.AuditEvent, reviewI
 		return "", "", false, err
 	}
 	for _, rec := range decisions {
-		if model.ReviewID(rec.Package, rec.Version, rec.SHA512) == want {
+		if model.MatchReviewID(rec.Package, rec.Version, rec.SHA512, want) {
 			return rec.Package, rec.Version, true, nil
 		}
 	}
@@ -422,7 +422,7 @@ func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd st
 				""
 		}
 		return "osv_malware_on_record",
-			fmt.Sprintf("Do not install %s — OSV malware advisory %s is on record and OSV did not answer this check. Switch to a clean version, or if OSV has withdrawn the advisory while offline, clear it with `capgate clear-malware-mark %s --reason \"...\"`.", pkgVer, ids, pkgVer),
+			fmt.Sprintf("Do not install %s — OSV malware advisory %s is on record and OSV did not answer this check. Switch to a clean version, or if OSV has withdrawn the advisory while offline, clear it with `douse clear-malware-mark %s --reason \"...\"`.", pkgVer, ids, pkgVer),
 			""
 	}
 
@@ -435,30 +435,30 @@ func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd st
 
 	switch e.Decision {
 	case model.DecisionQuarantine:
-		cmd := fmt.Sprintf("capgate approve %s", pkgVer)
+		cmd := fmt.Sprintf("douse approve %s", pkgVer)
 		if e.SHA512 != "" {
-			cmd = fmt.Sprintf("capgate approve %s --sha512 %s", pkgVer, e.SHA512)
+			cmd = fmt.Sprintf("douse approve %s --sha512 %s", pkgVer, e.SHA512)
 		}
 		switch {
 		case strings.Contains(lowerReason, "native or webassembly binary") || strings.Contains(lowerReason, "precompiled native binary"):
 			return "native_binary",
-				fmt.Sprintf("Verify that the native/WASM binary change in %s is an expected upstream release, then run `capgate approve %s` (or pass `--sha512` explicitly) and retry.", pkgVer, pkgVer),
+				fmt.Sprintf("Verify that the native/WASM binary change in %s is an expected upstream release, then run `douse approve %s` (or pass `--sha512` explicitly) and retry.", pkgVer, pkgVer),
 				cmd
 		case strings.Contains(lowerReason, "flowdiff:"):
 			return "flow_diff",
-				fmt.Sprintf("Review the newly introduced destination(s) in %s. If expected, allowlist the host in policy.json or run `capgate approve %s` and retry.", pkgVer, pkgVer),
+				fmt.Sprintf("Review the newly introduced destination(s) in %s. If expected, allowlist the host in policy.json or run `douse approve %s` and retry.", pkgVer, pkgVer),
 				cmd
 		case strings.Contains(lowerReason, "install lifecycle") || strings.Contains(lowerReason, "phantom gyp"):
 			return "install_hook",
-				fmt.Sprintf("Inspect the install script or binding.gyp change in %s before approving. If expected, run `capgate approve %s` and retry.", pkgVer, pkgVer),
+				fmt.Sprintf("Inspect the install script or binding.gyp change in %s before approving. If expected, run `douse approve %s` and retry.", pkgVer, pkgVer),
 				cmd
 		case strings.Contains(lowerReason, "slopsquatting"):
 			return "slopsquatting",
-				fmt.Sprintf("Double-check the spelling of %q (possible typosquat/slopsquat). If you genuinely intended this package, run `capgate approve %s`.", e.Package, pkgVer),
+				fmt.Sprintf("Double-check the spelling of %q (possible typosquat/slopsquat). If you genuinely intended this package, run `douse approve %s`.", e.Package, pkgVer),
 				cmd
 		default:
 			return "policy_capability_delta",
-				fmt.Sprintf("Inspect the capability change in %s. If the change is expected, run `capgate approve %s` (or pin the exact digest with `--sha512`) and retry.", pkgVer, pkgVer),
+				fmt.Sprintf("Inspect the capability change in %s. If the change is expected, run `douse approve %s` (or pin the exact digest with `--sha512`) and retry.", pkgVer, pkgVer),
 				cmd
 		}
 
@@ -469,12 +469,12 @@ func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd st
 				""
 		}
 		return "policy_warning",
-			fmt.Sprintf("%s was allowed with a warning. Review the added capability or dependency signal; warned versions do not promote to trusted baselines unless explicitly approved (`capgate approve %s`).", pkgVer, pkgVer),
+			fmt.Sprintf("%s was allowed with a warning. Review the added capability or dependency signal; warned versions do not promote to trusted baselines unless explicitly approved (`douse approve %s`).", pkgVer, pkgVer),
 			""
 
 	case model.DecisionAllowApproved:
 		return "approved",
-			fmt.Sprintf("%s was allowed via an explicit SHA-512 approval. Use `capgate revoke %s` to remove the approval.", pkgVer, pkgVer),
+			fmt.Sprintf("%s was allowed via an explicit SHA-512 approval. Use `douse revoke %s` to remove the approval.", pkgVer, pkgVer),
 			""
 
 	default:
@@ -484,13 +484,13 @@ func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd st
 				""
 		}
 		return "fast_lane",
-			fmt.Sprintf("%s passed Capgate checks with no action required.", pkgVer),
+			fmt.Sprintf("%s passed Douse checks with no action required.", pkgVer),
 			""
 	}
 }
 
 func printExplainReport(w io.Writer, rep explainReport) {
-	fmt.Fprintf(w, "capgate explain (%s | data-dir=%s)\n", rep.CapgateVersion, rep.DataDir)
+	fmt.Fprintf(w, "douse explain (%s | data-dir=%s)\n", rep.DouseVersion, rep.DataDir)
 	for i, e := range rep.Entries {
 		if i > 0 {
 			fmt.Fprintln(w, strings.Repeat("-", 64))

@@ -94,14 +94,14 @@ func TestPackumentHostValidationAndRewriteLimit(t *testing.T) {
 
 	// 2. Disallowed X-Forwarded-Proto values are ignored; http/https are accepted.
 	reqBadProto := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/tiny", nil)
-	reqBadProto.Host = "capgate.local:4873"
+	reqBadProto.Host = "douse.local:4873"
 	reqBadProto.Header.Set("X-Forwarded-Proto", "javascript")
 	recBadProto := httptest.NewRecorder()
 	srv.ServeHTTP(recBadProto, reqBadProto)
 	if recBadProto.Code != http.StatusOK {
 		t.Fatalf("bad X-Forwarded-Proto fallback status=%d, want 200", recBadProto.Code)
 	}
-	if !strings.Contains(recBadProto.Body.String(), `"http://capgate.local:4873/tiny/-/tiny-1.0.0.tgz"`) {
+	if !strings.Contains(recBadProto.Body.String(), `"http://douse.local:4873/tiny/-/tiny-1.0.0.tgz"`) {
 		t.Fatalf("expected http fallback scheme, got body=%s", recBadProto.Body.String())
 	}
 
@@ -116,7 +116,7 @@ func TestPackumentHostValidationAndRewriteLimit(t *testing.T) {
 
 	// Direct unit check on parseAndRewritePackumentWithLimit error wrapping.
 	raw := []byte(`{"name":"demo","versions":{"1.0.0":{"dist":{}},"1.0.1":{"dist":{}}}}`)
-	if _, _, err := parseAndRewritePackumentWithLimit("demo", raw, "http://capgate.local:4873", 120, nil); !errors.Is(err, ErrPackumentRewriteLimit) {
+	if _, _, err := parseAndRewritePackumentWithLimit("demo", raw, "http://douse.local:4873", 120, nil); !errors.Is(err, ErrPackumentRewriteLimit) {
 		t.Fatalf("parseAndRewritePackumentWithLimit err = %v, want ErrPackumentRewriteLimit", err)
 	}
 
