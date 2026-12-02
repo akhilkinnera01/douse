@@ -96,6 +96,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runLockdiff(rest, stdout, stderr)
 	case "explain":
 		return runExplain(rest, stdout, stderr)
+	case "doctor":
+		return runDoctor(rest, stdout, stderr)
 	case "approve":
 		return runApprove(rest, stdout, stderr)
 	case "revoke":
@@ -134,10 +136,11 @@ Usage:
   capgate run [--upstream https://registry.npmjs.org] [--data-dir ~/.capgate] [--profile balanced|strict|audit-only] [--policy policy.json] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env CAPGATE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env CAPGATE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
   capgate inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   capgate diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif]
-  capgate explain [--last | <pkg>@<ver>] [--json] [--data-dir ~/.capgate]
+  capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]
+  capgate explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.capgate]
+  capgate doctor [--data-dir ~/.capgate] [--osv=true] [--json]
   capgate seed --lockfile package-lock.json [--data-dir ~/.capgate] [--json]
-  capgate approve <pkg>@<ver> [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
+  capgate approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.capgate]
   capgate revoke <pkg>@<ver> [--data-dir ~/.capgate]
   capgate clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.capgate]   # after checking an OSV malware advisory; restart capgate afterwards
   capgate allowlist [--json] [--data-dir ~/.capgate]
@@ -492,6 +495,8 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		return
 	}
 
+	var lfGraph = loadOptionalLockfileGraph("package-lock.json")
+
 	if len(summary.Quarantined) > 0 {
 		if cmdErr == nil {
 			fmt.Fprintf(w, "[capgate] WARNING: Install incomplete — command exited 0, but Capgate blocked %d package(s) (likely optional dependencies):\n", len(summary.Quarantined))
@@ -503,7 +508,17 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 			if ev.PrevVersion != "" {
 				base = ev.PrevVersion
 			}
-			fmt.Fprintf(w, "  - %s@%s (baseline: %s) — %s\n", ev.Package, ev.Version, base, ev.Reason)
+			rid := model.ReviewID(ev.Package, ev.Version, ev.SHA512)
+			ridSuffix := ""
+			if rid != "" {
+				ridSuffix = " [" + rid + "]"
+			}
+			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s) — %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
+			if lfGraph != nil {
+				if paths, _ := lfGraph.TracePaths(ev.Package, ev.Version, 1); len(paths) > 0 {
+					fmt.Fprintf(w, "    via: %s\n", paths[0])
+				}
+			}
 		}
 		fmt.Fprintln(w, "  Next step: run `capgate explain --last` to inspect evidence and recovery options.")
 	}
@@ -526,7 +541,17 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 			if ev.PrevVersion != "" {
 				base = ev.PrevVersion
 			}
-			fmt.Fprintf(w, "  - %s@%s (baseline: %s) — %s\n", ev.Package, ev.Version, base, ev.Reason)
+			rid := model.ReviewID(ev.Package, ev.Version, ev.SHA512)
+			ridSuffix := ""
+			if rid != "" {
+				ridSuffix = " [" + rid + "]"
+			}
+			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s) — %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
+			if lfGraph != nil {
+				if paths, _ := lfGraph.TracePaths(ev.Package, ev.Version, 1); len(paths) > 0 {
+					fmt.Fprintf(w, "    via: %s\n", paths[0])
+				}
+			}
 		}
 		fmt.Fprintln(w, "  Details: run `capgate explain --last` (or `capgate explain <pkg>@<ver>`).")
 	}
@@ -874,20 +899,37 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: capgate approve <pkg>@<ver> [--sha512 <hex>] [--ttl 24h] [--by user] [--reason \"...\"] [--data-dir ~/.capgate]")
+		return errors.New("usage: capgate approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason \"...\"] [--data-dir ~/.capgate]")
 	}
 	if *ttl < 0 {
 		return errors.New("ttl must be non-negative")
 	}
 
-	pkg, ver, err := parsePkgVersion(pos[0])
+	st, err := store.New(*dataDir)
 	if err != nil {
 		return err
 	}
 
-	st, err := store.New(*dataDir)
-	if err != nil {
-		return err
+	var pkg, ver string
+	spec := strings.TrimSpace(pos[0])
+	if model.IsReviewID(spec) {
+		events, err := st.QueryAudit(0)
+		if err != nil {
+			return err
+		}
+		var found bool
+		pkg, ver, found, err = lookupPackageByReviewID(st, events, spec)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("no recorded decision matching review ID %s in %s", spec, *dataDir)
+		}
+	} else {
+		pkg, ver, err = parsePkgVersion(spec)
+		if err != nil {
+			return err
+		}
 	}
 
 	digest := strings.ToLower(strings.TrimSpace(*sha512Hex))
@@ -919,13 +961,14 @@ func runApprove(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	rid := model.ReviewID(rec.Package, rec.Version, rec.SHA512)
 	if resolvedFromStore {
-		fmt.Fprintf(stdout, "Resolved recorded SHA-512 for %s@%s from %s (%s)\n", rec.Package, rec.Version, *dataDir, shortExplainHash(rec.SHA512))
+		fmt.Fprintf(stdout, "Resolved recorded SHA-512 for %s@%s [%s] from %s (%s)\n", rec.Package, rec.Version, rid, *dataDir, shortExplainHash(rec.SHA512))
 	}
 	if expiresAt != nil {
-		fmt.Fprintf(stdout, "Approved %s@%s (sha512=%s, by=%s, expires=%s)\n", rec.Package, rec.Version, rec.SHA512, rec.ApprovedBy, expiresAt.Format(time.RFC3339))
+		fmt.Fprintf(stdout, "Approved %s@%s (review_id=%s, sha512=%s, by=%s, expires=%s)\n", rec.Package, rec.Version, rid, rec.SHA512, rec.ApprovedBy, expiresAt.Format(time.RFC3339))
 	} else {
-		fmt.Fprintf(stdout, "Approved %s@%s (sha512=%s, by=%s)\n", rec.Package, rec.Version, rec.SHA512, rec.ApprovedBy)
+		fmt.Fprintf(stdout, "Approved %s@%s (review_id=%s, sha512=%s, by=%s)\n", rec.Package, rec.Version, rid, rec.SHA512, rec.ApprovedBy)
 	}
 	return nil
 }
@@ -1160,8 +1203,8 @@ func runAllowlist(args []string, stdout, stderr io.Writer) error {
 	}
 
 	for _, r := range recs {
-		fmt.Fprintf(stdout, "%s@%s\tsha512=%s\tby=%s\tat=%s\treason=%q\n",
-			r.Package, r.Version, r.SHA512, r.ApprovedBy, r.ApprovedAt.Format(time.RFC3339), r.Reason)
+		fmt.Fprintf(stdout, "%s@%s\treview_id=%s\tsha512=%s\tby=%s\tat=%s\treason=%q\n",
+			r.Package, r.Version, model.ReviewID(r.Package, r.Version, r.SHA512), r.SHA512, r.ApprovedBy, r.ApprovedAt.Format(time.RFC3339), r.Reason)
 	}
 	return nil
 }

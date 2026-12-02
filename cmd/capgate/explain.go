@@ -5,10 +5,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/akhilkinnera01/capgate/internal/lockdiff"
 	"github.com/akhilkinnera01/capgate/internal/model"
 	"github.com/akhilkinnera01/capgate/internal/policy"
 	"github.com/akhilkinnera01/capgate/internal/store"
@@ -27,6 +29,7 @@ type explainReport struct {
 }
 
 type explainEntry struct {
+	ReviewID                  string             `json:"review_id,omitempty"`
 	Package                   string             `json:"package"`
 	Version                   string             `json:"version"`
 	Decision                  model.DecisionKind `json:"decision"`
@@ -37,6 +40,9 @@ type explainEntry struct {
 	BaselineSource            string             `json:"baseline_source,omitempty"`
 	BaselineSHA512            string             `json:"baseline_sha512,omitempty"`
 	BaselineOSVStatus         model.OSVStatus    `json:"baseline_osv_status,omitempty"`
+	LastAdmittedVersion       string             `json:"last_admitted_version,omitempty"`
+	DependencyPaths           []string           `json:"dependency_paths,omitempty"`
+	Workspaces                []string           `json:"workspaces,omitempty"`
 	OSVStatus                 model.OSVStatus    `json:"osv_status,omitempty"`
 	MalwareAdvisories         []string           `json:"malware_advisories,omitempty"`
 	MalwareOmitted            int                `json:"malware_advisories_omitted,omitempty"`
@@ -69,6 +75,7 @@ func runExplain(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	last := fs.Bool("last", false, "explain the most recent quarantined or warned decision(s)")
+	lockfilePath := fs.String("lockfile", "package-lock.json", "optional package-lock.json path for dependency-path and workspace attribution")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 
@@ -77,7 +84,7 @@ func runExplain(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) > 1 || (*last && len(pos) > 0) {
-		return errors.New("usage: capgate explain [--last | <pkg>@<ver>] [--json] [--data-dir ~/.capgate]")
+		return errors.New("usage: capgate explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.capgate]")
 	}
 
 	st, err := store.New(*dataDir)
@@ -89,28 +96,48 @@ func runExplain(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	lfGraph := loadOptionalLockfileGraph(*lockfilePath)
 
 	var entries []explainEntry
 	if len(pos) == 1 {
-		pkg, ver, err := parsePkgVersion(pos[0])
-		if err != nil {
-			return err
+		spec := strings.TrimSpace(pos[0])
+		if model.IsReviewID(spec) {
+			pkg, ver, found, err := lookupPackageByReviewID(st, events, spec)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("no audit event or durable decision matching review ID %s in %s", spec, *dataDir)
+			}
+			entry, ok, err := buildExplainForPackage(st, events, lfGraph, pkg, ver)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("no audit event or durable decision matching review ID %s in %s", spec, *dataDir)
+			}
+			entries = append(entries, entry)
+		} else {
+			pkg, ver, err := parsePkgVersion(spec)
+			if err != nil {
+				return err
+			}
+			entry, found, err := buildExplainForPackage(st, events, lfGraph, pkg, ver)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("no audit event or durable decision recorded for %s@%s in %s", pkg, ver, *dataDir)
+			}
+			entries = append(entries, entry)
 		}
-		entry, found, err := buildExplainForPackage(st, events, pkg, ver)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return fmt.Errorf("no audit event or durable decision recorded for %s@%s in %s", pkg, ver, *dataDir)
-		}
-		entries = append(entries, entry)
 	} else {
 		selected := selectLastExplainEvents(events)
 		if len(selected) == 0 {
 			return fmt.Errorf("no audit decisions recorded in %s", *dataDir)
 		}
 		for _, ev := range selected {
-			entries = append(entries, buildExplainFromEvent(st, ev))
+			entries = append(entries, buildExplainFromEvent(st, lfGraph, ev))
 		}
 	}
 
@@ -126,11 +153,71 @@ func runExplain(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func buildExplainForPackage(st *store.Store, events []model.AuditEvent, pkg, ver string) (explainEntry, bool, error) {
+func loadOptionalLockfileGraph(lockfilePath string) *lockdiff.Graph {
+	if strings.TrimSpace(lockfilePath) == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(lockfilePath)
+	if err != nil {
+		return nil
+	}
+	lf, err := lockdiff.ParseLockfile(raw)
+	if err != nil {
+		return nil
+	}
+	return lf.Graph
+}
+
+func lookupPackageByReviewID(st *store.Store, events []model.AuditEvent, reviewID string) (pkg, ver string, found bool, err error) {
+	want := strings.ToLower(strings.TrimSpace(reviewID))
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
+		if ev.Package == "" || ev.NewVersion == "" || ev.Decision == model.DecisionMalwareMarkCleared {
+			continue
+		}
+		if model.ReviewID(ev.Package, ev.NewVersion, ev.SHA512) == want {
+			return ev.Package, ev.NewVersion, true, nil
+		}
+	}
+	decisions, err := st.ListDecisions()
+	if err != nil {
+		return "", "", false, err
+	}
+	for _, rec := range decisions {
+		if model.ReviewID(rec.Package, rec.Version, rec.SHA512) == want {
+			return rec.Package, rec.Version, true, nil
+		}
+	}
+	return "", "", false, nil
+}
+
+func findLastAdmittedVersion(st *store.Store, pkg, excludeVer string) string {
+	decisions, err := st.ListDecisions()
+	if err != nil {
+		return ""
+	}
+	var best model.DecisionRecord
+	found := false
+	for _, rec := range decisions {
+		if rec.Package != pkg || rec.Version == excludeVer || !rec.State.IsTrustedBaseline() || rec.HasMalwareAdvisory() {
+			continue
+		}
+		if !found || rec.UpdatedAt.After(best.UpdatedAt) {
+			best = rec
+			found = true
+		}
+	}
+	if !found {
+		return ""
+	}
+	return best.Version
+}
+
+func buildExplainForPackage(st *store.Store, events []model.AuditEvent, graph *lockdiff.Graph, pkg, ver string) (explainEntry, bool, error) {
 	for i := len(events) - 1; i >= 0; i-- {
 		ev := events[i]
 		if ev.Package == pkg && ev.NewVersion == ver && ev.Decision != model.DecisionMalwareMarkCleared {
-			return buildExplainFromEvent(st, ev), true, nil
+			return buildExplainFromEvent(st, graph, ev), true, nil
 		}
 	}
 	rec, err := st.GetDecision(pkg, ver)
@@ -155,7 +242,7 @@ func buildExplainForPackage(st *store.Store, events []model.AuditEvent, pkg, ver
 		MalwareAdvisories: rec.MalwareAdvisories,
 		MalwareOmitted:    rec.MalwareOmitted,
 	}
-	return buildExplainFromEvent(st, ev), true, nil
+	return buildExplainFromEvent(st, graph, ev), true, nil
 }
 
 func decisionKindFromTrustState(state model.TrustState, quarantined bool) model.DecisionKind {
@@ -226,7 +313,7 @@ func selectLastExplainEvents(events []model.AuditEvent) []model.AuditEvent {
 	return []model.AuditEvent{filtered[len(filtered)-1]}
 }
 
-func buildExplainFromEvent(st *store.Store, ev model.AuditEvent) explainEntry {
+func buildExplainFromEvent(st *store.Store, graph *lockdiff.Graph, ev model.AuditEvent) explainEntry {
 	entry := explainEntry{
 		Package:                   ev.Package,
 		Version:                   ev.NewVersion,
@@ -266,6 +353,11 @@ func buildExplainFromEvent(st *store.Store, ev model.AuditEvent) explainEntry {
 			entry.MalwareOnRecord = append([]string(nil), rec.MalwareAdvisories...)
 			entry.OnRecordOmitted = rec.MalwareOmitted
 		}
+	}
+	entry.ReviewID = model.ReviewID(entry.Package, entry.Version, entry.SHA512)
+	entry.LastAdmittedVersion = findLastAdmittedVersion(st, entry.Package, entry.Version)
+	if graph != nil {
+		entry.DependencyPaths, entry.Workspaces = graph.TracePaths(entry.Package, entry.Version, 3)
 	}
 
 	if app, err := st.GetApproval(ev.Package, ev.NewVersion); err == nil && app != nil {
@@ -404,9 +496,24 @@ func printExplainReport(w io.Writer, rep explainReport) {
 			fmt.Fprintln(w, strings.Repeat("-", 64))
 		}
 		fmt.Fprintf(w, "Package:    %s@%s\n", e.Package, e.Version)
+		if e.ReviewID != "" {
+			fmt.Fprintf(w, "Review ID:  %s\n", e.ReviewID)
+		}
 		fmt.Fprintf(w, "Decision:   %s\n", e.Decision)
 		if !e.RecordedAt.IsZero() {
 			fmt.Fprintf(w, "Recorded:   %s (cache_hit=%v, latency=%.2fms)\n", e.RecordedAt.UTC().Format(time.RFC3339), e.CacheHit, e.LatencyMs)
+		}
+		if len(e.DependencyPaths) > 0 {
+			for i, p := range e.DependencyPaths {
+				if i == 0 {
+					fmt.Fprintf(w, "Dep Path:   %s\n", p)
+				} else {
+					fmt.Fprintf(w, "            %s\n", p)
+				}
+			}
+		}
+		if len(e.Workspaces) > 0 {
+			fmt.Fprintf(w, "Workspaces: %s\n", strings.Join(e.Workspaces, ", "))
 		}
 		baseline := "none"
 		if e.PrevVersion != "" {
@@ -420,6 +527,9 @@ func printExplainReport(w io.Writer, rep explainReport) {
 			fmt.Fprintf(w, "Baseline:   %s (source=%s, baseline_osv=%s)\n", baseline, source, e.BaselineOSVStatus)
 		} else {
 			fmt.Fprintf(w, "Baseline:   %s (source=%s)\n", baseline, source)
+		}
+		if e.LastAdmittedVersion != "" {
+			fmt.Fprintf(w, "Prior Local:%s (previously admitted locally; historical baseline only, not proof of current safety)\n", " "+e.LastAdmittedVersion)
 		}
 		osvSummary := string(e.OSVStatus)
 		if osvSummary == "" {

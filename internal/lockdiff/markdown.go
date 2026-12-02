@@ -1,0 +1,183 @@
+package lockdiff
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/akhilkinnera01/capgate/internal/model"
+)
+
+// MarkdownCommentMarker is embedded at the top of ToMarkdown output so GitHub
+// Actions workflows can update one PR comment in place instead of posting
+// duplicate comments on every push.
+const MarkdownCommentMarker = "<!-- capgate-lockdiff-comment -->"
+
+// ToMarkdown renders a reviewer-first PR comment summary: leads with blocking
+// changes and affected workspaces, surfaces warnings and optional policy dry-run
+// impact, and collapses clean allowed changes into a <details> block.
+func ToMarkdown(capgateVersion string, rep *Report) string {
+	if rep == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(MarkdownCommentMarker + "\n")
+
+	statusBadge := "Passed"
+	switch {
+	case rep.Quarantined > 0 || rep.Errors > 0:
+		statusBadge = fmt.Sprintf("Blocked (%d quarantined", rep.Quarantined)
+		if rep.Errors > 0 {
+			statusBadge += fmt.Sprintf(", %d error(s)", rep.Errors)
+		}
+		statusBadge += ")"
+	case rep.Warned > 0:
+		statusBadge = fmt.Sprintf("Passed with %d warning(s)", rep.Warned)
+	}
+
+	fmt.Fprintf(&b, "## Capgate Lockfile Review — %s\n\n", statusBadge)
+	fmt.Fprintf(&b, "`capgate %s` · mode: `%s` · profile: `%s` · flow-diff: `%s`  \n",
+		capgateVersion, rep.Mode, rep.Profile, rep.FlowDiff)
+	fmt.Fprintf(&b, "Diff: `%s` → `%s` · **%d changed** (%d added, %d upgraded, %d downgraded, %d integrity mutations, %d removed)\n\n",
+		escapeMDInline(rep.BaseLockfile), escapeMDInline(rep.HeadLockfile),
+		rep.TotalChanged, rep.Added, rep.Upgraded, rep.Downgraded, rep.IntegrityMutations, rep.Removed)
+
+	if len(rep.Items) == 0 {
+		b.WriteString("No transitive dependency changes detected.\n")
+		return b.String()
+	}
+
+	var blocked, warned, allowed []ItemResult
+	for _, it := range rep.Items {
+		switch {
+		case it.Decision == model.DecisionQuarantine || it.Error != "":
+			blocked = append(blocked, it)
+		case it.Decision == model.DecisionAllowWarn:
+			warned = append(warned, it)
+		default:
+			allowed = append(allowed, it)
+		}
+	}
+
+	if len(blocked) > 0 {
+		fmt.Fprintf(&b, "### Blocking Changes (%d)\n\n", len(blocked))
+		writeMarkdownItemTable(&b, blocked)
+		b.WriteString("\n**Next steps:**\n")
+		for _, it := range blocked {
+			pkgVer := it.Change.Package + "@" + it.Change.NextVersion
+			if hasMalwarePolicyResult(it.PolicyResult) {
+				fmt.Fprintf(&b, "- `%s` (`%s`): **OSV malware advisory** — do not install or approve; switch to a clean version.\n",
+					escapeMDInline(pkgVer), it.ReviewID)
+			} else if it.Error != "" {
+				fmt.Fprintf(&b, "- `%s`: resolve fetch/verification error (`%s`) and re-run.\n",
+					escapeMDInline(pkgVer), escapeMDInline(it.Error))
+			} else if it.ReviewID != "" {
+				fmt.Fprintf(&b, "- `%s` (`%s`): inspect with `capgate explain %s`; if expected, approve with `capgate approve %s`.\n",
+					escapeMDInline(pkgVer), it.ReviewID, it.ReviewID, it.ReviewID)
+			} else {
+				fmt.Fprintf(&b, "- `%s`: inspect the capability delta before approving (`capgate approve %s`).\n",
+					escapeMDInline(pkgVer), escapeMDInline(pkgVer))
+			}
+		}
+		b.WriteString("\n")
+	}
+
+	if len(warned) > 0 {
+		fmt.Fprintf(&b, "### Warnings (%d)\n\n", len(warned))
+		writeMarkdownItemTable(&b, warned)
+		b.WriteString("\n")
+	}
+
+	if cmp := rep.PolicyComparison; cmp != nil {
+		fmt.Fprintf(&b, "### Policy Dry-Run Impact (`%s` → `%s`)\n\n", cmp.BaseProfile, cmp.CompareProfile)
+		if len(cmp.NewlyQuarantined) == 0 && len(cmp.NewlyWarned) == 0 && len(cmp.NewlyAllowed) == 0 {
+			fmt.Fprintf(&b, "No verdict changes between `%s` and `%s` on this diff.\n\n", cmp.BaseProfile, cmp.CompareProfile)
+		} else {
+			if len(cmp.NewlyQuarantined) > 0 {
+				wsNote := ""
+				if len(cmp.AffectedWorkspaces) > 0 {
+					wsNote = fmt.Sprintf(" affecting workspace(s): `%s`", strings.Join(cmp.AffectedWorkspaces, "`, `"))
+				}
+				fmt.Fprintf(&b, "- **%d package(s) would acquire a new block**%s:\n", len(cmp.NewlyQuarantined), wsNote)
+				for _, d := range cmp.NewlyQuarantined {
+					pathNote := ""
+					if len(d.DependencyPaths) > 0 {
+						pathNote = " (`" + escapeMDInline(d.DependencyPaths[0]) + "`)"
+					}
+					fmt.Fprintf(&b, "  - `%s@%s` (`%s` → `%s`)%s — %s\n",
+						escapeMDInline(d.Package), escapeMDInline(d.Version), d.BaseDecision, d.CompareDecision, pathNote, escapeMDCell(d.CompareReason))
+				}
+			}
+			if len(cmp.NewlyWarned) > 0 {
+				fmt.Fprintf(&b, "- **%d package(s) would acquire a new warning** under `%s`.\n", len(cmp.NewlyWarned), cmp.CompareProfile)
+			}
+			if len(cmp.NewlyAllowed) > 0 {
+				fmt.Fprintf(&b, "- **%d package(s) would become allowed** under `%s`.\n", len(cmp.NewlyAllowed), cmp.CompareProfile)
+			}
+			b.WriteString("\n")
+		}
+	}
+
+	if len(allowed) > 0 {
+		fmt.Fprintf(&b, "<details>\n<summary>Allowed changes (%d)</summary>\n\n", len(allowed))
+		writeMarkdownItemTable(&b, allowed)
+		b.WriteString("\n</details>\n")
+	}
+
+	return b.String()
+}
+
+func writeMarkdownItemTable(b *strings.Builder, items []ItemResult) {
+	b.WriteString("| Package | Change | Workspace / Dependency Path | Verdict & Behavior | Review ID |\n")
+	b.WriteString("| --- | --- | --- | --- | --- |\n")
+	for _, it := range items {
+		trans := it.Change.NextVersion
+		if it.Change.PrevVersion != "" {
+			trans = it.Change.PrevVersion + " → " + it.Change.NextVersion
+		}
+		pathCell := "—"
+		if len(it.DependencyPaths) > 0 {
+			pathCell = "`" + escapeMDCell(it.DependencyPaths[0]) + "`"
+			if len(it.DependencyPaths) > 1 {
+				pathCell += fmt.Sprintf(" (+%d more)", len(it.DependencyPaths)-1)
+			}
+		} else if len(it.Workspaces) > 0 {
+			pathCell = "`" + escapeMDCell(strings.Join(it.Workspaces, ", ")) + "`"
+		}
+		detail := it.Reason
+		if it.Error != "" {
+			detail = "ERROR: " + it.Error
+		}
+		reviewCell := "—"
+		if it.ReviewID != "" {
+			reviewCell = "`" + it.ReviewID + "`"
+		}
+		fmt.Fprintf(b, "| `%s` | %s (`%s`) | %s | **%s** — %s | %s |\n",
+			escapeMDCell(it.Change.Package),
+			it.Change.Kind,
+			escapeMDCell(trans),
+			pathCell,
+			it.Decision,
+			escapeMDCell(detail),
+			reviewCell,
+		)
+	}
+}
+
+func hasMalwarePolicyResult(dec *model.PolicyDecision) bool {
+	if dec == nil {
+		return false
+	}
+	return len(dec.Delta.MalwareAdvisories) > 0 || dec.Delta.MalwareOmitted > 0 ||
+		len(dec.Delta.MalwareOnRecord) > 0 || dec.Delta.OnRecordOmitted > 0
+}
+
+func escapeMDInline(s string) string {
+	return strings.ReplaceAll(strings.TrimSpace(s), "`", "'")
+}
+
+func escapeMDCell(s string) string {
+	s = strings.ReplaceAll(strings.TrimSpace(s), "|", "\\|")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", "")
+	return s
+}
