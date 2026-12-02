@@ -422,3 +422,81 @@ func TestVerifyAuditChainAcceptsFutureFieldsAndDetectsTampering(t *testing.T) {
 		t.Fatalf("tampering unknown future field did not trigger ErrAuditTampered: got %v", err)
 	}
 }
+
+func TestVerifyAuditChainRejectsInjectedUnknownFieldAndWhitespace(t *testing.T) {
+	newSeededStore := func(t *testing.T) (*Store, string, []byte) {
+		t.Helper()
+		dir := t.TempDir()
+		st, err := New(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AppendAudit(model.AuditEvent{
+			Package:    "pkg-a",
+			NewVersion: "1.0.0",
+			SHA512:     strings.Repeat("a", 128),
+			Decision:   model.DecisionAllowFastLane,
+			Reason:     "clean",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		auditPath := filepath.Join(dir, auditFile)
+		orig, err := os.ReadFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st, auditPath, orig
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(string) string
+	}{
+		{
+			name: "injected_unknown_field",
+			mutate: func(s string) string {
+				return strings.Replace(s, `"reason":"clean"`, `"reason":"clean","injected":"evil"`, 1)
+			},
+		},
+		{
+			name: "internal_whitespace_modification",
+			mutate: func(s string) string {
+				return strings.Replace(s, `"package":"pkg-a"`, `"package": "pkg-a"`, 1)
+			},
+		},
+		{
+			name: "leading_whitespace_modification",
+			mutate: func(s string) string {
+				return " " + s
+			},
+		},
+		{
+			name: "trailing_whitespace_modification",
+			mutate: func(s string) string {
+				return strings.TrimSuffix(s, "\n") + " \n"
+			},
+		},
+		{
+			name: "entry_hash_whitespace_before_value",
+			mutate: func(s string) string {
+				return strings.Replace(s, `,"entry_hash":"`, `,"entry_hash": "`, 1)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, auditPath, orig := newSeededStore(t)
+			mutated := tc.mutate(string(orig))
+			if mutated == string(orig) {
+				t.Fatalf("mutation %s did not alter audit line", tc.name)
+			}
+			if err := os.WriteFile(auditPath, []byte(mutated), filePerm); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.VerifyAuditChain(); !errors.Is(err, ErrAuditTampered) {
+				t.Fatalf("%s: expected ErrAuditTampered, got %v", tc.name, err)
+			}
+		})
+	}
+}
