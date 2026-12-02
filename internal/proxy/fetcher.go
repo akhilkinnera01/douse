@@ -97,6 +97,27 @@ func (s *Server) tryServeFromCAS(
 		return tarballEvalResult{}, false, err
 	}
 
+	fp, err := s.cfg.Store.GetFingerprint(sha512Hex)
+	if err != nil {
+		return tarballEvalResult{}, false, err
+	}
+	// Re-analyze if cached fingerprint was produced by an older analyzer revision
+	// or built with flow_diff off while flow_diff is now active.
+	if !s.fingerprintUsable(fp) {
+		return tarballEvalResult{}, false, nil
+	}
+
+	// Enforce upstream archive download entitlement before reading or serving
+	// shared CAS bytes whenever the caller sent credentials, the artifact was
+	// originally fetched under authentication, or strict warm-cache auth checks
+	// are configured. This keeps warm-hit authorization identical to cold fetches
+	// on registries that separate metadata permissions from download permissions.
+	if authScope != "anon" || fp.AuthGated || s.cfg.VerifyWarmCacheAuth {
+		if err := s.verifyTarballDownloadAuth(ctx, pkg, vm.version, vm.tarballURL, authHeaders); err != nil {
+			return tarballEvalResult{}, false, err
+		}
+	}
+
 	tgzBytes, err := s.cfg.Store.GetTarball(sha512Hex)
 	if err != nil {
 		return tarballEvalResult{}, false, err
@@ -114,14 +135,16 @@ func (s *Server) tryServeFromCAS(
 		return tarballEvalResult{}, false, nil
 	}
 
-	fp, err := s.cfg.Store.GetFingerprint(sha512Hex)
-	if err != nil {
-		return tarballEvalResult{}, false, err
-	}
-	// Re-analyze if cached fingerprint was produced by an older analyzer revision
-	// or built with flow_diff off while flow_diff is now active.
-	if !s.fingerprintUsable(fp) {
-		return tarballEvalResult{}, false, nil
+	// Enforce fail-closed manifest identity parity on warm CAS hits so a shared
+	// digest cannot serve an archive whose embedded package.json name or version
+	// differs from the requested package@version.
+	if s.cfg.FailMode == FailClosed {
+		if err := validateManifestIdentityFields(pkg, vm.version, fp.HasManifest, fp.ManifestName, fp.ManifestVersion); err != nil {
+			return tarballEvalResult{}, false, &httpStatusError{
+				code: http.StatusBadGateway,
+				msg:  fmt.Sprintf("manifest identity check failed for %s@%s: %v", pkg, vm.version, err),
+			}
+		}
 	}
 
 	start := time.Now()
@@ -201,20 +224,136 @@ func ValidateTarballManifestIdentity(pkg, ver string, res *tarball.Result) error
 }
 
 func validateTarballManifestIdentity(pkg, ver string, res *tarball.Result) error {
-	if res == nil || !res.HasPackage {
+	if res == nil {
+		return validateManifestIdentityFields(pkg, ver, false, "", "")
+	}
+	return validateManifestIdentityFields(pkg, ver, res.HasPackage, res.PackageJSON.Name, res.PackageJSON.Version)
+}
+
+func validateManifestIdentityFields(pkg, ver string, hasPkg bool, rawName, rawVer string) error {
+	if !hasPkg {
 		return errors.New("tarball missing required package.json manifest")
 	}
-	gotName := strings.TrimSpace(res.PackageJSON.Name)
+	gotName := strings.TrimSpace(rawName)
 	wantName := strings.TrimSpace(pkg)
 	if gotName == "" || !strings.EqualFold(gotName, wantName) {
 		return fmt.Errorf("package.json name %q does not match requested package %q", gotName, wantName)
 	}
-	gotVer := strings.TrimPrefix(strings.TrimSpace(res.PackageJSON.Version), "v")
+	gotVer := strings.TrimPrefix(strings.TrimSpace(rawVer), "v")
 	wantVer := strings.TrimPrefix(strings.TrimSpace(ver), "v")
 	if gotVer == "" || gotVer != wantVer {
-		return fmt.Errorf("package.json version %q does not match requested version %q", res.PackageJSON.Version, ver)
+		return fmt.Errorf("package.json version %q does not match requested version %q", rawVer, ver)
 	}
 	return nil
+}
+
+// verifyTarballDownloadAuth confirms with upstream that the caller is entitled
+// to download tarURL before serving shared CAS bytes on a warm hit. It probes
+// with HEAD first and falls back to GET with Range: bytes=0-0 when upstream
+// rejects HEAD (405/501) or returns 403 on a query-signed URL (such as an
+// S3/GCS GET-only presigned redirect).
+func (s *Server) verifyTarballDownloadAuth(
+	ctx context.Context,
+	pkg, ver, tarURL string,
+	authHeaders http.Header,
+) error {
+	if tarURL == "" {
+		return &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream packument missing tarball URL for %s@%s", pkg, ver),
+		}
+	}
+	if err := s.validateTarballURL(tarURL); err != nil {
+		return &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("disallowed tarball URL for %s@%s: %v", pkg, ver, err),
+		}
+	}
+	releaseSlot, err := s.acquireFetchSlot(ctx)
+	if err != nil {
+		return &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy fetch concurrency saturated for %s@%s: %v", pkg, ver, err),
+		}
+	}
+	defer releaseSlot()
+
+	reqCtx, cancel := context.WithTimeout(ctx, s.cfg.UpstreamTimeout)
+	defer cancel()
+
+	status, hasQuery, err := s.probeTarballAuth(reqCtx, http.MethodHead, tarURL, authHeaders, false)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusOK || status == http.StatusNoContent {
+		return nil
+	}
+	if status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented || (status == http.StatusForbidden && hasQuery) {
+		status, _, err = s.probeTarballAuth(reqCtx, http.MethodGet, tarURL, authHeaders, true)
+		if err != nil {
+			return err
+		}
+		if status == http.StatusOK || status == http.StatusPartialContent {
+			return nil
+		}
+	}
+	if status == http.StatusNotFound {
+		return &httpStatusError{
+			code: http.StatusNotFound,
+			msg:  "package or tarball not found upstream",
+		}
+	}
+	return &httpStatusError{
+		code: http.StatusBadGateway,
+		msg:  fmt.Sprintf("upstream returned HTTP %d", status),
+	}
+}
+
+func (s *Server) probeTarballAuth(
+	ctx context.Context,
+	method, targetURL string,
+	inHeaders http.Header,
+	rangeFirstByte bool,
+) (int, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, nil)
+	if err != nil {
+		return 0, false, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("build upstream auth probe: %v", err),
+		}
+	}
+	sameOrigin := s.isSameUpstreamOrigin(targetURL)
+	for k, vals := range inHeaders {
+		if shouldSkipForwardHeader(k, sameOrigin) {
+			continue
+		}
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	if rangeFirstByte {
+		req.Header.Set("Range", "bytes=0-0")
+	}
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", "capgate-proxy/0.10")
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return 0, false, &httpStatusError{
+			code: http.StatusBadGateway,
+			msg:  fmt.Sprintf("upstream auth probe failed: %v", err),
+		}
+	}
+	defer resp.Body.Close()
+
+	// Drain small responses so keep-alive connections can be reused, but
+	// close without draining if a server ignored Range and returned a full 200.
+	if method == http.MethodHead || resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	}
+	hasQuery := resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.RawQuery != ""
+	return resp.StatusCode, hasQuery, nil
 }
 
 func (s *Server) skipFlowSummary() bool {
@@ -248,6 +387,9 @@ func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.R
 		Package:              pkg,
 		Version:              ver,
 		SHA512:               sha512Hex,
+		HasManifest:          res.HasPackage,
+		ManifestName:         res.PackageJSON.Name,
+		ManifestVersion:      res.PackageJSON.Version,
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,
@@ -394,6 +536,9 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 	fp.PublishedAt = vm.publishedAt
+	if authScope != "anon" {
+		fp.AuthGated = true
+	}
 	// Release the inspection budget before fetching the predecessor so primary
 	// and predecessor work share the budget without deadlock.
 	tgzBytes = nil

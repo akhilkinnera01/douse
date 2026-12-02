@@ -35,7 +35,7 @@ var fileScratchPool = sync.Pool{
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 16
+const AnalyzerVersion = 17
 
 const (
 	maxSnippetLen      = 160
@@ -687,6 +687,9 @@ type PackageExtras struct {
 	WasmModules          []string
 	Dependencies         map[string]string
 	OptionalDependencies map[string]string
+	HasManifest          bool
+	ManifestName         string
+	ManifestVersion      string
 	SkipFlow             bool
 }
 
@@ -695,6 +698,9 @@ type FingerprintInput struct {
 	Package              string
 	Version              string
 	SHA512               string
+	HasManifest          bool
+	ManifestName         string
+	ManifestVersion      string
 	Scripts              map[string]string
 	HasBindingGyp        bool
 	Files                map[string][]byte
@@ -738,6 +744,9 @@ func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 			WasmModules:          in.WasmModules,
 			Dependencies:         in.Dependencies,
 			OptionalDependencies: in.OptionalDependencies,
+			HasManifest:          in.HasManifest,
+			ManifestName:         in.ManifestName,
+			ManifestVersion:      in.ManifestVersion,
 			SkipFlow:             in.SkipFlow,
 		},
 		true,
@@ -794,6 +803,9 @@ func buildFingerprint(
 		AnalyzerVersion: AnalyzerVersion,
 		Package:         pkg,
 		Version:         ver,
+		HasManifest:     extras.HasManifest,
+		ManifestName:    extras.ManifestName,
+		ManifestVersion: extras.ManifestVersion,
 		SHA512:          sha512,
 		HasBindingGyp:   hasBindingGyp,
 		FileCount:       len(files),

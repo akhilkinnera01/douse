@@ -166,6 +166,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
+	verifyWarmCacheAuth := fs.Bool("verify-warm-cache-auth", false, "verify upstream archive download entitlement on every warm cache hit, even for unauthenticated requests")
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
@@ -234,6 +235,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		AllowPrivateUpstream:          *allowPrivate,
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
 		TrustProxyHeaders:             *trustProxy,
+		VerifyWarmCacheAuth:           *verifyWarmCacheAuth,
 		Logger:                        logger,
 	})
 	if err != nil {
@@ -1226,6 +1228,9 @@ func inspectTarballFileOpts(path string, limits tarball.Limits, skipFlow bool) (
 		Package:              pkg,
 		Version:              ver,
 		SHA512:               sha512Hex,
+		HasManifest:          res.HasPackage,
+		ManifestName:         res.PackageJSON.Name,
+		ManifestVersion:      res.PackageJSON.Version,
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,

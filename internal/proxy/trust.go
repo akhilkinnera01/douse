@@ -84,6 +84,9 @@ func (s *Server) ensurePrevFingerprint(
 		if !s.fingerprintUsable(prevFP) || s.isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
 			break
 		}
+		if s.cfg.FailMode == FailClosed && validateManifestIdentityFields(pkg, prevFP.Version, prevFP.HasManifest, prevFP.ManifestName, prevFP.ManifestVersion) != nil {
+			break
+		}
 		malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevFP.Version)
 		if err != nil {
 			return nil, "none", "", err
@@ -496,6 +499,9 @@ func (s *Server) loadTrustedCachedFingerprint(pkg, version string, publishedAt t
 	if err != nil || !s.fingerprintUsable(prevFP) {
 		return nil, "", false
 	}
+	if s.cfg.FailMode == FailClosed && validateManifestIdentityFields(pkg, version, prevFP.HasManifest, prevFP.ManifestName, prevFP.ManifestVersion) != nil {
+		return nil, "", false
+	}
 	cp := withPublishTime(*prevFP, publishedAt)
 	if s.needsReverification(*rec, &cp) {
 		return nil, "", false
@@ -578,10 +584,12 @@ func (s *Server) fetchPredecessorFingerprint(
 ) (*model.Fingerprint, error) {
 	if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
 		if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && s.fingerprintUsable(prevFP) {
-			cp := withPublishTime(*prevFP, prevMeta.publishedAt)
-			cp.Package = pkg
-			cp.Version = prevMeta.version
-			return &cp, nil
+			if s.cfg.FailMode != FailClosed || validateManifestIdentityFields(pkg, prevMeta.version, prevFP.HasManifest, prevFP.ManifestName, prevFP.ManifestVersion) == nil {
+				cp := withPublishTime(*prevFP, prevMeta.publishedAt)
+				cp.Package = pkg
+				cp.Version = prevMeta.version
+				return &cp, nil
+			}
 		}
 	}
 	if prevMeta.tarballURL == "" {
@@ -594,10 +602,12 @@ func (s *Server) fetchPredecessorFingerprint(
 	val, err, _ := s.sf.Do(key, func() (any, error) {
 		if prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, prevMeta.version); err == nil && prevSHA != "" {
 			if prevFP, err := s.cfg.Store.GetFingerprint(prevSHA); err == nil && s.fingerprintUsable(prevFP) {
-				cp := withPublishTime(*prevFP, prevMeta.publishedAt)
-				cp.Package = pkg
-				cp.Version = prevMeta.version
-				return &cp, nil
+				if s.cfg.FailMode != FailClosed || validateManifestIdentityFields(pkg, prevMeta.version, prevFP.HasManifest, prevFP.ManifestName, prevFP.ManifestVersion) == nil {
+					cp := withPublishTime(*prevFP, prevMeta.publishedAt)
+					cp.Package = pkg
+					cp.Version = prevMeta.version
+					return &cp, nil
+				}
 			}
 		}
 		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
@@ -674,6 +684,9 @@ func (s *Server) fetchPredecessorFingerprint(
 			return (*model.Fingerprint)(nil), err
 		}
 		fp.PublishedAt = prevMeta.publishedAt
+		if authScope != "anon" {
+			fp.AuthGated = true
+		}
 		_ = s.cfg.Store.PutFingerprint(fp)
 		// Mark OBSERVED only — inspecting a tarball never grants baseline trust.
 		_ = s.recordCandidate(model.DecisionRecord{

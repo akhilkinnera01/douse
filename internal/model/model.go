@@ -118,6 +118,10 @@ type Fingerprint struct {
 	AnalyzerVersion      int                   `json:"analyzer_version,omitempty"`
 	Package              string                `json:"package"`
 	Version              string                `json:"version"`
+	HasManifest          bool                  `json:"has_manifest,omitempty"`
+	ManifestName         string                `json:"manifest_name,omitempty"`
+	ManifestVersion      string                `json:"manifest_version,omitempty"`
+	AuthGated            bool                  `json:"auth_gated,omitempty"`
 	SHA512               string                `json:"sha512"`
 	PublishedAt          time.Time             `json:"published_at,omitempty"`
 	Capabilities         Capability            `json:"capabilities"`
