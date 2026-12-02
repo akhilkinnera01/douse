@@ -2,6 +2,23 @@
 
 All notable changes to `capgate` are documented in this file. The project follows [Semantic Versioning](https://semver.org/) and preserves its complete, un-squashed commit history.
 
+## [v1.1.1] - Unreleased
+
+### Security
+- **Provably V8-unparseable oversized asset validation (`internal/tarball`):** Replaced the loose `{` and ASCII-magic checks in `isOversizedSafeAsset` with `isStrictJSONObjectPrefix` (requiring strict `{"<key>":<val>}` for `.map`/`.tsbuildinfo`, which unconditionally throws V8 `SyntaxError: Unexpected token ':'`) and `hasFatalJSSyntaxPrefix` + container-length checks for media/font/PDF formats (blocking Node.js-executable oversized polyglots across `.map`, `.tsbuildinfo`, `.gif`, `.woff`, `.woff2`, `.otf`, `.ogg`, `.mp3`, `.mp4`, `.avif`, `.webp`, `.wav`, `.bmp`, and ASCII `MZ:` `.dat`). Also hardened `expandDynamic()` to fail closed (`ErrLimitExceeded`) on any oversized member not marked provably non-JS.
+- **Closed leftover dynamic loader shapes (`AnalyzerVersion = 21`):** Extended `lexer.emitModule`, `capability.extractImports`/`prescan`, and `capability/downloadexec` to cover `module.constructor._load`, `require('module')._load`, `require.main.require.call`, `Module.prototype.require.call`, `module.parent.require`, `_compile`, and bracket variants (`require('module')['_load']`, `module.constructor['_load']`), verified end-to-end through the HTTP proxy in `flow_diff: enforce` mode. Updated [THREAT_MODEL.md](docs/THREAT_MODEL.md) to reflect exact loader coverage and the static-gate boundary.
+
+### Fixed
+- **`lockdiff` parity with proxy on `@img/sharp-*` & multi-platform packages:** `selectAgedPredecessor` now prefers aged stable releases ahead of prereleases when the target release is stable (matching `proxy/trust.go`), and `normalizeBinaryPath` / `maskSemverSegments` now masks recognized SemVer prerelease suffixes (`-rc.0`, `-beta.1`, `-alpha.2`, `-canary.*`) while still rejecting arbitrary suffixes (`-backdoor`). Raised default `lockdiff` fetch timeout to `60s` and added `--fetch-timeout`.
+- **CI install recipes (`docs/CI_RECIPES.md`):** Documented verified GitHub Release tarball + `checksums.txt` installation alongside `go install` (which requires public repo access or `GOPRIVATE` auth) and source builds, pinned to `v1.1.1`.
+
+### Performance & Binary Size
+- **FlowDiff & Fingerprinting memory/CPU:** Shared `capability`'s already-computed bracket table directly with `flowdiff.Summarizer.AddWithPairs`, pooled `flowdiff` bracket scratch buffers, replaced per-file `lineOffsets` slice allocation with a zero-allocation `bytes.IndexByte` forward line cursor, made `flowdiff` fact/inventory/file maps lazy, embedded per-file scratch on `builder`, and skipped `extractMCPArtifacts`'s standalone object-literal pass when no `"description"` key token exists in the file (cutting `BenchmarkSummarizerUtility` allocations by **98.8%**, `BenchmarkSummarizerBrowserSDK` by **97.9%**, and `BenchmarkFullFingerprint` by **78.8%** with identical verdicts and step budgets).
+- **Tarball & Online `lockdiff` Throughput:** Pooled `*gzip.Reader` decompressors across `tarball.Scan`/`Inspect`, added `MaxIdleConnsPerHost: 16` keep-alive pooling to `osv.Client`, pre-warmed OSV advisories asynchronously via a single `/v1/querybatch` call in `lockdiff.Evaluate`, and overlapped base tarball / packument fetches in parallel with head tarball downloads.
+- **Smaller Local Binary (`Makefile`):** Added `-ldflags="-s -w"` to `make build` (matching `.goreleaser.yaml`), shrinking the static binary from `14 MiB` to `9.7 MiB` (**-31%**).
+
+---
+
 ## [v1.1.0] - 2026-12-02
 
 ### Highlights
