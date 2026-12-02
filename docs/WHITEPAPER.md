@@ -1,6 +1,10 @@
+> [!NOTE]
+> **Historical Technical Report (`v0.8.0` / `AnalyzerVersion = 6`, originally published under the `capgate` name):**
+> This report is preserved verbatim as a versioned engineering record of the `v0.8.0` evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 21` with streaming archive staging, constant-memory packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
+
 # `capgate`: Zero-Wait Structural Capability-Delta ($\Delta\text{Cap}^+$) Security Proxy for `npm` and MCP Ecosystems
 
-This report describes v0.8.0 and analyzer 6. The latency measurements for GuardDog include Python and Semgrep startup. Malware recall uses single-version archives. Current phase 1 results are in [the verification history](../NEXT_STEPS.md#phase-1-verification).
+This report describes v0.8.0 and analyzer 6. The latency measurements for GuardDog include Python and Semgrep startup. Malware recall uses single-version archives. Phase 1 verification results are archived in [the verification history](research/VERIFICATION_HISTORY.md#phase-1-verification).
 
 **Technical Whitepaper, Guardrail Reference & Production Evaluation Report (`v0.8.0`)**
 
