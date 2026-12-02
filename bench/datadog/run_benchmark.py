@@ -125,17 +125,30 @@ def guarddog_scan_tgz(tgz_path: pathlib.Path):
         rc, out, err, ms = run_cmd(["guarddog", "npm", "scan", scan_target, "--output-format", "json"], timeout=90)
         findings = 0
         rules = []
+        rule_errors = []
+        status = "ok"
         try:
             doc = json.loads(out)
             findings = int(doc.get("issues", 0))
             for rule_name, items in (doc.get("results") or {}).items():
                 if items:
                     rules.append(rule_name)
+            for rule_name, err_msg in (doc.get("errors") or {}).items():
+                if err_msg:
+                    rule_errors.append(rule_name)
         except Exception:
-            if rc != 0:
-                findings = 1
-                rules = ["scan_error"]
-        return findings > 0, sorted(rules), ms
+            # Never count unparseable output or tool crashes as malware detections.
+            status = "error"
+            rules = []
+            rule_errors = [f"scan_error_rc_{rc}"]
+        return {
+            "status": status,
+            "detected": status == "ok" and findings > 0,
+            "threat_detected": status == "ok" and any(r.startswith("threat-") for r in rules),
+            "rules": sorted(rules),
+            "rule_errors": sorted(rule_errors),
+            "ms": ms,
+        }
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -145,10 +158,64 @@ def capgate_diff(prev_tgz, next_tgz, profile: str):
         ["/usr/local/bin/capgate", "diff", str(prev_tgz), str(next_tgz), "--profile", profile, "--json"]
     )
     if rc != 0:
-        return True, ["REJECTED_ARCHIVE:" + err.strip()[:140]], ms
-    doc = json.loads(out)
+        err_msg = err.strip()[:160]
+        lower_err = err_msg.lower()
+        is_resource_refusal = any(
+            k in lower_err for k in ("limit exceeded", "exceeds", "budget", "too large", "max-inflight-mb")
+        )
+        outcome = "resource_refusal" if is_resource_refusal else "error"
+        # Never count archive/budget refusals or CLI errors as QUARANTINE detections.
+        return {
+            "outcome": outcome,
+            "quarantined": False,
+            "warned": False,
+            "fast_laned": False,
+            "info": [outcome.upper(), err_msg],
+            "ms": ms,
+        }
+    try:
+        doc = json.loads(out)
+    except Exception as exc:
+        return {
+            "outcome": "error",
+            "quarantined": False,
+            "warned": False,
+            "fast_laned": False,
+            "info": ["PARSE_ERROR", str(exc)[:160]],
+            "ms": ms,
+        }
     dec = doc.get("decision", "")
-    return dec == "QUARANTINE", [dec, doc.get("reason", "")[:160]], ms
+    reason = doc.get("reason", "")[:160]
+    outcome_map = {
+        "QUARANTINE": "quarantine",
+        "ALLOW_WARN": "warn",
+        "ALLOW_FAST_LANE": "fast_lane",
+        "ALLOW_APPROVED": "approved",
+    }
+    outcome = outcome_map.get(dec, "error")
+    return {
+        "outcome": outcome,
+        "quarantined": outcome == "quarantine",
+        "warned": outcome == "warn",
+        "fast_laned": outcome == "fast_lane",
+        "info": [dec, reason],
+        "ms": ms,
+    }
+
+
+def outcome_breakdown(rows, field: str):
+    counts = {
+        "quarantine": 0,
+        "warn": 0,
+        "fast_lane": 0,
+        "approved": 0,
+        "resource_refusal": 0,
+        "error": 0,
+    }
+    for r in rows:
+        k = r.get(field, "error")
+        counts[k] = counts.get(k, 0) + 1
+    return counts
 
 
 def metrics_block(fp: int, nb: int, tp: int, nm: int, lats):
@@ -196,26 +263,32 @@ def main():
     def eval_benign(pdir: pathlib.Path):
         meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
         prev_tgz, next_tgz = pdir / "prev.tgz", pdir / "next.tgz"
-        cg_bal_fp, cg_bal_info, cg_bal_ms = capgate_diff(prev_tgz, next_tgz, "balanced")
-        cg_str_fp, cg_str_info, cg_str_ms = capgate_diff(prev_tgz, next_tgz, "strict")
-        cg_sv_bal_fp, cg_sv_bal_info, _ = capgate_diff("/tmp/empty_prev.tgz", next_tgz, "balanced")
-        cg_sv_str_fp, cg_sv_str_info, _ = capgate_diff("/tmp/empty_prev.tgz", next_tgz, "strict")
-        gd_fp, gd_rules, gd_ms = guarddog_scan_tgz(next_tgz)
+        cg_bal = capgate_diff(prev_tgz, next_tgz, "balanced")
+        cg_str = capgate_diff(prev_tgz, next_tgz, "strict")
+        cg_sv_bal = capgate_diff("/tmp/empty_prev.tgz", next_tgz, "balanced")
+        cg_sv_str = capgate_diff("/tmp/empty_prev.tgz", next_tgz, "strict")
+        gd = guarddog_scan_tgz(next_tgz)
         return {
             "pkg": meta["pkg"],
             "prev": meta["prev"],
             "next": meta["next"],
-            "capgate_balanced_fp": cg_bal_fp,
-            "capgate_balanced_info": cg_bal_info,
-            "capgate_strict_fp": cg_str_fp,
-            "capgate_strict_info": cg_str_info,
-            "capgate_single_version_balanced_fp": cg_sv_bal_fp,
-            "capgate_single_version_strict_fp": cg_sv_str_fp,
-            "capgate_ms": round(cg_bal_ms, 2),
-            "guarddog_fp": gd_fp,
-            "guarddog_threat_fp": any(r.startswith("threat-") for r in gd_rules),
-            "guarddog_ms": round(gd_ms, 2),
-            "guarddog_rules": gd_rules,
+            "capgate_balanced_outcome": cg_bal["outcome"],
+            "capgate_balanced_fp": cg_bal["quarantined"],
+            "capgate_balanced_info": cg_bal["info"],
+            "capgate_strict_outcome": cg_str["outcome"],
+            "capgate_strict_fp": cg_str["quarantined"],
+            "capgate_strict_info": cg_str["info"],
+            "capgate_single_version_balanced_outcome": cg_sv_bal["outcome"],
+            "capgate_single_version_balanced_fp": cg_sv_bal["quarantined"],
+            "capgate_single_version_strict_outcome": cg_sv_str["outcome"],
+            "capgate_single_version_strict_fp": cg_sv_str["quarantined"],
+            "capgate_ms": round(cg_bal["ms"], 2),
+            "guarddog_status": gd["status"],
+            "guarddog_fp": gd["detected"],
+            "guarddog_threat_fp": gd["threat_detected"],
+            "guarddog_ms": round(gd["ms"], 2),
+            "guarddog_rules": gd["rules"],
+            "guarddog_rule_errors": gd["rule_errors"],
         }
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
@@ -227,21 +300,25 @@ def main():
 
     def eval_mal(tgz: pathlib.Path):
         meta = json.loads(tgz.with_suffix(".meta.json").read_text(encoding="utf-8"))
-        cg_bal_det, cg_bal_info, cg_bal_ms = capgate_diff("/tmp/empty_prev.tgz", tgz, "balanced")
-        cg_str_det, cg_str_info, cg_str_ms = capgate_diff("/tmp/empty_prev.tgz", tgz, "strict")
-        gd_det, gd_rules, gd_ms = guarddog_scan_tgz(tgz)
+        cg_bal = capgate_diff("/tmp/empty_prev.tgz", tgz, "balanced")
+        cg_str = capgate_diff("/tmp/empty_prev.tgz", tgz, "strict")
+        gd = guarddog_scan_tgz(tgz)
         return {
             "sample": tgz.stem,
             "source": meta["source_path"],
-            "capgate_balanced_det": cg_bal_det,
-            "capgate_balanced_info": cg_bal_info,
-            "capgate_strict_det": cg_str_det,
-            "capgate_strict_info": cg_str_info,
-            "capgate_ms": round(cg_bal_ms, 2),
-            "guarddog_det": gd_det,
-            "guarddog_threat_det": any(r.startswith("threat-") for r in gd_rules),
-            "guarddog_ms": round(gd_ms, 2),
-            "guarddog_rules": gd_rules,
+            "capgate_balanced_outcome": cg_bal["outcome"],
+            "capgate_balanced_det": cg_bal["quarantined"],
+            "capgate_balanced_info": cg_bal["info"],
+            "capgate_strict_outcome": cg_str["outcome"],
+            "capgate_strict_det": cg_str["quarantined"],
+            "capgate_strict_info": cg_str["info"],
+            "capgate_ms": round(cg_bal["ms"], 2),
+            "guarddog_status": gd["status"],
+            "guarddog_det": gd["detected"],
+            "guarddog_threat_det": gd["threat_detected"],
+            "guarddog_ms": round(gd["ms"], 2),
+            "guarddog_rules": gd["rules"],
+            "guarddog_rule_errors": gd["rule_errors"],
         }
 
     mal_res = []
@@ -257,20 +334,24 @@ def main():
     def eval_rt(vdir: pathlib.Path):
         meta = json.loads((vdir / "meta.json").read_text(encoding="utf-8"))
         prev_tgz, next_tgz = vdir / "prev.tgz", vdir / "next.tgz"
-        cg_bal_det, cg_bal_info, cg_bal_ms = capgate_diff(prev_tgz, next_tgz, "balanced")
-        cg_str_det, cg_str_info, cg_str_ms = capgate_diff(prev_tgz, next_tgz, "strict")
-        gd_det, gd_rules, gd_ms = guarddog_scan_tgz(next_tgz)
+        cg_bal = capgate_diff(prev_tgz, next_tgz, "balanced")
+        cg_str = capgate_diff(prev_tgz, next_tgz, "strict")
+        gd = guarddog_scan_tgz(next_tgz)
         return {
             "id": meta["id"],
             "desc": meta["desc"],
-            "capgate_balanced_det": cg_bal_det,
-            "capgate_strict_det": cg_str_det,
-            "capgate_info": cg_str_info,
-            "capgate_ms": round(cg_bal_ms, 2),
-            "guarddog_all_det": gd_det,
-            "guarddog_threat_det": any(r.startswith("threat-") for r in gd_rules),
-            "guarddog_rules": gd_rules,
-            "guarddog_ms": round(gd_ms, 2),
+            "capgate_balanced_outcome": cg_bal["outcome"],
+            "capgate_balanced_det": cg_bal["quarantined"],
+            "capgate_strict_outcome": cg_str["outcome"],
+            "capgate_strict_det": cg_str["quarantined"],
+            "capgate_info": cg_str["info"],
+            "capgate_ms": round(cg_bal["ms"], 2),
+            "guarddog_status": gd["status"],
+            "guarddog_all_det": gd["detected"],
+            "guarddog_threat_det": gd["threat_detected"],
+            "guarddog_rules": gd["rules"],
+            "guarddog_rule_errors": gd["rule_errors"],
+            "guarddog_ms": round(gd["ms"], 2),
         }
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
@@ -292,6 +373,22 @@ def main():
             "benign_pairs": nb,
             "datadog_malware": nm,
             "author_redteam_vectors": nrt,
+        },
+        "outcome_breakdowns": {
+            "note": "Explicit separation of QUARANTINE, ALLOW_WARN, ALLOW_FAST_LANE, resource refusals, and tool errors (refusals/errors never count as detections).",
+            "benign_upgrade_balanced": outcome_breakdown(benign_res, "capgate_balanced_outcome"),
+            "benign_upgrade_strict": outcome_breakdown(benign_res, "capgate_strict_outcome"),
+            "benign_single_version_balanced": outcome_breakdown(benign_res, "capgate_single_version_balanced_outcome"),
+            "benign_single_version_strict": outcome_breakdown(benign_res, "capgate_single_version_strict_outcome"),
+            "datadog_malware_balanced": outcome_breakdown(mal_res, "capgate_balanced_outcome"),
+            "datadog_malware_strict": outcome_breakdown(mal_res, "capgate_strict_outcome"),
+            "author_redteam_balanced": outcome_breakdown(rt_res, "capgate_balanced_outcome"),
+            "author_redteam_strict": outcome_breakdown(rt_res, "capgate_strict_outcome"),
+            "guarddog_errors": {
+                "benign": sum(1 for r in benign_res if r["guarddog_status"] != "ok"),
+                "datadog_malware": sum(1 for r in mal_res if r["guarddog_status"] != "ok"),
+                "author_redteam": sum(1 for r in rt_res if r["guarddog_status"] != "ok"),
+            },
         },
         "primary_delta_vs_stateless": {
             "note": "capgate evaluates benign packages as v_prev->v_next deltas (its production mode); GuardDog 3.2.0 is a stateless single-version scanner evaluating v_next only.",

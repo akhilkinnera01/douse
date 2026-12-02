@@ -1115,6 +1115,7 @@ func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClie
 			opts.AuditOnly = profOpts.AuditOnly
 			opts.QuarantineOnAnyAddedCapability = profOpts.QuarantineOnAnyAddedCapability
 			opts.QuarantineBrandNewWithAnyCap = profOpts.QuarantineBrandNewWithAnyCap
+			opts.QuarantinePlatformBinaryRecompile = profOpts.QuarantinePlatformBinaryRecompile
 		}
 		opts.OSVClient = osvClient
 	}
@@ -1408,6 +1409,7 @@ func inspectTarballFileOpts(path string, limits tarball.Limits, skipFlow bool) (
 		HasManifest:          res.HasPackage,
 		ManifestName:         res.PackageJSON.Name,
 		ManifestVersion:      res.PackageJSON.Version,
+		HasPlatformTarget:    res.PackageJSON.HasPlatformTarget(),
 		Scripts:              res.PackageJSON.Scripts,
 		HasBindingGyp:        res.HasBindingGyp || res.PackageJSON.Gypfile,
 		Files:                res.SourceFiles,

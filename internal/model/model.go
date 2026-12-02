@@ -112,33 +112,34 @@ type MCPArtifact struct {
 
 // Fingerprint summarizes the static security footprint of a single package version.
 type Fingerprint struct {
-	RegistryDependencies map[string]string     `json:"registry_dependencies,omitempty"`
-	ImportedDependencies []string              `json:"imported_dependencies,omitempty"`
-	BinaryDigests        map[string]string     `json:"binary_digests,omitempty"`
-	AnalyzerVersion      int                   `json:"analyzer_version,omitempty"`
-	Package              string                `json:"package"`
-	Version              string                `json:"version"`
-	HasManifest          bool                  `json:"has_manifest,omitempty"`
-	ManifestName         string                `json:"manifest_name,omitempty"`
-	ManifestVersion      string                `json:"manifest_version,omitempty"`
-	AuthGated            bool                  `json:"auth_gated,omitempty"`
-	SHA512               string                `json:"sha512"`
-	PublishedAt          time.Time             `json:"published_at,omitempty"`
-	Capabilities         Capability            `json:"capabilities"`
-	FileCaps             map[string]Capability `json:"file_caps,omitempty"`
-	EgressHosts          []string              `json:"egress_hosts,omitempty"`
-	SuspiciousEgress     []string              `json:"suspicious_egress,omitempty"`
-	NonstandardModules   []string              `json:"nonstandard_modules,omitempty"`
-	NonRegistryDeps      map[string]string     `json:"non_registry_deps,omitempty"`
-	Evidence             []Evidence            `json:"evidence,omitempty"`
-	Scripts              map[string]string     `json:"scripts,omitempty"`
-	HasBindingGyp        bool                  `json:"has_binding_gyp"`
-	MCPArtifacts         []MCPArtifact         `json:"mcp_artifacts,omitempty"`
-	FileCount            int                   `json:"file_count"`
-	TotalBytes           int64                 `json:"total_bytes"`
-	AnalyzedAt           time.Time             `json:"analyzed_at"`
-	Flow                 *FlowSummary          `json:"flow,omitempty"`
-	FlowSkipped          bool                  `json:"flow_skipped,omitempty"`
+	RegistryDependencies  map[string]string     `json:"registry_dependencies,omitempty"`
+	ImportedDependencies  []string              `json:"imported_dependencies,omitempty"`
+	BinaryDigests         map[string]string     `json:"binary_digests,omitempty"`
+	AnalyzerVersion       int                   `json:"analyzer_version,omitempty"`
+	Package               string                `json:"package"`
+	Version               string                `json:"version"`
+	HasManifest           bool                  `json:"has_manifest,omitempty"`
+	ManifestName          string                `json:"manifest_name,omitempty"`
+	ManifestVersion       string                `json:"manifest_version,omitempty"`
+	PlatformBinaryPackage bool                  `json:"platform_binary_package,omitempty"`
+	AuthGated             bool                  `json:"auth_gated,omitempty"`
+	SHA512                string                `json:"sha512"`
+	PublishedAt           time.Time             `json:"published_at,omitempty"`
+	Capabilities          Capability            `json:"capabilities"`
+	FileCaps              map[string]Capability `json:"file_caps,omitempty"`
+	EgressHosts           []string              `json:"egress_hosts,omitempty"`
+	SuspiciousEgress      []string              `json:"suspicious_egress,omitempty"`
+	NonstandardModules    []string              `json:"nonstandard_modules,omitempty"`
+	NonRegistryDeps       map[string]string     `json:"non_registry_deps,omitempty"`
+	Evidence              []Evidence            `json:"evidence,omitempty"`
+	Scripts               map[string]string     `json:"scripts,omitempty"`
+	HasBindingGyp         bool                  `json:"has_binding_gyp"`
+	MCPArtifacts          []MCPArtifact         `json:"mcp_artifacts,omitempty"`
+	FileCount             int                   `json:"file_count"`
+	TotalBytes            int64                 `json:"total_bytes"`
+	AnalyzedAt            time.Time             `json:"analyzed_at"`
+	Flow                  *FlowSummary          `json:"flow,omitempty"`
+	FlowSkipped           bool                  `json:"flow_skipped,omitempty"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or
@@ -163,6 +164,7 @@ type DeltaReport struct {
 	UnverifiedDependencies    []string `json:"unverified_dependencies,omitempty"`
 
 	ChangedBinaries         []string          `json:"changed_binaries,omitempty"`
+	PlatformBinaryRecompile bool              `json:"platform_binary_recompile,omitempty"`
 	Package                 string            `json:"package"`
 	PrevVersion             string            `json:"prev_version,omitempty"`
 	NewVersion              string            `json:"new_version"`

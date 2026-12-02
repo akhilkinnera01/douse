@@ -213,6 +213,7 @@ type Server struct {
 	egress         *egressGuard
 	httpClient     *http.Client
 	fetchSem       chan struct{}
+	largePackSem   chan struct{}
 	memBudget      *byteBudget
 	metadataBudget *byteBudget
 	refusalMu      sync.Mutex
@@ -349,6 +350,7 @@ func NewServer(cfg Config) (*Server, error) {
 		egress:         guard,
 		httpClient:     guard.newHTTPClient(cfg.UpstreamTimeout),
 		fetchSem:       make(chan struct{}, cfg.MaxConcurrentFetches),
+		largePackSem:   make(chan struct{}, 1),
 		memBudget:      newByteBudget(max(1, cfg.MaxInFlightBytes-metadataBytes)),
 		metadataBudget: newByteBudget(metadataBytes),
 		refusedUntil:   make(map[string]time.Time),
@@ -778,17 +780,6 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		staleETag, staleEntry = "", cachedPackResp{}
 	}
 
-	// Charge in-flight packument memory against global byteBudget (bounded at
-	// min(MaxPackumentBytes, MaxInFlightBytes/2)) so concurrent large packuments
-	// (e.g. next/vite) backpressure cleanly instead of OOMing the container.
-	packReserve := s.packumentBudgetReservation()
-	releaseMem, err := s.metadataBudget.Acquire(r.Context(), packReserve)
-	if err != nil {
-		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("proxy memory budget saturated for packument %s: %v", pkg, err))
-		return
-	}
-	defer releaseMem()
-
 	upstreamURL := s.cfg.UpstreamURL + "/" + pkg
 	if r.URL.RawQuery != "" {
 		upstreamURL += "?" + r.URL.RawQuery
@@ -802,11 +793,12 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	if staleETag != "" {
 		headers.Set("If-None-Match", staleETag)
 	}
-	rawBody, upMeta, err := s.fetchUpstreamBytesConditional(r.Context(), upstreamURL, headers, s.cfg.MaxPackumentBytes)
+	rawBody, upMeta, releaseMem, err := s.fetchPackumentBudgeted(r.Context(), pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
 	if err != nil {
 		s.writeUpstreamError(w, err)
 		return
 	}
+	defer releaseMem()
 
 	// 2. Upstream returned 304 Not Modified -> refresh TTL and serve cached rewritten bytes.
 	if upMeta.notModified && len(staleEntry.rewritten) > 0 {

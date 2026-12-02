@@ -276,6 +276,7 @@ func cleanupStaleTempFiles(dir string, maxAge time.Duration, logger *slog.Logger
 		}
 		name := entry.Name()
 		isStaged := (strings.HasPrefix(name, ".inspection-") && strings.HasSuffix(name, ".tgz")) ||
+			(strings.HasPrefix(name, ".packument-") && strings.HasSuffix(name, ".json")) ||
 			strings.HasPrefix(name, "capgate-modules-")
 		if !isStaged {
 			continue

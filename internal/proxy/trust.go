@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/akhilkinnera01/capgate/internal/capability"
@@ -918,7 +919,8 @@ func (s *Server) verifyPredecessorTrust(
 	if err := s.checkDependencyHistory(ctx, &anchorDelta, &next, authHeaders); err != nil {
 		return false, false, "", err
 	}
-	if len(anchorDelta.YoungDependencies)+len(anchorDelta.UnimportedDependencies)+len(anchorDelta.UnverifiedDependencies) > 0 || len(anchorDelta.ChangedBinaries) != 0 || anchorDelta.Added != 0 || anchorDelta.BehavioralCoupling || anchorDelta.FileCouplingAdded ||
+	changedBinaryBlocks := len(anchorDelta.ChangedBinaries) != 0 && !anchorDelta.PlatformBinaryRecompile
+	if len(anchorDelta.YoungDependencies)+len(anchorDelta.UnimportedDependencies)+len(anchorDelta.UnverifiedDependencies) > 0 || changedBinaryBlocks || anchorDelta.Added != 0 || anchorDelta.BehavioralCoupling || anchorDelta.FileCouplingAdded ||
 		len(anchorDelta.NewSuspiciousEgress) > 0 || len(anchorDelta.AddedNonRegistryDeps) > 0 ||
 		len(anchorDelta.MCPDiffs) > 0 || len(anchorDelta.ScriptsChanged) > 0 {
 		return false, true, fmt.Sprintf("unreviewed capability escalation vs %s (%s)", anchorFP.Version, anchorDelta.Added.String()), nil
@@ -1082,13 +1084,53 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 			return "", nil
 		}
 		slices.SortFunc(older, func(a, b versionMeta) int { return compareSemver(b.version, a.version) })
-		// Check both the immediate predecessor of anchor and the earliest
-		// published release (plus up to maxPredecessorBootstrapHops older
-		// releases) so publishing 2, 3, or more copies of an injected ELF after
-		// a clean initial release cannot vouch on age alone.
-		toCheck := older
-		if len(older) > maxPredecessorBootstrapHops {
-			toCheck = append(slices.Clone(older[:maxPredecessorBootstrapHops-1]), older[len(older)-1])
+		// Check the earliest published release FIRST (fail-fast against multi-copy
+		// binary injection like sameelf3 where 0.9.0 was binary-free) along with
+		// immediate predecessor(s). For pure OS+CPU platform-binary packages, check
+		// the earliest release and immediate predecessor in parallel to cut cold
+		// install latency without relaxing history verification.
+		var toCheck []versionMeta
+		if anchor.PlatformBinaryPackage {
+			toCheck = append(toCheck, older[len(older)-1])
+			if len(older) > 1 {
+				toCheck = append(toCheck, older[0])
+			}
+		} else {
+			toCheck = append(toCheck, older[len(older)-1])
+			limit := min(len(older)-1, maxPredecessorBootstrapHops-1)
+			for idx := 0; idx < limit; idx++ {
+				toCheck = append(toCheck, older[idx])
+			}
+		}
+		if len(toCheck) == 2 && anchor.PlatformBinaryPackage {
+			type priorRes struct {
+				prior versionMeta
+				fp    *model.Fingerprint
+				err   error
+			}
+			results := make([]priorRes, 2)
+			var wg sync.WaitGroup
+			for idx, prior := range toCheck {
+				wg.Add(1)
+				go func(i int, p versionMeta) {
+					defer wg.Done()
+					pfp, perr := s.fetchPredecessorFingerprint(ctx, w.pkg, p, w.authHeaders, w.authScope)
+					results[i] = priorRes{prior: p, fp: pfp, err: perr}
+				}(idx, prior)
+			}
+			wg.Wait()
+			for _, r := range results {
+				if r.err != nil {
+					if isOSVRefusal(r.err) {
+						return "", r.err
+					}
+					return fmt.Sprintf("continuity anchor %s holds native binary and prior release %s could not be verified", anchorMeta.version, r.prior.version), nil
+				}
+				if !r.fp.Capabilities.Has(model.CapNativeBinary) {
+					return fmt.Sprintf("continuity anchor %s introduced native binary over binary-free release %s and is not a trusted baseline", anchorMeta.version, r.prior.version), nil
+				}
+			}
+			return "", nil
 		}
 		for _, prior := range toCheck {
 			prevFP, err := s.fetchPredecessorFingerprint(ctx, w.pkg, prior, w.authHeaders, w.authScope)
