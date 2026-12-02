@@ -6,9 +6,13 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha512"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -257,6 +261,129 @@ func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 		}
 	}
 	return path, nil
+}
+
+// PutTarballFromReader streams r into a temporary CAS file using a bounded
+// 32 KiB buffer, verifies its SHA-512 digest matches sha512Hex, and atomically
+// commits it to tarballs/sha512/<2hex>/<hex>.tgz with LRU eviction.
+func (s *Store) PutTarballFromReader(sha512Hex string, r io.Reader) (string, int64, error) {
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return "", 0, err
+	}
+	path, err := s.TarballPath(norm)
+	if err != nil {
+		return "", 0, err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
+		return "", 0, fmt.Errorf("store: prepare tarball dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return "", 0, fmt.Errorf("store: create tarball temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	h := sha512.New()
+	bufPtr := streamHashBufPool.Get().(*[]byte)
+	written, copyErr := io.CopyBuffer(io.MultiWriter(tmp, h), r, *bufPtr)
+	streamHashBufPool.Put(bufPtr)
+	if copyErr != nil {
+		_ = tmp.Close()
+		return "", written, fmt.Errorf("store: stream tarball: %w", copyErr)
+	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(actual), []byte(norm)) != 1 {
+		_ = tmp.Close()
+		return "", written, fmt.Errorf("%w: sha512 mismatch: got %s, want %s", ErrIntegrityMismatch, actual, norm)
+	}
+	if err := tmp.Chmod(filePerm); err != nil {
+		_ = tmp.Close()
+		return "", written, fmt.Errorf("store: chmod tarball: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", written, fmt.Errorf("store: sync tarball: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", written, fmt.Errorf("store: close tarball: %w", err)
+	}
+
+	s.tarballMu.Lock()
+	defer s.tarballMu.Unlock()
+
+	if _, err := os.Stat(path); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+		return path, written, nil
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return "", written, fmt.Errorf("store: commit tarball: %w", err)
+	}
+	cleanup = false
+
+	if s.opts.MaxTarballCacheBytes > 0 {
+		if !s.cacheSizeKnown {
+			if _, total, err := s.scanTarballsLocked(); err == nil {
+				s.cacheBytes = total
+				s.cacheSizeKnown = true
+			}
+		} else {
+			s.cacheBytes += written
+		}
+		if !s.cacheSizeKnown || s.cacheBytes > s.opts.MaxTarballCacheBytes {
+			if err := s.evictTarballsLocked(path); err != nil {
+				return "", written, fmt.Errorf("store: evict tarballs: %w", err)
+			}
+		}
+	}
+	return path, written, nil
+}
+
+// OpenTarball opens the cached .tgz file for sha512Hex for bounded streaming
+// without loading the entire archive into memory, returning the open file handle
+// and its byte size. The caller must close the returned *os.File and verify
+// integrity when serving untrusted/revalidated artifacts.
+func (s *Store) OpenTarball(sha512Hex string) (*os.File, int64, error) {
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return nil, 0, err
+	}
+	path, err := s.TarballPath(norm)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	s.tarballMu.RLock()
+	f, err := os.Open(path)
+	var size int64
+	if err == nil {
+		var fi os.FileInfo
+		fi, err = f.Stat()
+		if err == nil {
+			size = fi.Size()
+			now := time.Now()
+			_ = os.Chtimes(path, now, now)
+		} else {
+			_ = f.Close()
+		}
+	}
+	s.tarballMu.RUnlock()
+
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, ErrNotFound
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: open tarball: %w", err)
+	}
+	return f, size, nil
 }
 
 // GetTarball retrieves the raw .tgz bytes for sha512Hex, verifies its SHA-512
