@@ -544,3 +544,64 @@ func TestStrictLockfileParsingAndSemverAndSARIFAndBudget(t *testing.T) {
 		t.Fatalf("expected memory budget refusal with --max-inflight-mb hint, got %+v", repBudget)
 	}
 }
+
+func TestTracePathsEnumeratesAllWorkspacesBeyondMaxPaths(t *testing.T) {
+	raw := `{
+  "name": "mono",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "mono", "workspaces": ["apps/a", "apps/b", "apps/c", "apps/d", "apps/e"] },
+    "apps/a": { "name": "@mono/a", "dependencies": { "shared-leaf": "1.0.0" } },
+    "apps/b": { "name": "@mono/b", "dependencies": { "shared-leaf": "1.0.0" } },
+    "apps/c": { "name": "@mono/c", "dependencies": { "shared-leaf": "1.0.0" } },
+    "apps/d": { "name": "@mono/d", "dependencies": { "shared-leaf": "1.0.0" } },
+    "apps/e": { "name": "@mono/e", "dependencies": { "shared-leaf": "1.0.0" } },
+    "node_modules/shared-leaf": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/shared-leaf/-/shared-leaf-1.0.0.tgz"
+    }
+  }
+}`
+	lf, err := ParseLockfile([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, workspaces := lf.TracePackagePaths("shared-leaf", "1.0.0", 3)
+	if len(paths) != 3 {
+		t.Fatalf("expected displayed paths capped at 3, got %d: %v", len(paths), paths)
+	}
+	wantWS := []string{"apps/a", "apps/b", "apps/c", "apps/d", "apps/e"}
+	if len(workspaces) != len(wantWS) {
+		t.Fatalf("expected all %d affected workspaces, got %d: %v", len(wantWS), len(workspaces), workspaces)
+	}
+	for i, want := range wantWS {
+		if workspaces[i] != want {
+			t.Fatalf("workspace[%d] = %q, want %q (all=%v)", i, workspaces[i], want, workspaces)
+		}
+	}
+
+	// Fallback path (lockfile without dependency edges) must also enumerate every owning workspace.
+	fallbackRaw := `{
+  "name": "mono-flat",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "mono-flat" },
+    "apps/a/node_modules/shared-leaf": { "version": "1.0.0" },
+    "apps/b/node_modules/shared-leaf": { "version": "1.0.0" },
+    "apps/c/node_modules/shared-leaf": { "version": "1.0.0" },
+    "apps/d/node_modules/shared-leaf": { "version": "1.0.0" },
+    "apps/e/node_modules/shared-leaf": { "version": "1.0.0" }
+  }
+}`
+	lfFlat, err := ParseLockfile([]byte(fallbackRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flatPaths, flatWS := lfFlat.TracePackagePaths("shared-leaf", "1.0.0", 3)
+	if len(flatPaths) != 3 {
+		t.Fatalf("expected fallback paths capped at 3, got %d: %v", len(flatPaths), flatPaths)
+	}
+	if len(flatWS) != 5 {
+		t.Fatalf("expected fallback workspaces to include all 5, got %d: %v", len(flatWS), flatWS)
+	}
+}

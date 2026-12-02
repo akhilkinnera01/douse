@@ -108,4 +108,35 @@ func TestCLILockdiffOfflineAndExitCodes(t *testing.T) {
 	if !strings.Contains(out.String(), "INTEGRITY_MUTATION") || !strings.Contains(out.String(), "QUARANTINE") {
 		t.Fatalf("unexpected human output:\n%s", out.String())
 	}
+
+	// Operational errors must exit 2 (never 1) with empty stdout so CI workflows
+	// never confuse missing files, bad git refs, or bad flags with blocking findings.
+	assertOpExit2 := func(args ...string) {
+		t.Helper()
+		out.Reset()
+		errBuf.Reset()
+		err := run(args, &out, &errBuf)
+		var ec exitCodeError
+		if !errors.As(err, &ec) || ec.code != 2 {
+			t.Fatalf("args=%v: expected exit code 2, got %T (%v)", args, err, err)
+		}
+		if out.Len() != 0 {
+			t.Fatalf("args=%v: expected empty stdout on exit 2, got:\n%s", args, out.String())
+		}
+	}
+	assertOpExit2("lockdiff", filepath.Join(dir, "missing.json"), headCleanPath, "--offline", "--markdown")
+	assertOpExit2("lockdiff", basePath, headCleanPath, "--offline", "--json", "--markdown")
+	assertOpExit2("lockdiff", "--base=--all", "--lockfile", headCleanPath, "--offline")
+	assertOpExit2("lockdiff", "--not-a-real-flag")
+
+	// Confirmed quarantined finding with --markdown must still exit 1 and emit comment marker.
+	out.Reset()
+	errBuf.Reset()
+	err = run([]string{"lockdiff", basePath, headBadPath, "--offline", "--markdown"}, &out, &errBuf)
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected exit code 1 for quarantined markdown diff, got %v", err)
+	}
+	if !strings.HasPrefix(out.String(), lockdiff.MarkdownCommentMarker) {
+		t.Fatalf("expected markdown comment marker on exit 1, got:\n%s", out.String())
+	}
 }

@@ -42,9 +42,23 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		return err
+		return operationalExitError(err)
 	}
 	const lockdiffUsage = "usage: capgate lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]"
+
+	outFormats := 0
+	if *jsonOut {
+		outFormats++
+	}
+	if *sarifOut {
+		outFormats++
+	}
+	if *markdownOut {
+		outFormats++
+	}
+	if outFormats > 1 {
+		return operationalExitError(errors.New("--json, --sarif, and --markdown are mutually exclusive"))
+	}
 
 	lockfileFlagSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -54,7 +68,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	})
 
 	if *maxInFlightMB <= 0 || *maxInFlightMB > maxMemoryLimitMB {
-		return fmt.Errorf("invalid --max-inflight-mb %d (must be between 1 and %d)", *maxInFlightMB, int64(maxMemoryLimitMB))
+		return operationalExitError(fmt.Errorf("invalid --max-inflight-mb %d (must be between 1 and %d)", *maxInFlightMB, int64(maxMemoryLimitMB)))
 	}
 
 	var (
@@ -63,12 +77,12 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	)
 	if strings.TrimSpace(*baseRef) != "" {
 		if len(pos) > 1 {
-			return errors.New(lockdiffUsage)
+			return operationalExitError(errors.New(lockdiffUsage))
 		}
 		targetLockfile := strings.TrimSpace(*lockfilePath)
 		if len(pos) == 1 {
 			if lockfileFlagSet {
-				return errors.New("capgate lockdiff: specify lockfile path via --lockfile or positional argument, not both")
+				return operationalExitError(errors.New("capgate lockdiff: specify lockfile path via --lockfile or positional argument, not both"))
 			}
 			targetLockfile = strings.TrimSpace(pos[0])
 		}
@@ -77,33 +91,33 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		}
 		baseRaw, headRaw, baseLabel, headLabel, err = loadGitLockfiles(targetLockfile, strings.TrimSpace(*baseRef), strings.TrimSpace(*headRef))
 		if err != nil {
-			return err
+			return operationalExitError(err)
 		}
 	} else {
 		if strings.TrimSpace(*headRef) != "" {
-			return errors.New("capgate lockdiff: --head requires --base")
+			return operationalExitError(errors.New("capgate lockdiff: --head requires --base"))
 		}
 		if len(pos) != 2 {
-			return errors.New(lockdiffUsage)
+			return operationalExitError(errors.New(lockdiffUsage))
 		}
 		baseLabel, headLabel = pos[0], pos[1]
 		baseRaw, err = os.ReadFile(pos[0])
 		if err != nil {
-			return fmt.Errorf("read base lockfile %s: %w", pos[0], err)
+			return operationalExitError(fmt.Errorf("read base lockfile %s: %w", pos[0], err))
 		}
 		headRaw, err = os.ReadFile(pos[1])
 		if err != nil {
-			return fmt.Errorf("read head lockfile %s: %w", pos[1], err)
+			return operationalExitError(fmt.Errorf("read head lockfile %s: %w", pos[1], err))
 		}
 	}
 
 	baseLF, err := lockdiff.ParseLockfile(baseRaw)
 	if err != nil {
-		return fmt.Errorf("base lockfile %s: %w", baseLabel, err)
+		return operationalExitError(fmt.Errorf("base lockfile %s: %w", baseLabel, err))
 	}
 	headLF, err := lockdiff.ParseLockfile(headRaw)
 	if err != nil {
-		return fmt.Errorf("head lockfile %s: %w", headLabel, err)
+		return operationalExitError(fmt.Errorf("head lockfile %s: %w", headLabel, err))
 	}
 
 	var osvClient *osv.Client
@@ -112,14 +126,14 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	}
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
 	if err != nil {
-		return err
+		return operationalExitError(err)
 	}
 
 	effectiveFlow := engine.FlowDiffMode()
 	if *flowDiffFlag != "" {
 		mode, err := flowdiff.ParseMode(*flowDiffFlag)
 		if err != nil {
-			return err
+			return operationalExitError(err)
 		}
 		engine = engine.WithFlowDiff(mode)
 		effectiveFlow = mode
@@ -127,7 +141,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 
 	parsedProfile, err := policy.ParseProfile(*profile)
 	if err != nil {
-		return err
+		return operationalExitError(err)
 	}
 
 	var (
@@ -137,11 +151,11 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if strings.TrimSpace(*compareProfile) != "" {
 		parsedCompare, err = policy.ParseProfile(*compareProfile)
 		if err != nil {
-			return err
+			return operationalExitError(err)
 		}
 		cmpOpts, err := policy.OptionsForProfile(parsedCompare)
 		if err != nil {
-			return err
+			return operationalExitError(err)
 		}
 		cmpOpts.FlowDiff = effectiveFlow
 		cmpOpts.OSVClient = osvClient
@@ -166,16 +180,16 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		HeadPath:         headLabel,
 	})
 	if err != nil {
-		return err
+		return operationalExitError(err)
 	}
 
 	if *sarifOut {
 		if err := writePrettyJSON(stdout, lockdiff.ToSARIF(version, rep)); err != nil {
-			return err
+			return operationalExitError(err)
 		}
 	} else if *jsonOut {
 		if err := writePrettyJSON(stdout, rep); err != nil {
-			return err
+			return operationalExitError(err)
 		}
 	} else if *markdownOut {
 		fmt.Fprint(stdout, lockdiff.ToMarkdown(version, rep))
