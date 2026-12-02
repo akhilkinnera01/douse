@@ -1,0 +1,37 @@
+{
+  "description": "Curated 32-package real-world compatibility matrix covering all 8 ecosystems specified for Douse public launch benchmarks (4 packages per category, evaluated across 3 consecutive stable release pairs per package = up to 96 release pairs).",
+  "categories": [
+    {
+      "name": "React & Frontend",
+      "packages": ["react", "react-dom", "zod", "tailwindcss"]
+    },
+    {
+      "name": "JS Build Tools",
+      "packages": ["vite", "esbuild", "typescript", "rollup"]
+    },
+    {
+      "name": "AI SDKs",
+      "packages": ["@anthropic-ai/sdk", "openai", "ai", "@google/genai"]
+    },
+    {
+      "name": "MCP Servers & SDK",
+      "packages": ["@modelcontextprotocol/sdk", "@modelcontextprotocol/server-filesystem", "@modelcontextprotocol/server-memory", "@modelcontextprotocol/server-everything"]
+    },
+    {
+      "name": "Backend Frameworks",
+      "packages": ["express", "fastify", "hono", "koa"]
+    },
+    {
+      "name": "Database Clients",
+      "packages": ["pg", "ioredis", "mysql2", "drizzle-orm"]
+    },
+    {
+      "name": "Native Binaries",
+      "packages": ["sharp", "@img/sharp-linux-x64", "@esbuild/linux-x64", "lightningcss-linux-x64-gnu"]
+    },
+    {
+      "name": "WASM Packages",
+      "packages": ["source-map", "esbuild-wasm", "@img/sharp-wasm32", "sql.js"]
+    }
+  ]
+}

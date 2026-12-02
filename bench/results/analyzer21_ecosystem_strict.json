@@ -1,0 +1,1229 @@
+{
+  "flow_diff": "shadow",
+  "registry_url": "https://registry.npmjs.org",
+  "profile": "strict",
+  "attempted_packages": 32,
+  "evaluated_packages": 32,
+  "failed_packages": 0,
+  "completion_rate": 1,
+  "total_pairs": 94,
+  "error_count": 2,
+  "fast_lane_count": 72,
+  "warn_count": 0,
+  "quarantine_count": 22,
+  "false_positive_rate": 0.23404255319148937,
+  "effective_failure_rate": 0.25,
+  "fpr_clopper_pearson_95": [
+    0.15285737625729,
+    0.33262608428861096
+  ],
+  "fpr_wilson_95": [
+    0.15994219953344968,
+    0.32902698998332947
+  ],
+  "p50_inspect_ms": 57.007400000000004,
+  "p95_inspect_ms": 658.3551338499992,
+  "p99_inspect_ms": 3781.6589301399963,
+  "errors": [
+    "sql.js@1.15.1: context deadline exceeded (Client.Timeout or context cancellation while reading body)",
+    "sql.js@1.15.2: context deadline exceeded (Client.Timeout or context cancellation while reading body)"
+  ],
+  "pairs": [
+    {
+      "flow_baseline": "ok",
+      "package": "react",
+      "prev_version": "19.2.8",
+      "new_version": "19.2.9",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 19.2.8",
+      "inspect_ms": 4.2567450000000004,
+      "tarball_kb": 24.21875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "react",
+      "prev_version": "19.2.9",
+      "new_version": "19.3.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 19.2.9",
+      "inspect_ms": 4.573272,
+      "tarball_kb": 25.775390625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "react",
+      "prev_version": "19.3.0",
+      "new_version": "19.3.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 19.3.0",
+      "inspect_ms": 5.411673,
+      "tarball_kb": 25.775390625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "react-dom",
+      "prev_version": "19.2.8",
+      "new_version": "19.2.9",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 19.2.8",
+      "inspect_ms": 213.314431,
+      "tarball_kb": 1247.8310546875
+    },
+    {
+      "flow_baseline": "ok",
+      "flow_findings": [
+        {
+          "tier": 3,
+          "rule": "NEW_INVENTORY_LITERAL",
+          "key": "host|bugs.webkit.org",
+          "file": "package/cjs/react-dom-client.development.js",
+          "line": 24109,
+          "files": 2,
+          "reason": "new host literal \"bugs.webkit.org\" outside any recognized sink (+1 more files)"
+        },
+        {
+          "tier": 3,
+          "rule": "NEW_INVENTORY_LITERAL",
+          "key": "host|developer.mozilla.org",
+          "file": "package/cjs/react-dom-client.development.js",
+          "line": 13047,
+          "files": 2,
+          "reason": "new host literal \"developer.mozilla.org\" outside any recognized sink (+1 more files)"
+        }
+      ],
+      "package": "react-dom",
+      "prev_version": "19.2.9",
+      "new_version": "19.3.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 19.2.9",
+      "inspect_ms": 221.513478,
+      "tarball_kb": 1376.197265625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "react-dom",
+      "prev_version": "19.3.0",
+      "new_version": "19.3.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 19.3.0",
+      "inspect_ms": 205.670577,
+      "tarball_kb": 1377.58984375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "zod",
+      "prev_version": "4.6.4",
+      "new_version": "4.6.5",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.6.4",
+      "inspect_ms": 266.957388,
+      "tarball_kb": 1028.0595703125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "zod",
+      "prev_version": "4.6.5",
+      "new_version": "4.6.6",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.6.5",
+      "inspect_ms": 181.729659,
+      "tarball_kb": 1115.1728515625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "zod",
+      "prev_version": "4.6.6",
+      "new_version": "4.6.7",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.6.6",
+      "inspect_ms": 151.967026,
+      "tarball_kb": 1115.1767578125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "tailwindcss",
+      "prev_version": "4.3.2",
+      "new_version": "4.3.3",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.3.2",
+      "inspect_ms": 48.782751000000005,
+      "tarball_kb": 180.919921875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "tailwindcss",
+      "prev_version": "4.3.3",
+      "new_version": "4.3.4",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.3.3",
+      "inspect_ms": 49.468989,
+      "tarball_kb": 185.2294921875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "tailwindcss",
+      "prev_version": "4.3.4",
+      "new_version": "4.3.5",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.3.4",
+      "inspect_ms": 57.748352000000004,
+      "tarball_kb": 185.5
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "vite",
+      "prev_version": "8.3.7",
+      "new_version": "8.3.8",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 8.3.7",
+      "inspect_ms": 201.7742,
+      "tarball_kb": 578.380859375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "vite",
+      "prev_version": "8.3.8",
+      "new_version": "8.4.0",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "intra-file capability shadowing coupling introduced (package/dist/node/cli.js)",
+      "forensics": [
+        "package/dist/node/chunks/build.js:1102 — calls global fetch() [async fetch(_request, relativeTo, _dependencyPath, ancestors = []) {]",
+        "package/dist/node/chunks/node.js:13 — imports/requires execution module \"node:worker_threads\" [import { MessageChannel, Worker as Worker$1 } from \"node:worker_threads\";]",
+        "package/dist/node/chunks/node.js:17 — imports/requires execution module \"node:child_process\" [import childProcess, { exec as exec$1, execFile as execFile$1, execSync, spaw...]",
+        "package/dist/node/chunks/node.js:31 — imports/requires network module \"node:http\" [import { STATUS_CODES, createServer as createServer$1, get as get$1 } from \"n...]",
+        "package/dist/node/chunks/node.js:32 — imports/requires network module \"node:https\" [import { createServer as createServer$2, get as get$2 } from \"node:https\";]",
+        "douse approve vite@8.4.0 --sha512 5f69d4260fbd72eb65cf7873ab23baa7e593c24f47db9ec38f00047fd11061416b41b0c8b667ad69d8bd81899bfa5ed50f2e2bdd55cb52798b4f0b8f9b37a30f"
+      ],
+      "inspect_ms": 443.48818900000003,
+      "tarball_kb": 605.236328125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "vite",
+      "prev_version": "8.4.0",
+      "new_version": "8.4.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 8.4.0",
+      "inspect_ms": 199.738989,
+      "tarball_kb": 625.6669921875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "esbuild",
+      "prev_version": "0.27.7",
+      "new_version": "0.28.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.27.7",
+      "inspect_ms": 6.83432,
+      "tarball_kb": 33.32421875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "esbuild",
+      "prev_version": "0.28.0",
+      "new_version": "0.28.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.28.0",
+      "inspect_ms": 6.421129,
+      "tarball_kb": 33.3310546875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "esbuild",
+      "prev_version": "0.28.1",
+      "new_version": "0.28.2",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.28.1",
+      "inspect_ms": 6.341512,
+      "tarball_kb": 33.4052734375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "typescript",
+      "prev_version": "5.9.3",
+      "new_version": "6.0.2",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 5.9.3",
+      "inspect_ms": 756.098579,
+      "tarball_kb": 4409.931640625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "typescript",
+      "prev_version": "6.0.2",
+      "new_version": "6.0.3",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 6.0.2",
+      "inspect_ms": 605.724048,
+      "tarball_kb": 4410.013671875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "typescript",
+      "prev_version": "6.0.3",
+      "new_version": "7.0.2",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "intra-file capability shadowing coupling introduced (package/vendor/vscode-jsonrpc/lib/node/main.js)",
+      "forensics": [
+        "package/dist/api/async/client.js:33 — imports/requires execution module \"node:child_process\" [const { spawn } = await import(\"node:child_process\");]",
+        "package/dist/api/async/client.js:74 — imports/requires network module \"node:net\" [const { createConnection } = await import(\"node:net\");]",
+        "package/dist/api/async/client.js:143 — encoded decoding (Buffer.from(base64)) paired with execution or dynamic require [const buffer = Buffer.from(response.data, \"base64\");]",
+        "package/dist/api/syncChannel.js:12 — imports/requires execution module \"node:child_process\" [import { spawn, } from \"node:child_process\";]",
+        "package/dist/ast/scanner.js:1164 — dynamic/callback String.fromCharCode() runtime string construction [return String.fromCharCode(parseInt(text.substring(start + 2, pos), 16));]",
+        "douse approve typescript@7.0.2 --sha512 f0561abbdea8dcd28e85b8ca8bfa8dbc6fd6e63873c646dd9b9b23f406d9ff94f9b16aa7de12602df1b1dbbb11299593bf2cc23fc74b4414dfe6d05349155434"
+      ],
+      "inspect_ms": 27.683962,
+      "tarball_kb": 357.04296875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "rollup",
+      "prev_version": "4.69.0",
+      "new_version": "4.69.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.69.0",
+      "inspect_ms": 124.533683,
+      "tarball_kb": 611.916015625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "rollup",
+      "prev_version": "4.69.1",
+      "new_version": "4.69.2",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.69.1",
+      "inspect_ms": 146.457949,
+      "tarball_kb": 611.931640625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "rollup",
+      "prev_version": "4.69.2",
+      "new_version": "4.69.3",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.69.2",
+      "inspect_ms": 134.194778,
+      "tarball_kb": 611.984375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@anthropic-ai/sdk",
+      "prev_version": "1.13.0",
+      "new_version": "1.14.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 1.13.0",
+      "inspect_ms": 3746.4568259999996,
+      "tarball_kb": 2967.1279296875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@anthropic-ai/sdk",
+      "prev_version": "1.14.0",
+      "new_version": "1.15.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 1.14.0",
+      "inspect_ms": 213.844018,
+      "tarball_kb": 2974.03515625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@anthropic-ai/sdk",
+      "prev_version": "1.15.0",
+      "new_version": "1.16.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 1.15.0",
+      "inspect_ms": 200.576371,
+      "tarball_kb": 3117.337890625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "openai",
+      "prev_version": "7.65.0",
+      "new_version": "7.66.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 7.65.0",
+      "inspect_ms": 297.567919,
+      "tarball_kb": 3661.13671875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "openai",
+      "prev_version": "7.66.0",
+      "new_version": "7.67.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 7.66.0",
+      "inspect_ms": 255.31393599999998,
+      "tarball_kb": 3679.1494140625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "openai",
+      "prev_version": "7.67.0",
+      "new_version": "7.68.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 7.67.0",
+      "inspect_ms": 340.872629,
+      "tarball_kb": 3679.7509765625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "ai",
+      "prev_version": "7.0.184",
+      "new_version": "7.0.185",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 7.0.184",
+      "inspect_ms": 1942.49543,
+      "tarball_kb": 1824.9189453125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "ai",
+      "prev_version": "7.0.185",
+      "new_version": "7.0.186",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 7.0.185",
+      "inspect_ms": 109.831696,
+      "tarball_kb": 1824.9033203125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "ai",
+      "prev_version": "7.0.186",
+      "new_version": "7.0.187",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 7.0.186",
+      "inspect_ms": 112.79178,
+      "tarball_kb": 1828.7177734375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@google/genai",
+      "prev_version": "3.4.0",
+      "new_version": "3.5.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 3.4.0",
+      "inspect_ms": 262.347348,
+      "tarball_kb": 1957.900390625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@google/genai",
+      "prev_version": "3.5.0",
+      "new_version": "3.6.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 3.5.0",
+      "inspect_ms": 306.26099,
+      "tarball_kb": 1958.0498046875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@google/genai",
+      "prev_version": "3.6.0",
+      "new_version": "3.6.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 3.6.0",
+      "inspect_ms": 253.592027,
+      "tarball_kb": 1958.056640625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/sdk",
+      "prev_version": "1.31.0",
+      "new_version": "1.32.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 1.31.0",
+      "inspect_ms": 4249.344028,
+      "tarball_kb": 601.0615234375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/sdk",
+      "prev_version": "1.32.0",
+      "new_version": "1.32.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 1.32.0",
+      "inspect_ms": 84.210022,
+      "tarball_kb": 601.3515625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/sdk",
+      "prev_version": "1.32.1",
+      "new_version": "1.32.2",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 1.32.1",
+      "inspect_ms": 85.07686700000001,
+      "tarball_kb": 601.884765625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/server-filesystem",
+      "prev_version": "2026.1.14",
+      "new_version": "2026.7.4",
+      "decision": "QUARANTINE",
+      "added_caps": "MCP_RUG_PULL",
+      "reason": "MCP rug-pull detected (1 suspicious artifact change(s))",
+      "forensics": [
+        "mcp_tool:move_file:package/dist/index.js:1 — MCP tool annotation privilege escalation: destructiveHint -> true [destructiveHint -> true]",
+        "mcp_tool:move_file:package/dist/index.js:1 — MCP tool annotation privilege escalation: destructiveHint -> true [destructiveHint -> true]",
+        "douse approve @modelcontextprotocol/server-filesystem@2026.7.4 --sha512 27011a1f8751473c1c34cc17f16255089c977c5c578c529d8301f18d08452e18b4da4b33832ca3eb5d4b57da6e04b0ced488834120a37ca1523da7a67a09efc2"
+      ],
+      "inspect_ms": 2.246944,
+      "tarball_kb": 16.92578125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/server-filesystem",
+      "prev_version": "2026.7.4",
+      "new_version": "2026.7.10",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 2026.7.4",
+      "inspect_ms": 3.437875,
+      "tarball_kb": 17.4169921875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/server-filesystem",
+      "prev_version": "2026.7.10",
+      "new_version": "2026.8.31",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 2026.7.10",
+      "inspect_ms": 2.057311,
+      "tarball_kb": 18.306640625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/server-memory",
+      "prev_version": "2025.11.25",
+      "new_version": "2026.1.26",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 2025.11.25",
+      "inspect_ms": 0.827944,
+      "tarball_kb": 6.4375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/server-memory",
+      "prev_version": "2026.1.26",
+      "new_version": "2026.7.4",
+      "decision": "QUARANTINE",
+      "added_caps": "MCP_RUG_PULL",
+      "reason": "MCP rug-pull detected (3 suspicious artifact change(s))",
+      "forensics": [
+        "mcp_tool:delete_entities:package/dist/index.js:1 — MCP tool annotation privilege escalation: destructiveHint -> true [destructiveHint -> true]",
+        "mcp_tool:delete_observations:package/dist/index.js:1 — MCP tool annotation privilege escalation: destructiveHint -> true [destructiveHint -> true]",
+        "mcp_tool:delete_relations:package/dist/index.js:1 — MCP tool annotation privilege escalation: destructiveHint -> true [destructiveHint -> true]",
+        "mcp_tool:delete_entities:package/dist/index.js:1 — MCP tool annotation privilege escalation: destructiveHint -> true [destructiveHint -> true]",
+        "mcp_tool:delete_observations:package/dist/index.js:1 — MCP tool annotation privilege escalation: destructiveHint -> true [destructiveHint -> true]",
+        "douse approve @modelcontextprotocol/server-memory@2026.7.4 --sha512 0fe34dcc286c38737bdb2e7c9e00e63be4f38c98a31a2fec498fe00727610774c909c9b55d0128cd55b0129aee1de5edfc74a4315dd9fc1a470e176dd4c2c3e7"
+      ],
+      "inspect_ms": 0.9466479999999999,
+      "tarball_kb": 7.427734375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/server-memory",
+      "prev_version": "2026.7.4",
+      "new_version": "2026.8.31",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 2026.7.4",
+      "inspect_ms": 0.8888189999999999,
+      "tarball_kb": 7.8271484375
+    },
+    {
+      "flow_baseline": "ok",
+      "flow_findings": [
+        {
+          "tier": 3,
+          "rule": "NEW_INVENTORY_LITERAL",
+          "key": "host|modelcontextprotocol.io",
+          "file": "package/dist/__tests__/tools.test.js",
+          "line": 717,
+          "files": 2,
+          "reason": "new host literal \"modelcontextprotocol.io\" outside any recognized sink (+1 more files)"
+        }
+      ],
+      "package": "@modelcontextprotocol/server-everything",
+      "prev_version": "2026.1.26",
+      "new_version": "2026.7.4",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 2026.1.26",
+      "inspect_ms": 4.907734,
+      "tarball_kb": 55.8271484375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/server-everything",
+      "prev_version": "2026.7.4",
+      "new_version": "2026.8.18",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 2026.7.4",
+      "inspect_ms": 5.013243,
+      "tarball_kb": 56.048828125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@modelcontextprotocol/server-everything",
+      "prev_version": "2026.8.18",
+      "new_version": "2026.8.31",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 2026.8.18",
+      "inspect_ms": 5.272436,
+      "tarball_kb": 55.9990234375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "express",
+      "prev_version": "5.1.0",
+      "new_version": "5.2.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 5.1.0",
+      "inspect_ms": 2.0926129999999996,
+      "tarball_kb": 22.0341796875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "express",
+      "prev_version": "5.2.0",
+      "new_version": "5.2.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 5.2.0",
+      "inspect_ms": 2.1506629999999998,
+      "tarball_kb": 22.03125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "express",
+      "prev_version": "5.2.1",
+      "new_version": "5.3.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 5.2.1",
+      "inspect_ms": 2.1427530000000004,
+      "tarball_kb": 22.4296875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "fastify",
+      "prev_version": "5.12.5",
+      "new_version": "5.12.6",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 5.12.5",
+      "inspect_ms": 66.04495,
+      "tarball_kb": 514.9921875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "fastify",
+      "prev_version": "5.12.6",
+      "new_version": "5.12.7",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 5.12.6",
+      "inspect_ms": 114.516262,
+      "tarball_kb": 514.9921875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "fastify",
+      "prev_version": "5.12.7",
+      "new_version": "5.12.8",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 5.12.7",
+      "inspect_ms": 66.88490900000001,
+      "tarball_kb": 524.244140625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "hono",
+      "prev_version": "4.13.20",
+      "new_version": "4.13.21",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.13.20",
+      "inspect_ms": 39.267126999999995,
+      "tarball_kb": 244.8203125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "hono",
+      "prev_version": "4.13.21",
+      "new_version": "4.13.22",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.13.21",
+      "inspect_ms": 48.85888,
+      "tarball_kb": 245.033203125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "hono",
+      "prev_version": "4.13.22",
+      "new_version": "4.13.23",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 4.13.22",
+      "inspect_ms": 34.522464,
+      "tarball_kb": 245.06640625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "koa",
+      "prev_version": "3.1.2",
+      "new_version": "3.2.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 3.1.2",
+      "inspect_ms": 1.487049,
+      "tarball_kb": 16.5166015625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "koa",
+      "prev_version": "3.2.0",
+      "new_version": "3.2.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 3.2.0",
+      "inspect_ms": 1.429983,
+      "tarball_kb": 16.54296875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "koa",
+      "prev_version": "3.2.1",
+      "new_version": "3.3.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 3.2.1",
+      "inspect_ms": 2.899899,
+      "tarball_kb": 17.2568359375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "pg",
+      "prev_version": "8.21.0",
+      "new_version": "8.22.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 8.21.0",
+      "inspect_ms": 3.4654689999999997,
+      "tarball_kb": 26.1103515625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "pg",
+      "prev_version": "8.22.0",
+      "new_version": "8.23.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 8.22.0",
+      "inspect_ms": 2.82156,
+      "tarball_kb": 27.1689453125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "pg",
+      "prev_version": "8.23.0",
+      "new_version": "8.23.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 8.23.0",
+      "inspect_ms": 4.617176,
+      "tarball_kb": 28.1337890625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "ioredis",
+      "prev_version": "5.11.1",
+      "new_version": "6.0.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 5.11.1",
+      "inspect_ms": 15.58912,
+      "tarball_kb": 161.7998046875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "ioredis",
+      "prev_version": "6.0.0",
+      "new_version": "6.1.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 6.0.0",
+      "inspect_ms": 12.337392000000001,
+      "tarball_kb": 198.4853515625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "ioredis",
+      "prev_version": "6.1.0",
+      "new_version": "6.1.1",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 6.1.0",
+      "inspect_ms": 13.744207,
+      "tarball_kb": 199.5810546875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "mysql2",
+      "prev_version": "3.24.5",
+      "new_version": "3.24.6",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 3.24.5",
+      "inspect_ms": 14.579931,
+      "tarball_kb": 149.2216796875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "mysql2",
+      "prev_version": "3.24.6",
+      "new_version": "3.25.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 3.24.6",
+      "inspect_ms": 15.397502,
+      "tarball_kb": 153.197265625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "mysql2",
+      "prev_version": "3.25.0",
+      "new_version": "3.26.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 3.25.0",
+      "inspect_ms": 15.235304,
+      "tarball_kb": 156.2822265625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "drizzle-orm",
+      "prev_version": "0.45.1",
+      "new_version": "0.45.2",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.45.1",
+      "inspect_ms": 191.802389,
+      "tarball_kb": 1195.205078125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "drizzle-orm",
+      "prev_version": "0.45.2",
+      "new_version": "0.45.3",
+      "decision": "QUARANTINE",
+      "added_caps": "NET_EGRESS",
+      "reason": "strict policy: newly added capability (NET_EGRESS) requires SHA-512 approval",
+      "forensics": [
+        "package/netlify-db/session.cjs:37 — uses WebSocket network API [import_serverless.neonConfig.webSocketConstructor = WebSocket;]",
+        "package/netlify-db/session.js:15 — uses WebSocket network API [neonConfig.webSocketConstructor = WebSocket;]",
+        "douse approve drizzle-orm@0.45.3 --sha512 080968111db570375c819d4e9a3ad95fcd8479136c74ffb2d289d7fdeca8603698ce48bf69dac06bdd65ccce635a1ef364f2b8a946f0ffa2c6bfd27e03eba2cc"
+      ],
+      "inspect_ms": 150.01414,
+      "tarball_kb": 1205.4521484375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "drizzle-orm",
+      "prev_version": "0.45.3",
+      "new_version": "0.45.4",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.45.3",
+      "inspect_ms": 134.385375,
+      "tarball_kb": 1205.6943359375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "sharp",
+      "prev_version": "0.35.3",
+      "new_version": "0.35.4",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.35.3",
+      "inspect_ms": 11.81715,
+      "tarball_kb": 209.3896484375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "sharp",
+      "prev_version": "0.35.4",
+      "new_version": "0.35.5",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.35.4",
+      "inspect_ms": 11.789905000000001,
+      "tarball_kb": 209.7158203125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "sharp",
+      "prev_version": "0.35.5",
+      "new_version": "0.35.6",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.35.5",
+      "inspect_ms": 11.463051,
+      "tarball_kb": 211.3076171875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@img/sharp-linux-x64",
+      "prev_version": "0.35.3",
+      "new_version": "0.35.4",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lib/sharp-linux-x64-0.35.4.node)",
+      "forensics": [
+        "package/lib/sharp-linux-x64-0.35.4.node:1 — package bundles a native executable or addon [package/lib/sharp-linux-x64-0.35.4.node]",
+        "douse approve @img/sharp-linux-x64@0.35.4 --sha512 f6abef100ba4f24f3d4df594a17da1b568db00c5fca7e3710a9a63a5c83993ac4cb2384140f4eca08877ea1f5075ee1646e1a925e6273a3768b039ff727bfe38"
+      ],
+      "inspect_ms": 2.940716,
+      "tarball_kb": 181.25390625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@img/sharp-linux-x64",
+      "prev_version": "0.35.4",
+      "new_version": "0.35.5",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lib/sharp-linux-x64-0.35.5.node)",
+      "forensics": [
+        "package/lib/sharp-linux-x64-0.35.5.node:1 — package bundles a native executable or addon [package/lib/sharp-linux-x64-0.35.5.node]",
+        "douse approve @img/sharp-linux-x64@0.35.5 --sha512 4b116d2d378922784003d43cdfa92ec76bd935e381404c7ae7caaf6dba1949caf4c08011ca6dc8706996ecaa550f9b1b560d0e8f2fae74541d6b2608672a0da2"
+      ],
+      "inspect_ms": 2.759246,
+      "tarball_kb": 182.1357421875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@img/sharp-linux-x64",
+      "prev_version": "0.35.5",
+      "new_version": "0.35.6",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lib/sharp-linux-x64-0.35.6.node)",
+      "forensics": [
+        "package/lib/sharp-linux-x64-0.35.6.node:1 — package bundles a native executable or addon [package/lib/sharp-linux-x64-0.35.6.node]",
+        "douse approve @img/sharp-linux-x64@0.35.6 --sha512 cf7fd3cd5ec75b2d38bb260a27064fa1421b88a7858436427c36e74acf1089d717353f842169b94eabde60246a729377a6b759b06e2ba79f0899d3d95e678a41"
+      ],
+      "inspect_ms": 2.752344,
+      "tarball_kb": 182.8935546875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@esbuild/linux-x64",
+      "prev_version": "0.27.7",
+      "new_version": "0.28.0",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/bin/esbuild)",
+      "forensics": [
+        "package/bin/esbuild:1 — package bundles a native executable or addon [package/bin/esbuild]",
+        "douse approve @esbuild/linux-x64@0.28.0 --sha512 bacd1d49bf62171222f2cae7a65f77d4dbeceb98adfc97766b62b7aacedfcf659f18f1eacdfcd94df79cee8c5925134f5cf9cd619b5a9e645ce002ff2705731d"
+      ],
+      "inspect_ms": 67.695485,
+      "tarball_kb": 4606.9326171875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@esbuild/linux-x64",
+      "prev_version": "0.28.0",
+      "new_version": "0.28.1",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/bin/esbuild)",
+      "forensics": [
+        "package/bin/esbuild:1 — package bundles a native executable or addon [package/bin/esbuild]",
+        "douse approve @esbuild/linux-x64@0.28.1 --sha512 bbf6a73581769a654e103c0bb67435c0eaf7119f6c4cd18b5abb18198c075b3180dd28bce083a41d795b5930f5341fbdff595c9f079828ee78ba1c59c9d3737c"
+      ],
+      "inspect_ms": 71.455984,
+      "tarball_kb": 4617.673828125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@esbuild/linux-x64",
+      "prev_version": "0.28.1",
+      "new_version": "0.28.2",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/bin/esbuild)",
+      "forensics": [
+        "package/bin/esbuild:1 — package bundles a native executable or addon [package/bin/esbuild]",
+        "douse approve @esbuild/linux-x64@0.28.2 --sha512 e314d9af5154992a105b85c85a68addedcd0ad44d933e3773f45d5f3144e298179d177c8ef178ef74fb56d9bcdc3122e7d0f610d0551247e588603d517c03f1d"
+      ],
+      "inspect_ms": 64.96426000000001,
+      "tarball_kb": 4630.6728515625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "lightningcss-linux-x64-gnu",
+      "prev_version": "1.31.0",
+      "new_version": "1.31.1",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lightningcss.linux-x64-gnu.node)",
+      "forensics": [
+        "package/lightningcss.linux-x64-gnu.node:1 — package bundles a native executable or addon [package/lightningcss.linux-x64-gnu.node]",
+        "douse approve lightningcss-linux-x64-gnu@1.31.1 --sha512 c46945591325fb42af52183249d21a45e41d07814db9d7d44c0467eead2187f57aecf5460acdc00c58f0fbafbe906d5135dd3374646510a6be4f5dffb508cf30"
+      ],
+      "inspect_ms": 57.47523,
+      "tarball_kb": 3736.63671875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "lightningcss-linux-x64-gnu",
+      "prev_version": "1.31.1",
+      "new_version": "1.32.0",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lightningcss.linux-x64-gnu.node)",
+      "forensics": [
+        "package/lightningcss.linux-x64-gnu.node:1 — package bundles a native executable or addon [package/lightningcss.linux-x64-gnu.node]",
+        "douse approve lightningcss-linux-x64-gnu@1.32.0 --sha512 57b42be7622166674a3d5afe56dc3ca3e58bb1025809377c96821fa4368c45619465f04e60425ec89224a862033193f03f1db8a5431fc12c7123ca61aff31b38"
+      ],
+      "inspect_ms": 55.556861999999995,
+      "tarball_kb": 3757.9990234375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "lightningcss-linux-x64-gnu",
+      "prev_version": "1.32.0",
+      "new_version": "1.33.0",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lightningcss.linux-x64-gnu.node)",
+      "forensics": [
+        "package/lightningcss.linux-x64-gnu.node:1 — package bundles a native executable or addon [package/lightningcss.linux-x64-gnu.node]",
+        "douse approve lightningcss-linux-x64-gnu@1.33.0 --sha512 6abf89bbb2e670dd09a381692f88691726f0346f7fdc0fc1af9296da7da3c8e0e0dcc1195da0d800375e9a8352f810cd7cc80abf29492e3e12e6dc9101cb6e02"
+      ],
+      "inspect_ms": 56.53957,
+      "tarball_kb": 3765.4248046875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "source-map",
+      "prev_version": "0.7.4",
+      "new_version": "0.7.5",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lib/mappings.wasm)",
+      "forensics": [
+        "package/lib/base64.js:9 — high-entropy string literal (6.00 bits/char, len=64) [\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\".split(\"\");]",
+        "package/lib/read-wasm-browser.js:7 — calls global fetch() [return fetch(mappingsWasm).then(response => response.arrayBuffer());]",
+        "douse approve source-map@0.7.5 --sha512 20d2ab963af49670d4a89bdf49442202fd0446dafa0543388d1e2a560761ee4f35b4c1642a12033d8334a82f6d5f30866181dd37add410f824dbf806e738b754"
+      ],
+      "inspect_ms": 2.540387,
+      "tarball_kb": 50.779296875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "source-map",
+      "prev_version": "0.7.5",
+      "new_version": "0.7.6",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.7.5",
+      "inspect_ms": 2.4391019999999997,
+      "tarball_kb": 50.76171875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "source-map",
+      "prev_version": "0.7.6",
+      "new_version": "0.8.0",
+      "decision": "ALLOW_FAST_LANE",
+      "added_caps": "NONE",
+      "reason": "zero-delta fast lane: no new capabilities added vs 0.7.6",
+      "inspect_ms": 2.5699880000000004,
+      "tarball_kb": 50.7724609375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "esbuild-wasm",
+      "prev_version": "0.27.7",
+      "new_version": "0.28.0",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/esbuild.wasm)",
+      "forensics": [
+        "package/esbuild.wasm:1 — package bundles compiled WebAssembly (.wasm) binary [package/esbuild.wasm]",
+        "package/bin/esbuild:84 — accesses process.env [for (let key in process.env) {]",
+        "package/bin/esbuild:86 — accesses process.env [delete process.env[key]]",
+        "package/bin/esbuild:13 — constructs dynamic function via Function() [const wrapper = new Function('require', 'WebAssembly', code);]",
+        "package/esm/browser.js:2554 — uses WebAssembly.instantiate [return WebAssembly.instantiate(wasm, go.importObject);]",
+        "douse approve esbuild-wasm@0.28.0 --sha512 e53455284c5c12678c91c70864ccd4abe033e97d91a0c009c9f97a48c30ed5d315866bedd08da6c7b8006facd88b8da7e1dd444dc6ad1576b318acc0f9a5bb7e"
+      ],
+      "inspect_ms": 81.920124,
+      "tarball_kb": 3755.662109375
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "esbuild-wasm",
+      "prev_version": "0.28.0",
+      "new_version": "0.28.1",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/esbuild.wasm)",
+      "forensics": [
+        "package/esbuild.wasm:1 — package bundles compiled WebAssembly (.wasm) binary [package/esbuild.wasm]",
+        "package/bin/esbuild:84 — accesses process.env [for (let key in process.env) {]",
+        "package/bin/esbuild:86 — accesses process.env [delete process.env[key]]",
+        "package/bin/esbuild:13 — constructs dynamic function via Function() [const wrapper = new Function('require', 'WebAssembly', code);]",
+        "package/esm/browser.js:2554 — uses WebAssembly.instantiate [return WebAssembly.instantiate(wasm, go.importObject);]",
+        "douse approve esbuild-wasm@0.28.1 --sha512 a7f183e04f286118e0de48dd2ab9cc6f4b383f35e0245e367b4305e07d3e002c8afe4225151a777b47f33a57881bec01066e8c3375d0adba5eeeca0403ebc920"
+      ],
+      "inspect_ms": 82.596974,
+      "tarball_kb": 3762.736328125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "esbuild-wasm",
+      "prev_version": "0.28.1",
+      "new_version": "0.28.2",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/esbuild.wasm)",
+      "forensics": [
+        "package/lib/browser.min.js:8 — dynamic/callback String.fromCharCode() runtime string construction [`;break;case 114:g+=\"\\r\";break;case 116:g+=\" \";break;case 117:{let y=0;for(le...]",
+        "package/lib/browser.min.js:15 — high-entropy string literal (5.32 bits/char, len=10022) [${s}:${o}:${d}: ERROR: ${g}${l.text}`}).join(\"\");let a=new Error(e);for(let[l...]",
+        "douse approve esbuild-wasm@0.28.2 --sha512 19c715c21bf79a63945501c2426d8ec7fadbcbc9ff12a530bd9c44e8f8df8a4aeafe55b0f60f565ffbbd1329169e9a2ddcaa3a8f8dba0e041d79adb158a20040"
+      ],
+      "inspect_ms": 81.826432,
+      "tarball_kb": 3772.8701171875
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@img/sharp-wasm32",
+      "prev_version": "0.35.3",
+      "new_version": "0.35.4",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lib/sharp-wasm32-0.35.4.node.wasm)",
+      "forensics": [
+        "package/lib/sharp-wasm32-0.35.4.node.wasm:1 — package bundles compiled WebAssembly (.wasm) binary [package/lib/sharp-wasm32-0.35.4.node.wasm]",
+        "douse approve @img/sharp-wasm32@0.35.4 --sha512 cd09e5e0ac29ed0e8d1ec10db54d93ff4d198bec37010370cf7f94693c95072d85a57af35f31a39dda4aeb5a278598d1b51a505f10937aac35f5b5725ce87b8c"
+      ],
+      "inspect_ms": 60.699717,
+      "tarball_kb": 3532.140625
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@img/sharp-wasm32",
+      "prev_version": "0.35.4",
+      "new_version": "0.35.5",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lib/sharp-wasm32-0.35.5.node.wasm)",
+      "forensics": [
+        "package/lib/sharp-wasm32-0.35.5.node.wasm:1 — package bundles compiled WebAssembly (.wasm) binary [package/lib/sharp-wasm32-0.35.5.node.wasm]",
+        "douse approve @img/sharp-wasm32@0.35.5 --sha512 3edb206b5b2ee2d431f8b2c5d44092f54ea7cf9926ad72a8e9755bb51e3c29edd9471c6069606eec80ed11ed6aba8f218aea709ba585ab15655da49fec820d19"
+      ],
+      "inspect_ms": 63.241028,
+      "tarball_kb": 3560.6767578125
+    },
+    {
+      "flow_baseline": "ok",
+      "package": "@img/sharp-wasm32",
+      "prev_version": "0.35.5",
+      "new_version": "0.35.6",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/lib/sharp-wasm32-0.35.6.node.wasm)",
+      "forensics": [
+        "package/lib/sharp-wasm32-0.35.6.node.wasm:1 — package bundles compiled WebAssembly (.wasm) binary [package/lib/sharp-wasm32-0.35.6.node.wasm]",
+        "package/lib/sharp-wasm32-0.35.6.node.js:1 — imports/requires execution module \"node:worker_threads\" [var Module=typeof Module!==\"undefined\"?Module:{};var ENVIRONMENT_IS_WEB=!!glo...]",
+        "package/lib/sharp-wasm32-0.35.6.node.js:1 — accesses process.env [var Module=typeof Module!==\"undefined\"?Module:{};var ENVIRONMENT_IS_WEB=!!glo...]",
+        "package/lib/sharp-wasm32-0.35.6.node.js:1 — accesses globalThis.XMLHttpRequest [var Module=typeof Module!==\"undefined\"?Module:{};var ENVIRONMENT_IS_WEB=!!glo...]",
+        "package/lib/sharp-wasm32-0.35.6.node.js:1 — accesses globalThis.XMLHttpRequest [var Module=typeof Module!==\"undefined\"?Module:{};var ENVIRONMENT_IS_WEB=!!glo...]",
+        "douse approve @img/sharp-wasm32@0.35.6 --sha512 ac79e495741125bcaa71b4972ba98a49ea7d33d5ccef4c6d89841fc26960ce5583817badcef0d744bf128b695895ebb2a56d5510da99a2ea6c88a244692d248e"
+      ],
+      "inspect_ms": 62.600060000000006,
+      "tarball_kb": 3429.9189453125
+    },
+    {
+      "flow_baseline": "ok",
+      "flow_findings": [
+        {
+          "tier": 3,
+          "rule": "NEW_INVENTORY_LITERAL",
+          "key": "email|7@i.fb",
+          "file": "package/dist/sqljs-all.zip",
+          "line": 14784,
+          "files": 1,
+          "reason": "new email literal \"7@i.fb\" outside any recognized sink"
+        }
+      ],
+      "package": "sql.js",
+      "prev_version": "1.16.0",
+      "new_version": "1.17.0",
+      "decision": "QUARANTINE",
+      "added_caps": "NONE",
+      "reason": "native or WebAssembly binary introduced or modified (package/dist/sql-wasm-browser-debug.wasm, package/dist/sql-wasm-browser.wasm, package/dist/sql-wasm-debug.wasm, package/dist/sql-wasm.wasm)",
+      "forensics": [
+        "package/dist/sql-asm-memory-growth.js:157 — uses WebAssembly.instantiateStreaming [async function Wa(a){var b=Ua;if(!za&&!Ha(b)&&!da)try{var d=fetch(b,{credenti...]",
+        "package/dist/sql-asm-memory-growth.js:157 — calls global fetch() [async function Wa(a){var b=Ua;if(!za&&!Ha(b)&&!da)try{var d=fetch(b,{credenti...]",
+        "package/dist/sql-asm.js:157 — uses WebAssembly.instantiateStreaming [async function Oa(a){var b=Ma;if(!za&&!Ha(b)&&!ca)try{var d=fetch(b,{credenti...]",
+        "package/dist/sql-asm.js:157 — calls global fetch() [async function Oa(a){var b=Ma;if(!za&&!Ha(b)&&!ca)try{var d=fetch(b,{credenti...]",
+        "package/dist/sql-wasm-browser.js:126 — uses WebAssembly.instantiate [function Oa(a){k.onAbort?.(a);a=`Aborted(${a})`;C(a);Da=!0;throw new WebAssem...]",
+        "douse approve sql.js@1.17.0 --sha512 1cd768e7ed9e493126ee22dc7d751dda68d95f739efb9989d2e0e02298ab4bb8122c7859230f645835b135c0d5785184201c49964828e76e60d02649a07f0680"
+      ],
+      "inspect_ms": 1738.5721680000001,
+      "tarball_kb": 13591.5048828125
+    }
+  ]
+}

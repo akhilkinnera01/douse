@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 560" width="1040" height="560" fill="none" role="img" aria-label="Detection Effectiveness &amp; Differential FPR (Analyzer 21)">
+  <rect width="1040" height="560" rx="12" fill="#111111"/>
+  <rect x="0.75" y="0.75" width="1038.5" height="558.5" rx="11.25" stroke="#27272A" stroke-width="1.5"/>
+  <!-- Top brand accent hairline -->
+  <rect x="0" y="0" width="1040" height="3" rx="1.5" fill="#5EEAD4" opacity="0.85"/>
+  <text x="32" y="42" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="700" letter-spacing="-0.4">Detection Effectiveness &amp; Differential FPR (Analyzer 21)</text>
+  <text x="32" y="65" fill="#94A3B8" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="13">Air-gapped Datadog npm malware (N=100, pinned 72c723be5470) &amp; real benign upgrades (N=20) — 95% Clopper-Pearson intervals</text>
+
+  <rect x="32" y="92" width="476" height="396" rx="8" fill="#161619" stroke="#27272A"/>
+  <text x="52" y="120" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700">1. External Datadog Malware Recall (N = 100)</text>
+  <text x="52" y="138" fill="#94A3B8" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="11.5">Single-version malware archives; refusals/errors excluded (0 errors)</text>
+  <line x1="180.0" y1="154" x2="180.0" y2="302" stroke="#222227" stroke-width="1"/>
+  <text x="180.0" y="316" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">0%</text>
+  <line x1="242.5" y1="154" x2="242.5" y2="302" stroke="#222227" stroke-width="1"/>
+  <text x="242.5" y="316" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">25%</text>
+  <line x1="305.0" y1="154" x2="305.0" y2="302" stroke="#222227" stroke-width="1"/>
+  <text x="305.0" y="316" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">50%</text>
+  <line x1="367.5" y1="154" x2="367.5" y2="302" stroke="#222227" stroke-width="1"/>
+  <text x="367.5" y="316" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">75%</text>
+  <line x1="430.0" y1="154" x2="430.0" y2="302" stroke="#222227" stroke-width="1"/>
+  <text x="430.0" y="316" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">100%</text>
+  <text x="170" y="179" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">Douse strict</text>
+  <rect x="180" y="164" width="225.0" height="20" rx="4" fill="#5EEAD4" opacity="0.95"/>
+  <line x1="385.9" y1="174" x2="417.8" y2="174" stroke="#F4F4F5" stroke-width="1.6"/>
+  <line x1="385.9" y1="170" x2="385.9" y2="178" stroke="#F4F4F5" stroke-width="1.6"/>
+  <line x1="417.8" y1="170" x2="417.8" y2="178" stroke="#F4F4F5" stroke-width="1.6"/>
+  <text x="442" y="179" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">90%</text>
+  <text x="170" y="213" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">Douse balanced</text>
+  <rect x="180" y="198" width="207.5" height="20" rx="4" fill="#5EEAD4" opacity="0.95"/>
+  <line x1="365.5" y1="208" x2="404.4" y2="208" stroke="#F4F4F5" stroke-width="1.6"/>
+  <line x1="365.5" y1="204" x2="365.5" y2="212" stroke="#F4F4F5" stroke-width="1.6"/>
+  <line x1="404.4" y1="204" x2="404.4" y2="212" stroke="#F4F4F5" stroke-width="1.6"/>
+  <text x="442" y="213" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">83%</text>
+  <text x="170" y="247" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">GuardDog all rules</text>
+  <rect x="180" y="232" width="195.0" height="20" rx="4" fill="#94A3B8" opacity="0.7"/>
+  <line x1="351.5" y1="242" x2="394.2" y2="242" stroke="#F4F4F5" stroke-width="1.6"/>
+  <line x1="351.5" y1="238" x2="351.5" y2="246" stroke="#F4F4F5" stroke-width="1.6"/>
+  <line x1="394.2" y1="238" x2="394.2" y2="246" stroke="#F4F4F5" stroke-width="1.6"/>
+  <text x="442" y="247" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">78%</text>
+  <text x="170" y="281" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">GuardDog threat-*</text>
+  <rect x="180" y="266" width="165.0" height="20" rx="4" fill="#94A3B8" opacity="0.7"/>
+  <line x1="319.6" y1="276" x2="368.0" y2="276" stroke="#F4F4F5" stroke-width="1.6"/>
+  <line x1="319.6" y1="272" x2="319.6" y2="280" stroke="#F4F4F5" stroke-width="1.6"/>
+  <line x1="368.0" y1="272" x2="368.0" y2="280" stroke="#F4F4F5" stroke-width="1.6"/>
+  <text x="442" y="281" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">66%</text>
+  <line x1="52" y1="336" x2="488" y2="336" stroke="#27272A" stroke-width="1"/>
+  <text x="52" y="360" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="700">Separate Synthetic Regression Suites (Author-Authored)</text>
+  <text x="52" y="378" fill="#94A3B8" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="11.5">Not an independent external benchmark; verifies documented evasion classes</text>
+  <rect x="52" y="392" width="436" height="24" rx="4" fill="#1C1C21"/>
+  <text x="60" y="408" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="11" font-weight="600">Red-team vectors (N=22)</text>
+  <text x="480" y="408" text-anchor="end" fill="#5EEAD4" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">strict 22/22 · bal 20/22 · GD 9/22</text>
+  <rect x="52" y="422" width="436" height="24" rx="4" fill="#1C1C21"/>
+  <text x="60" y="438" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="11" font-weight="600">Proxy replay bal (N=12)</text>
+  <text x="480" y="438" text-anchor="end" fill="#5EEAD4" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">7/7 incidents · 5/5 benign (0% FP)</text>
+  <rect x="52" y="452" width="436" height="24" rx="4" fill="#1C1C21"/>
+  <text x="60" y="468" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="11" font-weight="600">Proxy replay enf (N=16)</text>
+  <text x="480" y="468" text-anchor="end" fill="#5EEAD4" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">10/10 incidents · 6/6 benign (0% FP)</text>
+  <rect x="528" y="92" width="480" height="396" rx="8" fill="#161619" stroke="#27272A"/>
+  <text x="548" y="120" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700">2. Real Benign Packages Quarantined (N = 20, Lower Is Better)</text>
+  <text x="548" y="138" fill="#94A3B8" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="11.5">Paired release delta (v_prev → v_next) vs. symmetric single-version baseline</text>
+  <line x1="696.0" y1="160" x2="696.0" y2="432" stroke="#222227" stroke-width="1"/>
+  <text x="696.0" y="448" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">0%</text>
+  <line x1="752.0" y1="160" x2="752.0" y2="432" stroke="#222227" stroke-width="1"/>
+  <text x="752.0" y="448" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">25%</text>
+  <line x1="808.0" y1="160" x2="808.0" y2="432" stroke="#222227" stroke-width="1"/>
+  <text x="808.0" y="448" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">50%</text>
+  <line x1="864.0" y1="160" x2="864.0" y2="432" stroke="#222227" stroke-width="1"/>
+  <text x="864.0" y="448" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">75%</text>
+  <line x1="920.0" y1="160" x2="920.0" y2="432" stroke="#222227" stroke-width="1"/>
+  <text x="920.0" y="448" text-anchor="middle" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">100%</text>
+  <text x="548" y="174" fill="#94A3B8" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">DELTA (production)</text>
+  <text x="686" y="198" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">Douse balanced (Δ)</text>
+  <rect x="696" y="184" width="2.0" height="19" rx="4" fill="#5EEAD4" opacity="0.9"/>
+  <line x1="696.0" y1="193.5" x2="733.7" y2="193.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="696.0" y1="189.5" x2="696.0" y2="197.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="733.7" y1="189.5" x2="733.7" y2="197.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <text x="930" y="198" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">0% (0/20)</text>
+  <text x="686" y="233" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">Douse strict (Δ)</text>
+  <rect x="696" y="219" width="11.2" height="19" rx="4" fill="#5EEAD4" opacity="0.9"/>
+  <line x1="696.3" y1="228.5" x2="751.7" y2="228.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="696.3" y1="224.5" x2="696.3" y2="232.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="751.7" y1="224.5" x2="751.7" y2="232.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <text x="930" y="233" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">5% (1/20)</text>
+  <text x="548" y="266" fill="#94A3B8" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">SINGLE-VERSION (no v_prev)</text>
+  <text x="686" y="290" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">GuardDog threat-*</text>
+  <rect x="696" y="276" width="56.0" height="19" rx="4" fill="#94A3B8" opacity="0.9"/>
+  <line x1="715.4" y1="285.5" x2="806.0" y2="285.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="715.4" y1="281.5" x2="715.4" y2="289.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="806.0" y1="281.5" x2="806.0" y2="289.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <text x="930" y="290" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">25% (5/20)</text>
+  <text x="686" y="325" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">Douse balanced (1-ver)</text>
+  <rect x="696" y="311" width="145.6" height="19" rx="4" fill="#FF694D" opacity="0.9"/>
+  <line x1="787.3" y1="320.5" x2="885.5" y2="320.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="787.3" y1="316.5" x2="787.3" y2="324.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="885.5" y1="316.5" x2="885.5" y2="324.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <text x="930" y="325" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">65% (13/20)</text>
+  <text x="686" y="360" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">GuardDog all rules</text>
+  <rect x="696" y="346" width="190.4" height="19" rx="4" fill="#94A3B8" opacity="0.9"/>
+  <line x1="835.1" y1="355.5" x2="912.8" y2="355.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="835.1" y1="351.5" x2="835.1" y2="359.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="912.8" y1="351.5" x2="912.8" y2="359.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <text x="930" y="360" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">85% (17/20)</text>
+  <text x="686" y="395" text-anchor="end" fill="#F4F4F5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="12">Douse strict (1-ver)</text>
+  <rect x="696" y="381" width="212.8" height="19" rx="4" fill="#FF694D" opacity="0.9"/>
+  <line x1="864.3" y1="390.5" x2="919.7" y2="390.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="864.3" y1="386.5" x2="864.3" y2="394.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <line x1="919.7" y1="386.5" x2="919.7" y2="394.5" stroke="#F4F4F5" stroke-width="1.5"/>
+  <text x="930" y="395" fill="#F4F4F5" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">95% (19/20)</text>
+  <text x="548" y="474" fill="#5EEAD4" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="11.5">Takeaway: ΔCap diffing drops balanced benign quarantines from 65% (1-ver) to 0%.</text>
+  <line x1="32" y1="522" x2="1008" y2="522" stroke="#27272A" stroke-width="1"/>
+  <text x="32" y="544" fill="#64748B" font-family="Consolas, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">douse v1.2.0 · Analyzer 21 · Go 1.26.11 · Linux x86_64 · Raw data: bench/results/ · GuardDog 3.2.0 baseline</text>
+</svg>
