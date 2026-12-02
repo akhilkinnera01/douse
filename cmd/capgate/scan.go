@@ -38,14 +38,21 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
-		return err
+		return operationalExitError(err)
 	}
 	if len(pos) > 1 {
-		return errors.New("usage: capgate scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.capgate] [--json|--sarif|--markdown]")
+		return operationalExitError(errors.New("usage: capgate scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.capgate] [--json|--sarif|--markdown]"))
 	}
 	if len(pos) == 1 && strings.TrimSpace(pos[0]) != "" {
 		*lockfilePath = strings.TrimSpace(pos[0])
 	}
+
+	explicitDataDir := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "data-dir" {
+			explicitDataDir = true
+		}
+	})
 
 	outFormats := 0
 	if *jsonOut {
@@ -58,7 +65,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 		outFormats++
 	}
 	if outFormats > 1 {
-		return errors.New("--json, --sarif, and --markdown are mutually exclusive")
+		return operationalExitError(errors.New("--json, --sarif, and --markdown are mutually exclusive"))
 	}
 
 	var mode proxy.FailMode
@@ -68,16 +75,16 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 	case string(proxy.FailOpen):
 		mode = proxy.FailOpen
 	default:
-		return fmt.Errorf("--osv-fail-mode must be closed or open (got %q)", *osvFailMode)
+		return operationalExitError(fmt.Errorf("--osv-fail-mode must be closed or open (got %q)", *osvFailMode))
 	}
 
 	raw, err := os.ReadFile(*lockfilePath)
 	if err != nil {
-		return fmt.Errorf("read lockfile %s: %w", *lockfilePath, err)
+		return operationalExitError(fmt.Errorf("read lockfile %s: %w", *lockfilePath, err))
 	}
 	lf, err := lockdiff.ParseLockfile(raw)
 	if err != nil {
-		return fmt.Errorf("parse lockfile %s: %w", *lockfilePath, err)
+		return operationalExitError(fmt.Errorf("parse lockfile %s: %w", *lockfilePath, err))
 	}
 
 	var osvClient *osv.Client
@@ -89,25 +96,45 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 	}
 
 	var st *store.Store
-	if strings.TrimSpace(*dataDir) != "" {
-		if info, statErr := os.Stat(*dataDir); statErr == nil && info.IsDir() {
-			opened, openErr := store.New(*dataDir)
+	localStoreStatus := "not_found"
+	trimmedDataDir := strings.TrimSpace(*dataDir)
+	if trimmedDataDir == "" {
+		localStoreStatus = "disabled"
+	} else {
+		info, statErr := os.Stat(trimmedDataDir)
+		switch {
+		case statErr == nil && !info.IsDir():
+			return operationalExitError(fmt.Errorf("data dir %s is not a directory", trimmedDataDir))
+		case statErr == nil:
+			opened, openErr := store.New(trimmedDataDir)
 			if openErr != nil {
-				return fmt.Errorf("open data dir %s: %w", *dataDir, openErr)
+				return operationalExitError(fmt.Errorf("open data dir %s: %w", trimmedDataDir, openErr))
 			}
 			st = opened
+			localStoreStatus = "checked"
+		case explicitDataDir:
+			return operationalExitError(fmt.Errorf("data dir %s: %w", trimmedDataDir, statErr))
+		case !errors.Is(statErr, os.ErrNotExist):
+			return operationalExitError(fmt.Errorf("stat default data dir %s: %w", trimmedDataDir, statErr))
+		default:
+			localStoreStatus = "not_found"
 		}
 	}
 
+	if osvClient == nil && st == nil {
+		return operationalExitError(errors.New("no advisory sources active (--osv=false and no local capgate store available); enable --osv=true or pass an existing --data-dir"))
+	}
+
 	rep, err := lockdiff.ScanLockfile(context.Background(), &lf, lockdiff.ScanOptions{
-		LockfilePath:  *lockfilePath,
-		OSVClient:     osvClient,
-		OSVFailClosed: mode == proxy.FailClosed,
-		Store:         st,
-		FailOnCVE:     *failOnCVE,
+		LockfilePath:     *lockfilePath,
+		OSVClient:        osvClient,
+		OSVFailClosed:    mode == proxy.FailClosed,
+		Store:            st,
+		LocalStoreStatus: localStoreStatus,
+		FailOnCVE:        *failOnCVE,
 	})
 	if err != nil {
-		return err
+		return operationalExitError(err)
 	}
 
 	switch {
@@ -115,13 +142,13 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(lockdiff.ScanToSARIF(version, rep)); err != nil {
-			return err
+			return operationalExitError(err)
 		}
 	case *jsonOut:
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(rep); err != nil {
-			return err
+			return operationalExitError(err)
 		}
 	case *markdownOut:
 		fmt.Fprint(stdout, lockdiff.ScanToMarkdown(version, rep))
@@ -140,6 +167,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 
 func printScanReport(w io.Writer, rep *lockdiff.ScanReport) {
 	fmt.Fprintf(w, "capgate scan (%s): %s\n", version, rep.Lockfile)
+	fmt.Fprintf(w, "Sources: osv=%s | local_store=%s\n", lockdiff.ReportOSVStatus(rep), lockdiff.ReportLocalStoreStatus(rep))
 	fmt.Fprintf(w, "Checked %d unique locked package(s) | malware=%d local_quarantined=%d cves=%d blocking=%d\n",
 		rep.TotalPackages, rep.MalwareCount, rep.LocalQuarantineCount, rep.CVECount, rep.BlockingCount)
 	if rep.OSVUnavailable {
@@ -149,9 +177,14 @@ func printScanReport(w io.Writer, rep *lockdiff.ScanReport) {
 		fmt.Fprintf(w, "Affected workspaces: %s\n", strings.Join(rep.AffectedWorkspaces, ", "))
 	}
 	if len(rep.Findings) == 0 {
-		if rep.OSVUnavailable {
+		switch {
+		case rep.OSVUnavailable:
 			fmt.Fprintln(w, "No local findings recorded; re-run once OSV is reachable.")
-		} else {
+		case !rep.OSVEnabled:
+			fmt.Fprintln(w, "No local quarantines or recorded malware marks found (live OSV lookup disabled).")
+		case lockdiff.ReportLocalStoreStatus(rep) != "checked":
+			fmt.Fprintln(w, "All clear: no OSV malware advisories or CVEs found (no local capgate store checked).")
+		default:
 			fmt.Fprintln(w, "All clear: no OSV malware advisories, CVEs, or local quarantines found.")
 		}
 		return

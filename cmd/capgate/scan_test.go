@@ -272,3 +272,115 @@ func TestCLIScan_FailOnCVEAndOSVOutageSemantics(t *testing.T) {
 		t.Fatalf("expected exit 0 under --osv-fail-mode open, got %v", err)
 	}
 }
+
+func TestCLIScan_ExitCodesAndSourceValidation(t *testing.T) {
+	workDir := t.TempDir()
+	lockPath := filepath.Join(workDir, "package-lock.json")
+	lockJSON := `{
+  "name": "svc",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "svc", "dependencies": { "clean-pkg": "1.0.0" } },
+    "node_modules/clean-pkg": { "version": "1.0.0" }
+  }
+}`
+	if err := os.WriteFile(lockPath, []byte(lockJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	assertExit2 := func(t *testing.T, args []string, wantErrSubstr string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		err := run(args, &out, &errBuf)
+		var ec exitCodeError
+		if !errors.As(err, &ec) || ec.code != 2 {
+			t.Fatalf("args=%v: expected exitCodeError(2), got %T (%v) stderr=%s", args, err, err, errBuf.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("args=%v: expected empty stdout on operational error, got:\n%s", args, out.String())
+		}
+		if wantErrSubstr != "" && !strings.Contains(ec.msg, wantErrSubstr) && !strings.Contains(errBuf.String(), wantErrSubstr) {
+			t.Fatalf("args=%v: expected error containing %q, got msg=%q stderr=%q", args, wantErrSubstr, ec.msg, errBuf.String())
+		}
+	}
+
+	// 1. Missing lockfile -> exit 2, empty stdout.
+	assertExit2(t, []string{"scan", "--lockfile", filepath.Join(workDir, "missing-lock.json"), "--markdown"}, "read lockfile")
+
+	// 2. Invalid flag -> exit 2, empty stdout.
+	assertExit2(t, []string{"scan", "--definitely-not-a-flag"}, "")
+
+	// 3. Explicit nonexistent --data-dir -> exit 2 (fail closed instead of silently skipping).
+	assertExit2(t, []string{"scan", "--lockfile", lockPath, "--osv=false", "--data-dir", filepath.Join(workDir, "does-not-exist")}, "data dir")
+
+	// 4. Explicit file path passed as --data-dir -> exit 2.
+	notADir := filepath.Join(workDir, "not-a-dir")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertExit2(t, []string{"scan", "--lockfile", lockPath, "--osv=false", "--data-dir", notADir}, "not a directory")
+
+	// 5. Zero active advisory sources (--osv=false and empty --data-dir) -> exit 2.
+	assertExit2(t, []string{"scan", "--lockfile", lockPath, "--osv=false", "--data-dir", ""}, "no advisory sources active")
+
+	// 6. Zero active advisory sources (--osv=false and nonexistent default ~/.capgate) -> exit 2.
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+	assertExit2(t, []string{"scan", "--lockfile", lockPath, "--osv=false"}, "no advisory sources active")
+
+	// 7. --osv=false with valid existing empty --data-dir -> exit 0, explicit source status, honest prose.
+	validStoreDir := t.TempDir()
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"scan", "--lockfile", lockPath, "--osv=false", "--data-dir", validStoreDir}, &out, &errBuf); err != nil {
+		t.Fatalf("expected exit 0 with valid local store, got %v", err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "Sources: osv=disabled | local_store=checked") {
+		t.Fatalf("expected explicit source status in text report:\n%s", text)
+	}
+	if !strings.Contains(text, "live OSV lookup disabled") || strings.Contains(text, "no OSV malware advisories") {
+		t.Fatalf("expected honest offline prose when OSV is disabled:\n%s", text)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"scan", "--lockfile", lockPath, "--osv=false", "--data-dir", validStoreDir, "--markdown"}, &out, &errBuf); err != nil {
+		t.Fatalf("expected exit 0 for markdown with valid local store, got %v", err)
+	}
+	md := out.String()
+	if !strings.Contains(md, lockdiff.ScanCommentMarker) || !strings.Contains(md, "osv=disabled") || !strings.Contains(md, "local_store=checked") {
+		t.Fatalf("expected marker and explicit source states in markdown:\n%s", md)
+	}
+
+	// 8. --osv=false with local quarantine record -> exit 1 + JSON source statuses.
+	st, err := store.New(validStoreDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDecision(model.DecisionRecord{
+		Package:     "clean-pkg",
+		Version:     "1.0.0",
+		SHA512:      strings.Repeat("cd", 64),
+		State:       model.TrustQuarantined,
+		Quarantined: true,
+		Reason:      "manual quarantine test",
+		UpdatedAt:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	err = run([]string{"scan", "--lockfile", lockPath, "--osv=false", "--data-dir", validStoreDir, "--json"}, &out, &errBuf)
+	var ec exitCodeError
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected exit 1 for local quarantine finding, got %v", err)
+	}
+	var rep lockdiff.ScanReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal scan JSON: %v", err)
+	}
+	if rep.OSVStatus != "disabled" || rep.LocalStoreStatus != "checked" || rep.BlockingCount != 1 {
+		t.Fatalf("unexpected source status or blocking count: %+v", rep)
+	}
+}

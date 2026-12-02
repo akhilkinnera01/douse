@@ -60,6 +60,23 @@ func (e exitCodeError) Error() string {
 	return e.msg
 }
 
+// operationalExitError wraps CLI/I/O/git/config failures as exit code 2 so CI
+// workflows can distinguish operational failures (2) from confirmed security
+// findings (1) and clean runs (0).
+func operationalExitError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ec exitCodeError
+	if errors.As(err, &ec) {
+		return err
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return exitCodeError{code: 2}
+	}
+	return exitCodeError{code: 2, msg: err.Error()}
+}
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		var ec exitCodeError
