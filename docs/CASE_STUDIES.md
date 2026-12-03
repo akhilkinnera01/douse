@@ -49,13 +49,8 @@ To ensure zero host contamination and complete external reproducibility (`CG-17`
 
 ### Verified `v0.8.0` Results (`N = 20` Benign + `N = 100` Real Datadog Malware)
 
-| Mode / Strategy | Benign FP (`N=20`) | Benign FPR *(95% CP CI)* | Malware TP (`N=100`) | Recall *(95% CP CI)* | Precision | F1 | `p50` / `p95` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| GuardDog 3.2.0 (`all rules`, stateless) | 17/20 | 85.0% `[62.1%, 96.8%]` | 78/100 | 78.0% `[68.6%, 85.7%]` | 82.1% | 80.0% | 513.3 / 1,468.0 ms |
-| GuardDog 3.2.0 (`threat-*`, stateless) | 5/20 | 25.0% `[8.7%, 49.1%]` | 66/100 | 66.0% `[55.9%, 75.2%]` | 93.0% | 77.2% | 513.3 / 1,468.0 ms |
-| `douse v0.8.0` (`balanced`, single-version no `v_prev`) | 14/20 | 70.0% `[45.7%, 88.1%]` | 87/100 | 87.0% `[78.8%, 92.9%]` | 86.1% | 86.6% | 4.7 / 191.1 ms |
-| `douse v0.8.0` (`balanced`, **delta $\Delta\text{Cap}^+$**) | **0/20** | **0.0%** `[0.0%, 16.8%]` | **87/100** | **87.0%** `[78.8%, 92.9%]` | **100.0%** | **93.1%** | **4.7 / 191.1 ms** |
-| `douse v0.8.0` (`strict`, **delta $\Delta\text{Cap}^+$**) | 2/20 | 10.0% `[1.2%, 31.7%]` | **92/100** | **92.0%** `[84.8%, 96.5%]` | **97.9%** | **94.9%** | **4.7 / 191.1 ms** |
+The balanced and strict profiles quarantined 87/100 and 92/100 standalone malware archives, respectively. In a separate evaluation of 20 benign upgrades with real predecessors, balanced quarantined 0 and strict quarantined 2. The historical report details the single-version controls and confidence intervals. [v0.8.0 evaluation](WHITEPAPER.md)
+
 
 ### Honest Takeaway
 - Comparing the single-version row (`70%` FPR) against the delta row (`0%` FPR) demonstrates empirically that **historical $\Delta\text{Cap}^+$ diffing**—not relaxed detection—drives `douse`'s low false-positive rate.
@@ -74,23 +69,14 @@ Under concurrent large-package installations and online `lockdiff` PR reviews (`
 4. **Unbounded `lockdiff` parallelism:** Online `lockdiff` launched concurrent fetches without a download semaphore, without cancelling sibling base/packument requests after an early head failure, and without a soft heap ceiling (`--max-memory-mb`).
 
 ### Architectural Resolution
-- **Zero-leak `{gz, br}` gzip pool & streaming binary hashing (`internal/tarball/tarball.go`):** Paired every pooled `*gzip.Reader` with a reusable 4 KiB `*bufio.Reader` (`br.Reset(nil)` and zeroed `gz.Header` on release; discarded on reset error), verified with Go 1.26 `runtime.AddCleanup` leak tests. Native/WASM binaries `> 64 KiB` now stream-hash SHA-256 in 32 KiB chunks instead of buffering up to 16 MiB whole.
+- **Reader-retention fix in the gzip pool & streaming binary hashing (`internal/tarball/tarball.go`):** Paired every pooled `*gzip.Reader` with a reusable 4 KiB `*bufio.Reader` (`br.Reset(nil)` and zeroed `gz.Header` on release; discarded on reset error), verified with Go 1.26 `runtime.AddCleanup` leak tests. Native/WASM binaries `> 64 KiB` now stream-hash SHA-256 in 32 KiB chunks instead of buffering up to 16 MiB whole.
 - **Hybrid 1 MiB spill-to-disk staging (`internal/proxy/tarball_stage.go`):** Shared `StageTarballFromReader` verifies SHA-512 during download; archives `<= 1 MiB` stay on the in-memory fast path while archives `> 1 MiB` (or declaring `Content-Length > 1 MiB`) spill directly from byte 0 to a private `0600` temp file and are inspected from their open file descriptor.
-- **Constant-memory 32 KiB streaming packument parser (`internal/proxy/packument_stream.go`):** Strict RFC 8259 streaming decoder (`DecodePackumentSecurityMeta`) with last-value-wins duplicate-key semantics matching Node.js `JSON.parse`, actively differential-fuzzed in CI (`FuzzDecodePackumentSecurityMeta`).
+- **Streaming packument parser with a 32 KiB input buffer (`internal/proxy/packument_stream.go`):** Strict RFC 8259 streaming decoder (`DecodePackumentSecurityMeta`) with last-value-wins duplicate-key semantics matching Node.js `JSON.parse`, actively differential-fuzzed in CI (`FuzzDecodePackumentSecurityMeta`).
 - **`lockdiff` concurrency & byte-bounded caches (`internal/lockdiff`):** Added `fetchSem`, immediate sibling cancellation, in-run `singleflight` deduplication, a 16 MiB byte-bounded metadata cache, and `--max-memory-mb=384` (honoring `GOMEMLIMIT`).
 
-### Verified Before vs. After Proof (Linux Docker `golang:1.26` / `node:24-slim`)
+### Memory measurements
 
-| Workload | Metric | Before (`v1.1.0`) | After (`v1.2.0` / PR `#84`) | Change |
-|---|---|---:|---:|---:|
-| `lockdiff` (16 concurrent 16 MiB tarballs + 18.3 MiB packuments, `--max-inflight-mb=256`) | Peak RSS | `854.5 MiB` | **`30.3 MiB`** | **-96.5%** |
-| Same `lockdiff` workload | Peak `HeapAlloc` / `TotalAlloc` | `704.7` / `2,805.5 MiB` | **`10.3` / `37.5 MiB`** | **-98.5% / -98.7%** |
-| Same `lockdiff` workload | Wall latency | `807 ms` | **`297 ms`** | **-63.2%** |
-| `proxy` (8 concurrent 16 MiB tarballs + 18.3 MiB client packuments) | Peak RSS | `383.3 MiB` | **`199.1 MiB`** | **-48.1%** |
-| Same `proxy` workload | `TotalAlloc` | `2,798.4 MiB` | **`645.7 MiB`** | **-76.9%** |
-| Same `proxy` workload | Cold / Warm latency | `1,200 ms` / `233 ms` | **`734 ms` / `60 ms`** | **-38.8% / -74.2%** |
-| Live `node:24-slim` (`esbuild@0.28.2` + `typescript@5.8.3`) | Cold / Warm CAS install | `33.5 s` / `4.4 s` | **`29.2 s` / `4.3 s`** | **-12.9% / -2.3%** |
-| Static Linux binary (`make build`) | Stripped size | `14.3 MiB` | **`9.8 MiB`** | **-31.5%** |
+The original proxy trial recorded eight failed cold downloads. Its memory and latency figures have been withdrawn. The corrected comparison checks every response, uses a separate fixture registry and runs each version and heap limit in a fresh process. [Measured RSS and workload details](BENCHMARKS.md#memory)
 
 All five regression corpora (`bench`, `replay` balanced/strict/enforce) produced 100% identical security decisions before and after the change, and dedicated cleanup tests verify zero leaked temp files or budget slots under corrupted downloads, TCP drops, SRI mismatches, cancellation, and budget exhaustion.
 
