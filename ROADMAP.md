@@ -15,9 +15,10 @@ This document tracks Douse's active engineering and product roadmap. Historical 
 
 ## Next Up (Public Launch & v1.2 Release)
 
-- [ ] **Fresh `AnalyzerVersion = 21` benchmark suite & charts (`docs/BENCHMARKS.md`):** Re-evaluate detection recall, benign release-pair calibration, cold/warm install latency (`p50`/`p95`/`p99`), concurrent throughput, and before/after streaming peak RSS with reproducible raw artifacts and charts under `assets/charts/`.
-- [ ] **Product demonstration media:** Record a reproducible README terminal GIF (`assets/demo.gif`) and a 60–90 second walkthrough video showing `douse run`, `douse replay --flow-diff enforce`, `douse explain`, and `douse audit --verify`.
-- [ ] **Pre-public repository & history audit:** Run full-history secret/PII scan, verify fixture redistribution notices and release checksums, publish the first signed GitHub Release under the Douse brand, and open the repository publicly.
+- [x] **Fresh `AnalyzerVersion = 21` benchmark suite & charts ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)):** Completed detection recall, 8-category real-world compatibility, cold/warm install latency (`p50`/`p95`/`p99`), concurrent throughput + budget saturation, and before/after streaming peak RSS with raw artifacts in [`bench/results/`](bench/results/) and 5 SVG charts in [`assets/charts/`](assets/charts/).
+- [x] **Product demonstration GIF & video production kit:** Added real-output animated [`assets/demo.gif`](assets/demo.gif), reproducible VHS tape [`assets/demo/douse-demo.tape`](assets/demo/douse-demo.tape), and 60–90s video storyboard [`assets/demo/VIDEO_STORYBOARD.md`](assets/demo/VIDEO_STORYBOARD.md).
+- [x] **Pre-public repository & Git history audit:** Verified 0 exposed secrets, 0 committed key/archive/env files across all 1,476 historical Git blobs, tightened `.gitignore`, and verified license/fixture redistribution hygiene.
+- [ ] **Final public release cutover:** Merge PR #86 and PR #87, record narrated YouTube video from storyboard, upload `assets/social-preview.png` and repository description/topics in GitHub Settings, tag the first Douse-branded `v1.2.0` release, and switch repository visibility to Public.
 
 ---
 

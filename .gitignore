@@ -1,10 +1,17 @@
 /douse
 /capgate
 bin/
+dist/
 *.test
 *.out
+*.prof
+*.pprof
+*.tgz
 coverage.out
 .douse/
 .capgate/
 .worktrees/
+.env
+.env.*
 .DS_Store
+Thumbs.db

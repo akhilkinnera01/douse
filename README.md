@@ -18,24 +18,11 @@ No mandatory multi-day waiting period for every update. No opaque verdicts. Just
 douse run -- npm install
 ```
 
-Try the built-in offline proxy replay right after installing (`douse replay --flow-diff enforce`):
+<p align="left">
+  <img alt="Douse terminal demo showing benign install, incident replay quarantine, and SHA-256 audit verification" src="assets/demo.gif" width="840" />
+</p>
 
-```text
-$ douse replay --flow-diff enforce
-# douse Real-Proxy Incident & Benign Replay Report
-
-- Profile: balanced | Cases: 16 | Errors: 0 | All Passed: true
-- Historical Incident Recall: 10/10 (100.0%) [synthetic reconstructions]
-- Benign Control Pass Rate: 6/6 allowed (0.00% FPR incl. errors) | Warm CAS Hits: 6/6
-- Audit Hash Chain: valid=true (22 chained events)
-
-incident-ua-parser-js-2021     ua-parser-js 0.7.28 -> 0.7.29         HTTP 403  QUARANTINE       PASS
-incident-mcp-skill-rugpull     @mcp/filesystem-helper 1.2.0 -> 1.2.1 HTTP 403  QUARANTINE       PASS
-flow-solana-web3js-1.95.7      @solana/web3.js-mirror 1.95.5 -> .7   HTTP 403  QUARANTINE       PASS
-flow-postmark-mcp-1.0.16       postmark-mcp-mirror 1.0.15 -> 1.0.16  HTTP 403  QUARANTINE       PASS
-benign-lodash-patch            lodash 4.17.20 -> 4.17.21             HTTP 200  ALLOW_FAST_LANE  PASS
-benign-axios-aged-continuity   axios 1.7.8 -> 1.7.9                  HTTP 200  ALLOW_FAST_LANE  PASS
-```
+> Recorded from real `douse v1.2.0` execution (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce` using synthetic incident reconstructions, and `douse audit --verify`). Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
 
 ---
 
@@ -70,7 +57,7 @@ Douse ships as a single static Go binary (`CGO_ENABLED=0`, zero third-party Go m
 
 ### Prebuilt binaries (macOS, Linux, Windows)
 
-Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases) once the v1.2.0 Douse release is published. Until then, use the source build below:
+Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases) once the v1.2.0 Douse release is published. Until then, use the source build below.
 
 **Linux (`amd64` / `arm64`):**
 ```bash
@@ -235,30 +222,9 @@ See the full 11-dimension, dated, and sourced comparison in [docs/COMPARISON.md]
 
 ## Benchmarks
 
-Douse ships with reproducible local benchmarks (`douse bench`, `douse replay`, `douse calibrate`) and a containerized air-gapped malware evaluation harness ([`bench/datadog/`](bench/datadog/README.md)).
+The Analyzer 21 report covers standalone malware detection, decisions on genuine benign upgrades, install latency with cold and warm caches, peak memory, throughput and registry compatibility. It includes the full compatibility matrix, sample sizes, uncertainty and reproduction commands. [Benchmark report](docs/BENCHMARKS.md) · [Raw results](bench/results/)
 
-### Streaming memory & latency overhaul (`v1.2.0` / PR `#84`, `AnalyzerVersion = 21`)
-
-Measured in Linux Docker (`golang:1.26` and `node:24-slim`) comparing the previous buffered architecture (`v1.1.0`) against the current streaming architecture (`v1.2.0`):
-
-| Workload | Metric | Before (`v1.1.0`) | After (`v1.2.0`) | Change |
-|---|---|---:|---:|---:|
-| `lockdiff` (16 × 16 MiB tarballs + 18.3 MiB packuments) | Peak RSS | `854.5 MiB` | **`30.3 MiB`** | **-96.5%** |
-| Same `lockdiff` workload | Wall time | `807 ms` | **`297 ms`** | **-63.2%** |
-| `proxy` (8 × 16 MiB tarballs + 18.3 MiB packuments) | Peak RSS | `383.3 MiB` | **`199.1 MiB`** | **-48.1%** |
-| Same `proxy` workload | Cold / Warm latency | `1,200 ms` / `233 ms` | **`734 ms` / `60 ms`** | **-38.8% / -74.2%** |
-| Live `npm install` (`esbuild@0.28.2` + `typescript@5.8.3`) | Cold / Warm CAS | `33.5 s` / `4.4 s` | **`29.2 s` / `4.3 s`** | **-12.9% / -2.3%** |
-| Stripped static Linux binary (`make build`) | Binary size | `14.3 MiB` | **`9.8 MiB`** | **-31.5%** |
-
-### Historical release-pair calibration snapshots
-
-Earlier analyzer evaluations are preserved transparently (note: these are historical decision distributions on registry release pairs, not current Analyzer 21 ground-truth false-positive rates):
-
-- **Phase 3 (`AnalyzerVersion = 14`, 510 pairs across 102 npm packages):** `balanced` admitted `500/510` (`98.04%`) on the fast lane, `7` warnings (`1.37%`), `3` quarantines (`0.59%`); `strict` admitted `500/510` (`98.04%`), `3` warnings (`0.59%`), `7` quarantines (`1.37%`). See [`bench/phase3/README.md`](bench/phase3/README.md).
-- **Phase 1 (`AnalyzerVersion = 12`, frozen 925-pair snapshot across 185 packages):** `balanced` produced `888` fast-lane, `18` warnings, `19` quarantines. See [docs/research/VERIFICATION_HISTORY.md](docs/research/VERIFICATION_HISTORY.md#phase-1-verification).
-- **v0.8.0 Air-Gapped Datadog Malware & GuardDog Evaluation (`AnalyzerVersion = 6`):** See [docs/WHITEPAPER.md](docs/WHITEPAPER.md) and [docs/CASE_STUDIES.md](docs/CASE_STUDIES.md).
-
-A fresh full `AnalyzerVersion = 21` evaluation with charts and raw datasets is tracked in [ROADMAP.md](ROADMAP.md).
+![Standalone malware detections and benign upgrade quarantines](assets/charts/detection_effectiveness.svg)
 
 ---
 
@@ -282,6 +248,7 @@ Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model,
 
 | Document | Purpose |
 |---|---|
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Fresh `AnalyzerVersion = 21` evaluation, five generated charts, methodology, and raw measurements |
 | [docs/CLI.md](docs/CLI.md) | Complete CLI subcommand, flag, default, and exit-code reference |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Guardrail profiles, JSON policy schema, memory limits, storage, and webhooks |
 | [docs/COMPARISON.md](docs/COMPARISON.md) | Dated, sourced comparison against Socket, Aikido, GuardDog, OSV-Scanner, Endor Labs, and npm/pnpm |

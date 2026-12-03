@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="367" viewBox="0 0 900 367" role="img" aria-labelledby="title desc">
+<title id="title">Detection and upgrade decisions</title><desc id="desc">Share flagged within each evaluation cohort</desc>
+<style>text{font-family:system-ui, sans-serif;fill:#f4f4f5}.muted{fill:#bdc3ce}.val{font-variant-numeric:tabular-nums}</style>
+<rect width="900" height="367" rx="12" fill="#15161a"/>
+<text x="30" y="40" font-size="25" font-weight="700">Detection and upgrade decisions</text>
+<text x="30" y="67" font-size="15" class="muted">Share flagged within each evaluation cohort</text>
+<text x="30" y="104" font-size="16" font-weight="650">Standalone malware</text>
+<text x="30" y="133" font-size="15" class="muted">Douse balanced</text>
+<rect x="240" y="121" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="121" width="365.20" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="133" font-size="15" class="val">83/100  ·  83%</text>
+<text x="30" y="162" font-size="15" class="muted">Douse strict</text>
+<rect x="240" y="150" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="150" width="396.00" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="162" font-size="15" class="val">90/100  ·  90%</text>
+<text x="30" y="191" font-size="15" class="muted">GuardDog all rules</text>
+<rect x="240" y="179" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="179" width="343.20" height="12" rx="3" fill="#ffac83"/>
+<text x="700" y="191" font-size="15" class="val">78/100  ·  78%</text>
+<text x="30" y="220" font-size="15" class="muted">GuardDog threat only</text>
+<rect x="240" y="208" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="208" width="290.40" height="12" rx="3" fill="#c8a7ff"/>
+<text x="700" y="220" font-size="15" class="val">66/100  ·  66%</text>
+<text x="30" y="267" font-size="16" font-weight="650">Benign release pairs</text>
+<text x="30" y="296" font-size="15" class="muted">Douse balanced</text>
+<rect x="240" y="284" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="284" width="0.00" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="296" font-size="15" class="val">0/20  ·  0%</text>
+<text x="30" y="325" font-size="15" class="muted">Douse strict</text>
+<rect x="240" y="313" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="313" width="22.00" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="325" font-size="15" class="val">1/20  ·  5%</text>
+</svg>

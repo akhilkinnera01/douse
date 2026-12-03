@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="425" viewBox="0 0 900 425" role="img" aria-labelledby="title desc">
+<title id="title">Peak process memory</title><desc id="desc">Linux VmHWM in MiB with a matched Go soft heap limit or with the limit disabled</desc>
+<style>text{font-family:system-ui, sans-serif;fill:#f4f4f5}.muted{fill:#bdc3ce}.val{font-variant-numeric:tabular-nums}</style>
+<rect width="900" height="425" rx="12" fill="#15161a"/>
+<text x="30" y="40" font-size="25" font-weight="700">Peak process memory</text>
+<text x="30" y="67" font-size="15" class="muted">Linux VmHWM in MiB with a matched Go soft heap limit or with the limit disabled</text>
+<text x="30" y="104" font-size="16" font-weight="650">lockdiff</text>
+<text x="30" y="133" font-size="15" class="muted">v1.1.0 · 384 MiB</text>
+<rect x="240" y="121" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="121" width="440.00" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="133" font-size="15" class="val">389.1 MiB</text>
+<text x="30" y="162" font-size="15" class="muted">v1.2.0 · 384 MiB</text>
+<rect x="240" y="150" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="150" width="19.73" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="162" font-size="15" class="val">17.4 MiB</text>
+<text x="30" y="191" font-size="15" class="muted">v1.1.0 · unlimited</text>
+<rect x="240" y="179" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="179" width="432.14" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="191" font-size="15" class="val">382.1 MiB</text>
+<text x="30" y="220" font-size="15" class="muted">v1.2.0 · unlimited</text>
+<rect x="240" y="208" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="208" width="19.76" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="220" font-size="15" class="val">17.5 MiB</text>
+<text x="30" y="267" font-size="16" font-weight="650">proxy</text>
+<text x="30" y="296" font-size="15" class="muted">v1.1.0 · 512 MiB</text>
+<rect x="240" y="284" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="284" width="316.44" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="296" font-size="15" class="val">279.8 MiB</text>
+<text x="30" y="325" font-size="15" class="muted">v1.2.0 · 512 MiB</text>
+<rect x="240" y="313" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="313" width="259.45" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="325" font-size="15" class="val">229.4 MiB</text>
+<text x="30" y="354" font-size="15" class="muted">v1.1.0 · unlimited</text>
+<rect x="240" y="342" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="342" width="305.11" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="354" font-size="15" class="val">269.8 MiB</text>
+<text x="30" y="383" font-size="15" class="muted">v1.2.0 · unlimited</text>
+<rect x="240" y="371" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="371" width="207.89" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="383" font-size="15" class="val">183.8 MiB</text>
+</svg>
