@@ -114,3 +114,13 @@ jobs:
           DOUSE_BINARY: ${{ runner.os == 'Windows' && './douse-bin/douse.exe' || './douse' }}
         shell: bash
         run: node scripts/ci/packaged-npm-smoke.mjs "$DOUSE_BINARY"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Verify mixed registry routing with disposable credentials
+        shell: pwsh
+        run: |
+          $binary = if ($IsWindows) { './douse-bin/douse.exe' } else { './douse' }
+          $env:DOUSE_TEST_PACKAGED_BINARY = (Resolve-Path $binary).Path
+          go test -count=1 -run '^TestPackagedMixedRegistries$' ./cmd/douse
