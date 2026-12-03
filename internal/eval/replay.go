@@ -54,6 +54,7 @@ type ReplayCaseResult struct {
 // Any transport, parse, or unexpected HTTP status error is counted as a failure
 // in the denominator rather than dropped.
 type ReplayReport struct {
+	FixtureBasis         string             `json:"fixture_basis"`
 	Profile              policy.Profile     `json:"profile"`
 	TotalCases           int                `json:"total_cases"`
 	IncidentTotal        int                `json:"incident_total"`
@@ -545,10 +546,11 @@ func RunProxyReplay(ctx context.Context, opts ReplayOptions) (ReplayReport, erro
 
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	report := ReplayReport{
-		Profile:    prof,
-		TotalCases: len(scenarios),
-		AllPassed:  true,
-		Cases:      make([]ReplayCaseResult, 0, len(scenarios)),
+		FixtureBasis: "synthetic incident reconstructions and benign controls",
+		Profile:      prof,
+		TotalCases:   len(scenarios),
+		AllPassed:    true,
+		Cases:        make([]ReplayCaseResult, 0, len(scenarios)),
 	}
 	var coldLatencies []float64
 	var warmLatencies []float64

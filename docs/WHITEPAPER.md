@@ -1,6 +1,6 @@
 > [!NOTE]
 > **Historical Technical Report (`v0.8.0` / `AnalyzerVersion = 6`, originally published under the `capgate` name):**
-> This report is preserved verbatim as a versioned engineering record of the `v0.8.0` evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 21` with streaming archive staging, constant-memory packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
+> This historical report includes a correction to the interpretation of the v0.8.0 evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 21` with streaming archive staging, streaming packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
 
 # `capgate`: Zero-Wait Structural Capability-Delta ($\Delta\text{Cap}^+$) Security Proxy for `npm` and MCP Ecosystems
 
@@ -8,7 +8,7 @@ This report describes v0.8.0 and analyzer 6. The latency measurements for GuardD
 
 **Technical Whitepaper, Guardrail Reference & Production Evaluation Report (`v0.8.0`)**
 
-> **Repository:** [`github.com/akhilkinnera01/capgate`](https://github.com/akhilkinnera01/capgate)  
+> **Repository:** [Douse (formerly Capgate)](https://github.com/akhilkinnera01/douse)
 > **Implementation:** Zero third-party Go dependencies (Go 1.26 stdlib only) · `17.9 MB` digest-pinned non-root distroless container · `AnalyzerVersion = 6`  
 > **Evaluation Corpus:** **905** real consecutive npm release pairs (160 packages) · **100** real Datadog npm malware archives (pinned commit `72c723be5470`) · **20** head-to-head benign pairs (both delta & symmetric single-version modes) · **22** author-authored evasion regression vectors · **3.09M+** native Go fuzz executions · **200-worker** thundering-herd load test  
 > **Reproducibility:** Full air-gapped Docker harness checked into [`bench/datadog/`](../bench/datadog/README.md) (`make bench-datadog`) and calibration list in [`bench/calibration/packages.txt`](../bench/calibration/packages.txt) (`make calibrate-large`)
@@ -204,7 +204,7 @@ The v0.8.0 run measured balanced and strict standalone malware recall at 87/100 
 
 **Statistical & Architectural Findings:**
 - Even with **exact Clopper–Pearson 95% CIs**, `capgate balanced` (`87.0%`, `[78.80%, 92.89%]`) and `strict` (`92.0%`, `[84.84%, 96.48%]`) exceed GuardDog `threat-*` (`66.0%`, `[55.85%, 75.18%]`) by **+21.0 to +26.0 percentage points** with **completely non-overlapping 95% confidence intervals**. GuardDog timing included Python and Semgrep startup.
-- Comparing Tables A and B proves empirically that `capgate`'s low benign FPR comes from **$\Delta\text{Cap}^+$ delta architecture**, not weaker detection rules: without `v_prev`, `capgate` flags 70%–100% of capability-rich packages; with `v_prev`, `balanced` drops benign FP to `0/20` (and `strict` to `2/20`: `dotenv@18.0.10` adding `dist/cli.cjs` and `vite@8.4.0` adding `dist/node/cli.js`, both triaged as `ALLOW_WARN` in `balanced`).
+- Comparing the two benign cohorts proves empirically that `capgate`'s low benign FPR comes from **$\Delta\text{Cap}^+$ delta architecture**, not weaker detection rules: without `v_prev`, `capgate` flags 70%–100% of capability-rich packages; with `v_prev`, `balanced` drops benign FP to `0/20` (and `strict` to `2/20`: `dotenv@18.0.10` adding `dist/cli.cjs` and `vite@8.4.0` adding `dist/node/cli.js`, both triaged as `ALLOW_WARN` in `balanced`).
 
 #### Honest False-Negative Error Analysis (`N = 100` Datadog Malware)
 - **8 misses in `capgate strict`:**
