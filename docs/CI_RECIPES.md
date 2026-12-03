@@ -299,3 +299,30 @@ When running wrapped installs locally or in CI (`douse run -- npm install ...`),
 5. Live `/healthz` reachability of a configured local proxy (when routing through Douse)
 6. End-to-end in-process loopback proxy self-check (verifying benign `200` and coupled-behavior `403 QUARANTINE`)
 7. Live reachability of `api.osv.dev` (disable with `--osv=false` in air-gapped environments)
+
+## Packaged npm smoke tests
+
+Release validation runs on pull requests targeting `main` and can be run manually
+on a release-candidate ref. It builds the snapshot archives, verifies and extracts
+the matching archive on each Windows, macOS, and Linux runner, then exercises the
+packaged CLI using pinned Node and npm versions. The job reports the versions and
+labels failures by platform and scenario. It does not replace the existing Linux
+source-build compatibility suite.
+
+The packaged smoke runs a benign install and the resulting executable, checks
+lockfile integrity and portable registry references, and tries ordinary and
+protected `npm ci` from separate fresh directories and caches. It also checks a
+separate protected `npx` invocation. Each protected success requires an audit
+decision for the pinned tarball in that invocation's own store. On Windows,
+`cmd.exe` launches the npm/npx batch shims without exposing credentials.
+
+Local equivalent after unpacking the appropriate archive and selecting the Node
+and npm versions in the workflow:
+
+```sh
+node scripts/ci/packaged-npm-smoke.mjs ./douse
+```
+
+On Windows, supply the path to `douse.exe` instead. This suite tests the public
+npm registry only; it does not attest to authenticated scoped-registry behavior
+or advisory-service and registry outage recovery.
