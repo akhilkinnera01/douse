@@ -42,6 +42,29 @@ Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`12
 douse run [flags] -- <command> [args...]
 ```
 
+**Portable npm lockfiles (tested with npm 10.9.4 and 11.17.0).** The wrapper sets
+`npm_config_omit_lockfile_registry_resolved=true`. npm records the package version
+and integrity hash and looks up the tarball at the configured registry on a clean
+install. Commit any required private or scoped registry mappings in the project's
+`.npmrc` (keep credentials separate). For a private default registry, use its URL
+for both the project's `registry` setting and the wrapper's `--upstream`.
+Scoped overrides retain their own routing; see [private registry configuration](CONFIGURATION.md).
+
+When npm next writes an existing lockfile, it can remove registry `resolved` fields
+throughout the file. Set `omit-lockfile-registry-resolved=true` in the project
+`.npmrc` if ordinary and protected dependency updates should produce the same format.
+`npm ci` consumes the committed lockfile without rewriting it.
+
+To repair a lockfile containing a previous wrapper's `http://127.0.0.1:<port>/`
+tarball URLs, run this in a clean checkout with matching manifests:
+
+```sh
+npm install --package-lock-only --omit-lockfile-registry-resolved --offline --ignore-scripts
+git diff -- package-lock.json
+```
+
+Verify that versions and integrity hashes stayed pinned before committing the repair.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--upstream` | `https://registry.npmjs.org` | Upstream npm registry URL |

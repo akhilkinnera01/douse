@@ -458,6 +458,10 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	env := os.Environ()
 	env = setEnvVar(env, "NPM_CONFIG_REGISTRY", proxyURL)
 	env = setEnvVar(env, "npm_config_registry", proxyURL)
+	// Let npm resolve locked registry versions through the registry configured at
+	// install time. This listener's address is valid only for this child process.
+	env = setEnvVar(env, "NPM_CONFIG_OMIT_LOCKFILE_REGISTRY_RESOLVED", "true")
+	env = setEnvVar(env, "npm_config_omit_lockfile_registry_resolved", "true")
 	if *ignoreScripts {
 		env = setEnvVar(env, "NPM_CONFIG_IGNORE_SCRIPTS", "true")
 		env = setEnvVar(env, "npm_config_ignore_scripts", "true")
