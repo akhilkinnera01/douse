@@ -208,22 +208,24 @@ func (e *httpStatusError) Error() string {
 
 // Server is the douse npm registry proxy implementing http.Handler.
 type Server struct {
-	cfg            Config
-	upstreamOrigin string
-	egress         *egressGuard
-	httpClient     *http.Client
-	fetchSem       chan struct{}
-	largePackSem   chan struct{}
-	memBudget      *byteBudget
-	metadataBudget *byteBudget
-	refusalMu      sync.Mutex
-	refusedUntil   map[string]time.Time
-	targetStages   chan struct{}
-	prevStages     chan struct{}
-	sf             singleflight.Group
-	metrics        metricsCounters
-	runTracker     *runSummaryTracker
-	logger         *slog.Logger
+	cfg              Config
+	upstreamOrigin   string
+	egress           *egressGuard
+	httpClient       *http.Client
+	fetchSem         chan struct{}
+	largePackSem     chan struct{}
+	memBudget        *byteBudget
+	metadataBudget   *byteBudget
+	refusalMu        sync.Mutex
+	refusedUntil     map[string]time.Time
+	targetStages     chan struct{}
+	prevStages       chan struct{}
+	sf               singleflight.Group
+	metrics          metricsCounters
+	runTracker       *runSummaryTracker
+	lockBindings     sync.Map // session-local public packument bindings (hashed, bounded)
+	lockBindingCount atomic.Int64
+	logger           *slog.Logger
 
 	// inspectTarball is tarball.Inspect. Tests replace it to make
 	// inspection fail in ways no real archive can.
@@ -855,6 +857,9 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	// the client did not request an abbreviated install-v1+json view. Abbreviated
 	// client responses (e.g. pnpm) omit the `time` map and must never poison the
 	// security metadata cache.
+	if s.cfg.TrackRunSummary && r.Method == http.MethodGet && authScopeHash(r.Header) == "anon" && r.Header.Get("Cookie") == "" {
+		s.rememberPublicLockfileBindings(baseURL, meta)
+	}
 	if meta.hasTimeMap || !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
 		s.putPackumentCache(packCacheKey(pkg, r.Header), meta)
 	}

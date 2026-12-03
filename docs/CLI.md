@@ -42,37 +42,33 @@ Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`12
 douse run [flags] -- <command> [args...]
 ```
 
-**Portable npm lockfiles (tested with npm 10.9.4 and 11.17.0).** The wrapper sets
-`npm_config_omit_lockfile_registry_resolved=true`. npm records the package version
-and integrity hash and looks up the tarball at the configured registry on a clean
-install. Commit any required private or scoped registry mappings in the project's
-`.npmrc` (keep credentials separate). For a private default registry, use its URL
-for both the project's `registry` setting and the wrapper's `--upstream`.
-Scoped overrides retain their own routing; see [private registry configuration](CONFIGURATION.md).
+**npm lockfiles.** Run the wrapper from the npm project root. After npm exits,
+Douse checks the root package-lock, shrinkwrap and npm's hidden node_modules
+lockfile. For the default public registry, it removes a generated `resolved`
+field only when the exact listener URL, package, version and integrity match
+canonical public tarball metadata issued by that Douse process. npm resolves
+that version through its effective registry on the next clean install. The
+version, integrity, existing private registry pins and other lockfile fields
+are preserved. This does not prove inspection of a download served from npm's
+own cache; check Douse audit decisions for inspection evidence.
 
-When npm next writes an existing lockfile, it can remove registry `resolved` fields
-throughout the file. Set `omit-lockfile-registry-resolved=true` in the project
-`.npmrc` if ordinary and protected dependency updates should produce the same format.
-`npm ci` consumes the committed lockfile without rewriting it.
+An explicit `@scope:registry` mapping sends npm directly to that endpoint.
+For inspection of that scope, route it through a dedicated Douse endpoint.
+Keep credentials scoped to the intended registry origin and path.
 
-If a private tarball URL in an existing lockfile is the only record of its origin,
-avoid wrapped lockfile writes and the bulk repair below. Removing the URL can send
-the next metadata lookup (including the private package name) to a different
-registry. The integrity digest checks archive bytes; it cannot enforce registry
-identity or restore the URL for offline review. An explicit scoped registry mapping
-goes directly to that endpoint, so inspection of that scope requires routing it
-through its own Douse instance.
+The wrapper refuses to normalize an unverified current-listener URL, including
+a new pin from a custom default upstream or a separate tarball CDN. A refusal
+can occur after npm installs files. Review the lockfile before committing it.
+A stable, separately configured Douse endpoint avoids ephemeral addresses for
+these deployments. Projects written outside the wrapper's working directory
+(for example by a shell changing directories or an alternate npm prefix) are
+outside the post-install check.
 
-To repair a lockfile containing a previous wrapper's `http://127.0.0.1:<port>/`
-tarball URLs, run this in a clean checkout with matching manifests:
-
-```sh
-npm install --package-lock-only --omit-lockfile-registry-resolved --offline --ignore-scripts
-git diff -- package-lock.json
-```
-
-Check every removed origin against the registry mappings used by developers and CI,
-and verify that versions and integrity hashes stayed pinned before committing the repair.
+Douse cannot attest a dead listener from an earlier run. For a legacy lock,
+restore the affected entry from reviewed history or verify its original registry
+and tarball against trusted registry metadata for the identical version and SRI.
+Keep unrelated private URLs intact. A bulk omission of registry URLs can discard
+the only mapping that keeps a private package name on its intended registry.
 
 | Flag | Default | Description |
 |---|---|---|

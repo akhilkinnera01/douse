@@ -142,8 +142,8 @@ func TestPortableNPMLockfile(t *testing.T) {
 			t.Fatalf("unexpected lock entry %s: %+v", name, entry)
 		}
 	}
-	// Recreate a stale loopback reference and exercise the offline recovery
-	// command in a checkout containing only manifests and registry config.
+	// An old port cannot establish provenance. Even an offline wrapped
+	// update must leave it alone until the owner restores a reviewed entry.
 	project(ordinaryConfig)
 	integrityField := `"integrity": "` + primary.integrity + `"`
 	legacy := strings.Replace(string(lock), integrityField, `"resolved": "http://127.0.0.1:1/plain-demo/-/plain-demo-1.0.0.tgz",`+"\n      "+integrityField, 1)
@@ -151,12 +151,19 @@ func TestPortableNPMLockfile(t *testing.T) {
 		t.Fatal("failed to create stale-port fixture")
 	}
 	write("package-lock.json", legacy)
-	if out, err := exec.Command(npm, "install", "--package-lock-only", "--omit-lockfile-registry-resolved", "--ignore-scripts", "--offline").CombinedOutput(); err != nil {
-		t.Fatalf("repair: %v\n%s", err, redact(string(out)))
+	protected(false, "install", "--package-lock-only", "--ignore-scripts", "--offline")
+	var stale struct {
+		Packages map[string]struct{ Resolved, Integrity string }
 	}
-	repaired, err := os.ReadFile("package-lock.json")
-	if err != nil || !bytes.Equal(repaired, lock) {
-		t.Fatalf("repair changed unrelated lock data: %v\n%s", err, repaired)
+	afterOffline, err := os.ReadFile("package-lock.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(afterOffline, &stale); err != nil {
+		t.Fatal(err)
+	}
+	if pin := stale.Packages["node_modules/plain-demo"]; pin.Resolved != "http://127.0.0.1:1/plain-demo/-/plain-demo-1.0.0.tgz" || pin.Integrity != primary.integrity {
+		t.Fatal("offline update changed an unverified prior listener binding")
 	}
 	for _, config := range []string{ordinaryConfig, protectedConfig} {
 		project(config)

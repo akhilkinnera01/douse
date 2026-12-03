@@ -458,16 +458,13 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	env := os.Environ()
 	env = setEnvVar(env, "NPM_CONFIG_REGISTRY", proxyURL)
 	env = setEnvVar(env, "npm_config_registry", proxyURL)
-	// Let npm resolve locked registry versions through the registry configured at
-	// install time. This listener's address is valid only for this child process.
-	env = setEnvVar(env, "NPM_CONFIG_OMIT_LOCKFILE_REGISTRY_RESOLVED", "true")
-	env = setEnvVar(env, "npm_config_omit_lockfile_registry_resolved", "true")
 	if *ignoreScripts {
 		env = setEnvVar(env, "NPM_CONFIG_IGNORE_SCRIPTS", "true")
 		env = setEnvVar(env, "npm_config_ignore_scripts", "true")
 	}
 	cmd.Env = env
 
+	beforeLocks := snapshotRunLockfiles(proxyURL)
 	cmdErr := cmd.Run()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -476,8 +473,13 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	serveErr := <-srvErrCh
 	proxyErr := errors.Join(shutdownErr, serveErr)
 
+	var lockErr error
+	if srv.RunSummary().Metrics.RequestsTotal > 0 {
+		lockErr = normalizeRunLockfiles(beforeLocks, proxyURL, srv.PublicLockfileBinding)
+	}
+
 	summary := srv.RunSummary()
-	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, summary, *failOnQuarantine)
+	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, *failOnQuarantine)
 	summaryCtx := runSummaryContext{
 		Profile:          strings.ToLower(strings.TrimSpace(*profile)),
 		FlowDiff:         string(engine.FlowDiffMode()),
@@ -488,6 +490,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		ChildExitCode:    childCode,
 		ExitCode:         finalCode,
 		ProxyErr:         proxyErr,
+		LockfileErr:      lockErr,
 	}
 	if jsonLogs {
 		logRunSummaryJSON(logger, summary, summaryCtx, cmdErr)
@@ -497,7 +500,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	return finalErr
 }
 
-func resolveRunExit(cmdErr, proxyErr error, summary proxy.RunSummary, failOnQuarantine bool) (childCode int, finalCode int, finalErr error) {
+func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, failOnQuarantine bool) (childCode int, finalCode int, finalErr error) {
 	if cmdErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(cmdErr, &exitErr) {
@@ -515,6 +518,9 @@ func resolveRunExit(cmdErr, proxyErr error, summary proxy.RunSummary, failOnQuar
 	if proxyErr != nil {
 		return 0, 2, exitCodeError{code: 2}
 	}
+	if lockErr != nil {
+		return 0, 2, exitCodeError{code: 2}
+	}
 	return 0, 0, nil
 }
 
@@ -528,6 +534,7 @@ type runSummaryContext struct {
 	ChildExitCode    int
 	ExitCode         int
 	ProxyErr         error
+	LockfileErr      error
 }
 
 func formatRunRefusalTarget(ref proxy.RunRefusal) string {
@@ -545,7 +552,7 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 		return
 	}
 	level := slog.LevelInfo
-	if ctx.ExitCode != 0 || ctx.ProxyErr != nil || summary.HasUnresolvedRefusals() || summary.HasUnresolvedQuarantines() {
+	if ctx.ExitCode != 0 || ctx.ProxyErr != nil || ctx.LockfileErr != nil || summary.HasUnresolvedRefusals() || summary.HasUnresolvedQuarantines() {
 		level = slog.LevelError
 	} else if len(summary.Warned) > 0 || summary.WarnedOmitted > 0 || summary.WarnedOverflowEvents > 0 {
 		level = slog.LevelWarn
@@ -574,6 +581,9 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 	if ctx.ProxyErr != nil {
 		attrs = append(attrs, slog.String("proxy_error", ctx.ProxyErr.Error()))
 	}
+	if ctx.LockfileErr != nil {
+		attrs = append(attrs, slog.String("lockfile_error", ctx.LockfileErr.Error()))
+	}
 	logger.LogAttrs(context.Background(), level, "douse run summary", attrs...)
 }
 
@@ -597,7 +607,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	fmt.Fprintf(w, "[douse] %s | profile=%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
 		version, ctx.Profile, ctx.FlowDiff, osvState, ctx.FailMode)
 
-	if summary.TarballDecisions == 0 && !hasRefusals && !hasQuarantines && ctx.ProxyErr == nil {
+	if summary.TarballDecisions == 0 && !hasRefusals && !hasQuarantines && ctx.ProxyErr == nil && ctx.LockfileErr == nil {
 		if m.RequestsTotal == 0 {
 			fmt.Fprintln(w, "[douse] npm made no registry requests. Douse inspected no downloads on this run.")
 		} else {
@@ -642,10 +652,10 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		if cmdErr == nil {
 			if ctx.FailOnQuarantine {
 				fmt.Fprintln(w, "  Exiting 1 because Douse blocked package(s) during this install. Pass --fail-on-quarantine=false to intentionally accept an incomplete install.")
-			} else if !hasRefusals && ctx.ProxyErr == nil {
+			} else if !hasRefusals && ctx.ProxyErr == nil && ctx.LockfileErr == nil {
 				fmt.Fprintln(w, "  Allowing exit 0 because --fail-on-quarantine=false was explicitly set.")
 			} else {
-				fmt.Fprintln(w, "  Not failing on quarantined package(s) because --fail-on-quarantine=false was set; unresolved inspection or proxy errors still fail this run.")
+				fmt.Fprintln(w, "  Not failing on quarantined package(s) because --fail-on-quarantine=false was set; unresolved inspection, proxy, or lockfile errors still fail this run.")
 			}
 		}
 	}
@@ -674,6 +684,13 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		fmt.Fprintf(w, "[douse] ERROR: Local proxy did not shut down cleanly: %v\n", ctx.ProxyErr)
 		if cmdErr == nil && ctx.ExitCode == 2 && !hasRefusals {
 			fmt.Fprintln(w, "  Exiting 2 because in-flight proxy inspections may not have finished before shutdown.")
+		}
+	}
+
+	if ctx.LockfileErr != nil {
+		fmt.Fprintf(w, "[douse] ERROR: Lockfile normalization failed: %v\n", ctx.LockfileErr)
+		if cmdErr == nil && ctx.ExitCode == 2 && !hasRefusals && ctx.ProxyErr == nil {
+			fmt.Fprintln(w, "  Exiting 2 because the lockfile could not be verified as portable.")
 		}
 	}
 
