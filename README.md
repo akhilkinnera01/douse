@@ -1,22 +1,26 @@
-<p align="left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg" />
-    <img alt="Douse" src="assets/logo.svg" height="52" />
-  </picture>
+<p align="center">
+  <img alt="Douse logo" src="assets/icon.svg" width="88" height="88" />
 </p>
 
-### Verify what changes. Before it installs.
+<h1 align="center">Douse</h1>
 
-**Open-source differential supply-chain security.**
+<h3 align="center">Verify what changes. Before it installs.</h3>
 
-Douse (rhymes with *house*) is an open-source security gate that examines security-relevant changes between npm package releases, including updates to npm-distributed MCP servers. Before installation, it decides whether to allow the update, issue a warning, or quarantine it.
+<p align="center">An open-source differential supply-chain security gate for npm packages.</p>
 
-No mandatory multi-day waiting period for every update. No opaque verdicts. Just inspectable local evidence, digest-bound approvals, and configurable trust decisions in a single zero-dependency Go binary.
+<p align="center">
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/Apache_2.0-27272A?style=flat" /></a>
+  <a href="go.mod"><img alt="Go" src="https://img.shields.io/badge/Go-27272A?style=flat" /></a>
+  <a href="https://www.npmjs.com/"><img alt="npm" src="https://img.shields.io/badge/npm-27272A?style=flat" /></a>
+</p>
 
 ```bash
 douse run -- npm install
 ```
+
+Douse (rhymes with *house*) is an open-source security gate that examines security-relevant changes between npm package releases, including updates to npm-distributed MCP servers. Before installation, it decides whether to allow the update, issue a warning, or quarantine it.
+
+No mandatory multi-day waiting period for every update. No opaque verdicts. Just inspectable local evidence, digest-bound approvals, and configurable trust decisions in a single zero-dependency Go binary.
 
 <p align="left">
   <img alt="Douse terminal demo showing benign install, incident replay quarantine, and SHA-256 audit verification" src="assets/demo.gif" width="840" />
