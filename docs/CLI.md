@@ -55,6 +55,14 @@ throughout the file. Set `omit-lockfile-registry-resolved=true` in the project
 `.npmrc` if ordinary and protected dependency updates should produce the same format.
 `npm ci` consumes the committed lockfile without rewriting it.
 
+If a private tarball URL in an existing lockfile is the only record of its origin,
+avoid wrapped lockfile writes and the bulk repair below. Removing the URL can send
+the next metadata lookup (including the private package name) to a different
+registry. The integrity digest checks archive bytes; it cannot enforce registry
+identity or restore the URL for offline review. An explicit scoped registry mapping
+goes directly to that endpoint, so inspection of that scope requires routing it
+through its own Douse instance.
+
 To repair a lockfile containing a previous wrapper's `http://127.0.0.1:<port>/`
 tarball URLs, run this in a clean checkout with matching manifests:
 
@@ -63,7 +71,8 @@ npm install --package-lock-only --omit-lockfile-registry-resolved --offline --ig
 git diff -- package-lock.json
 ```
 
-Verify that versions and integrity hashes stayed pinned before committing the repair.
+Check every removed origin against the registry mappings used by developers and CI,
+and verify that versions and integrity hashes stayed pinned before committing the repair.
 
 | Flag | Default | Description |
 |---|---|---|
