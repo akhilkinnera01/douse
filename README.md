@@ -1,8 +1,10 @@
 <p align="center">
-  <img alt="Douse logo" src="assets/icon.svg" width="88" height="88" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg" />
+    <img alt="Douse" src="assets/logo.svg" height="52" />
+  </picture>
 </p>
-
-<h1 align="center">Douse</h1>
 
 <h3 align="center">Verify what changes. Before it installs.</h3>
 
