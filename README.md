@@ -10,7 +10,7 @@
 
 **Open-source differential supply-chain security.**
 
-Douse (rhymes with *house*) is an open-source security gate that examines security-relevant changes between npm package releases — including npm-distributed MCP servers — and decides whether an update should be allowed, warned about, or quarantined before installation.
+Douse (rhymes with *house*) is an open-source security gate that examines security-relevant changes between npm package releases, including updates to npm-distributed MCP servers. Before installation, it decides whether to allow the update, issue a warning, or quarantine it.
 
 No mandatory multi-day waiting period for every update. No opaque verdicts. Just inspectable local evidence, digest-bound approvals, and configurable trust decisions in a single zero-dependency Go binary.
 
@@ -30,7 +30,7 @@ douse run -- npm install
 
 A package you trusted yesterday can become dangerous today.
 
-Maintainer account compromises, hijacked CI publishing workflows, poisoned patch releases, and malicious dependency updates can introduce new behavior into otherwise legitimate software — even when the release carries valid provenance or waits out a cooldown window.
+Maintainer account compromises, hijacked CI publishing workflows, poisoned patch releases, and malicious dependency updates can introduce new behavior into otherwise legitimate software, even when the release carries valid provenance or waits out a cooldown window.
 
 Existing security layers help, but each leaves a distinct gap:
 
@@ -47,7 +47,7 @@ Existing security layers help, but each leaves a distinct gap:
 Instead of flagging every package that legitimately uses `child_process` or `fetch`, Douse compares the requested release (`v_next`) against an eligible trusted predecessor (`v_prev`) before `npm` installs it:
 
 - **Zero-delta updates** (bug fixes and clean CVE patches introducing no new security-relevant primitives) take the **fast lane** without a forced 72-hour cooldown once tarball integrity, OSV advisory checks, predecessor trust rules, and configured policy checks pass.
-- **Suspicious capability jumps** — such as newly introduced `postinstall` hooks, `binding.gyp` native builds, credential/env access coupled with network egress or execution, recognized download-and-execute patterns, obfuscation + execution, changed native/WASM binaries, or mutated bundled MCP tool instructions — are **quarantined** with exact `file:line` forensic evidence and a digest-bound approval command.
+- Douse **quarantines** updates with **suspicious capability jumps** and reports exact `file:line` forensic evidence with a digest-bound approval command. Examples include newly introduced `postinstall` hooks, `binding.gyp` native builds, credential/env access coupled with network egress or execution, recognized download-and-execute patterns, obfuscation + execution, changed native/WASM binaries, or mutated bundled MCP tool instructions.
 
 ---
 
@@ -230,7 +230,7 @@ The Analyzer 21 report covers standalone malware detection, decisions on genuine
 
 ## Limitations
 
-Douse is a fast static admission gate — **not** a runtime JavaScript sandbox, antivirus, or symbolic VM:
+Douse is a fast static admission gate. Runtime JavaScript sandboxing, antivirus protection, and symbolic execution fall outside its scope.
 
 - **Static-analysis ceiling:** Heavily virtualized custom JS bytecode VMs, cross-file runtime-assembled destinations, or low-entropy decoders that never touch tracked capability or loader primitives can evade static inspection.
 - **Capability reuse:** Changes inside a file that already holds the same capability bits can stay on the fast lane unless caught by `flow_diff` (`enforce` mode is opt-in) or egress host rules (`quarantine_new_egress_hosts`).
