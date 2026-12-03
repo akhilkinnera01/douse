@@ -1,470 +1,254 @@
-#!/usr/bin/env python3
-"""
-Deterministic SVG chart generator for Douse Analyzer 21 benchmarks.
-Reads raw JSON artifacts from bench/results/ and writes brand-styled SVG charts
-to assets/charts/ matching assets/BRAND.md palette tokens.
-"""
+"""Generate docs/BENCHMARKS.md and the five SVGs from checked-in evidence."""
+import argparse
+from collections import Counter
+from html import escape
 import json
-import os
 from pathlib import Path
-from xml.sax.saxutils import escape as xe
+import re
+from statistics import median
 
-ROOT = Path(__file__).resolve().parents[2]
-RESULTS = ROOT / "bench" / "results"
-CHARTS = ROOT / "assets" / "charts"
-CHARTS.mkdir(parents=True, exist_ok=True)
-
-# Brand tokens (assets/BRAND.md)
-BG = "#111111"
-SURFACE = "#161619"
-BORDER = "#27272A"
-GRID = "#222227"
-TEXT = "#F4F4F5"
-SLATE = "#94A3B8"
-MUTED = "#64748B"
-MINT = "#5EEAD4"
-MINT_DARK = "#1E4D47"
-EMBER = "#FF694D"
-EMBER_DARK = "#4A1F18"
-AMBER = "#FBBF24"
-
-FONT_SANS = "Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif"
-FONT_MONO = "Consolas, ui-monospace, SFMono-Regular, Menlo, monospace"
-
-META_FOOTER = "douse v1.2.0 · Analyzer 21 · Go 1.26.11 · Linux x86_64 · Raw data: bench/results/"
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+COLORS = ["#5eead4", "#93b9fa", "#ffac83", "#c8a7ff"]
+OUTPUT = {}
 
 
-def svg_header(w, h, title, subtitle):
-    et, es = xe(title), xe(subtitle)
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" fill="none" role="img" aria-label="{et}">
-  <rect width="{w}" height="{h}" rx="12" fill="{BG}"/>
-  <rect x="0.75" y="0.75" width="{w - 1.5}" height="{h - 1.5}" rx="11.25" stroke="{BORDER}" stroke-width="1.5"/>
-  <!-- Top brand accent hairline -->
-  <rect x="0" y="0" width="{w}" height="3" rx="1.5" fill="{MINT}" opacity="0.85"/>
-  <text x="32" y="42" fill="{TEXT}" font-family="{FONT_SANS}" font-size="21" font-weight="700" letter-spacing="-0.4">{et}</text>
-  <text x="32" y="65" fill="{SLATE}" font-family="{FONT_SANS}" font-size="13">{es}</text>
-'''
+def load(name):
+    return json.loads((HERE / (name + ".json")).read_text(encoding="utf-8"))
 
 
-def svg_footer(w, h, extra=""):
-    text = xe(f"{META_FOOTER}{(' · ' + extra) if extra else ''}")
-    return f'''  <line x1="32" y1="{h - 38}" x2="{w - 32}" y2="{h - 38}" stroke="{BORDER}" stroke-width="1"/>
-  <text x="32" y="{h - 16}" fill="{MUTED}" font-family="{FONT_MONO}" font-size="11">{text}</text>
-</svg>
-'''
+def require(value, message):
+    if not value:
+        raise ValueError(message)
 
 
-def build_detection_chart():
-    dd = json.load(open(RESULTS / "analyzer21_datadog_eval.json", encoding="utf-8"))
-    p = dd["primary_delta_vs_stateless"]
-    s = dd["symmetric_single_version_baseline"]
-    rt = dd["author_redteam_regression_suite"]
-
-    w, h = 1040, 560
-    parts = [svg_header(
-        w, h,
-        "Detection Effectiveness & Differential FPR (Analyzer 21)",
-        "Air-gapped Datadog npm malware (N=100, pinned 72c723be5470) & real benign upgrades (N=20) — 95% Clopper-Pearson intervals"
-    )]
-
-    # Left panel: Real Datadog Malware Recall (N=100)
-    px, py, pw, ph = 32, 92, 476, 396
-    parts.append(f'  <rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="8" fill="{SURFACE}" stroke="{BORDER}"/>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 28}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="14" font-weight="700">1. External Datadog Malware Recall (N = 100)</text>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 46}" fill="{SLATE}" font-family="{FONT_SANS}" font-size="11.5">Single-version malware archives; refusals/errors excluded (0 errors)</text>')
-
-    recall_rows = [
-        ("Douse strict", p["douse_delta_strict"]["recall_pct"], p["douse_delta_strict"]["recall_cp95"], MINT, "90/100"),
-        ("Douse balanced", p["douse_delta_balanced"]["recall_pct"], p["douse_delta_balanced"]["recall_cp95"], MINT, "83/100"),
-        ("GuardDog all rules", p["guarddog_all_rules"]["recall_pct"], p["guarddog_all_rules"]["recall_cp95"], SLATE, "78/100"),
-        ("GuardDog threat-*", p["guarddog_threat_only"]["recall_pct"], p["guarddog_threat_only"]["recall_cp95"], SLATE, "66/100"),
-    ]
-    bx0, bar_max = px + 148, 250
-    for tick in (0, 25, 50, 75, 100):
-        tx = bx0 + (tick / 100.0) * bar_max
-        parts.append(f'  <line x1="{tx:.1f}" y1="{py + 62}" x2="{tx:.1f}" y2="{py + 210}" stroke="{GRID}" stroke-width="1"/>')
-        parts.append(f'  <text x="{tx:.1f}" y="{py + 224}" text-anchor="middle" fill="{MUTED}" font-family="{FONT_MONO}" font-size="10">{tick}%</text>')
-
-    for i, (lbl, val, ci, col, frac) in enumerate(recall_rows):
-        y = py + 72 + i * 34
-        bw = (val / 100.0) * bar_max
-        cilo = bx0 + (ci[0] / 100.0) * bar_max
-        cihi = bx0 + (ci[1] / 100.0) * bar_max
-        parts.append(f'  <text x="{bx0 - 10}" y="{y + 15}" text-anchor="end" fill="{TEXT}" font-family="{FONT_SANS}" font-size="12">{lbl}</text>')
-        parts.append(f'  <rect x="{bx0}" y="{y}" width="{bw:.1f}" height="20" rx="4" fill="{col}" opacity="{0.95 if col == MINT else 0.7}"/>')
-        # 95% CP CI whisker
-        parts.append(f'  <line x1="{cilo:.1f}" y1="{y + 10}" x2="{cihi:.1f}" y2="{y + 10}" stroke="{TEXT}" stroke-width="1.6"/>')
-        parts.append(f'  <line x1="{cilo:.1f}" y1="{y + 6}" x2="{cilo:.1f}" y2="{y + 14}" stroke="{TEXT}" stroke-width="1.6"/>')
-        parts.append(f'  <line x1="{cihi:.1f}" y1="{y + 6}" x2="{cihi:.1f}" y2="{y + 14}" stroke="{TEXT}" stroke-width="1.6"/>')
-        parts.append(f'  <text x="{bx0 + bar_max + 12}" y="{y + 15}" fill="{TEXT}" font-family="{FONT_MONO}" font-size="12" font-weight="600">{val:.0f}%</text>')
-
-    # Sub-box inside left panel: Synthetic Red-Team & Proxy Replay (Explicitly separated!)
-    parts.append(f'  <line x1="{px + 20}" y1="{py + 244}" x2="{px + pw - 20}" y2="{py + 244}" stroke="{BORDER}" stroke-width="1"/>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 268}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="13.5" font-weight="700">Separate Synthetic Regression Suites (Author-Authored)</text>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 286}" fill="{SLATE}" font-family="{FONT_SANS}" font-size="11.5">Not an independent external benchmark; verifies documented evasion classes</text>')
-
-    syn_rows = [
-        ("Red-team vectors (N=22)", f"strict {rt['douse_strict_detected']}/22 · bal {rt['douse_balanced_detected']}/22 · GD {rt['guarddog_all_detected']}/22"),
-        ("Proxy replay bal (N=12)", "7/7 incidents · 5/5 benign (0% FP)"),
-        ("Proxy replay enf (N=16)", "10/10 incidents · 6/6 benign (0% FP)"),
-    ]
-    for i, (k, v) in enumerate(syn_rows):
-        ry = py + 300 + i * 30
-        parts.append(f'  <rect x="{px + 20}" y="{ry}" width="{pw - 40}" height="24" rx="4" fill="#1C1C21"/>')
-        parts.append(f'  <text x="{px + 28}" y="{ry + 16}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="11" font-weight="600">{xe(k)}</text>')
-        parts.append(f'  <text x="{px + pw - 28}" y="{ry + 16}" text-anchor="end" fill="{MINT}" font-family="{FONT_MONO}" font-size="10.5">{xe(v)}</text>')
-
-    # Right panel: Benign Quarantine Rate (N=20) — Paired Delta vs Symmetric Single-Version
-    rx, ry0, rw, rh = 528, 92, 480, 396
-    parts.append(f'  <rect x="{rx}" y="{ry0}" width="{rw}" height="{rh}" rx="8" fill="{SURFACE}" stroke="{BORDER}"/>')
-    parts.append(f'  <text x="{rx + 20}" y="{ry0 + 28}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="14" font-weight="700">2. Real Benign Packages Quarantined (N = 20, Lower Is Better)</text>')
-    parts.append(f'  <text x="{rx + 20}" y="{ry0 + 46}" fill="{SLATE}" font-family="{FONT_SANS}" font-size="11.5">Paired release delta (v_prev → v_next) vs. symmetric single-version baseline</text>')
-
-    fpr_rows = [
-        ("DELTA (production)", None, None, None, None),
-        ("Douse balanced (Δ)", p["douse_delta_balanced"]["fpr_pct"], p["douse_delta_balanced"]["fpr_cp95"], MINT, "0/20"),
-        ("Douse strict (Δ)", p["douse_delta_strict"]["fpr_pct"], p["douse_delta_strict"]["fpr_cp95"], MINT, "1/20"),
-        ("SINGLE-VERSION (no v_prev)", None, None, None, None),
-        ("GuardDog threat-*", p["guarddog_threat_only"]["fpr_pct"], p["guarddog_threat_only"]["fpr_cp95"], SLATE, "5/20"),
-        ("Douse balanced (1-ver)", s["douse_single_version_balanced"]["fpr_pct"], s["douse_single_version_balanced"]["fpr_cp95"], EMBER, "13/20"),
-        ("GuardDog all rules", p["guarddog_all_rules"]["fpr_pct"], p["guarddog_all_rules"]["fpr_cp95"], SLATE, "17/20"),
-        ("Douse strict (1-ver)", s["douse_single_version_strict"]["fpr_pct"], s["douse_single_version_strict"]["fpr_cp95"], EMBER, "19/20"),
-    ]
-    rbx0, rbar_max = rx + 168, 224
-    for tick in (0, 25, 50, 75, 100):
-        tx = rbx0 + (tick / 100.0) * rbar_max
-        parts.append(f'  <line x1="{tx:.1f}" y1="{ry0 + 68}" x2="{tx:.1f}" y2="{ry0 + 340}" stroke="{GRID}" stroke-width="1"/>')
-        parts.append(f'  <text x="{tx:.1f}" y="{ry0 + 356}" text-anchor="middle" fill="{MUTED}" font-family="{FONT_MONO}" font-size="10">{tick}%</text>')
-
-    cur_y = ry0 + 70
-    for lbl, val, ci, col, frac in fpr_rows:
-        if val is None:
-            parts.append(f'  <text x="{rx + 20}" y="{cur_y + 12}" fill="{SLATE}" font-family="{FONT_MONO}" font-size="10.5" font-weight="700">{lbl}</text>')
-            cur_y += 22
-            continue
-        bw = max(2.0 if val == 0 else 0, (val / 100.0) * rbar_max)
-        cilo = rbx0 + (ci[0] / 100.0) * rbar_max
-        cihi = rbx0 + (ci[1] / 100.0) * rbar_max
-        parts.append(f'  <text x="{rbx0 - 10}" y="{cur_y + 14}" text-anchor="end" fill="{TEXT}" font-family="{FONT_SANS}" font-size="12">{lbl}</text>')
-        parts.append(f'  <rect x="{rbx0}" y="{cur_y}" width="{bw:.1f}" height="19" rx="4" fill="{col}" opacity="0.9"/>')
-        parts.append(f'  <line x1="{cilo:.1f}" y1="{cur_y + 9.5}" x2="{cihi:.1f}" y2="{cur_y + 9.5}" stroke="{TEXT}" stroke-width="1.5"/>')
-        parts.append(f'  <line x1="{cilo:.1f}" y1="{cur_y + 5.5}" x2="{cilo:.1f}" y2="{cur_y + 13.5}" stroke="{TEXT}" stroke-width="1.5"/>')
-        parts.append(f'  <line x1="{cihi:.1f}" y1="{cur_y + 5.5}" x2="{cihi:.1f}" y2="{cur_y + 13.5}" stroke="{TEXT}" stroke-width="1.5"/>')
-        parts.append(f'  <text x="{rbx0 + rbar_max + 10}" y="{cur_y + 14}" fill="{TEXT}" font-family="{FONT_MONO}" font-size="11.5">{val:.0f}% ({frac})</text>')
-        cur_y += 35
-
-    parts.append(f'  <text x="{rx + 20}" y="{ry0 + 382}" fill="{MINT}" font-family="{FONT_SANS}" font-size="11.5">Takeaway: ΔCap diffing drops balanced benign quarantines from 65% (1-ver) to 0%.</text>')
-
-    parts.append(svg_footer(w, h, "GuardDog 3.2.0 baseline"))
-    (CHARTS / "detection_effectiveness.svg").write_text("\n".join(parts), encoding="utf-8")
+def table(columns, rows):
+    return "\n".join("| " + " | ".join(map(str, row)) + " |"
+                     for row in [columns, ["---"] * len(columns), *rows])
 
 
-def build_latency_chart():
-    lat = json.load(open(RESULTS / "analyzer21_install_latency.json", encoding="utf-8"))
-    w, h = 1040, 490
-    parts = [svg_header(
-        w, h,
-        "Installation Latency: Direct npm vs. Douse Cold & Warm CAS",
-        f"Node {lat['environment']['node']} · npm {lat['environment']['npm']} · 5 interleaved runs per mode (empty npm cache each run) · bars show p50, diamonds show p95"
-    )]
-
-    # Legend
-    leg_y = 94
-    items = [("Direct npm (baseline)", SLATE), ("Douse cold CAS", EMBER), ("Douse warm CAS", MINT)]
-    lx = 32
-    for label, col in items:
-        parts.append(f'  <rect x="{lx}" y="{leg_y}" width="14" height="14" rx="3" fill="{col}"/>')
-        parts.append(f'  <text x="{lx + 22}" y="{leg_y + 11}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="12.5">{label}</text>')
-        lx += 195
-    parts.append(f'  <path d="M{lx + 6} {leg_y + 1}L{lx + 12} {leg_y + 7}L{lx + 6} {leg_y + 13}L{lx} {leg_y + 7}Z" fill="{TEXT}"/>')
-    parts.append(f'  <text x="{lx + 20}" y="{leg_y + 11}" fill="{SLATE}" font-family="{FONT_SANS}" font-size="12">p95 marker</text>')
-
-    # Chart area (vertical grouped bars, y-axis 0..45s)
-    cx, cy, cw, ch = 86, 128, 916, 280
-    max_s = 45.0
-    for tick in (0, 10, 20, 30, 40):
-        ty = cy + ch - (tick / max_s) * ch
-        parts.append(f'  <line x1="{cx}" y1="{ty:.1f}" x2="{cx + cw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
-        parts.append(f'  <text x="{cx - 12}" y="{ty + 4:.1f}" text-anchor="end" fill="{MUTED}" font-family="{FONT_MONO}" font-size="11">{tick}s</text>')
-    parts.append(f'  <line x1="{cx}" y1="{cy + ch}" x2="{cx + cw}" y2="{cy + ch}" stroke="{BORDER}" stroke-width="1.5"/>')
-
-    gw = cw / len(lat["workloads"])
-    bar_w = 56
-    gap = 16
-    for idx, wl in enumerate(lat["workloads"]):
-        gx = cx + idx * gw + gw / 2.0
-        # Label below
-        parts.append(f'  <text x="{gx:.1f}" y="{cy + ch + 22}" text-anchor="middle" fill="{TEXT}" font-family="{FONT_SANS}" font-size="13" font-weight="700">{wl["label"]}</text>')
-        parts.append(f'  <text x="{gx:.1f}" y="{cy + ch + 40}" text-anchor="middle" fill="{SLATE}" font-family="{FONT_MONO}" font-size="11">{wl["resolved_package_count"]} resolved pkg(s) · warm p50 {wl["warm_overhead_p50_pct"]:+.1f}% vs npm</text>')
-
-        series = [
-            (wl["npm_direct"], SLATE),
-            (wl["douse_cold"], EMBER),
-            (wl["douse_warm"], MINT),
-        ]
-        total_bw = 3 * bar_w + 2 * gap
-        start_x = gx - total_bw / 2.0
-        for si, (st, col) in enumerate(series):
-            bx = start_x + si * (bar_w + gap)
-            p50_s = st["p50_ms"] / 1000.0
-            p95_s = st["p95_ms"] / 1000.0
-            bh = (p50_s / max_s) * ch
-            by = cy + ch - bh
-            p95_y = cy + ch - (p95_s / max_s) * ch
-
-            parts.append(f'  <rect x="{bx:.1f}" y="{by:.1f}" width="{bar_w}" height="{bh:.1f}" rx="5" fill="{col}" opacity="0.9"/>')
-            mx = bx + bar_w / 2.0
-            # Whisker from p50 to p95
-            if p95_y < by - 2:
-                parts.append(f'  <line x1="{mx:.1f}" y1="{by:.1f}" x2="{mx:.1f}" y2="{p95_y:.1f}" stroke="{TEXT}" stroke-width="1.5" stroke-dasharray="3,2"/>')
-            parts.append(f'  <path d="M{mx:.1f} {p95_y - 4.5:.1f}L{mx + 4.5:.1f} {p95_y:.1f}L{mx:.1f} {p95_y + 4.5:.1f}L{mx - 4.5:.1f} {p95_y:.1f}Z" fill="{TEXT}"/>')
-            # Place p50 cleanly inside tall bars or just above short bars; label p95 above diamond when separated
-            if bh >= 28:
-                tcol = BG if col == MINT else TEXT
-                parts.append(f'  <text x="{mx:.1f}" y="{by + 18:.1f}" text-anchor="middle" fill="{tcol}" font-family="{FONT_MONO}" font-size="11" font-weight="700">{p50_s:.2f}s</text>')
-                if by - p95_y >= 16:
-                    parts.append(f'  <text x="{mx:.1f}" y="{p95_y - 9:.1f}" text-anchor="middle" fill="{SLATE}" font-family="{FONT_MONO}" font-size="10">p95 {p95_s:.1f}s</text>')
-            else:
-                parts.append(f'  <text x="{mx:.1f}" y="{min(by - 8, p95_y - 9):.1f}" text-anchor="middle" fill="{TEXT}" font-family="{FONT_MONO}" font-size="11" font-weight="600">{p50_s:.2f}s</text>')
-
-    parts.append(svg_footer(w, h, "Live npm registry · warm CAS serves local tarballs with live OSV"))
-    (CHARTS / "install_latency.svg").write_text("\n".join(parts), encoding="utf-8")
+def raw(name):
+    return f"[{name}.json](../bench/results/{name}.json)"
 
 
-def build_memory_chart():
-    mem = json.load(open(RESULTS / "analyzer21_memory_streaming.json", encoding="utf-8"))
-    w, h = 1040, 500
-    parts = [svg_header(
-        w, h,
-        "Peak Memory Consumption: Buffered (v1.1.0) vs. Streaming (v1.2.0)",
-        "Measured Linux VmHWM Peak RSS & Go Peak HeapAlloc under concurrent 16 MiB tarball + 18.3 MiB packument stress workloads"
-    )]
-
-    # Left panel: LockDiff (16 x 16 MiB)
-    ld = mem["lockdiff_16x16mib"]
-    px, py, pw, ph = 32, 92, 476, 354
-    parts.append(f'  <rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="8" fill="{SURFACE}" stroke="{BORDER}"/>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 28}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="14" font-weight="700">douse lockdiff (16 × 16 MiB tarballs)</text>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 46}" fill="{MINT}" font-family="{FONT_MONO}" font-size="11.5">-96.5% Peak RSS · -98.5% Peak Heap · -63.2% wall time</text>')
-
-    ld_rows = [
-        ("Peak RSS (v1.1.0 buffered)", ld["before_v1_1_0"]["vm_hwm_mib"], SLATE, 900.0),
-        ("Peak RSS (v1.2.0 streaming)", ld["after_v1_2_0_with_limit"]["vm_hwm_mib"], MINT, 900.0),
-        ("Peak RSS (v1.2.0, no limit)", ld["after_v1_2_0_no_limit"]["vm_hwm_mib"], MINT, 900.0),
-        ("Peak Heap (v1.1.0 buffered)", ld["before_v1_1_0"]["peak_heap_alloc_mib"], EMBER, 900.0),
-        ("Peak Heap (v1.2.0 streaming)", ld["after_v1_2_0_with_limit"]["peak_heap_alloc_mib"], MINT, 900.0),
-    ]
-    bx0, bmax = px + 188, 200
-    for i, (lbl, val, col, vmax) in enumerate(ld_rows):
-        y = py + 70 + i * 44
-        bw = max(4.0, (val / vmax) * bmax)
-        parts.append(f'  <text x="{bx0 - 10}" y="{y + 16}" text-anchor="end" fill="{TEXT}" font-family="{FONT_SANS}" font-size="11.5">{lbl}</text>')
-        parts.append(f'  <rect x="{bx0}" y="{y}" width="{bw:.1f}" height="24" rx="4" fill="{col}" opacity="0.9"/>')
-        parts.append(f'  <text x="{bx0 + bw + 8:.1f}" y="{y + 16}" fill="{TEXT}" font-family="{FONT_MONO}" font-size="11.5" font-weight="600">{val:.1f} MiB</text>')
-
-    parts.append(f'  <line x1="{px + 20}" y1="{py + 298}" x2="{px + pw - 20}" y2="{py + 298}" stroke="{BORDER}"/>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 320}" fill="{SLATE}" font-family="{FONT_MONO}" font-size="11">TotalAlloc: 2,805.5 → 37.5 MiB (-98.7%) · NumGC: 16 → 10</text>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 338}" fill="{SLATE}" font-family="{FONT_MONO}" font-size="11">Wall latency: 807 ms → 297 ms (292 ms without GOMEMLIMIT)</text>')
-
-    # Right panel: Proxy (8 x 16 MiB) + Spill Disk Verification
-    pr = mem["proxy_8x16mib"]
-    sp = mem["spill_disk_verification"]
-    rx, ry0, rw, rh = 528, 92, 480, 354
-    parts.append(f'  <rect x="{rx}" y="{ry0}" width="{rw}" height="{rh}" rx="8" fill="{SURFACE}" stroke="{BORDER}"/>')
-    parts.append(f'  <text x="{rx + 20}" y="{ry0 + 28}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="14" font-weight="700">douse proxy (8 × 16 MiB tarballs + 18 MiB packuments)</text>')
-    parts.append(f'  <text x="{rx + 20}" y="{ry0 + 46}" fill="{MINT}" font-family="{FONT_MONO}" font-size="11.5">-48.1% Peak RSS · -76.9% TotalAlloc · -51.4% GC cycles</text>')
-
-    pr_rows = [
-        ("Peak RSS (v1.1.0 buffered)", pr["before_v1_1_0"]["vm_hwm_mib"], SLATE, 420.0),
-        ("Peak RSS (v1.2.0 streaming)", pr["after_v1_2_0_with_limit"]["vm_hwm_mib"], MINT, 420.0),
-        ("Peak Heap (v1.1.0 buffered)", pr["before_v1_1_0"]["peak_heap_alloc_mib"], EMBER, 420.0),
-        ("Peak Heap (v1.2.0 streaming)", pr["after_v1_2_0_with_limit"]["peak_heap_alloc_mib"], MINT, 420.0),
-    ]
-    rbx0, rbmax = rx + 188, 200
-    for i, (lbl, val, col, vmax) in enumerate(pr_rows):
-        y = ry0 + 70 + i * 44
-        bw = max(4.0, (val / vmax) * rbmax)
-        parts.append(f'  <text x="{rbx0 - 10}" y="{y + 16}" text-anchor="end" fill="{TEXT}" font-family="{FONT_SANS}" font-size="11.5">{lbl}</text>')
-        parts.append(f'  <rect x="{rbx0}" y="{y}" width="{bw:.1f}" height="24" rx="4" fill="{col}" opacity="0.9"/>')
-        parts.append(f'  <text x="{rbx0 + bw + 8:.1f}" y="{y + 16}" fill="{TEXT}" font-family="{FONT_MONO}" font-size="11.5" font-weight="600">{val:.1f} MiB</text>')
-
-    parts.append(f'  <rect x="{rx + 20}" y="{ry0 + 252}" width="{rw - 40}" height="86" rx="6" fill="#1B1B20" stroke="{BORDER}"/>')
-    parts.append(f'  <text x="{rx + 32}" y="{ry0 + 274}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="12" font-weight="700">Spill Disk &amp; GC Verification (16 × 4 MiB tarballs)</text>')
-    parts.append(f'  <text x="{rx + 32}" y="{ry0 + 294}" fill="{SLATE}" font-family="{FONT_MONO}" font-size="11">Peak temp spill disk: {sp["peak_spill_disk_mib"]:.2f} MiB (0 leftover files)</text>')
-    parts.append(f'  <text x="{rx + 32}" y="{ry0 + 312}" fill="{SLATE}" font-family="{FONT_MONO}" font-size="11">GC overhead: {sp["num_gc"]} cycle ({sp["gc_pause_total_ms"]:.2f} ms total pause)</text>')
-    parts.append(f'  <text x="{rx + 32}" y="{ry0 + 329}" fill="{MINT}" font-family="{FONT_MONO}" font-size="10.5">Note: VmHWM is real OS RSS, distinct from --max-inflight-mb estimate.</text>')
-
-    parts.append(svg_footer(w, h, "Compared against v1.1.0 (79634c6)"))
-    (CHARTS / "memory_streaming.svg").write_text("\n".join(parts), encoding="utf-8")
+def runner(data):
+    r = data["runner"]
+    return (f"{r['os']} {r['arch']}, {r['cpu']} ({r['logical_cpus']} logical CPUs), "
+            f"{r['go']}. [Measurement run {r['run_id']}]"
+            f"(https://github.com/akhilkinnera01/douse/actions/runs/{r['run_id']})")
 
 
-def build_throughput_chart():
-    tp = json.load(open(RESULTS / "analyzer21_throughput.json", encoding="utf-8"))
-    sweep = tp["concurrency_sweep"]
-    sat = tp["budget_saturation"]
-
-    w, h = 1040, 500
-    parts = [svg_header(
-        w, h,
-        "Concurrent Throughput Scaling & Memory-Budget Saturation",
-        "Real loopback douse proxy inspecting 64 × 120 KiB JS packages (left) and 16 × 4 MiB large tarballs under tight budgets (right)"
-    )]
-
-    # Left panel: Dual-axis throughput (pkg/s) & p50 latency (ms) vs concurrency
-    px, py, pw, ph = 32, 92, 540, 354
-    parts.append(f'  <rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="8" fill="{SURFACE}" stroke="{BORDER}"/>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 28}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="14" font-weight="700">Concurrency Sweep (1 → 32 workers, cold CAS + fsync)</text>')
-    # Mini legend
-    parts.append(f'  <line x1="{px + 20}" y1="{py + 46}" x2="{px + 38}" y2="{py + 46}" stroke="{MINT}" stroke-width="3"/>')
-    parts.append(f'  <text x="{px + 44}" y="{py + 50}" fill="{MINT}" font-family="{FONT_MONO}" font-size="11">Throughput (pkg/s)</text>')
-    parts.append(f'  <line x1="{px + 190}" y1="{py + 46}" x2="{px + 208}" y2="{py + 46}" stroke="{EMBER}" stroke-width="2.5" stroke-dasharray="4,2"/>')
-    parts.append(f'  <text x="{px + 214}" y="{py + 50}" fill="{EMBER}" font-family="{FONT_MONO}" font-size="11">p50 Latency (ms)</text>')
-
-    gx, gy, gw, gh = px + 56, py + 72, 420, 206
-    max_tput = 70.0
-    max_lat = 600.0
-    for tick in (0, 20, 40, 60):
-        ty = gy + gh - (tick / max_tput) * gh
-        parts.append(f'  <line x1="{gx}" y1="{ty:.1f}" x2="{gx + gw}" y2="{ty:.1f}" stroke="{GRID}" stroke-width="1"/>')
-        parts.append(f'  <text x="{gx - 8}" y="{ty + 4:.1f}" text-anchor="end" fill="{MINT}" font-family="{FONT_MONO}" font-size="10">{tick}</text>')
-    for tick in (0, 200, 400, 600):
-        ty = gy + gh - (tick / max_lat) * gh
-        parts.append(f'  <text x="{gx + gw + 8}" y="{ty + 4:.1f}" fill="{EMBER}" font-family="{FONT_MONO}" font-size="10">{tick}ms</text>')
-
-    xs = [gx + i * (gw / (len(sweep) - 1)) for i in range(len(sweep))]
-    t_pts = []
-    l_pts = []
-    for i, r in enumerate(sweep):
-        x = xs[i]
-        yt = gy + gh - (r["packages_per_sec"] / max_tput) * gh
-        yl = gy + gh - (min(r["p50_ms"], max_lat) / max_lat) * gh
-        t_pts.append((x, yt, r["packages_per_sec"]))
-        l_pts.append((x, yl, r["p50_ms"]))
-        parts.append(f'  <text x="{x:.1f}" y="{gy + gh + 18}" text-anchor="middle" fill="{TEXT}" font-family="{FONT_MONO}" font-size="11">c={r["concurrency"]}</text>')
-
-    t_path = " ".join(f"{'M' if i == 0 else 'L'}{x:.1f} {y:.1f}" for i, (x, y, _) in enumerate(t_pts))
-    l_path = " ".join(f"{'M' if i == 0 else 'L'}{x:.1f} {y:.1f}" for i, (x, y, _) in enumerate(l_pts))
-    parts.append(f'  <path d="{t_path}" stroke="{MINT}" stroke-width="2.8" fill="none"/>')
-    parts.append(f'  <path d="{l_path}" stroke="{EMBER}" stroke-width="2.2" stroke-dasharray="5,3" fill="none"/>')
-
-    for idx_pt, (x, y, v) in enumerate(t_pts):
-        parts.append(f'  <circle cx="{x:.1f}" cy="{y:.1f}" r="4.5" fill="{MINT}" stroke="{BG}" stroke-width="1.5"/>')
-        dx = 12 if idx_pt == 0 else (-8 if idx_pt == len(t_pts) - 1 else 0)
-        parts.append(f'  <text x="{x + dx:.1f}" y="{y - 10:.1f}" text-anchor="middle" fill="{MINT}" font-family="{FONT_MONO}" font-size="10.5" font-weight="600">{v:.1f}</text>')
-    for x, y, v in l_pts:
-        parts.append(f'  <circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="{EMBER}"/>')
-
-    parts.append(f'  <text x="{px + 20}" y="{py + 322}" fill="{SLATE}" font-family="{FONT_SANS}" font-size="11.5">Peak throughput: 57.3 pkg/s at c=16 (0.38 CPU cores used; plateau reflects</text>')
-    parts.append(f'  <text x="{px + 20}" y="{py + 338}" fill="{SLATE}" font-family="{FONT_SANS}" font-size="11.5">atomic fsync writes to local CAS + audit log on cold misses).</text>')
-
-    # Right panel: Memory-Budget Saturation Cards
-    rx, ry0, rw, rh = 592, 92, 416, 354
-    parts.append(f'  <rect x="{rx}" y="{ry0}" width="{rw}" height="{rh}" rx="8" fill="{SURFACE}" stroke="{BORDER}"/>')
-    parts.append(f'  <text x="{rx + 20}" y="{ry0 + 28}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="14" font-weight="700">Memory-Budget Saturation (16 × 4 MiB)</text>')
-    parts.append(f'  <text x="{rx + 20}" y="{ry0 + 46}" fill="{SLATE}" font-family="{FONT_SANS}" font-size="11.5">Proxy reserves 64 MiB for metadata; rest backs archives</text>')
-
-    card_meta = [
-        ("Default (--max-inflight-mb=320)", "256 MiB archive share", MINT, "ALLOW 16/16"),
-        ("Tight (--max-inflight-mb=128)", "64 MiB archive share · queues", AMBER, "ALLOW 16/16"),
-        ("Saturated (--max-inflight-mb=80)", "16 MiB share < archive est.", EMBER, "FAIL-CLOSED 16/16"),
-    ]
-    for i, (sr, (title, sub, col, badge)) in enumerate(zip(sat, card_meta)):
-        cy0 = ry0 + 66 + i * 90
-        parts.append(f'  <rect x="{rx + 18}" y="{cy0}" width="{rw - 36}" height="78" rx="6" fill="#1B1B20" stroke="{col}" stroke-opacity="0.45"/>')
-        parts.append(f'  <text x="{rx + 30}" y="{cy0 + 22}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="12" font-weight="700">{xe(title)}</text>')
-        parts.append(f'  <text x="{rx + rw - 30}" y="{cy0 + 22}" text-anchor="end" fill="{col}" font-family="{FONT_MONO}" font-size="11" font-weight="700">{xe(badge)}</text>')
-        parts.append(f'  <text x="{rx + 30}" y="{cy0 + 41}" fill="{SLATE}" font-family="{FONT_MONO}" font-size="10.5">{xe(sub)}</text>')
-        parts.append(f'  <text x="{rx + 30}" y="{cy0 + 61}" fill="{TEXT}" font-family="{FONT_MONO}" font-size="10.5">p50={sr["p50_ms"]:.1f}ms · spill={sr["peak_spill_disk_mib"]:.1f}MiB · alloc={sr["total_alloc_mib"]:.1f}MiB · GC={sr["num_gc"]} ({sr["gc_pause_total_ms"]:.2f}ms)</text>')
-
-    parts.append(svg_footer(w, h, "Reproduce: go test -tags throughputbench -v ./bench/results"))
-    (CHARTS / "concurrent_throughput.svg").write_text("\n".join(parts), encoding="utf-8")
+def chart(name, title, subtitle, groups, unit, maximum=None):
+    """Grouped horizontal bars share a zero baseline and scale across the figure."""
+    width = 900
+    scale = maximum or max(val for _, rows in groups for _, val, _, _ in rows)
+    height = 99 + sum(47 + 29 * len(rows) for _, rows in groups)
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="title desc">',
+             f'<title id="title">{escape(title)}</title><desc id="desc">{escape(subtitle)}</desc>',
+             '<style>text{font-family:system-ui, sans-serif;fill:#f4f4f5}.muted{fill:#bdc3ce}.val{font-variant-numeric:tabular-nums}</style>',
+             f'<rect width="900" height="{height}" rx="12" fill="#15161a"/>',
+             f'<text x="30" y="40" font-size="25" font-weight="700">{escape(title)}</text>',
+             f'<text x="30" y="67" font-size="15" class="muted">{escape(subtitle)}</text>']
+    y = 104
+    for label, rows in groups:
+        parts.append(f'<text x="30" y="{y}" font-size="16" font-weight="650">{escape(label)}</text>')
+        for series, value, display, color in rows:
+            y += 29
+            require(0 <= value <= scale, f"{name}: invalid bar value")
+            parts.extend([f'<text x="30" y="{y}" font-size="15" class="muted">{escape(series)}</text>',
+                          f'<rect x="240" y="{y-12}" width="440" height="12" rx="3" fill="#2d3139"/>',
+                          f'<rect x="240" y="{y-12}" width="{440*value/scale:.2f}" height="12" rx="3" fill="{color}"/>',
+                          f'<text x="700" y="{y}" font-size="15" class="val">{escape(display + unit)}</text>'])
+        y += 47
+    OUTPUT[ROOT / "assets/charts" / (name + ".svg")] = "\n".join([*parts, "</svg>", ""])
+    return f"![{title}](../assets/charts/{name}.svg)"
 
 
-def build_ecosystem_chart():
-    eco = json.load(open(RESULTS / "ecosystem_packages.json", encoding="utf-8"))
-    bal = json.load(open(RESULTS / "analyzer21_ecosystem_balanced.json", encoding="utf-8"))
+def detection():
+    name = "analyzer21_datadog_eval"
+    data = load(name)
+    lock = data["corpus_lock"]
+    malware, benign = data["malware_details"], data["benign_details"]
+    require({r["sample"] for r in malware} == {r["sample_id"] for r in lock["malicious"]}, "malware identities")
+    require({(r["pkg"], r["prev"], r["next"]) for r in benign} ==
+            {(r["pkg"], r["prev"], r["next"]) for r in lock["benign"]}, "benign identities")
+    for group, hashes in [("malicious", ["zip_sha256", "tgz_sha256"]), ("benign", ["prev_sha256", "next_sha256"])]:
+        require(all(re.fullmatch("[0-9a-f]{64}", r[k]) for r in lock[group] for k in hashes), "missing corpus digest")
+    require(len(malware) == len(lock["malicious"]) == data["dataset_sizes"]["datadog_malware"] and
+            len(benign) == len(lock["benign"]) == data["dataset_sizes"]["benign_pairs"], "corpus counts")
+    rows, groups = [], []
+    measurements = data["separate_measurements"]
+    for label, key, samples, suffix in [
+        ("Standalone malware", "standalone_malware_recall", malware, "det"),
+        ("Benign release pairs", "differential_benign_upgrade_quarantines", benign, "fp"),
+    ]:
+        bars = []
+        for i, (scanner, m) in enumerate(measurements[key].items()):
+            field = scanner.replace("guarddog_all_rules", "guarddog").replace("guarddog_threat_only", "guarddog_threat")
+            count = sum(r[field + "_" + suffix] for r in samples)
+            require((count, len(samples)) == (m["count"], m["total"]), f"{label}/{scanner}: count")
+            title = scanner.replace("douse_", "Douse ").replace("guarddog_", "GuardDog ").replace("_", " ")
+            interval = "–".join(f"{x:.1f}%" for x in m["cp95"])
+            fraction = f"{count}/{len(samples)}"
+            rows.append([label, title, fraction, interval, f"{m['p50_ms']:.1f} / {m['p95_ms']:.1f}"])
+            bars.append((title, 100 * count / len(samples), f"{fraction}  ·  {100*count/len(samples):.0f}%", COLORS[i]))
+        groups.append((label, bars))
+    img = chart("detection_effectiveness", "Detection and upgrade decisions", "Share flagged within each evaluation cohort", groups, "", 100)
+    report = [img, f"Datadog malware was scanned against an empty predecessor (dataset commit `{lock['datadog_commit'][:12]}`). "
+              f"The {len(benign)} benign upgrades use real predecessors. Malware recall on genuine compromised release pairs remains unmeasured. "
+              "The intervals below are exact 95% Clopper–Pearson intervals. With this small benign sample, even zero quarantines leaves substantial uncertainty.",
+              table(["Cohort", "Scanner / profile", "Flagged", "95% interval", "Median / p95 (ms)"], rows),
+              "GuardDog uses single archives. Its two rule filters share one scanner invocation. Douse records time separately for each profile and evaluation condition.",
+              "### Single-version controls",
+              table(["Scanner", "Benign flagged", "Malware flagged", "Median / p95 (ms)"],
+                    [[k.replace("_", " "), f"{v['benign_fp']}/{v['benign_n']}", f"{v['malicious_tp']}/{v['malicious_n']}",
+                      f"{v['p50_ms']:.1f} / {v['p95_ms']:.1f}"] for k, v in data["symmetric_single_version_baseline"].items() if isinstance(v, dict)]),
+              f"Scanner version {data['versions']['guarddog']} (GuardDog). Per-sample decisions, errors, timings, source paths and archive digests are included in {raw(name)}."]
+    rt = data["author_redteam_regression_suite"]
+    report += ["### Synthetic regression fixtures",
+               f"The author-built regression suite quarantined {rt['douse_balanced_detected']}/{rt['total']} in balanced and {rt['douse_strict_detected']}/{rt['total']} in strict. "
+               f"GuardDog flagged {rt['guarddog_all_detected']}/{rt['total']} with all rules. The proxy replay below uses synthetic incident reconstructions and benign controls."]
+    replay = []
+    for mode in ("balanced", "strict", "enforce"):
+        file = "analyzer21_replay_" + mode
+        r = load(file)
+        require(r["all_passed"] and r["error_count"] == 0 and all(x["passed"] for x in r["cases"]), file)
+        replay.append([mode, f"{r['incident_detected']}/{r['incident_total']}", f"{r['benign_allowed']}/{r['benign_total']}", raw(file)])
+    report.append(table(["Replay", "Reconstructions blocked", "Controls allowed", "Evidence"], replay))
+    b = load("analyzer21_bench")
+    report.append(f"Offline fixtures detected {b['MaliciousDetected']}/{b['TotalMalicious']} and flagged {b['BenignFalsePositives']}/{b['TotalBenign']} benign cases. {raw('analyzer21_bench')}")
+    return report
 
-    pkg_to_cat = {p: c["name"] for c in eco["categories"] for p in c["packages"]}
-    cats = {c["name"]: {"allow": 0, "warn": 0, "quar": 0, "err": 0} for c in eco["categories"]}
-    for pair in bal["pairs"]:
-        c = pkg_to_cat.get(pair["package"], "Other")
-        if pair.get("error"):
-            cats[c]["err"] += 1
-        elif pair["decision"] == "ALLOW_FAST_LANE":
-            cats[c]["allow"] += 1
-        elif pair["decision"] == "ALLOW_WARN":
-            cats[c]["warn"] += 1
+
+def latency():
+    name = "analyzer21_install_latency"
+    d = load(name)
+    series = [("npm_cold_cache", "npm cold"), ("npm_warm_cache", "npm warm"),
+              ("douse_cold_cas", "Douse cold CAS"), ("douse_warm_cas", "Douse warm CAS")]
+    rows, groups = [], []
+    for w in d["workloads"]:
+        bars = []
+        for i, (key, label) in enumerate(series):
+            r = w[key]
+            v = r["samples_ms"]
+            require(len(v) == r["n"] == w["iterations"] and min(v) > 0 and
+                    (min(v), median(v), max(v)) == (r["min_ms"], r["median_ms"], r["max_ms"]), key)
+            med = median(v) / 1000
+            rows.append([", ".join(w["packages_requested"]), label, len(v), f"{med:.2f}", f"{min(v)/1000:.2f}–{max(v)/1000:.2f}"])
+            bars.append((label, med, f"{med:.2f}", COLORS[i]))
+        groups.append((w["label"], bars))
+    return [chart("install_latency", "Installation latency", "Median wall time per fresh install directory, seconds", groups, " s"),
+            d["methodology"], table(["Pinned packages", "Mode", "Runs", "Median (s)", "Observed range (s)"], rows),
+            f"Live registry access and CDN conditions affect timings. Node {d['environment']['node']}, npm {d['environment']['npm']}. {runner(d)}",
+            f"Reproduce with `make build && sh bench/results/run_install_latency.sh` on Linux with Node 24. {raw(name)}"]
+
+
+def memory():
+    name = "analyzer21_memory_streaming"
+    d = load(name)
+    groups, rows = [], []
+    for kind, limit in [("lockdiff", 384), ("proxy", 512)]:
+        bars = []
+        for i, (scanner, mb) in enumerate([("baseline", limit), ("candidate", limit), ("baseline", 0), ("candidate", 0)]):
+            matches = [r for r in d["runs"] if (r["workload"], r["scanner"], r["max_memory_mb"]) == (kind, scanner, mb)]
+            require(len(matches) == 1, f"missing or duplicate {kind}/{scanner}/{mb}")
+            r, = matches
+            rss = r["vm_hwm_mib"]
+            require(rss > 0 and r["leftover_temp_files"] == 0, "memory workload failed")
+            label = ("v1.1.0" if scanner == "baseline" else "v1.2.0") + (f" · {mb} MiB" if mb else " · unlimited")
+            bars.append((label, rss, f"{rss:.1f}", COLORS[i % 2]))
+            rows.append([kind, label, f"{rss:.1f}", f"{r['peak_heap_alloc_mib']:.1f}", r["elapsed_ms"], r["leftover_temp_files"]])
+        groups.append((kind, bars))
+    return [chart("memory_streaming", "Peak process memory", "Linux VmHWM in MiB with a matched Go soft heap limit or with the limit disabled", groups, " MiB"),
+            f"Each row runs in a fresh process against a separate fixture registry with {d['fixture_count']} package changes, 16 MiB binary payloads and "
+            f"{d['packument_bytes']/2**20:.1f} MiB package metadata. Lockdiff uses eight workers. The proxy requests eight packages cold and then warm. "
+            "The runner checks HTTP responses, complete bodies and staging cleanup. VmHWM includes the workload driver and loopback client. Heap allocation is sampled every 5 ms.",
+            table(["Workload", "Version · soft limit", "Peak RSS (MiB)", "Sampled peak heap (MiB)", "Wall time (ms)", "Staging files left"], rows),
+            f"Baseline commit `{d['baseline_commit'][:12]}`. Both builds use the same fixture code and toolchain. {runner(d)}",
+            f"Reproduce with `python3 bench/results/run_memory.py` in a Linux checkout with full Git history. {raw(name)}"]
+
+
+def throughput():
+    name = "analyzer21_throughput"
+    d = load(name)
+    rows, bars, sat = [], [], []
+    for r in d["concurrency_sweep"] + d["budget_saturation"]:
+        s = r["status_counts"]
+        expected = "http_502" if r.get("max_inflight_mb") == 80 else "http_200"
+        n = r.get("total_packages", r.get("tarball_count"))
+        require(s[expected] == n and sum(s.values()) == n and r["leftover_temp_files"] == 0, f"HTTP or staging check: {r}")
+        if "total_packages" in r:
+            rate = r["packages_per_sec"]
+            rows.append([r["concurrency"], n, rate, r["p50_ms"], r["p95_ms"], r["p99_ms"], r["cpu_cores_used"]])
+            worker_label = "1 worker" if r["concurrency"] == 1 else f"{r['concurrency']} workers"
+            bars.append((worker_label, rate, f"{rate:.1f}", COLORS[0]))
         else:
-            cats[c]["quar"] += 1
+            sat.append([r["max_inflight_mb"], n, s["http_200"], s["http_502"], s["http_503"], r["p50_ms"],
+                        r["peak_spill_disk_mib"], r["isolated_process_vm_hwm_mib"], r["leftover_temp_files"]])
+    return [chart("concurrent_throughput", "Cold-cache throughput", "Completed package downloads per second at each concurrency", [("Loopback proxy", bars)], " pkg/s"),
+            table(["Workers", "Completed", "Packages/s", "p50 (ms)", "p95 (ms)", "p99 (ms)", "CPU cores"], rows),
+            "Packages have distinct synthetic JavaScript payloads and a fresh store for each worker count. Filesystem sync is a possible contributor to the plateau. No attribution profile was collected.",
+            "### Budget saturation", table(["Budget (MiB)", "Requests", "HTTP 200", "502", "503", "p50 (ms)", "Sampled peak spill (MiB)", "Process RSS (MiB)", "Files left"], sat),
+            "Each budget runs in a separate process. Peak spill is sampled at 5 ms. The final file count is checked before directory cleanup. The raw results also distinguish 403, other HTTP statuses, timeouts, other transport failures and body-read errors.",
+            f"Reproduce on Linux with `go test -tags throughputbench -count=1 -v ./bench/results`. {runner(d)}. {raw(name)}"]
 
-    # Order cleanly: pure JS/AI/MCP/DB first, then opaque Native & WASM binaries
-    ordered = [
-        ("React & Frontend", "react, react-dom, zod, tailwindcss"),
-        ("AI SDKs", "@anthropic-ai/sdk, openai, ai, @google/genai"),
-        ("Backend Frameworks", "express, fastify, hono, koa"),
-        ("Database Clients", "pg, ioredis, mysql2, drizzle-orm"),
-        ("JS Build Tools", "vite, esbuild, typescript, rollup"),
-        ("MCP Servers & SDK", "@modelcontextprotocol/sdk + 3 servers"),
-        ("Native Binaries*", "sharp, @img/sharp-*, @esbuild/*, lightningcss-*"),
-        ("WASM Packages*", "source-map, esbuild-wasm, sharp-wasm32, sql.js"),
-    ]
 
-    w, h = 1040, 540
-    parts = [svg_header(
-        w, h,
-        "Real-World Ecosystem Compatibility (32 Packages · 96 Release Pairs)",
-        "douse calibrate --profile balanced --flow-diff shadow --pairs 3 (Analyzer 21 · 100% completion · 0 operational errors)"
-    )]
+def ecosystem():
+    manifest = load("ecosystem_packages")["categories"]
+    lookup = {p: g["name"] for g in manifest for p in g["packages"]}
+    decisions = ["ALLOW_FAST_LANE", "ALLOW_WARN", "QUARANTINE", "error"]
+    def counts(c):
+        return " / ".join(str(c[k]) for k in decisions)
+    profiles = {}
+    for profile in ("balanced", "strict"):
+        d = load("analyzer21_ecosystem_" + profile)
+        cats = {g["name"]: Counter() for g in manifest}
+        for pair in d["pairs"]:
+            verdict = pair["decision"]
+            require(verdict in decisions, f"unknown verdict {verdict}")
+            cats[lookup[pair["package"]]][verdict] += 1
+        for error in d.get("errors", []):
+            pkg = error.split(": ", 1)[0].rsplit("@", 1)[0]
+            cats[lookup[pkg]]["error"] += 1
+        total = sum(cats.values(), Counter())
+        require(list(total[k] for k in decisions) == [d[k] for k in ("fast_lane_count", "warn_count", "quarantine_count", "error_count")], profile)
+        profiles[profile] = cats
+    groups = {}
+    for k, v in profiles.items():
+        groups[k] = {"All categories": sum(v.values(), Counter()),
+                     "Six software categories": sum((c for g, c in v.items() if g not in ("WASM Packages", "Native Binaries")), Counter())}
+    rows = [[g, counts(groups["balanced"][g]), counts(groups["strict"][g])] for g in groups["balanced"]]
+    rows += [[g, counts(profiles["balanced"][g]), counts(profiles["strict"][g])] for g in profiles["balanced"]]
+    bars = []
+    for profile in profiles:
+        c = groups[profile]["All categories"]
+        bars.append((profile.capitalize() + f" · {c.total()} attempted pairs",
+                     [(label, c[k], str(c[k]), COLORS[i]) for i, (k, label) in enumerate(zip(decisions, ["Fast lane", "Warning", "Quarantine", "Error"]))]))
+    return [chart("ecosystem_compatibility", "Ecosystem compatibility", "Decisions across all curated registry pairs, including failed evaluations", bars, "",
+                  maximum=max(g["All categories"].total() for g in groups.values())),
+            table(["Scope", "Balanced · allow / warn / quarantine / error", "Strict · allow / warn / quarantine / error"], rows),
+            "The six-category subtotal excludes native binaries and WebAssembly. These registry pairs are unlabeled. Decision counts measure policy behavior. Offline calibration omits publication timestamps used by the live native-binary age check. Changed WebAssembly digests can require review.",
+            f"{raw('ecosystem_packages')} · {raw('analyzer21_ecosystem_balanced')} · {raw('analyzer21_ecosystem_strict')}"]
 
-    # Legend
-    ly = 94
-    lx = 32
-    for lbl, col in [("ALLOW_FAST_LANE (72)", MINT), ("ALLOW_WARN (3)", AMBER), ("QUARANTINE (21)", EMBER), ("ERROR (0)", SLATE)]:
-        parts.append(f'  <rect x="{lx}" y="{ly}" width="14" height="14" rx="3" fill="{col}"/>')
-        parts.append(f'  <text x="{lx + 21}" y="{ly + 11}" fill="{TEXT}" font-family="{FONT_SANS}" font-size="12">{lbl}</text>')
-        lx += 190
 
-    bx0, bar_w = 270, 520
-    for i, (disp, pkgs_txt) in enumerate(ordered):
-        cname = disp.rstrip("*")
-        cnt = cats[cname]
-        tot = max(1, cnt["allow"] + cnt["warn"] + cnt["quar"] + cnt["err"])
-        y = 128 + i * 42
-
-        parts.append(f'  <text x="{bx0 - 14}" y="{y + 13}" text-anchor="end" fill="{TEXT}" font-family="{FONT_SANS}" font-size="12.5" font-weight="600">{xe(disp)}</text>')
-        parts.append(f'  <text x="{bx0 - 14}" y="{y + 27}" text-anchor="end" fill="{MUTED}" font-family="{FONT_MONO}" font-size="9.5">{xe(pkgs_txt)}</text>')
-
-        cur_x = bx0
-        for key, col in [("allow", MINT), ("warn", AMBER), ("quar", EMBER)]:
-            n = cnt[key]
-            if n == 0:
-                continue
-            seg_w = (n / tot) * bar_w
-            parts.append(f'  <rect x="{cur_x:.1f}" y="{y + 3}" width="{seg_w:.1f}" height="24" rx="3" fill="{col}" opacity="0.9"/>')
-            if seg_w >= 28:
-                tcol = BG if col in (MINT, AMBER) else TEXT
-                parts.append(f'  <text x="{cur_x + seg_w / 2:.1f}" y="{y + 19}" text-anchor="middle" fill="{tcol}" font-family="{FONT_MONO}" font-size="11" font-weight="700">{n}</text>')
-            cur_x += seg_w
-
-        summary_txt = f"{cnt['allow']}/{tot} allow"
-        if cnt["warn"]:
-            summary_txt += f" · {cnt['warn']} warn"
-        if cnt["quar"]:
-            summary_txt += f" · {cnt['quar']} quar"
-        parts.append(f'  <text x="{bx0 + bar_w + 14}" y="{y + 19}" fill="{SLATE}" font-family="{FONT_MONO}" font-size="11">{summary_txt}</text>')
-
-    # Honest explanatory callout box at bottom
-    parts.append(f'  <rect x="32" y="468" width="976" height="24" rx="4" fill="{SURFACE}" stroke="{BORDER}"/>')
-    parts.append(f'  <text x="44" y="484" fill="{SLATE}" font-family="{FONT_SANS}" font-size="11">*6 JS/AI/MCP/DB categories: 67/72 (93.1%) fast-lane, 2 MCP tool diffs. Recompiled .wasm digests quarantine by design; offline calibrate omits publish dates for 72h native binary guard.</text>')
-
-    parts.append(svg_footer(w, h, "Live npm registry Dec 2, 2026 · bench/results/analyzer21_ecosystem_balanced.json"))
-    (CHARTS / "ecosystem_compatibility.svg").write_text("\n".join(parts), encoding="utf-8")
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    parts = ["<!-- Generated by bench/results/generate_charts.py -->", "# Douse benchmarks",
+             f"{load('analyzer21_datadog_eval')['versions']['douse']} · Analyzer 21. This report combines a pinned scanner evaluation, synthetic fixtures and live npm measurements. Each section links its source data."]
+    for heading, build in [("Detection", detection), ("Install latency", latency), ("Memory", memory),
+                           ("Throughput", throughput), ("Ecosystem compatibility", ecosystem)]:
+        parts.extend(["## " + heading, *build()])
+    parts.extend(["## Reproduce the report", "Run `python bench/results/generate_charts.py` from the checkout. Use `--check` to verify that the report and charts match the stored JSON.",
+                  "[Phase 3 calibration](../bench/phase3/README.md) · [Historical verification](research/VERIFICATION_HISTORY.md)"])
+    OUTPUT[ROOT / "docs/BENCHMARKS.md"] = "\n\n".join(parts) + "\n"
+    for path, content in OUTPUT.items():
+        if args.check:
+            require(path.read_text(encoding="utf-8") == content, f"{path} is stale")
+        else:
+            path.write_text(content, encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":
-    build_detection_chart()
-    build_latency_chart()
-    build_memory_chart()
-    build_throughput_chart()
-    build_ecosystem_chart()
-    print("Generated 5 SVG charts in", CHARTS)
+    main()

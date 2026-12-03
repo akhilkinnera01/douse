@@ -10,6 +10,8 @@ permissions:
 jobs:
   snapshot:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.binary.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -21,9 +23,11 @@ jobs:
           cache: false
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Compare the binary and changelog versions
+        id: binary
         run: |
           tag=$(go run ./cmd/douse version | awk '{print $2}')
           grep -F "## [$tag]" CHANGELOG.md
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
           echo "GORELEASER_CURRENT_TAG=$tag" >> "$GITHUB_ENV"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
@@ -55,6 +59,8 @@ jobs:
 
   install:
     needs: snapshot
+    env:
+      EXPECTED_VERSION: ${{ needs.snapshot.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -73,7 +79,7 @@ jobs:
           archive=$(ls douse_*_"${os}_${arch}".tar.gz)
           grep -F "  $archive" checksums.txt | shasum -a 256 -c -
           tar -xzf "$archive" douse
-          ./douse version | grep -Fx 'douse v1.2.0'
+          ./douse version | grep -Fx "douse $EXPECTED_VERSION"
           ./douse bench --json > smoke.json
           jq -e '.MaliciousDetected == .TotalMalicious and .BenignFalsePositives == 0' smoke.json
       - name: Verify, expand and execute (PowerShell)
@@ -84,7 +90,7 @@ jobs:
           $Expected = (Select-String -Path checksums.txt -Pattern "\s$([regex]::Escape($Archive))$").Line.Split()[0]
           if ((Get-FileHash -Algorithm SHA256 $Archive).Hash -ne $Expected) { throw 'Checksum mismatch' }
           Expand-Archive -Path $Archive -DestinationPath .\douse-bin
-          if ((.\douse-bin\douse.exe version) -ne 'douse v1.2.0') { throw 'Unexpected version' }
+          if ((.\douse-bin\douse.exe version) -ne "douse $env:EXPECTED_VERSION") { throw 'Unexpected version' }
           $r = .\douse-bin\douse.exe bench --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $r.MaliciousDetected -ne $r.TotalMalicious -or $r.BenignFalsePositives -ne 0) { throw 'Benchmark smoke failed' }
 
