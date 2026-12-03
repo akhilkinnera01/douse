@@ -11,8 +11,10 @@ const spec = pkg + '@' + version;
 const root = mkdtempSync(join(tmpdir(), 'douse-packaged-npm-'));
 const npmFlags = ['--ignore-scripts', '--no-audit', '--no-fund'];
 const windows = process.platform === 'win32';
-const cleanConfig = join(root, 'empty.npmrc');
-writeFileSync(cleanConfig, '');
+const userConfig = join(root, 'user.npmrc');
+const globalConfig = join(root, 'global.npmrc');
+writeFileSync(userConfig, '');
+writeFileSync(globalConfig, '');
 
 function npmCommand(tool, args) {
   // Explicit cmd.exe for npm's Windows batch shims; no user-controlled shell arguments.
@@ -22,8 +24,8 @@ function npmCommand(tool, args) {
 function run(label, cmd, args, cwd) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)));
   Object.assign(env, {
-    NPM_CONFIG_USERCONFIG: cleanConfig,
-    NPM_CONFIG_GLOBALCONFIG: cleanConfig,
+    NPM_CONFIG_USERCONFIG: userConfig,
+    NPM_CONFIG_GLOBALCONFIG: globalConfig,
     NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/',
     NPM_CONFIG_CACHE: mkdtempSync(join(root, 'npm-cache-')),
     NPM_CONFIG_FETCH_RETRIES: '0',
