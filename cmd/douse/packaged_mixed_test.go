@@ -57,6 +57,7 @@ func TestPackagedMixedRegistries(t *testing.T) {
 	t.Setenv("npm_config_userconfig", filepath.Join(t.TempDir(), "user.npmrc"))
 	t.Setenv("npm_config_globalconfig", filepath.Join(t.TempDir(), "global.npmrc"))
 	t.Setenv("npm_config_fetch_retries", "0")
+	t.Setenv("npm_config_update_notifier", "false")
 	t.Setenv("npm_config_audit", "false")
 	t.Setenv("npm_config_fund", "false")
 	t.Setenv("npm_config_ignore_scripts", "true")
@@ -153,5 +154,24 @@ func TestPackagedMixedRegistries(t *testing.T) {
 		} else if lock != got {
 			t.Fatal("clean reinstall modified the lockfile")
 		}
+	}
+	// Observe the default upstream directly too. An audit alone would not
+	// reveal a metadata-only disclosure of the private package name.
+	var contactedDefault atomic.Bool
+	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/-/ping" || r.Header.Get("Authorization") != "" {
+			contactedDefault.Store(true)
+		}
+		http.NotFound(w, r)
+	}))
+	defer trap.Close()
+	t.Chdir(t.TempDir())
+	t.Setenv("npm_config_cache", t.TempDir())
+	write("package.json", `{"name":"scoped-only","version":"1.0.0","dependencies":{"@douse-fixture/private-demo":"1.0.0"}}`)
+	write(".npmrc", "@douse-fixture:registry="+reg.URL+"/\n"+strings.TrimPrefix(reg.URL, "http:")+"/:_authToken=${DOUSE_FIXTURE_TOKEN}\n")
+	before := downloads.Load()
+	run(binary, "run", "--data-dir", t.TempDir(), "--allow-private-upstream", "--upstream", trap.URL, "--osv=false", "--", npm, "install")
+	if contactedDefault.Load() || downloads.Load() <= before {
+		t.Fatal("explicit private scope took an unexpected registry route")
 	}
 }

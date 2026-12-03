@@ -857,7 +857,9 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	// the client did not request an abbreviated install-v1+json view. Abbreviated
 	// client responses (e.g. pnpm) omit the `time` map and must never poison the
 	// security metadata cache.
-	if s.cfg.TrackRunSummary && r.Method == http.MethodGet && authScopeHash(r.Header) == "anon" && r.Header.Get("Cookie") == "" {
+	// npm sends Npm-Auth-Type even on anonymous reads; it names the
+	// authentication method. Exclude requests carrying actual credentials.
+	if s.cfg.TrackRunSummary && r.Method == http.MethodGet && r.Header.Get("Authorization") == "" && r.Header.Get("Cookie") == "" && r.Header.Get("Npm-Otp") == "" {
 		s.rememberPublicLockfileBindings(baseURL, meta)
 	}
 	if meta.hasTimeMap || !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
