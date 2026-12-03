@@ -25,7 +25,6 @@ func TestPortableNPMLockfile(t *testing.T) {
 	t.Setenv("npm_config_fund", "false")
 	t.Setenv("npm_config_fetch_retries", "0")
 	t.Setenv("npm_config_ignore_scripts", "true")
-	t.Setenv("npm_config_userconfig", filepath.Join(t.TempDir(), "npmrc"))
 
 	type fixture struct {
 		url       string
@@ -60,11 +59,18 @@ func TestPortableNPMLockfile(t *testing.T) {
 		}
 	}
 	manifest := `{"name":"app","version":"1.0.0","dependencies":{"plain-demo":"1.0.0","@team/private-demo":"1.0.0"}}`
-	project := func() {
+	configDir := t.TempDir()
+	ordinaryConfig := filepath.Join(configDir, "ordinary.npmrc")
+	protectedConfig := filepath.Join(configDir, "protected.npmrc")
+	scopedRoute := "@team:registry=" + scoped.url + "/\n"
+	write(ordinaryConfig, "registry="+primary.url+"/\n"+scopedRoute)
+	// A protected install must get its default registry from the wrapper.
+	write(protectedConfig, "registry=http://127.0.0.1:1/\n"+scopedRoute)
+	project := func(config string) {
 		t.Chdir(t.TempDir())
 		t.Setenv("npm_config_cache", t.TempDir())
+		t.Setenv("npm_config_userconfig", config)
 		write("package.json", manifest)
-		write(".npmrc", "registry="+primary.url+"/\n@team:registry="+scoped.url+"/\n")
 	}
 	protected := func(expectInspection bool, args ...string) {
 		t.Helper()
@@ -78,7 +84,7 @@ func TestPortableNPMLockfile(t *testing.T) {
 			t.Fatalf("missing inspection decision: %s", stderr.String())
 		}
 	}
-	project()
+	project(protectedConfig)
 	write("package.json", `{"name":"app","version":"1.0.0","dependencies":{"plain-demo":"1.0.0"}}`)
 	protected(true, "install")
 	readPackages := func() map[string]json.RawMessage {
@@ -116,7 +122,7 @@ func TestPortableNPMLockfile(t *testing.T) {
 	}
 	// Recreate a stale loopback reference and exercise the offline recovery
 	// command in a checkout containing only manifests and registry config.
-	project()
+	project(ordinaryConfig)
 	token := `"integrity": "` + primary.integrity + `"`
 	legacy := strings.Replace(string(lock), token, `"resolved": "http://127.0.0.1:1/plain-demo/-/plain-demo-1.0.0.tgz",`+"\n      "+token, 1)
 	if legacy == string(lock) {
@@ -130,11 +136,11 @@ func TestPortableNPMLockfile(t *testing.T) {
 	if err != nil || !bytes.Equal(repaired, lock) {
 		t.Fatalf("repair changed unrelated lock data: %v\n%s", err, repaired)
 	}
-	for _, wrapped := range []bool{false, true} {
-		project()
+	for _, config := range []string{ordinaryConfig, protectedConfig} {
+		project(config)
 		write("package-lock.json", string(lock))
 		p, s := primary.downloads.Load(), scoped.downloads.Load()
-		if wrapped {
+		if config == protectedConfig {
 			protected(true, "ci")
 		} else if out, err := exec.Command(npm, "ci").CombinedOutput(); err != nil {
 			t.Fatalf("npm ci: %v\n%s", err, out)
