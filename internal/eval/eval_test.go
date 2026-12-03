@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,8 +35,18 @@ func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
 		t.Errorf("douse recall = %d/11 (%.3f), want 11/11 (1.0)", report.MaliciousDetected, report.Recall)
 	}
 
-	if report.P50ColdMs <= 0 {
-		t.Errorf("P50ColdMs = %f, want > 0", report.P50ColdMs)
+	// A sub-tick measurement can legitimately be zero. Check the reported
+	// median against the 21 fixture measurements instead of clock resolution.
+	cold := make([]float64, len(report.Cases))
+	for i, c := range report.Cases {
+		if c.LatencyMs < 0 {
+			t.Fatalf("%s: negative cold latency %f", c.Name, c.LatencyMs)
+		}
+		cold[i] = c.LatencyMs
+	}
+	slices.Sort(cold)
+	if want := cold[len(cold)/2]; report.P50ColdMs != want {
+		t.Errorf("P50ColdMs = %f, want median %f", report.P50ColdMs, want)
 	}
 	if report.P95ColdMs < report.P50ColdMs {
 		t.Errorf("P95ColdMs (%f) < P50ColdMs (%f)", report.P95ColdMs, report.P50ColdMs)
