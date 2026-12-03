@@ -22,13 +22,11 @@ Douse (rhymes with *house*) is an open-source security gate that examines securi
 
 No mandatory multi-day waiting period for every update. No opaque verdicts. Just inspectable local evidence, digest-bound approvals, and configurable trust decisions in a single zero-dependency Go binary.
 
-<p align="left">
+<p align="center">
   <img alt="Douse terminal demo showing benign install, incident replay quarantine, and SHA-256 audit verification" src="assets/demo.gif" width="840" />
 </p>
 
-> Recorded from real `douse v1.2.0` execution (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce` using synthetic incident reconstructions, and `douse audit --verify`). Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
-
----
+> Recorded from real runs of a pre-release `douse v1.2.0` build (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce` using synthetic incident reconstructions, and `douse audit --verify`). Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
 
 ## The problem
 
@@ -44,16 +42,12 @@ Existing security layers help, but each leaves a distinct gap:
 
 **Trust should depend on what changed, not just how long ago a package was published.**
 
----
-
 ## Why Douse?
 
 Instead of flagging every package that legitimately uses `child_process` or `fetch`, Douse compares the requested release (`v_next`) against an eligible trusted predecessor (`v_prev`) before `npm` installs it:
 
 - **Zero-delta updates** (bug fixes and clean CVE patches introducing no new security-relevant primitives) take the **fast lane** without a forced 72-hour cooldown once tarball integrity, OSV advisory checks, predecessor trust rules, and configured policy checks pass.
 - Douse **quarantines** updates with **suspicious capability jumps** and reports exact `file:line` forensic evidence with a digest-bound approval command. Examples include newly introduced `postinstall` hooks, `binding.gyp` native builds, credential/env access coupled with network egress or execution, recognized download-and-execute patterns, obfuscation + execution, changed native/WASM binaries, or mutated bundled MCP tool instructions.
-
----
 
 ## Installation
 
@@ -64,6 +58,7 @@ Douse ships as a single static Go binary (`CGO_ENABLED=0`, zero third-party Go m
 Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases) once the v1.2.0 Douse release is published. Until then, use the source build below.
 
 **Linux (`amd64` / `arm64`):**
+
 ```bash
 VERSION=1.2.0
 ARCH=amd64 # or arm64
@@ -74,6 +69,7 @@ tar -xzf "douse_${VERSION}_linux_${ARCH}.tar.gz" douse
 ```
 
 **macOS (Apple Silicon `arm64` / Intel `amd64`):**
+
 ```bash
 VERSION=1.2.0
 ARCH=arm64 # or amd64
@@ -84,6 +80,7 @@ tar -xzf "douse_${VERSION}_darwin_${ARCH}.tar.gz" douse
 ```
 
 **Windows (`amd64`, PowerShell):**
+
 ```powershell
 $Version = "1.2.0"
 $Archive = "douse_${Version}_windows_amd64.zip"
@@ -118,8 +115,6 @@ make docker && docker compose up -d
 ```
 
 > Upgrading from `capgate` (`capgate-data` Docker volume, `~/.capgate`, or renamed metrics/webhook headers)? See [Upgrading from capgate](CHANGELOG.md#upgrading-from-capgate). Homebrew and additional package-manager distributions will follow after public release workflows are live.
-
----
 
 ## Quick start
 
@@ -156,8 +151,6 @@ douse replay
 
 See [docs/CLI.md](docs/CLI.md) for the complete command reference and [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for JSON policies, guardrail profiles, and memory limits.
 
----
-
 ## How it works
 
 1. A developer or CI job requests a package through Douse's local registry proxy (`douse run` or `douse start`).
@@ -170,7 +163,7 @@ See [docs/CLI.md](docs/CLI.md) for the complete command reference and [docs/CONF
 
 ```mermaid
 flowchart LR
-    Dev["npm / pnpm / npx"] --> Proxy["douse Proxy"]
+    Dev["npm / pnpm / npx"] --> Proxy["Douse Proxy"]
     Proxy --> Fetch["Streaming Fetch & SRI Verify"]
     Fetch --> Diff["Capability, Binary, Flow & MCP Diff (v_prev → v_next)"]
     OSV["OSV Advisories"] --> Policy["Policy Engine"]
@@ -191,20 +184,23 @@ flowchart LR
 
 > **Important:** An `ALLOW` decision means the release satisfied the configured static policy relative to its predecessor. It is **not** proof that a package is completely free of malicious behavior. Pair Douse with `ignore-scripts`, lockfile pinning, and runtime isolation.
 
----
-
 ## Features
 
 - **Differential release analysis (`ΔCap`):** Tracks 11 static capability classes (`ENV_ACCESS`, `SECRET_PATHS`, `NET_EGRESS`, `CODE_EXEC`, `INSTALL_HOOK`, `PHANTOM_GYP`, `OBFUSCATION`, `MCP_RUG_PULL`, `NATIVE_BINARY`, `DYNAMIC_REFLECTION`, `DOWNLOAD_EXEC`), coupled-file set diffs, and per-path native/WASM binary SHA-256 digests.
-- **Local-first streaming inspection:** Single Go binary with **zero third-party Go module dependencies**; streaming packument parser using a pooled 32 KiB buffer (skipping READMEs/descriptions/dep graphs while retaining version metadata), 1 MiB hybrid spill-to-disk tarball staging, pooled gzip readers that detach input buffers and zero headers on release (regression-tested with Go `runtime.AddCleanup`), and configurable Go soft heap limits (`--max-memory-mb` / `GOMEMLIMIT`).
+- **Local-first streaming inspection:** A single Go binary with **zero third-party Go module dependencies**.
+  - Streaming packument parser with a pooled 32 KiB buffer that skips READMEs, descriptions, and dependency graphs while retaining version metadata.
+  - 1 MiB hybrid spill-to-disk tarball staging.
+  - Pooled gzip readers that detach input buffers and zero headers on release (regression-tested with Go `runtime.AddCleanup`).
+  - Configurable Go soft heap limits (`--max-memory-mb` / `GOMEMLIMIT`).
 - **Configurable admission policies:** Built-in `balanced`, `strict`, and `audit-only` profiles plus strict JSON policies (`--policy`), egress host allowlists, slopsquatting protection, optional OSV advisory checks (`--osv-fail-mode open` by default, or `closed` for CI), and experimental intra-file destination `flow_diff` (`off` | `shadow` | `warn` | `enforce`).
 - **Explainable quarantines:** Exact `file:line` snippets, capability deltas, dependency-path attribution via `douse explain --last`, and deterministic Review IDs (`ds-<12hex>`).
 - **Explicit predecessor trust & digest-bound approvals:** Cold-cache trust rules block rapid double-publish baseline laundering, and `douse approve` pins approvals to exact SHA-512 digests with optional TTLs and revocation.
 - **Tamper-evident audit history:** Append-only SHA-256 hash-chained `audit.jsonl` verified with `douse audit --verify` (detects local edits/truncation; ship events via HMAC-signed `--audit-webhook` to protect against full-file rewrites by a compromised host).
-- **PR lockfile review & scheduled monitoring:** `douse lockdiff` (Git refs, GitHub PR Markdown comments, SARIF 2.1.0, `--compare-profile` dry runs) and `douse scan` (batch OSV + local durable malware marks) with strict CI exit codes (`0` clean / `1` finding / `2` operational error; `douse run` exits `1` on quarantine and otherwise propagates the child command's exit code).
+- **PR lockfile review & scheduled monitoring:**
+  - `douse lockdiff` reviews Git refs and emits GitHub PR Markdown comments, SARIF 2.1.0, and `--compare-profile` dry runs.
+  - `douse scan` checks the lockfile in batch against OSV and local durable malware marks.
+  - Strict CI exit codes: `0` clean, `1` finding, `2` operational error. `douse run` exits `1` on quarantine and otherwise propagates the child command's exit code.
 - **Bundled MCP inspection:** Statically diffs `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `mcp.json`, and literal MCP tool schemas/annotations before `npx` runs.
-
----
 
 ## Comparison
 
@@ -222,15 +218,13 @@ Douse complements advisory scanners, hosted package firewalls, and package-manag
 
 See the full 11-dimension, dated, and sourced comparison in [docs/COMPARISON.md](docs/COMPARISON.md).
 
----
-
 ## Benchmarks
 
-The Analyzer 21 report covers standalone malware detection, decisions on genuine benign upgrades, install latency with cold and warm caches, peak memory, throughput and registry compatibility. It includes the full compatibility matrix, sample sizes, uncertainty and reproduction commands. [Benchmark report](docs/BENCHMARKS.md) · [Raw results](bench/results/)
+The Analyzer 21 report covers standalone malware detection, decisions on genuine benign upgrades, install latency with cold and warm caches, peak memory, throughput and registry compatibility. It includes the full compatibility matrix, sample sizes, uncertainty and reproduction commands.
+
+[Benchmark report](docs/BENCHMARKS.md) · [Raw results](bench/results/)
 
 ![Standalone malware detections and benign upgrade quarantines](assets/charts/detection_effectiveness.svg)
-
----
 
 ## Limitations
 
@@ -246,8 +240,6 @@ Douse is a fast static admission gate. Runtime JavaScript sandboxing, antivirus 
 
 Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model, trust boundaries, and residual risks.
 
----
-
 ## Documentation
 
 | Document | Purpose |
@@ -261,21 +253,17 @@ Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model,
 | [docs/CI_RECIPES.md](docs/CI_RECIPES.md) | Copy-pasteable GitHub Actions workflows for `lockdiff`, `scan`, and `doctor` |
 | [docs/FLOWDIFF.md](docs/FLOWDIFF.md) | Experimental destination flow-diff modes, tiers, and calibration gates |
 | [docs/CASE_STUDIES.md](docs/CASE_STUDIES.md) | Engineering failure → fix → proof narratives (`v0.2.0`–`v1.2.0`) |
-| [docs/WHITEPAPER.md](docs/WHITEPAPER.md) | Historical `v0.8.0` technical report and formal $\Delta\text{Cap}^+$ model |
+| [docs/WHITEPAPER.md](docs/WHITEPAPER.md) | Historical `v0.8.0` technical report and formal `ΔCap⁺` model |
 | [docs/research/VERIFICATION_HISTORY.md](docs/research/VERIFICATION_HISTORY.md) | Archived Phase 1 verification tables and `v0.4.0`–`v0.8.0` milestones |
 | [ROADMAP.md](ROADMAP.md) | Active engineering and public launch roadmap |
 | [CHANGELOG.md](CHANGELOG.md) | Chronological release history (`v0.4.0`–`v1.2.0`) |
 | **Architecture Decision Records** | [ADR-001](docs/adr/ADR-001-zero-wait-capability-delta.md) · [ADR-002](docs/adr/ADR-002-go-zero-dep-cas-jsonl.md) · [ADR-003](docs/adr/ADR-003-static-lexer-over-sandbox.md) · [ADR-004](docs/adr/ADR-004-mcp-rugpull-defense.md) · [ADR-005](docs/adr/ADR-005-pypi-ml-ecosystem-roadmap.md) |
-
----
 
 ## Contributing
 
 Contributions, false-positive reports, and evasion probes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local development, race/fuzz testing, and PR guidelines.
 
 To report a security vulnerability in Douse itself, please follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
-
----
 
 ## License
 
