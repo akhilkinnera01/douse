@@ -302,27 +302,30 @@ When running wrapped installs locally or in CI (`douse run -- npm install ...`),
 
 ## Packaged npm smoke tests
 
-Release validation runs on pull requests targeting `main` and can be run manually
-on a release-candidate ref. It builds the snapshot archives, verifies and extracts
-the matching archive on each Windows, macOS, and Linux runner, then exercises the
-packaged CLI using pinned Node and npm versions. The job reports the versions and
-labels failures by platform and scenario. It does not replace the existing Linux
-source-build compatibility suite.
+Cross-platform packaged validation runs in `.github/workflows/release-validation.yml`
+on pull requests targeting `main` and via manual `workflow_dispatch` on release
+candidates (while `.github/workflows/ci.yml` runs Go race/fuzz/staticcheck/govulncheck,
+hardened Docker smoke, and Linux live benign `npm install` + `scan` + `doctor`
+gates on every PR and `main` push).
 
-The packaged smoke runs a benign install and the resulting executable, checks
-lockfile integrity and portable registry references, and tries ordinary and
-protected `npm ci` from separate fresh directories and caches. It also checks a
-separate protected `npx` invocation. Each protected success requires an audit
-decision for the pinned tarball in that invocation's own store. On Windows,
-`cmd.exe` launches the npm/npx batch shims without exposing credentials.
+The release validation matrix builds GoReleaser snapshot archives, verifies
+SHA-256 checksums and CycloneDX SBOMs, extracts the matching archive on fresh
+`ubuntu-latest`, `macos-latest`, and `windows-latest` runners, pins and reports
+Node (`24.12.0`) and npm (`11.17.0`), and runs three packaged suites with
+platform-labeled diagnostics:
 
-Local equivalent after unpacking the appropriate archive and selecting the Node
+| Suite | Scope | Runs on PRs | Runs on Release Candidates |
+| --- | --- | :---: | :---: |
+| `scripts/ci/packaged-npm-smoke.mjs` | Protected public install, installed CLI run, portable lockfile check, independent ordinary & protected `npm ci` (with Douse audit routing assertions), and protected `npx` (via `cmd.exe` shims on Windows) | Yes (Linux, macOS, Windows) | Yes (Linux, macOS, Windows) |
+| `TestPackagedMixedRegistries` | Mixed public + authenticated `@scope:registry` routing with disposable per-runner credentials, zero credential leaks in logs/lockfiles, offline lockfile preservation, and default-proxy isolation on scoped-only installs | Yes (Linux, macOS, Windows) | Yes (Linux, macOS, Windows) |
+| `TestPackagedOutageAndRecovery` | Pre-run effective npm config rejection (`.npmrc`, `NPM_CONFIG_REGISTRY`, CLI `--registry`, custom `--upstream`), OSV advisory outage & recovery under `--osv-fail-mode closed` (required + optional deps exiting `2`) and `open` (`osv_status: unavailable`), and registry outage & recovery (scoped registry, packaged `douse run` upstream `502` -> exit `2` -> recovery, and packaged `douse start` + `npm` `503` -> recovery) | Yes (Linux, macOS, Windows) | Yes (Linux, macOS, Windows) |
+
+Local equivalents after unpacking the appropriate archive and selecting the Node
 and npm versions in the workflow:
 
 ```sh
 node scripts/ci/packaged-npm-smoke.mjs ./douse
+DOUSE_TEST_PACKAGED_BINARY="$PWD/douse" go test -v -count=1 -run '^(TestPackagedMixedRegistries|TestPackagedOutageAndRecovery)$' ./cmd/douse
 ```
 
-On Windows, supply the path to `douse.exe` instead. This suite tests the public
-npm registry only; it does not attest to authenticated scoped-registry behavior
-or advisory-service and registry outage recovery.
+On Windows, supply the absolute path to `douse.exe` instead.
