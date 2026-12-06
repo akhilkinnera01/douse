@@ -178,7 +178,7 @@ func TestValidateEffectiveNPMRunConfigStubbed(t *testing.T) {
 	})
 
 	t.Run("unsupported_replace_registry_host_rejected", func(t *testing.T) {
-		for _, val := range []string{"", "always", "never", "artifactory.corp.internal"} {
+		for _, val := range []string{"", "always", "never", "NPMJS", "Npmjs", " npmjs ", "artifactory.corp.internal"} {
 			npmConfigProbeHook = func(_ context.Context, _, _ string, _ []string, _ []string, sentinel string) (npmProbeResult, error) {
 				return npmProbeResult{
 					effective: npmEffectiveConfig{Registry: "https://registry.npmjs.org/", ReplaceRegistryHost: val},
@@ -377,8 +377,8 @@ func TestValidateEffectiveNPMRunConfigRealNPM(t *testing.T) {
 	})
 
 	t.Run("replace_registry_host_overrides_rejected", func(t *testing.T) {
-		// .npmrc override (`always` or `never` or custom host).
-		for _, val := range []string{"always", "never", "private.example.invalid"} {
+		// .npmrc override (`always`, `never`, case variants, or custom host).
+		for _, val := range []string{"always", "never", "NPMJS", "Npmjs", "private.example.invalid"} {
 			dir := t.TempDir()
 			t.Chdir(dir)
 			if err := os.WriteFile("package.json", []byte(`{"name":"rrh","version":"1.0.0"}`), 0o600); err != nil {
@@ -393,24 +393,24 @@ func TestValidateEffectiveNPMRunConfigRealNPM(t *testing.T) {
 			}
 		}
 
-		// Environment variable override.
+		// Environment variable overrides (including case variants).
 		dir := t.TempDir()
 		t.Chdir(dir)
-		envAlways := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"), "NPM_CONFIG_REPLACE_REGISTRY_HOST=always")
-		if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "ci"}, envAlways); err == nil {
-			t.Fatal("expected NPM_CONFIG_REPLACE_REGISTRY_HOST=always to be rejected")
-		}
-		envNever := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"), "NPM_CONFIG_REPLACE_REGISTRY_HOST=never")
-		if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "ci"}, envNever); err == nil {
-			t.Fatal("expected NPM_CONFIG_REPLACE_REGISTRY_HOST=never to be rejected")
+		for _, val := range []string{"always", "never", "NPMJS", "Npmjs"} {
+			envVal := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"), "NPM_CONFIG_REPLACE_REGISTRY_HOST="+val)
+			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "ci"}, envVal); err == nil {
+				t.Fatalf("expected NPM_CONFIG_REPLACE_REGISTRY_HOST=%q to be rejected", val)
+			}
 		}
 
-		// CLI flag spellings (double, single, and triple hyphen).
+		// CLI flag spellings (double, single, and triple hyphen, including case variants).
 		envClean := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"))
 		for _, args := range [][]string{
 			{npmBin, "ci", "--replace-registry-host=always"},
 			{npmBin, "ci", "-replace-registry-host", "always"},
 			{npmBin, "ci", "---replace-registry-host=never"},
+			{npmBin, "ci", "--replace-registry-host=NPMJS"},
+			{npmBin, "ci", "-replace-registry-host=Npmjs"},
 			{npxBin, "--yes", "--replace-registry-host=always", "semver"},
 		} {
 			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", args, envClean); err == nil {
@@ -418,7 +418,7 @@ func TestValidateEffectiveNPMRunConfigRealNPM(t *testing.T) {
 			}
 		}
 
-		// Explicit replace-registry-host=npmjs remains allowed.
+		// Explicit exact replace-registry-host=npmjs remains allowed.
 		envNPMJS := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"), "NPM_CONFIG_REPLACE_REGISTRY_HOST=npmjs")
 		if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "ci"}, envNPMJS); err != nil {
 			t.Fatalf("expected replace-registry-host=npmjs to be allowed, got %v", err)

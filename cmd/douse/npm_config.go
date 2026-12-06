@@ -446,13 +446,13 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 		)
 	}
 
-	if !strings.EqualFold(strings.TrimSpace(res.effective.ReplaceRegistryHost), "npmjs") {
+	if res.effective.ReplaceRegistryHost != "npmjs" {
 		gotVal := redactDiagnosticText(res.effective.ReplaceRegistryHost)
 		if gotVal == "" {
 			gotVal = "(empty)"
 		}
 		return npmRunPlan{}, fmt.Errorf(
-			"unsupported effective npm replace-registry-host %q: douse run requires replace-registry-host=npmjs in v1.2.0 ('always' can route private locked tarballs to the public registry, while 'never' or custom hostnames can bypass Douse on canonical public lockfiles); remove replace-registry-host overrides (.npmrc, NPM_CONFIG_REPLACE_REGISTRY_HOST, or CLI flags)",
+			"unsupported effective npm replace-registry-host %q: douse run requires exact replace-registry-host=npmjs in v1.2.0 ('always' can route private locked tarballs to the public registry, while 'never', case variants, or custom hostnames can bypass Douse on canonical public lockfiles); remove replace-registry-host overrides (.npmrc, NPM_CONFIG_REPLACE_REGISTRY_HOST, or CLI flags)",
 			gotVal,
 		)
 	}
