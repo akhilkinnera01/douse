@@ -299,3 +299,33 @@ When running wrapped installs locally or in CI (`douse run -- npm install ...`),
 5. Live `/healthz` reachability of a configured local proxy (when routing through Douse)
 6. End-to-end in-process loopback proxy self-check (verifying benign `200` and coupled-behavior `403 QUARANTINE`)
 7. Live reachability of `api.osv.dev` (disable with `--osv=false` in air-gapped environments)
+
+## Packaged npm smoke tests
+
+Cross-platform packaged validation runs in `.github/workflows/release-validation.yml`
+on pull requests targeting `main` and via manual `workflow_dispatch` on release
+candidates (while `.github/workflows/ci.yml` runs Go race/fuzz/staticcheck/govulncheck,
+hardened Docker smoke, and Linux live benign `npm install` + `scan` + `doctor`
+gates on every PR and `main` push).
+
+The release validation matrix builds GoReleaser snapshot archives, verifies
+SHA-256 checksums and CycloneDX SBOMs, extracts the matching archive on fresh
+`ubuntu-latest`, `macos-latest`, and `windows-latest` runners, pins and reports
+Node (`24.12.0`) and npm (`11.17.0`), and runs three packaged suites with
+platform-labeled diagnostics:
+
+| Suite | Scope | Runs on PRs | Runs on Release Candidates |
+| --- | --- | :---: | :---: |
+| `scripts/ci/packaged-npm-smoke.mjs` | Protected public install, installed CLI run, portable lockfile check, independent ordinary & protected `npm ci` (with Douse audit routing assertions), and protected `npx` (via `cmd.exe` shims on Windows) | Yes (Linux, macOS, Windows) | Yes (Linux, macOS, Windows) |
+| `TestPackagedMixedRegistries` | Mixed public + authenticated `@scope:registry` routing with disposable per-runner credentials, zero credential leaks in logs/lockfiles, offline lockfile preservation, and default-proxy isolation on scoped-only installs | Yes (Linux, macOS, Windows) | Yes (Linux, macOS, Windows) |
+| `TestPackagedOutageAndRecovery` | Pre-run effective npm config rejection (`.npmrc`, `NPM_CONFIG_REGISTRY`, CLI `--registry`, custom `--upstream`), OSV advisory outage & recovery under `--osv-fail-mode closed` (required + optional deps exiting `2`) and `open` (`osv_status: unavailable`), and registry outage & recovery (scoped registry, packaged `douse run` upstream `502` -> exit `2` -> recovery, and packaged `douse start` + `npm` `503` -> recovery) | Yes (Linux, macOS, Windows) | Yes (Linux, macOS, Windows) |
+
+Local equivalents after unpacking the appropriate archive and selecting the Node
+and npm versions in the workflow:
+
+```sh
+node scripts/ci/packaged-npm-smoke.mjs ./douse
+DOUSE_TEST_PACKAGED_BINARY="$PWD/douse" go test -v -count=1 -run '^(TestPackagedMixedRegistries|TestPackagedOutageAndRecovery)$' ./cmd/douse
+```
+
+On Windows, supply the absolute path to `douse.exe` instead.

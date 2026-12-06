@@ -42,6 +42,63 @@ Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`12
 douse run [flags] -- <command> [args...]
 ```
 
+**Public npm scope & pre-run validation (v1.2.0).** For wrapped `npm` and `npx`
+commands (including Windows `cmd.exe /c npm|npx` batch shims), `douse run` is
+scoped to the public npm registry (`https://registry.npmjs.org`). Before
+starting npm, Douse delegates configuration resolution directly to npm itself
+(`npm config list --json` and `npm prefix` with the wrapped command's arguments
+before `--`, honoring `.npmrc`, environment variables such as
+`NPM_CONFIG_REGISTRY`, `--userconfig`, `--globalconfig`, `--prefix`/`-C`,
+`--local`/`--no-global`, and npm's CLI flag spellings) and exits `2` before npm
+runs or modifies files if:
+- `--upstream` is set to a non-public registry URL,
+- npm's effective default `registry` is not `https://registry.npmjs.org`,
+- npm's effective `replace-registry-host` is not `npmjs` (`always` can redirect
+  private locked tarballs to Douse's public upstream, and `never` or custom
+  hostnames can bypass Douse on canonical `registry.npmjs.org` lockfiles), or
+- any CLI argument before `--` overrides `NPM_CONFIG_REGISTRY` (for example
+  `--registry`, `--reg`, `-reg`, `-registry`, or `---registry`; for `npx`,
+  place executed-command flags after `--`).
+
+For custom or private default registries, run a persistent proxy with
+`douse start --upstream ... --public-base-url ...` instead of `douse run`.
+
+**npm lockfiles.** After npm exits, Douse checks `npm-shrinkwrap.json`,
+`package-lock.json`, and `node_modules/.package-lock.json` in npm's resolved
+project prefix (including `--prefix`, `-C`, `NPM_CONFIG_PREFIX`, and
+subdirectories; skipped for `--global` installs). For the default public
+registry, it removes a generated `resolved` field only when the exact listener
+URL, package, version, and SHA-512 integrity match canonical anonymous
+`https://registry.npmjs.org` metadata issued by that Douse process. npm resolves
+that version through its effective registry on the next clean install. The
+version, integrity, existing private registry pins, and other lockfile fields
+are preserved. This does not prove inspection of a download served from npm's
+own cache; check Douse audit decisions for inspection evidence.
+
+An explicit `@scope:registry` mapping sends npm directly to that endpoint.
+For inspection of that scope, route it through a dedicated `douse start`
+endpoint. Keep credentials scoped to the intended registry origin and path.
+
+If a lockfile still contains an unverified current-listener URL (for example, a
+tarball hosted on a separate CDN outside canonical `registry.npmjs.org` paths)
+or cannot be safely updated, Douse retains the lockfile untouched and exits `2`.
+Projects written outside npm's resolved prefix (for example by a shell wrapper
+that changes directories) are outside the post-install check.
+
+Douse cannot attest a dead listener from an earlier run. To recover an existing
+legacy lockfile containing a dead `127.0.0.1:<port>` entry:
+1. Verify each affected public entry's `version` and `integrity` (SHA-512 SRI)
+   against trusted `registry.npmjs.org` metadata (or reviewed Git history).
+2. Restore only the verified public entry—either restore its canonical
+   `https://registry.npmjs.org/...` URL or remove only that entry's dead
+   loopback `resolved` field—while keeping all private/scoped `resolved` URLs
+   and `integrity` hashes intact.
+3. Verify the recovered lockfile with clean fresh-cache ordinary `npm ci` and
+   protected `douse run -- npm ci`.
+
+Never bulk-strip `resolved` URLs from a mixed lockfile: that can discard the
+only mapping that keeps a private package name on its intended registry.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--upstream` | `https://registry.npmjs.org` | Upstream npm registry URL |
@@ -52,6 +109,7 @@ douse run [flags] -- <command> [args...]
 | `--ignore-scripts` | `true` | Inject `NPM_CONFIG_IGNORE_SCRIPTS=true` into the wrapped command |
 | `--fail-on-quarantine` | `true` | Exit `1` if any package is quarantined during the run, even if the wrapped command exits `0` |
 | `--osv` | `true` | Enable OSV advisory lookups (`MAL-*` malware quarantine and CVE context) |
+| `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials) |
 | `--osv-fail-mode` | `open` | Behavior on OSV lookup failure (`open` records `unavailable`; `closed` returns HTTP `503`) |
 | `--fail-mode` | `closed` | Predecessor fetch failure policy (`closed` or `open`) |
 | `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors (set `false` for private registries lacking a `time` map) |

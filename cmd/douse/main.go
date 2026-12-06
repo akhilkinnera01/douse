@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -39,6 +40,10 @@ const version = "v1.2.0"
 // runSlowCheckAfter controls how long a single package check in `douse run`
 // may take before printing a single-line progress message on stderr.
 var runSlowCheckAfter = 3 * time.Second
+
+// runTestHTTPClient optionally overrides the upstream HTTP client inside
+// `douse run` for deterministic in-process Go tests. Always nil in production.
+var runTestHTTPClient *http.Client
 
 type lockedWriter struct {
 	mu sync.Mutex
@@ -151,8 +156,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `douse — zero-wait capability-delta security proxy for npm
 
 Usage:
-  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
+  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
+  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
   douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--json|--sarif|--markdown]
@@ -184,6 +189,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
+	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
@@ -254,7 +260,11 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 
 	var osvClient *osv.Client
 	if *enableOSV {
-		osvClient = osv.NewClient(osv.Options{})
+		validOSVURL, err := validateOSVURL(*osvURL)
+		if err != nil {
+			return err
+		}
+		osvClient = osv.NewClient(osv.Options{BaseURL: validOSVURL})
 	}
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
 	if err != nil {
@@ -320,6 +330,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
+	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
@@ -372,6 +383,36 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	var validOSVURL string
+	if *enableOSV {
+		validOSVURL, err = validateOSVURL(*osvURL)
+		if err != nil {
+			if jsonLogs {
+				logger.Error("douse run rejected configuration", "event", "run_config_rejected", "exit_code", 2, "error", err.Error())
+				return exitCodeError{code: 2}
+			}
+			return exitCodeError{code: 2, msg: err.Error()}
+		}
+	}
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	callerEnv := os.Environ()
+	runPlan, err := validateEffectiveNPMRunConfig(sigCtx, *upstream, cmdArgs, callerEnv)
+	if err != nil {
+		if jsonLogs {
+			logger.Error("douse run rejected configuration", "event", "run_config_rejected", "exit_code", 2, "error", err.Error())
+			return exitCodeError{code: 2}
+		}
+		return exitCodeError{code: 2, msg: err.Error()}
+	}
+
+	effectiveUpstream := *upstream
+	if proxy.IsCanonicalPublicNPMRegistry(effectiveUpstream) {
+		effectiveUpstream = "https://registry.npmjs.org"
+	}
+
 	auditSink, err := buildAuditSink(*auditWebhook, *auditWebhookSecretEnv, *auditWebhookTokenEnv, *auditWebhookAllowPrivate, logger)
 	if err != nil {
 		return err
@@ -395,7 +436,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	var osvClient *osv.Client
 	if *enableOSV {
-		osvClient = osv.NewClient(osv.Options{})
+		osvClient = osv.NewClient(osv.Options{BaseURL: validOSVURL})
 	}
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
 	if err != nil {
@@ -411,7 +452,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	effectiveFailMode := normalizeFailMode(*failMode, proxy.FailClosed)
 	effectiveOSVFailMode := normalizeFailMode(*osvFailMode, proxy.FailOpen)
 	srv, err := proxy.NewServer(proxy.Config{
-		UpstreamURL:                   *upstream,
+		UpstreamURL:                   effectiveUpstream,
 		ListenAddr:                    ln.Addr().String(),
 		PublicBaseURL:                 proxyURL,
 		Store:                         st,
@@ -435,7 +476,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 			}
 			fmt.Fprintf(safeStderr, "[douse] %s for %s@%s...\n", stage, pkg, ver)
 		},
-		Logger: logger,
+		HTTPClient: runTestHTTPClient,
+		Logger:     logger,
 	})
 	if err != nil {
 		_ = ln.Close()
@@ -448,22 +490,26 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		srvErrCh <- srv.StartListener(ln)
 	}()
 
-	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	cmd := exec.CommandContext(sigCtx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = safeStderr
-	env := os.Environ()
-	env = setEnvVar(env, "NPM_CONFIG_REGISTRY", proxyURL)
-	env = setEnvVar(env, "npm_config_registry", proxyURL)
+	env := setNPMConfigEnvVar(callerEnv, "NPM_CONFIG_REGISTRY", proxyURL)
 	if *ignoreScripts {
-		env = setEnvVar(env, "NPM_CONFIG_IGNORE_SCRIPTS", "true")
-		env = setEnvVar(env, "npm_config_ignore_scripts", "true")
+		env = setNPMConfigEnvVar(env, "NPM_CONFIG_IGNORE_SCRIPTS", "true")
+	}
+	if runPlan.isNPM && !hasEnvVarCaseInsensitive(callerEnv, "NPM_CONFIG_UPDATE_NOTIFIER") {
+		// Suppress npm's background update-notifier fetch (GET /npm) inside the
+		// ephemeral wrapper unless explicitly configured; otherwise npm can exit
+		// while that request is still in flight and cancel it mid-proxy.
+		env = setNPMConfigEnvVar(env, "NPM_CONFIG_UPDATE_NOTIFIER", "false")
 	}
 	cmd.Env = env
 
+	var beforeLocks map[string]bool
+	if !runPlan.isGlobal {
+		beforeLocks = snapshotRunLockfiles(runPlan.lockRoot, proxyURL)
+	}
 	cmdErr := cmd.Run()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -472,8 +518,13 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	serveErr := <-srvErrCh
 	proxyErr := errors.Join(shutdownErr, serveErr)
 
+	var lockErr error
+	if !runPlan.isGlobal && srv.RunSummary().Metrics.RequestsTotal > 0 {
+		lockErr = normalizeRunLockfiles(runPlan.lockRoot, beforeLocks, proxyURL, srv.PublicLockfileBinding)
+	}
+
 	summary := srv.RunSummary()
-	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, summary, *failOnQuarantine)
+	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, *failOnQuarantine)
 	summaryCtx := runSummaryContext{
 		Profile:          strings.ToLower(strings.TrimSpace(*profile)),
 		FlowDiff:         string(engine.FlowDiffMode()),
@@ -484,6 +535,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		ChildExitCode:    childCode,
 		ExitCode:         finalCode,
 		ProxyErr:         proxyErr,
+		LockfileErr:      lockErr,
+		LockRoot:         runPlan.lockRoot,
 	}
 	if jsonLogs {
 		logRunSummaryJSON(logger, summary, summaryCtx, cmdErr)
@@ -493,7 +546,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	return finalErr
 }
 
-func resolveRunExit(cmdErr, proxyErr error, summary proxy.RunSummary, failOnQuarantine bool) (childCode int, finalCode int, finalErr error) {
+func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, failOnQuarantine bool) (childCode int, finalCode int, finalErr error) {
 	if cmdErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(cmdErr, &exitErr) {
@@ -511,6 +564,9 @@ func resolveRunExit(cmdErr, proxyErr error, summary proxy.RunSummary, failOnQuar
 	if proxyErr != nil {
 		return 0, 2, exitCodeError{code: 2}
 	}
+	if lockErr != nil {
+		return 0, 2, exitCodeError{code: 2}
+	}
 	return 0, 0, nil
 }
 
@@ -524,6 +580,8 @@ type runSummaryContext struct {
 	ChildExitCode    int
 	ExitCode         int
 	ProxyErr         error
+	LockfileErr      error
+	LockRoot         string
 }
 
 func formatRunRefusalTarget(ref proxy.RunRefusal) string {
@@ -541,7 +599,7 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 		return
 	}
 	level := slog.LevelInfo
-	if ctx.ExitCode != 0 || ctx.ProxyErr != nil || summary.HasUnresolvedRefusals() || summary.HasUnresolvedQuarantines() {
+	if ctx.ExitCode != 0 || ctx.ProxyErr != nil || ctx.LockfileErr != nil || summary.HasUnresolvedRefusals() || summary.HasUnresolvedQuarantines() {
 		level = slog.LevelError
 	} else if len(summary.Warned) > 0 || summary.WarnedOmitted > 0 || summary.WarnedOverflowEvents > 0 {
 		level = slog.LevelWarn
@@ -570,6 +628,9 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 	if ctx.ProxyErr != nil {
 		attrs = append(attrs, slog.String("proxy_error", ctx.ProxyErr.Error()))
 	}
+	if ctx.LockfileErr != nil {
+		attrs = append(attrs, slog.String("lockfile_error", ctx.LockfileErr.Error()))
+	}
 	logger.LogAttrs(context.Background(), level, "douse run summary", attrs...)
 }
 
@@ -593,7 +654,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	fmt.Fprintf(w, "[douse] %s | profile=%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
 		version, ctx.Profile, ctx.FlowDiff, osvState, ctx.FailMode)
 
-	if summary.TarballDecisions == 0 && !hasRefusals && !hasQuarantines && ctx.ProxyErr == nil {
+	if summary.TarballDecisions == 0 && !hasRefusals && !hasQuarantines && ctx.ProxyErr == nil && ctx.LockfileErr == nil {
 		if m.RequestsTotal == 0 {
 			fmt.Fprintln(w, "[douse] npm made no registry requests. Douse inspected no downloads on this run.")
 		} else {
@@ -602,7 +663,11 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		return
 	}
 
-	var lfGraph = loadOptionalLockfileGraph("package-lock.json")
+	lockPath := "package-lock.json"
+	if strings.TrimSpace(ctx.LockRoot) != "" {
+		lockPath = filepath.Join(ctx.LockRoot, "package-lock.json")
+	}
+	var lfGraph = loadOptionalLockfileGraph(lockPath)
 
 	quarCount := max(summary.UnresolvedQuarantines, len(summary.Quarantined))
 	if hasQuarantines {
@@ -638,10 +703,10 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		if cmdErr == nil {
 			if ctx.FailOnQuarantine {
 				fmt.Fprintln(w, "  Exiting 1 because Douse blocked package(s) during this install. Pass --fail-on-quarantine=false to intentionally accept an incomplete install.")
-			} else if !hasRefusals && ctx.ProxyErr == nil {
+			} else if !hasRefusals && ctx.ProxyErr == nil && ctx.LockfileErr == nil {
 				fmt.Fprintln(w, "  Allowing exit 0 because --fail-on-quarantine=false was explicitly set.")
 			} else {
-				fmt.Fprintln(w, "  Not failing on quarantined package(s) because --fail-on-quarantine=false was set; unresolved inspection or proxy errors still fail this run.")
+				fmt.Fprintln(w, "  Not failing on quarantined package(s) because --fail-on-quarantine=false was set; unresolved inspection, proxy, or lockfile errors still fail this run.")
 			}
 		}
 	}
@@ -670,6 +735,13 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		fmt.Fprintf(w, "[douse] ERROR: Local proxy did not shut down cleanly: %v\n", ctx.ProxyErr)
 		if cmdErr == nil && ctx.ExitCode == 2 && !hasRefusals {
 			fmt.Fprintln(w, "  Exiting 2 because in-flight proxy inspections may not have finished before shutdown.")
+		}
+	}
+
+	if ctx.LockfileErr != nil {
+		fmt.Fprintf(w, "[douse] ERROR: Lockfile normalization failed: %v\n", ctx.LockfileErr)
+		if cmdErr == nil && ctx.ExitCode == 2 && !hasRefusals && ctx.ProxyErr == nil {
+			fmt.Fprintln(w, "  Exiting 2 because the lockfile could not be verified as portable.")
 		}
 	}
 
@@ -734,17 +806,6 @@ func splitFlagsAndCommand(fs *flag.FlagSet, args []string) ([]string, error) {
 		return nil, err
 	}
 	return fs.Args(), nil
-}
-
-func setEnvVar(env []string, key, val string) []string {
-	prefix := key + "="
-	for i, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
-			env[i] = prefix + val
-			return env
-		}
-	}
-	return append(env, prefix+val)
 }
 
 func validateQuotaLimits(cache, audit, inflight int64) error {
