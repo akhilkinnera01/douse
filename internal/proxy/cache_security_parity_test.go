@@ -4,17 +4,22 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/akhilkinnera01/douse/internal/capability"
 	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/store"
 )
 
@@ -199,6 +204,239 @@ func TestWarmCacheEnforcesArchiveDownloadAuthParity(t *testing.T) {
 	revokedStatus, revokedBody := doAuthGet(t, tgzURL, "Bearer user-a")
 	if revokedStatus != http.StatusBadGateway || !strings.Contains(string(revokedBody), "403") {
 		t.Fatalf("revoked User A on warm cache: status=%d body=%s, want 502 (upstream 403)", revokedStatus, revokedBody)
+	}
+}
+
+func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
+	tgz := buildTestTarball(t, "pub-npm-hdr", "1.0.0", nil, map[string]string{
+		"index.js": "module.exports = 1;\n",
+	})
+	var headCount atomic.Int64
+	var getCount atomic.Int64
+	var reg *httptest.Server
+	reg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pub-npm-hdr":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      "pub-npm-hdr",
+				"dist-tags": map[string]string{"latest": "1.0.0"},
+				"time":      map[string]string{"1.0.0": time.Now().Add(-10 * 24 * time.Hour).UTC().Format(time.RFC3339)},
+				"versions": map[string]any{
+					"1.0.0": map[string]any{
+						"name":    "pub-npm-hdr",
+						"version": "1.0.0",
+						"dist": map[string]string{
+							"tarball":   reg.URL + "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz",
+							"integrity": sriSHA512(tgz),
+						},
+					},
+				},
+			})
+		case "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz":
+			if r.Method == http.MethodHead {
+				headCount.Add(1)
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			getCount.Add(1)
+			_, _ = w.Write(tgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer reg.Close()
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{
+		UpstreamURL:          reg.URL,
+		Store:                st,
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	doReq := func(authHeader string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, ts.URL+"/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// npm always sends Npm-Auth-Type even on anonymous public requests.
+		req.Header.Set("Npm-Auth-Type", "web")
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// Cold + warm anonymous requests with Npm-Auth-Type: web must not mark the
+	// artifact AuthGated or trigger upstream HEAD probes on warm CAS hits.
+	if code := doReq(""); code != http.StatusOK {
+		t.Fatalf("cold public status=%d, want 200", code)
+	}
+	if code := doReq(""); code != http.StatusOK {
+		t.Fatalf("warm public status=%d, want 200", code)
+	}
+	if getCount.Load() != 1 || headCount.Load() != 0 {
+		t.Fatalf("expected 1 GET and 0 HEAD probes for anonymous Npm-Auth-Type: web, got GET=%d HEAD=%d", getCount.Load(), headCount.Load())
+	}
+
+	// An authenticated request with Authorization + Npm-Auth-Type MUST still verify via HEAD.
+	if code := doReq("Bearer real-token"); code != http.StatusOK {
+		t.Fatalf("warm authenticated status=%d, want 200", code)
+	}
+	if headCount.Load() != 1 {
+		t.Fatalf("expected 1 HEAD probe when Authorization header is present, got %d", headCount.Load())
+	}
+}
+
+func TestDiskConditionalPackumentCacheAndAuthIsolation(t *testing.T) {
+	tgzV1 := buildTestTarball(t, "cond-pack", "1.0.0", nil, map[string]string{"index.js": "exports.v=1;\n"})
+	tgzV2 := buildTestTarball(t, "cond-pack", "1.0.1", nil, map[string]string{"index.js": "exports.v=2;\n"})
+
+	var curETag atomic.Value
+	curETag.Store(`W/"v1"`)
+	var full200s atomic.Int64
+	var full304s atomic.Int64
+	var abbr200s atomic.Int64
+	var abbr304s atomic.Int64
+	var reg *httptest.Server
+	reg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cond-pack":
+			etag := curETag.Load().(string)
+			isAbbr := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1")
+			if r.Header.Get("Authorization") == "" && r.Header.Get("If-None-Match") == etag {
+				if isAbbr {
+					abbr304s.Add(1)
+				} else {
+					full304s.Add(1)
+				}
+				w.Header().Set("ETag", etag)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if isAbbr {
+				abbr200s.Add(1)
+			} else {
+				full200s.Add(1)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", etag)
+			versions := map[string]any{
+				"1.0.0": map[string]any{
+					"name": "cond-pack", "version": "1.0.0",
+					"dist": map[string]string{"tarball": reg.URL + "/cond-pack/-/cond-pack-1.0.0.tgz", "integrity": sriSHA512(tgzV1)},
+				},
+			}
+			times := map[string]string{"1.0.0": "2020-01-01T00:00:00Z"}
+			latest := "1.0.0"
+			if etag == `W/"v2"` {
+				versions["1.0.1"] = map[string]any{
+					"name": "cond-pack", "version": "1.0.1",
+					"dist": map[string]string{"tarball": reg.URL + "/cond-pack/-/cond-pack-1.0.1.tgz", "integrity": sriSHA512(tgzV2)},
+				}
+				times["1.0.1"] = "2020-02-01T00:00:00Z"
+				latest = "1.0.1"
+			}
+			doc := map[string]any{"name": "cond-pack", "dist-tags": map[string]string{"latest": latest}, "versions": versions}
+			if !isAbbr {
+				doc["time"] = times
+			}
+			_ = json.NewEncoder(w).Encode(doc)
+		case "/cond-pack/-/cond-pack-1.0.0.tgz":
+			_, _ = w.Write(tgzV1)
+		case "/cond-pack/-/cond-pack-1.0.1.tgz":
+			_, _ = w.Write(tgzV2)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer reg.Close()
+
+	dataDir := t.TempDir()
+	newServer := func() *Server {
+		t.Helper()
+		st, err := store.New(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL:          reg.URL,
+			Store:                st,
+			FailMode:             FailClosed,
+			AllowPrivateUpstream: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv
+	}
+
+	// 1. Fresh Server #1: downloads full + abbreviated packument (200 OK) and caches with ETag.
+	s1 := newServer()
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/cond-pack", nil)
+	req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	w := httptest.NewRecorder()
+	s1.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || abbr200s.Load() != 1 {
+		t.Fatalf("s1 abbr packument: code=%d abbr200s=%d", w.Code, abbr200s.Load())
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/cond-pack/-/cond-pack-1.0.0.tgz", nil)
+	w = httptest.NewRecorder()
+	s1.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || full200s.Load() != 1 {
+		t.Fatalf("s1 tarball: code=%d full200s=%d", w.Code, full200s.Load())
+	}
+
+	// 2. Fresh Server #2 (simulating a new ephemeral `douse run` sharing dataDir):
+	//    Both abbreviated packument and full security packument MUST revalidate via 304!
+	s2 := newServer()
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/cond-pack", nil)
+	req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	w = httptest.NewRecorder()
+	s2.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || abbr304s.Load() != 1 || w.Header().Get("X-Douse-Packument-Cache") != "REVALIDATED" {
+		t.Fatalf("s2 abbr revalidation failed: code=%d abbr304s=%d hdr=%q", w.Code, abbr304s.Load(), w.Header().Get("X-Douse-Packument-Cache"))
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/cond-pack/-/cond-pack-1.0.0.tgz", nil)
+	w = httptest.NewRecorder()
+	s2.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || full304s.Load() != 1 || full200s.Load() != 1 {
+		t.Fatalf("s2 full security revalidation failed: code=%d full304s=%d full200s=%d", w.Code, full304s.Load(), full200s.Load())
+	}
+
+	// 3. Authenticated request MUST bypass disk cache (never send anonymous ETag or share disk cache).
+	s3 := newServer()
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/cond-pack/-/cond-pack-1.0.0.tgz", nil)
+	req.Header.Set("Authorization", "Bearer tenant-secret")
+	w = httptest.NewRecorder()
+	s3.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || full200s.Load() != 2 || full304s.Load() != 1 {
+		t.Fatalf("authenticated request must bypass anonymous disk packument cache: code=%d full200s=%d full304s=%d", w.Code, full200s.Load(), full304s.Load())
+	}
+
+	// 4. Upstream publishes 1.0.1 (ETag changes to W/"v2"): fresh Server #4 gets 200 OK immediately (zero staleness).
+	curETag.Store(`W/"v2"`)
+	s4 := newServer()
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/cond-pack/-/cond-pack-1.0.1.tgz", nil)
+	w = httptest.NewRecorder()
+	s4.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || full200s.Load() != 3 {
+		t.Fatalf("new upstream ETag must refresh immediately: code=%d full200s=%d", w.Code, full200s.Load())
 	}
 }
 
@@ -572,5 +810,198 @@ func TestWarmCacheManifestIdentityParity(t *testing.T) {
 	defer legacyTS.Close()
 	if stCode, body := doAuthGet(t, legacyTS.URL+"/pkg-b/-/pkg-b-1.0.0.tgz", ""); stCode != http.StatusBadGateway || !strings.Contains(string(body), "manifest identity check failed") {
 		t.Fatalf("legacy AnalyzerVersion mismatched pkg-b: status=%d body=%s, want 502 manifest identity check failed", stCode, body)
+	}
+}
+
+func TestLockfilePrewarmCoalescingAndPrivacy(t *testing.T) {
+	pkgs := []string{"pub-a", "pub-b", "pub-c", "pub-d"}
+	tarballs := make(map[string][]byte, len(pkgs))
+	for _, p := range pkgs {
+		tarballs[p] = buildTestTarball(t, p, "1.0.0", nil, map[string]string{"index.js": "module.exports = 1;\n"})
+	}
+
+	var (
+		regMu       sync.Mutex
+		regPaths    []string
+		pack304s    atomic.Int32
+		osvBatch    atomic.Int32
+		osvQuery    atomic.Int32
+		osvPrivate  atomic.Int32
+		osvSeenPkgs sync.Map
+	)
+
+	var reg *httptest.Server
+	reg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		regMu.Lock()
+		regPaths = append(regPaths, r.URL.Path)
+		regMu.Unlock()
+		for _, p := range pkgs {
+			switch r.URL.Path {
+			case "/" + p:
+				etag := `W/"` + p + `-v1"`
+				if r.Header.Get("If-None-Match") == etag {
+					pack304s.Add(1)
+					w.Header().Set("ETag", etag)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("ETag", etag)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name":      p,
+					"dist-tags": map[string]string{"latest": "1.0.0"},
+					"versions": map[string]any{
+						"1.0.0": map[string]any{
+							"name":    p,
+							"version": "1.0.0",
+							"dist": map[string]string{
+								"tarball":   reg.URL + "/" + p + "/-/" + p + "-1.0.0.tgz",
+								"integrity": sriSHA512(tarballs[p]),
+							},
+						},
+					},
+					"time": map[string]string{"1.0.0": "2020-01-01T00:00:00Z"},
+				})
+				return
+			case "/" + p + "/-/" + p + "-1.0.0.tgz":
+				_, _ = w.Write(tarballs[p])
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	defer reg.Close()
+
+	osvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/querybatch" {
+			osvBatch.Add(1)
+			var req struct {
+				Queries []struct {
+					Package struct {
+						Name string `json:"name"`
+					} `json:"package"`
+					Version string `json:"version"`
+				} `json:"queries"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			results := make([]map[string]any, len(req.Queries))
+			for i, q := range req.Queries {
+				if strings.Contains(q.Package.Name, "private") {
+					osvPrivate.Add(1)
+				}
+				osvSeenPkgs.Store(q.Package.Name+"@"+q.Version, true)
+				results[i] = map[string]any{}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+			return
+		}
+		osvQuery.Add(1)
+		_, _ = w.Write([]byte(`{"vulns":[]}`))
+	}))
+	defer osvSrv.Close()
+
+	// Write a package-lock.json mixing 4 public packages + 1 private registry package.
+	lockDir := t.TempDir()
+	lockPath := filepath.Join(lockDir, "package-lock.json")
+	lockPackages := map[string]any{
+		"": map[string]any{"name": "demo", "version": "1.0.0"},
+		"node_modules/@corp/private-secret": map[string]any{
+			"version":  "2.0.0",
+			"resolved": "https://private.corp.invalid/@corp/private-secret/-/private-secret-2.0.0.tgz",
+		},
+	}
+	for _, p := range pkgs {
+		lockPackages["node_modules/"+p] = map[string]any{
+			"version":  "1.0.0",
+			"resolved": reg.URL + "/" + p + "/-/" + p + "-1.0.0.tgz",
+		}
+	}
+	lockRaw, err := json.Marshal(map[string]any{"lockfileVersion": 3, "packages": lockPackages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPath, lockRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prime CAS + anonymous disk packument cache via Server #1 (no lockfile prewarm).
+	dataDir := t.TempDir()
+	st1, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, err := NewServer(Config{
+		UpstreamURL:          reg.URL,
+		Store:                st1,
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pkgs {
+		w := httptest.NewRecorder()
+		s1.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/"+p+"/-/"+p+"-1.0.0.tgz", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("prime %s failed: %d", p, w.Code)
+		}
+	}
+	_ = s1.Shutdown(context.Background())
+
+	// Server #2 with LockfilePath: must NOT fire before any request arrives.
+	st2, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := NewServer(Config{
+		UpstreamURL:          reg.URL,
+		Store:                st2,
+		OSVClient:            osv.NewClient(osv.Options{BaseURL: osvSrv.URL, Timeout: 2 * time.Second}),
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
+		LockfilePath:         lockPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if osvBatch.Load() != 0 || pack304s.Load() != 0 {
+		t.Fatalf("prewarm fired with zero incoming requests: osvBatch=%d pack304s=%d", osvBatch.Load(), pack304s.Load())
+	}
+
+	// Send requests for all 4 public packages; first anonymous request triggers
+	// pre-warm, coalescing all 4 OSV checks into 1 /v1/querybatch and revalidating
+	// all 4 disk-cached packuments via 304 without ever leaking the private package.
+	for _, p := range pkgs {
+		w := httptest.NewRecorder()
+		s2.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/"+p+"/-/"+p+"-1.0.0.tgz", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("warm %s failed: %d", p, w.Code)
+		}
+	}
+	_ = s2.Shutdown(context.Background())
+
+	if osvPrivate.Load() != 0 {
+		t.Fatalf("prewarm leaked private package to OSV (%d times)", osvPrivate.Load())
+	}
+	regMu.Lock()
+	for _, p := range regPaths {
+		if strings.Contains(p, "private-secret") {
+			regMu.Unlock()
+			t.Fatalf("prewarm leaked private package to upstream registry: %s", p)
+		}
+	}
+	regMu.Unlock()
+	if pack304s.Load() < int32(len(pkgs)) {
+		t.Fatalf("expected >=%d conditional 304 revalidations, got %d", len(pkgs), pack304s.Load())
+	}
+	if osvBatch.Load() != 1 {
+		t.Fatalf("expected 1 coalesced /v1/querybatch call from lockfile prewarm, got batch=%d query=%d", osvBatch.Load(), osvQuery.Load())
+	}
+	for _, p := range pkgs {
+		if _, ok := osvSeenPkgs.Load(p + "@1.0.0"); !ok {
+			t.Fatalf("expected %s@1.0.0 to be checked via /v1/querybatch", p)
+		}
 	}
 }

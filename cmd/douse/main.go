@@ -458,6 +458,11 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	proxyURL := "http://" + ln.Addr().String()
 
+	var lockfilePrewarmPath string
+	if runPlan.isNPM && !runPlan.isGlobal && runPlan.lockRoot != "" && isNPMLockfileInstallCommand(cmdArgs) {
+		lockfilePrewarmPath = filepath.Join(runPlan.lockRoot, "package-lock.json")
+	}
+
 	effectiveFailMode := normalizeFailMode(*failMode, proxy.FailClosed)
 	effectiveOSVFailMode := normalizeFailMode(*osvFailMode, proxy.FailOpen)
 	srv, err := proxy.NewServer(proxy.Config{
@@ -477,6 +482,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		AllowPrivateUpstream:          *allowPrivate,
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
 		TrackRunSummary:               true,
+		LockfilePath:                  lockfilePrewarmPath,
 		SlowCheckAfter:                runSlowCheckAfter,
 		OnSlowCheck: func(pkg, ver, stage string) {
 			if jsonLogs {

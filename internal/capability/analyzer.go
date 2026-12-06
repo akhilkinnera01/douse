@@ -20,7 +20,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/model"
 )
 
-const maxPooledTokens = 65536
+const maxPooledTokens = 262144
 
 type fileScratch struct {
 	tokens []lexer.Token

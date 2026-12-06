@@ -41,7 +41,7 @@ func (s *Server) ensurePrevFingerprint(
 			s:           s,
 			pkg:         pkg,
 			versions:    meta.versions,
-			candidates:  listPreviousVersions(pkg, targetVer, meta.versions, s.isDisallowedBaseline),
+			candidates:  listPreviousVersions(pkg, targetVer, meta.versions, s.disallowedBaselineChecker(pkg)),
 			authHeaders: authHeaders,
 			authScope:   authScope,
 			unavailable: map[string]bool{},
@@ -193,7 +193,9 @@ func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCh
 		return candidateCheck{step: stepNext}
 	}
 
-	// 2. Fetch and fingerprint the unseen predecessor (state = OBSERVED until verified).
+	// 2. Fetch and fingerprint the unseen predecessor (state = OBSERVED until verified),
+	//    overlapping its OSV malware check with the download and inspection.
+	prevOSVCh := s.startBaselineMalware(ctx, pkg, prevMeta.version)
 	fp, err := s.fetchPredecessorFingerprint(ctx, pkg, prevMeta, w.authHeaders, w.authScope)
 	if err != nil {
 		s.metrics.prevFetchErrors.Add(1)
@@ -211,7 +213,7 @@ func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCh
 	//    advisory, just as neither does for the requested version: a
 	//    baseline that holds the payload would let the next copy of it
 	//    through as zero delta.
-	malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevMeta.version)
+	malID, osvStatus, err := s.finishBaselineMalware(pkg, prevMeta.version, <-prevOSVCh)
 	if err != nil {
 		return candidateCheck{step: stepFail, err: err}
 	}
@@ -377,6 +379,38 @@ func (s *Server) recordCandidate(rec model.DecisionRecord, ifAbsent bool) error 
 	return nil
 }
 
+// disallowedBaselineChecker returns a per-package closure equivalent to
+// isDisallowedBaseline that snapshots pkg's stored decisions once instead of
+// running a stat-validated store lookup for every historical version in a large
+// packument (e.g. 700+ versions of vite).
+func (s *Server) disallowedBaselineChecker(pkg string) func(p, v, h string) bool {
+	pkgDecisions, err := s.cfg.Store.GetPackageDecisions(pkg)
+	if err != nil {
+		return s.isDisallowedBaseline
+	}
+	return func(p, v, h string) bool {
+		if s.isVersionQuarantined(p, v, h) || s.cfg.Engine.IsBlocked(p, v) {
+			return true
+		}
+		rec, ok := pkgDecisions[v]
+		if !ok {
+			return false
+		}
+		if rec.State == model.TrustRevoked || rec.State == model.TrustWarned {
+			if rec.State == model.TrustWarned {
+				if app, appErr := s.cfg.Store.GetApproval(p, v); appErr == nil && app != nil && !app.IsExpired(time.Now()) && (rec.SHA512 == "" || app.SHA512 == rec.SHA512) {
+					return false
+				}
+			}
+			return true
+		}
+		if rec.State == model.TrustQuarantined {
+			return s.isVersionQuarantined(p, v, rec.SHA512)
+		}
+		return false
+	}
+}
+
 // isDisallowedBaseline reports whether pkg@version may not serve as a
 // baseline: it is quarantined, blocked or revoked, or it was only allowed with
 // a warning and has no SHA-512 approval.
@@ -439,9 +473,10 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 		}
 	}
 	slices.SortFunc(aged, func(a, b string) int { return compareSemver(b, a) })
+	isDisallowed := s.disallowedBaselineChecker(pkg)
 	looked := 0
 	for _, ver := range aged {
-		if s.isDisallowedBaseline(pkg, ver, "") {
+		if isDisallowed(pkg, ver, "") {
 			continue
 		}
 		if looked == maxAgedReleaseLookups {
@@ -1040,11 +1075,12 @@ func (s *Server) loadContinuityAnchor(
 		}
 	}
 
+	anchorOSVCh := s.startBaselineMalware(ctx, pkg, anchorMeta.version)
 	anchorFP, err := s.fetchPredecessorFingerprint(ctx, pkg, *anchorMeta, authHeaders, authScope)
 	if err != nil {
 		return nil, false, "", err
 	}
-	malID, _, err := s.baselineMalware(ctx, pkg, anchorFP.Version)
+	malID, _, err := s.finishBaselineMalware(pkg, anchorFP.Version, <-anchorOSVCh)
 	if err != nil {
 		return nil, false, "", err
 	}

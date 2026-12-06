@@ -56,6 +56,17 @@ func (b *byteBudget) Limit() int64 {
 	return b.limit
 }
 
+// HasHeadroom reports whether the budget currently has at least minFree bytes
+// unallocated and no waiters queued.
+func (b *byteBudget) HasHeadroom(minFree int64) bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.waiters.Len() == 0 && b.limit-b.inUse >= minFree
+}
+
 // ScanReservation estimates the memory budget weight required to scan a
 // compressed archive of size compressed bytes under limits.
 func ScanReservation(compressed int, limits tarball.Limits) int64 {

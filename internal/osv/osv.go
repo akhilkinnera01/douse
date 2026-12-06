@@ -33,10 +33,13 @@ const (
 	// advisory whose ID is not a valid OSV ID and is therefore not listed.
 	InvalidIDLabel = "(invalid ID)"
 
-	maxResponseBytes = 2 << 20 // 2 MiB bounded read
-	maxQueryPages    = 16
-	maxCacheEntries  = 4096
-	maxIDLength      = 64
+	maxResponseBytes  = 2 << 20 // 2 MiB bounded read
+	maxQueryPages     = 16
+	maxCacheEntries   = 4096
+	maxIDLength       = 64
+	microBatchWindow  = 6 * time.Millisecond
+	microBatchMinSize = 4
+	microBatchMaxSize = 64
 )
 
 // Options configures an OSV Client.
@@ -88,6 +91,13 @@ type Client struct {
 
 	mu    sync.RWMutex
 	cache map[string]cacheEntry
+
+	batchUnsupported atomic.Bool
+	batchMu          sync.Mutex
+	batchQueue       []*batchWaiter
+	batchScheduled   bool
+	batchFull        chan struct{}
+	inflight         map[string]*inflightLookup
 
 	httpRequests atomic.Int64
 	cacheHits    atomic.Int64
@@ -144,7 +154,7 @@ func NewClient(opts Options) *Client {
 		if base, ok := http.DefaultTransport.(*http.Transport); ok {
 			tr := base.Clone()
 			tr.MaxIdleConns = 64
-			tr.MaxIdleConnsPerHost = 16
+			tr.MaxIdleConnsPerHost = 32
 			transport = tr
 		}
 		httpClient = &http.Client{Timeout: timeout, Transport: transport}
@@ -157,6 +167,7 @@ func NewClient(opts Options) *Client {
 		httpClient: httpClient,
 		now:        time.Now,
 		cache:      make(map[string]cacheEntry),
+		inflight:   make(map[string]*inflightLookup),
 	}
 }
 
@@ -186,7 +197,22 @@ func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, e
 		c.cacheHits.Add(1)
 		return cached, nil
 	}
+	if entry := c.getInflight(key); entry != nil {
+		select {
+		case <-entry.done:
+			return entry.adv.clone(), entry.err
+		case <-ctx.Done():
+			return Advisories{}, ctx.Err()
+		}
+	}
+	if c.batchUnsupported.Load() {
+		return c.lookupSingle(ctx, pkg, version)
+	}
+	return c.lookupMicroBatched(ctx, pkg, version)
+}
 
+func (c *Client) lookupSingle(ctx context.Context, pkg, version string) (Advisories, error) {
+	key := pkg + "@" + version
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 

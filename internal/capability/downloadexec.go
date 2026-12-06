@@ -239,13 +239,17 @@ type dxPatName struct {
 	key string
 }
 
+const (
+	dxFlagParamsOpen uint8 = 1 << iota
+	dxFlagFuncBody
+)
+
 type dxAnalysis struct {
 	toks           []lexer.Token
 	match          []int32
 	parent         []int32
 	funcAt         []int32
-	paramsOpen     map[int]bool
-	funcBodies     map[int]bool
+	tokFlags       []uint8
 	funcs          []dxFunc
 	binds          []dxBinding
 	order          []int // binding indices by declaration position
@@ -278,7 +282,7 @@ func findDownloadExecWithCandidates(tokens []lexer.Token, net, exec, sink bool) 
 	if !exec && !runFlow {
 		return nil
 	}
-	a := newDXAnalysis(tokens)
+	a := newDXAnalysisMode(tokens, runFlow)
 	a.run(exec, runFlow)
 	return a.findings
 }
@@ -371,26 +375,38 @@ func isModuleSpecifierAt(tokens []lexer.Token, i int) bool {
 }
 
 func newDXAnalysis(tokens []lexer.Token) *dxAnalysis {
+	return newDXAnalysisMode(tokens, true)
+}
+
+func newDXAnalysisMode(tokens []lexer.Token, runFlow bool) *dxAnalysis {
 	a := &dxAnalysis{
 		toks:           tokens,
 		budget:         32*len(tokens) + 100000,
 		requireAliases: collectRequireAliases(tokens),
-		promiseTaint:   map[int]uint8{},
-		seen:           map[string]bool{},
+	}
+	if runFlow {
+		a.promiseTaint = map[int]uint8{}
 	}
 	a.matchBrackets()
 	a.findFunctions()
 	a.collectBindings()
 	a.indexBindings()
 	a.collectCalls()
-	a.collectAssignments()
+	if runFlow {
+		a.collectAssignments()
+	}
 	a.annotateBindings()
-	a.linkCallbacks()
+	if runFlow {
+		a.linkCallbacks()
+	}
 	return a
 }
 
 func (a *dxAnalysis) add(line int, reason string) {
 	key := fmt.Sprintf("%d\x00%s", line, reason)
+	if a.seen == nil {
+		a.seen = map[string]bool{}
+	}
 	if a.seen[key] || len(a.findings) >= maxDownloadExecFindings {
 		return
 	}
@@ -404,7 +420,7 @@ func (a *dxAnalysis) matchBrackets() {
 	n := len(a.toks)
 	a.match = make([]int32, n)
 	a.parent = make([]int32, n)
-	var stack []int32
+	stack := make([]int32, 0, 64)
 	for i := 0; i < n; i++ {
 		a.match[i] = -1
 		top := int32(-1)
@@ -600,9 +616,8 @@ func (a *dxAnalysis) skipType(from int) int {
 func (a *dxAnalysis) findFunctions() {
 	t := a.toks
 	n := len(t)
-	a.paramsOpen = map[int]bool{}
-	a.funcBodies = map[int]bool{}
-	var found []dxFunc
+	a.tokFlags = make([]uint8, n)
+	found := make([]dxFunc, 0, n/64+16)
 	for i := 0; i < n; i++ {
 		tok := t[i]
 		switch {
@@ -668,6 +683,7 @@ func (a *dxAnalysis) findFunctions() {
 	for i := range a.funcAt {
 		a.funcAt[i] = -1
 	}
+	a.funcs = found[:0]
 	for _, f := range found {
 		if f.end <= f.start || a.funcAt[f.start] >= 0 {
 			continue
@@ -675,10 +691,10 @@ func (a *dxAnalysis) findFunctions() {
 		f.argOf = -1
 		a.funcAt[f.start] = int32(len(a.funcs))
 		if t[f.paramsFrom].Value == "(" {
-			a.paramsOpen[f.paramsFrom] = true
+			a.tokFlags[f.paramsFrom] |= dxFlagParamsOpen
 		}
 		if f.block {
-			a.funcBodies[f.bodyFrom] = true
+			a.tokFlags[f.bodyFrom] |= dxFlagFuncBody
 		}
 		a.funcs = append(a.funcs, f)
 	}
@@ -784,6 +800,11 @@ func (a *dxAnalysis) addBinding(name string, declIdx, from, to, initFrom, initTo
 func (a *dxAnalysis) collectBindings() {
 	t := a.toks
 	n := len(t)
+	initBinds := len(a.funcs)*2 + n/32 + 16
+	if initBinds > n+16 {
+		initBinds = n + 16
+	}
+	a.binds = make([]dxBinding, 0, initBinds)
 	for fi := range a.funcs {
 		f := &a.funcs[fi]
 		for _, p := range a.paramNames(f.paramsFrom, f.paramsTo) {
@@ -901,7 +922,7 @@ func (a *dxAnalysis) collectDeclarators(kw int) {
 func (a *dxAnalysis) declScope(kw int, isVar bool) (int, int) {
 	n := len(a.toks)
 	for q := int(a.parent[kw]); q >= 0; q = int(a.parent[q]) {
-		if a.toks[q].Value != "{" || (isVar && !a.funcBodies[q]) {
+		if a.toks[q].Value != "{" || (isVar && a.tokFlags[q]&dxFlagFuncBody == 0) {
 			continue
 		}
 		if m := a.matchOf(q); m >= 0 {
@@ -1100,17 +1121,39 @@ func (a *dxAnalysis) listItems(open, close int) [][2]int {
 
 // indexBindings builds, per name, the bindings sorted by scope with the
 // innermost enclosing binding of each, for scope-aware name resolution.
+// Backing slices are carved from flat arenas to avoid O(distinct names) small
+// heap allocations on large bundles.
 func (a *dxAnalysis) indexBindings() {
-	a.names = make(map[string]*dxNameIndex, len(a.binds)/2+1)
+	nb := len(a.binds)
+	counts := make(map[string]int, nb/2+1)
+	for i := range a.binds {
+		counts[a.binds[i].name]++
+	}
+	a.names = make(map[string]*dxNameIndex, len(counts))
+	arena := make([]dxNameIndex, len(counts))
+	idsArena := make([]int, nb)
+	parentArena := make([]int, nb)
+	slot := 0
+	off := 0
+	for name, cnt := range counts {
+		ix := &arena[slot]
+		ix.ids = idsArena[off : off : off+cnt]
+		ix.parent = parentArena[off : off+cnt : off+cnt]
+		a.names[name] = ix
+		slot++
+		off += cnt
+	}
 	for i := range a.binds {
 		ix := a.names[a.binds[i].name]
-		if ix == nil {
-			ix = &dxNameIndex{}
-			a.names[a.binds[i].name] = ix
-		}
 		ix.ids = append(ix.ids, i)
 	}
-	for _, ix := range a.names {
+	var stack []int
+	for i := range arena {
+		ix := &arena[i]
+		if len(ix.ids) == 1 {
+			ix.parent[0] = -1
+			continue
+		}
 		sort.SliceStable(ix.ids, func(p, q int) bool {
 			bp, bq := &a.binds[ix.ids[p]], &a.binds[ix.ids[q]]
 			if bp.from != bq.from {
@@ -1121,8 +1164,7 @@ func (a *dxAnalysis) indexBindings() {
 			}
 			return ix.ids[p] < ix.ids[q]
 		})
-		ix.parent = make([]int, len(ix.ids))
-		var stack []int
+		stack = stack[:0]
 		for k, id := range ix.ids {
 			b := &a.binds[id]
 			for len(stack) > 0 {
@@ -1139,7 +1181,7 @@ func (a *dxAnalysis) indexBindings() {
 			stack = append(stack, k)
 		}
 	}
-	a.order = make([]int, len(a.binds))
+	a.order = make([]int, nb)
 	for i := range a.order {
 		a.order[i] = i
 	}
@@ -1165,6 +1207,7 @@ func (a *dxAnalysis) resolve(name string, pos int) int {
 
 // collectCalls records every call site in token order.
 func (a *dxAnalysis) collectCalls() {
+	a.calls = make([]dxCall, 0, len(a.toks)/16+16)
 	for i, tok := range a.toks {
 		if tok.Kind == lexer.TokenPunct && tok.Value == "(" {
 			if c, ok := a.callAt(i); ok {
@@ -1185,7 +1228,7 @@ func (a *dxAnalysis) callAtOpen(p int) *dxCall {
 // callAt describes the call whose argument list opens at p.
 func (a *dxAnalysis) callAt(p int) (dxCall, bool) {
 	t := a.toks
-	if p == 0 || a.paramsOpen[p] {
+	if p == 0 || a.tokFlags[p]&dxFlagParamsOpen != 0 {
 		return dxCall{}, false
 	}
 	cl := a.matchOf(p)

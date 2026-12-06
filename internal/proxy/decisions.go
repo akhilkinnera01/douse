@@ -642,6 +642,46 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 	deliverStart := time.Now()
 	defer func() { addElapsedNs(&s.telemetry.tarballDeliverNs, deliverStart) }()
 
+	if res.body != nil {
+		size := int64(len(res.body))
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Douse-Decision", string(res.decision.Decision))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			const chunkSize = 32 << 10
+			var written int64
+			for off := 0; off < len(res.body); off += chunkSize {
+				end := off + chunkSize
+				if end > len(res.body) {
+					end = len(res.body)
+				}
+				n, err := w.Write(res.body[off:end])
+				written += int64(n)
+				if err != nil {
+					if written > 0 {
+						s.telemetry.tarballResponseBytes.Add(written)
+					}
+					return &httpStatusError{
+						code: http.StatusBadGateway,
+						msg:  fmt.Sprintf("tarball delivery incomplete (%d/%d bytes): %v", written, size, err),
+					}
+				}
+			}
+			if written > 0 {
+				s.telemetry.tarballResponseBytes.Add(written)
+			}
+			if written != size {
+				return &httpStatusError{
+					code: http.StatusBadGateway,
+					msg:  fmt.Sprintf("tarball delivery incomplete (%d/%d bytes)", written, size),
+				}
+			}
+		}
+		return nil
+	}
+
 	f := res.file
 	size := res.tarballSize
 	if f == nil {

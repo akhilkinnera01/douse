@@ -124,6 +124,25 @@ func (s *Store) ClearMalwareAdvisories(pkg, version string, event func(rec model
 	return recCopy, nil
 }
 
+type pendingDecisionWrite struct {
+	rec  model.DecisionRecord
+	mode advisoryWrite
+	done chan error
+}
+
+func decisionRecordEquivalent(a, b model.DecisionRecord) bool {
+	return a.Package == b.Package &&
+		a.Version == b.Version &&
+		a.SHA512 == b.SHA512 &&
+		a.State == b.State &&
+		a.BaselineSource == b.BaselineSource &&
+		a.Quarantined == b.Quarantined &&
+		a.Reason == b.Reason &&
+		a.TrustRules == b.TrustRules &&
+		a.MalwareOmitted == b.MalwareOmitted &&
+		slices.Equal(a.MalwareAdvisories, b.MalwareAdvisories)
+}
+
 func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error {
 	if strings.TrimSpace(rec.Package) == "" || strings.TrimSpace(rec.Version) == "" {
 		return errors.New("store: decision package and version are required")
@@ -137,45 +156,118 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 	}
 	rec.MalwareAdvisories = slices.Clone(rec.MalwareAdvisories)
 
+	req := &pendingDecisionWrite{
+		rec:  rec,
+		mode: mode,
+		done: make(chan error, 1),
+	}
+	s.decisionBatchMu.Lock()
+	s.decisionQueue = append(s.decisionQueue, req)
+	if s.decisionFlushing {
+		s.decisionBatchMu.Unlock()
+		return <-req.done
+	}
+	s.decisionFlushing = true
+	s.decisionBatchMu.Unlock()
+
+	for {
+		s.decisionBatchMu.Lock()
+		if len(s.decisionQueue) == 0 {
+			s.decisionFlushing = false
+			s.decisionBatchMu.Unlock()
+			break
+		}
+		batch := s.decisionQueue
+		s.decisionQueue = nil
+		s.decisionBatchMu.Unlock()
+
+		errs := s.putDecisionBatch(batch)
+		for i, item := range batch {
+			item.done <- errs[i]
+		}
+	}
+	return <-req.done
+}
+
+func (s *Store) putDecisionBatch(batch []*pendingDecisionWrite) []error {
+	errs := make([]error, len(batch))
+
 	s.decisionMu.Lock()
 	defer s.decisionMu.Unlock()
 
 	path := filepath.Join(s.baseDir, decisionsFile)
 	unlock, err := acquireFileLock(path)
 	if err != nil {
-		return fmt.Errorf("store: lock decisions: %w", err)
+		lockErr := fmt.Errorf("store: lock decisions: %w", err)
+		for i := range errs {
+			errs[i] = lockErr
+		}
+		return errs
 	}
 	defer unlock()
 
 	decisions, err := s.ensureDecisionsLoadedLocked(path)
 	if err != nil {
-		return err
+		for i := range errs {
+			errs[i] = err
+		}
+		return errs
 	}
-	key := pkgVersionKey(rec.Package, rec.Version)
-	existing, found := decisions[key]
-	switch mode {
-	case keepAdvisories:
-		rec.MalwareAdvisories = slices.Clone(existing.MalwareAdvisories)
-		rec.MalwareOmitted = existing.MalwareOmitted
-	case refuseAdvisories:
-		if existing.HasMalwareAdvisory() {
-			return ErrMalwareOnRecord
+
+	var modifiedKeys []string
+	var modifiedPkgs []string
+	var modifiedIdx []int
+	seenKey := make(map[string]struct{}, len(batch))
+
+	for i, item := range batch {
+		rec := item.rec
+		key := pkgVersionKey(rec.Package, rec.Version)
+		existing, found := decisions[key]
+		switch item.mode {
+		case keepAdvisories:
+			rec.MalwareAdvisories = slices.Clone(existing.MalwareAdvisories)
+			rec.MalwareOmitted = existing.MalwareOmitted
+		case refuseAdvisories:
+			if existing.HasMalwareAdvisory() {
+				errs[i] = ErrMalwareOnRecord
+				continue
+			}
+		}
+		if rec.HasMalwareAdvisory() && rec.State.IsTrustedBaseline() {
+			errs[i] = ErrMalwareOnRecord
+			continue
+		}
+		// Preserve historical Quarantined flag when a quarantined version receives
+		// a temporary approval override so expiry/revocation restores quarantine across restarts.
+		if found && existing.Quarantined && rec.State == model.TrustApproved {
+			rec.Quarantined = true
+		}
+		if rec.State == model.TrustQuarantined || rec.State == model.TrustRevoked {
+			rec.Quarantined = true
+		}
+		// Skip redundant full-file atomic rewrites on identical warm-hit decisions
+		// when no durable field changed and index bounds are satisfied.
+		if found && decisionRecordEquivalent(existing, rec) && (s.opts.MaxIndexEntries <= 0 || len(decisions) <= s.opts.MaxIndexEntries) {
+			continue
+		}
+		decisions[key] = rec
+		if _, dup := seenKey[key]; !dup {
+			seenKey[key] = struct{}{}
+			modifiedKeys = append(modifiedKeys, key)
+			modifiedPkgs = append(modifiedPkgs, rec.Package)
+		}
+		modifiedIdx = append(modifiedIdx, i)
+	}
+
+	if len(modifiedKeys) == 0 {
+		return errs
+	}
+	if err := s.persistDecisionsLocked(path, modifiedKeys, modifiedPkgs); err != nil {
+		for _, idx := range modifiedIdx {
+			errs[idx] = err
 		}
 	}
-	if rec.HasMalwareAdvisory() && rec.State.IsTrustedBaseline() {
-		return ErrMalwareOnRecord
-	}
-	// Preserve historical Quarantined flag when a quarantined version receives
-	// a temporary approval override so expiry/revocation restores quarantine across restarts.
-	if found && existing.Quarantined && rec.State == model.TrustApproved {
-		rec.Quarantined = true
-	}
-	if rec.State == model.TrustQuarantined || rec.State == model.TrustRevoked {
-		rec.Quarantined = true
-	}
-	decisions[key] = rec
-
-	return s.persistDecisionsLocked(path, []string{key}, []string{rec.Package})
+	return errs
 }
 
 // RestoreMissingMalwareDecisions inserts the marks reconstructed from the audit
@@ -251,6 +343,28 @@ func (s *Store) GetDecisions(pkg string, versions ...string) (map[string]model.D
 			if rec, ok := decisions[pkgVersionKey(pkg, version)]; ok {
 				out[version] = cloneDecisionRecord(rec)
 			}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetPackageDecisions returns all durable decision records currently stored
+// for pkg, keyed by version, using one stat-validated read of the in-memory
+// decision map rather than per-version GetDecision lookups.
+func (s *Store) GetPackageDecisions(pkg string) (map[string]model.DecisionRecord, error) {
+	var out map[string]model.DecisionRecord
+	err := s.withDecisionsRead(func(decisions map[string]model.DecisionRecord, _ map[string][]string) {
+		for _, rec := range decisions {
+			if rec.Package != pkg || rec.Version == "" {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]model.DecisionRecord, 4)
+			}
+			out[rec.Version] = cloneDecisionRecord(rec)
 		}
 	})
 	if err != nil {

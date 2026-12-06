@@ -111,6 +111,11 @@ type Config struct {
 	// TrackRunSummary records notable per-tarball decisions and refusals in
 	// memory for Server.RunSummary (used by ephemeral `douse run` sessions).
 	TrackRunSummary bool
+	// LockfilePath optionally points to a read-only package-lock.json so the
+	// first anonymous request can lazily coalesce OSV (/v1/querybatch) and
+	// disk-cached conditional packument revalidation (304) across the lockfile
+	// graph without modifying the lockfile or touching private/unobserved runs.
+	LockfilePath string
 	// SlowCheckAfter sets how long an in-flight tarball inspection may run
 	// before OnSlowCheck is invoked (defaults to 3s when OnSlowCheck is set).
 	SlowCheckAfter time.Duration
@@ -199,7 +204,8 @@ type tarballEvalResult struct {
 	baselineSource string
 	baselineOSV    model.OSVStatus
 	cacheHit       bool
-	file           *os.File // optional already-verified CAS handle (warm fast-path only)
+	file           *os.File // optional already-verified CAS handle (warm fast-path for large tarballs)
+	body           []byte   // optional already-verified bytes (warm fast-path for small <= 256 KiB tarballs)
 }
 
 type httpStatusError struct {
@@ -241,9 +247,12 @@ type Server struct {
 	srvMu   sync.Mutex
 	httpSrv *http.Server
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	wg       sync.WaitGroup
+	stopOnce     sync.Once
+	stopCh       chan struct{}
+	serverCtx    context.Context
+	cancelServer context.CancelFunc
+	prewarmOnce  sync.Once
+	wg           sync.WaitGroup
 
 	packMu         sync.RWMutex
 	packCache      map[string]cachedPackument
@@ -357,6 +366,7 @@ func NewServer(cfg Config) (*Server, error) {
 	// Keep metadata responsive when an inspection fills its budget. Both pools
 	// draw from the configured total.
 	metadataBytes := max(1, min(cfg.MaxPackumentBytes, cfg.MaxInFlightBytes/4))
+	serverCtx, cancelServer := context.WithCancel(context.Background())
 	s := &Server{
 		cfg:            cfg,
 		upstreamOrigin: strings.ToLower(parsedUpstream.Scheme) + "://" + strings.ToLower(parsedUpstream.Host),
@@ -372,6 +382,8 @@ func NewServer(cfg Config) (*Server, error) {
 		logger:         logger,
 		inspectTarball: tarball.Inspect,
 		stopCh:         make(chan struct{}),
+		serverCtx:      serverCtx,
+		cancelServer:   cancelServer,
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),
 		quarantined:    make(map[string]quarantineEntry),
@@ -450,6 +462,9 @@ func (s *Server) StartListener(ln net.Listener) error {
 // Shutdown gracefully shuts down the HTTP server and background sweeper using ctx.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.stopOnce.Do(func() {
+		if s.cancelServer != nil {
+			s.cancelServer()
+		}
 		close(s.stopCh)
 	})
 
@@ -778,6 +793,9 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	s.telemetry.packumentRequests.Add(1)
 	attemptSeq := s.nextRunAttemptSeq()
 	authScope := authScopeHash(r.Header)
+	if authScope == "anon" {
+		s.triggerLockfilePrewarm()
+	}
 	baseURL, err := s.resolveBaseURL(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -842,8 +860,16 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	// revalidation against its own rewritten cache entry.
 	headers.Del("If-None-Match")
 	headers.Del("If-Modified-Since")
+	isAnonAbbrev := authScope == "anon" && r.URL.RawQuery == "" && strings.Contains(strings.ToLower(headers.Get("Accept")), "install-v1")
+	var diskAbbrevETag, diskAbbrevCT string
+	var diskAbbrevBody []byte
 	if staleETag != "" {
 		headers.Set("If-None-Match", staleETag)
+	} else if isAnonAbbrev && s.cfg.Store != nil {
+		if et, ct, body, ok := s.cfg.Store.GetPackumentAbbrev(s.upstreamOrigin, pkg); ok {
+			diskAbbrevETag, diskAbbrevCT, diskAbbrevBody = et, ct, body
+			headers.Set("If-None-Match", et)
+		}
 	}
 	s.telemetry.packumentUpstreamFetches.Add(1)
 	packFetchStart := time.Now()
@@ -875,6 +901,26 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		s.writePackumentResponse(w, r, pkg, authScope, staleEntry.contentType, staleEntry.etag, "REVALIDATED", staleEntry.rewritten, attemptSeq)
 		return
 	}
+	cacheStatus := "MISS"
+	if upMeta.notModified {
+		if len(diskAbbrevBody) == 0 {
+			err := &httpStatusError{code: http.StatusBadGateway, msg: fmt.Sprintf("upstream returned unexpected HTTP 304 for %s", pkg)}
+			s.recordPackumentRefusal(pkg, authScope, err, attemptSeq)
+			s.writeUpstreamError(w, err)
+			return
+		}
+		s.telemetry.packumentRevalidated.Add(1)
+		rawBody = diskAbbrevBody
+		cacheStatus = "REVALIDATED"
+		if upMeta.contentType == "" {
+			upMeta.contentType = diskAbbrevCT
+		}
+		if upMeta.etag == "" {
+			upMeta.etag = diskAbbrevETag
+		}
+	} else if isAnonAbbrev && upMeta.etag != "" && len(rawBody) > 0 && s.cfg.Store != nil {
+		_ = s.cfg.Store.PutPackumentAbbrev(s.upstreamOrigin, pkg, upMeta.etag, upMeta.contentType, rawBody)
+	}
 
 	rewriteStart := time.Now()
 	rewritten, meta, err := parseAndRewritePackumentWithLimit(
@@ -901,6 +947,9 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	}
 	if meta.hasTimeMap || !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
 		s.putPackumentCache(packCacheKey(pkg, r.Header), meta)
+		if authScope == "anon" && meta.hasTimeMap && upMeta.etag != "" && s.cfg.Store != nil {
+			_ = s.cfg.Store.PutPackumentMeta(cachedFromPackumentMeta(s.upstreamOrigin, upMeta.etag, meta))
+		}
 	}
 
 	contentType := upMeta.contentType
@@ -920,13 +969,16 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		})
 	}
 
-	s.writePackumentResponse(w, r, pkg, authScope, contentType, upMeta.etag, "MISS", rewritten, attemptSeq)
+	s.writePackumentResponse(w, r, pkg, authScope, contentType, upMeta.etag, cacheStatus, rewritten, attemptSeq)
 }
 
 func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file string) {
 	s.telemetry.tarballRequests.Add(1)
 	attemptSeq := s.nextRunAttemptSeq()
 	authScope := authScopeHash(r.Header)
+	if authScope == "anon" {
+		s.triggerLockfilePrewarm()
+	}
 	meta, err := s.getOrFetchPackument(r.Context(), pkg, r.Header)
 	if err != nil {
 		s.recordRunRefusal(artifactIdentity{

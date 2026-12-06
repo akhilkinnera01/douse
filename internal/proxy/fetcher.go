@@ -92,17 +92,11 @@ func (s *Server) tryServeFromCAS(
 	keepOpen bool,
 ) (tarballEvalResult, bool, error) {
 	casLookupStart := time.Now()
-	hasTB, err := s.cfg.Store.HasTarball(sha512Hex)
-	if err != nil || !hasTB {
-		return tarballEvalResult{}, false, err
-	}
-	hasFP, err := s.cfg.Store.HasFingerprint(sha512Hex)
-	if err != nil || !hasFP {
-		return tarballEvalResult{}, false, err
-	}
-
 	fp, err := s.cfg.Store.GetFingerprint(sha512Hex)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return tarballEvalResult{}, false, nil
+		}
 		return tarballEvalResult{}, false, err
 	}
 	// Re-analyze if cached fingerprint was produced by an older analyzer revision
@@ -117,13 +111,20 @@ func (s *Server) tryServeFromCAS(
 	// are configured. This keeps warm-hit authorization identical to cold fetches
 	// on registries that separate metadata permissions from download permissions.
 	if authScope != "anon" || fp.AuthGated || s.cfg.VerifyWarmCacheAuth {
+		hasTB, err := s.cfg.Store.HasTarball(sha512Hex)
+		if err != nil || !hasTB {
+			return tarballEvalResult{}, false, err
+		}
 		if err := s.verifyTarballDownloadAuth(ctx, pkg, vm.version, vm.tarballURL, authHeaders); err != nil {
 			return tarballEvalResult{}, false, err
 		}
 	}
 
-	// Stream-verify the cached tarball from disk using a bounded 32 KiB buffer
-	// so warm hits never retain full 48 MiB archives in heap memory.
+	// Stream-verify the cached tarball from disk. Small tarballs (<= 256 KiB)
+	// are read once in memory so we close the FD immediately and avoid a second
+	// kernel read when delivering the response; larger archives stream from the
+	// open *os.File via a bounded 32 KiB buffer so heap usage stays bounded.
+	const maxInlineWarmTarballBytes = 256 << 10
 	f, size, err := s.cfg.Store.OpenTarball(sha512Hex)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -133,26 +134,64 @@ func (s *Server) tryServeFromCAS(
 	}
 	closeFile := true
 	defer func() {
-		if closeFile {
+		if closeFile && f != nil {
 			_ = f.Close()
 		}
 	}()
-	// Always verify the cached bytes against the current packument's authoritative
-	// integrity/shasum so fail-closed integrity holds identically on warm CAS hits.
-	verifiedSHA, verifiedSize, err := verifyTarballIntegrityReader(f, vm, s.cfg.FailMode == FailClosed)
-	if err != nil {
-		return tarballEvalResult{}, false, &httpStatusError{
-			code: http.StatusBadGateway,
-			msg:  fmt.Sprintf("warm cache integrity verification failed for %s@%s: %v", pkg, vm.version, err),
+	var (
+		verifiedSHA  string
+		verifiedSize int64
+		inlineBody   []byte
+	)
+	if keepOpen && size > 0 && size <= maxInlineWarmTarballBytes {
+		buf := make([]byte, size)
+		if _, err := io.ReadFull(f, buf); err == nil {
+			var extra [1]byte
+			n, extraErr := f.Read(extra[:])
+			if n == 0 && errors.Is(extraErr, io.EOF) {
+				closeFile = false
+				_ = f.Close()
+				f = nil
+				verifiedSHA, verifiedSize, err = verifyTarballIntegrityReader(bytes.NewReader(buf), vm, s.cfg.FailMode == FailClosed)
+				if err != nil {
+					return tarballEvalResult{}, false, &httpStatusError{
+						code: http.StatusBadGateway,
+						msg:  fmt.Sprintf("warm cache integrity verification failed for %s@%s: %v", pkg, vm.version, err),
+					}
+				}
+				if verifiedSHA != sha512Hex || verifiedSize != size {
+					return tarballEvalResult{}, false, nil
+				}
+				inlineBody = buf
+			}
 		}
 	}
-	if verifiedSHA != sha512Hex || verifiedSize != size {
-		return tarballEvalResult{}, false, nil
-	}
-	if !keepOpen {
-		closeFile = false
-		_ = f.Close()
-		f = nil
+	if inlineBody == nil {
+		if f == nil {
+			return tarballEvalResult{}, false, nil
+		}
+		// Ensure file offset is at 0 in case the small-buffer shortcut encountered
+		// a concurrent size change.
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return tarballEvalResult{}, false, err
+		}
+		// Always verify the cached bytes against the current packument's authoritative
+		// integrity/shasum so fail-closed integrity holds identically on warm CAS hits.
+		verifiedSHA, verifiedSize, err = verifyTarballIntegrityReader(f, vm, s.cfg.FailMode == FailClosed)
+		if err != nil {
+			return tarballEvalResult{}, false, &httpStatusError{
+				code: http.StatusBadGateway,
+				msg:  fmt.Sprintf("warm cache integrity verification failed for %s@%s: %v", pkg, vm.version, err),
+			}
+		}
+		if verifiedSHA != sha512Hex || verifiedSize != size {
+			return tarballEvalResult{}, false, nil
+		}
+		if !keepOpen {
+			closeFile = false
+			_ = f.Close()
+			f = nil
+		}
 	}
 
 	// Enforce fail-closed manifest identity parity on warm CAS hits so a shared
@@ -270,6 +309,7 @@ func (s *Server) tryServeFromCAS(
 		baselineOSV:    baselineOSV,
 		cacheHit:       true,
 		file:           f,
+		body:           inlineBody,
 	}, true, nil
 }
 
@@ -516,7 +556,64 @@ func (s *Server) fetchAndEvaluateTarball(
 	case <-ctx.Done():
 		return tarballEvalResult{}, &httpStatusError{code: http.StatusServiceUnavailable, msg: "inspection queue saturated"}
 	}
-	releaseSlot, err := s.acquireFetchSlot(ctx)
+
+	type prevEvalResult struct {
+		fp             *model.Fingerprint
+		baselineSource string
+		baselineOSV    model.OSVStatus
+		err            error
+		elapsed        time.Duration
+		panicVal       any
+	}
+	var (
+		prevCh         chan prevEvalResult
+		cancelPrev     context.CancelFunc
+		prevConsumed   bool
+		releaseSlot    func()
+		releaseInspect func()
+	)
+	// Pipeline predecessor lookup/download/inspection concurrently with the
+	// target tarball whenever the memory budget has headroom and multiple fetch
+	// slots exist, cutting cold-install latency roughly in half on large packages.
+	if meta != nil && hasStrictlyOlderVersion(meta.versions, vm.version) &&
+		s.memBudget.HasHeadroom(16<<20) && (s.fetchSem == nil || cap(s.fetchSem) >= 2) {
+		var prevCtx context.Context
+		prevCtx, cancelPrev = context.WithCancel(ctx)
+		prevCh = make(chan prevEvalResult, 1)
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					prevCh <- prevEvalResult{panicVal: r}
+				}
+			}()
+			pStart := time.Now()
+			pfp, bSrc, bOSV, perr := s.ensurePrevFingerprint(prevCtx, pkg, vm.version, meta, authHeaders, authScope)
+			prevCh <- prevEvalResult{
+				fp:             pfp,
+				baselineSource: bSrc,
+				baselineOSV:    bOSV,
+				err:            perr,
+				elapsed:        time.Since(pStart),
+			}
+		}()
+		defer func() {
+			if !prevConsumed {
+				if releaseSlot != nil {
+					releaseSlot()
+				}
+				if releaseInspect != nil {
+					releaseInspect()
+				}
+				cancelPrev()
+				<-prevCh
+			} else {
+				cancelPrev()
+			}
+		}()
+	}
+
+	var err error
+	releaseSlot, err = s.acquireFetchSlot(ctx)
 	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusServiceUnavailable,
@@ -542,7 +639,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	s.telemetry.tarballUpstreamBytes.Add(archive.Size())
 	sha512Hex := archive.SHA512Hex()
 
-	releaseInspect, err := s.reserveInspectionStaged(ctx, pkg, vm.version, sha512Hex, archive)
+	releaseInspect, err = s.reserveInspectionStaged(ctx, pkg, vm.version, sha512Hex, archive)
 	if err != nil {
 		return tarballEvalResult{}, err
 	}
@@ -580,14 +677,29 @@ func (s *Server) fetchAndEvaluateTarball(
 	if authScope != "anon" {
 		fp.AuthGated = true
 	}
-	// Release the inspection budget before fetching the predecessor so primary
+	// Release the inspection budget before waiting on the predecessor so primary
 	// and predecessor work share the budget without deadlock.
 	releaseInspect()
 
 	setStage("checking release history")
-	prevStart := time.Now()
-	prevFP, baselineSource, baselineOSV, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
-	addElapsedNs(&s.telemetry.predecessorBaselineNs, prevStart)
+	var (
+		prevFP         *model.Fingerprint
+		baselineSource string
+		baselineOSV    model.OSVStatus
+	)
+	if prevCh != nil {
+		prevRes := <-prevCh
+		prevConsumed = true
+		if prevRes.panicVal != nil {
+			panic(prevRes.panicVal)
+		}
+		s.telemetry.predecessorBaselineNs.Add(prevRes.elapsed.Nanoseconds())
+		prevFP, baselineSource, baselineOSV, err = prevRes.fp, prevRes.baselineSource, prevRes.baselineOSV, prevRes.err
+	} else {
+		prevStart := time.Now()
+		prevFP, baselineSource, baselineOSV, err = s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
+		addElapsedNs(&s.telemetry.predecessorBaselineNs, prevStart)
+	}
 	if err != nil {
 		if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
 			return tarballEvalResult{}, refusal
@@ -842,15 +954,72 @@ func findVersionByTarballFile(meta *packumentMeta, file string) (versionMeta, bo
 }
 
 func packCacheKey(pkg string, headers http.Header) string {
-	if headers == nil {
+	scope := authScopeHash(headers)
+	if scope == "anon" {
 		return pkg
 	}
-	auth := strings.TrimSpace(headers.Get("Authorization"))
-	if auth == "" {
-		return pkg
+	return pkg + "|auth:" + scope
+}
+
+func packumentMetaFromCached(c *store.CachedPackumentMeta) *packumentMeta {
+	if c == nil {
+		return nil
 	}
-	sum := sha256.Sum256([]byte(auth))
-	return pkg + "|auth:" + hex.EncodeToString(sum[:8])
+	distTags := make(map[string]string, len(c.DistTags))
+	for k, v := range c.DistTags {
+		distTags[k] = v
+	}
+	versions := make(map[string]versionMeta, len(c.Versions))
+	for _, cv := range c.Versions {
+		var pub time.Time
+		if cv.PublishedAt != 0 {
+			pub = time.Unix(0, cv.PublishedAt).UTC()
+		}
+		versions[cv.Version] = versionMeta{
+			version:     cv.Version,
+			tarballURL:  cv.TarballURL,
+			tarballFile: cv.TarballFile,
+			integrity:   cv.Integrity,
+			shasum:      cv.Shasum,
+			publishedAt: pub,
+		}
+	}
+	return &packumentMeta{
+		name:       c.Package,
+		distTags:   distTags,
+		versions:   versions,
+		hasTimeMap: c.HasTimeMap,
+	}
+}
+
+func cachedFromPackumentMeta(origin, etag string, meta *packumentMeta) store.CachedPackumentMeta {
+	versions := make([]store.CachedPackumentVersion, 0, len(meta.versions))
+	for _, vm := range meta.versions {
+		var pub int64
+		if !vm.publishedAt.IsZero() {
+			pub = vm.publishedAt.UTC().UnixNano()
+		}
+		versions = append(versions, store.CachedPackumentVersion{
+			Version:     vm.version,
+			TarballURL:  vm.tarballURL,
+			TarballFile: vm.tarballFile,
+			Integrity:   vm.integrity,
+			Shasum:      vm.shasum,
+			PublishedAt: pub,
+		})
+	}
+	distTags := make(map[string]string, len(meta.distTags))
+	for k, v := range meta.distTags {
+		distTags[k] = v
+	}
+	return store.CachedPackumentMeta{
+		UpstreamOrigin: origin,
+		Package:        meta.name,
+		ETag:           etag,
+		HasTimeMap:     meta.hasTimeMap,
+		DistTags:       distTags,
+		Versions:       versions,
+	}
 }
 
 func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders http.Header) (*packumentMeta, error) {
@@ -863,7 +1032,11 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		if meta, ok := s.getPackumentCache(cacheKey); ok {
 			return meta, nil
 		}
-		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
+		baseCtx := s.serverCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		sfCtx, cancel := context.WithTimeout(baseCtx, s.cfg.UpstreamTimeout)
 		defer cancel()
 
 		upstreamURL := s.cfg.UpstreamURL + "/" + pkg
@@ -872,9 +1045,33 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		// client sent, so abbreviated install-v1+json clients (e.g. pnpm) cannot
 		// strip the `time` map and bypass the 72h continuity anchor.
 		headers := cloneFullPackumentHeaders(reqHeaders)
-		meta, err := s.fetchSecurityPackumentStream(sfCtx, pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
+		isAnon := authScopeHash(reqHeaders) == "anon"
+		var diskEntry *store.CachedPackumentMeta
+		if isAnon && s.cfg.Store != nil {
+			if cached, err := s.cfg.Store.GetPackumentMeta(s.upstreamOrigin, pkg); err == nil && cached != nil && cached.ETag != "" {
+				diskEntry = cached
+				headers.Set("If-None-Match", cached.ETag)
+			}
+		}
+
+		meta, etag, notModified, err := s.fetchSecurityPackumentStream(sfCtx, pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
 		if err != nil {
 			return nil, err
+		}
+		if notModified {
+			if diskEntry == nil {
+				return nil, &httpStatusError{
+					code: http.StatusBadGateway,
+					msg:  fmt.Sprintf("upstream returned unexpected HTTP 304 for %s", pkg),
+				}
+			}
+			s.telemetry.packumentRevalidated.Add(1)
+			meta = packumentMetaFromCached(diskEntry)
+			s.putPackumentCache(cacheKey, meta)
+			return meta, nil
+		}
+		if isAnon && etag != "" && s.cfg.Store != nil {
+			_ = s.cfg.Store.PutPackumentMeta(cachedFromPackumentMeta(s.upstreamOrigin, etag, meta))
 		}
 		s.putPackumentCache(cacheKey, meta)
 		return meta, nil
@@ -1004,16 +1201,16 @@ func (s *Server) fetchSecurityPackumentStream(
 	pkg, targetURL string,
 	inHeaders http.Header,
 	maxBytes int64,
-) (*packumentMeta, error) {
+) (*packumentMeta, string, bool, error) {
 	parsedTarget, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil {
-		return nil, &httpStatusError{
+		return nil, "", false, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("invalid upstream URL: %v", err),
 		}
 	}
 	if err := s.egress.validateURL(parsedTarget, false); err != nil {
-		return nil, &httpStatusError{
+		return nil, "", false, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  err.Error(),
 		}
@@ -1022,7 +1219,7 @@ func (s *Server) fetchSecurityPackumentStream(
 	smallReserve, _ := s.smallPackumentReservation(maxBytes)
 	releaseSmall, err := s.metadataBudget.Acquire(ctx, smallReserve)
 	if err != nil {
-		return nil, &httpStatusError{
+		return nil, "", false, &httpStatusError{
 			code: http.StatusServiceUnavailable,
 			msg:  fmt.Sprintf("proxy memory budget saturated for packument %s: %v", pkg, err),
 		}
@@ -1031,7 +1228,7 @@ func (s *Server) fetchSecurityPackumentStream(
 
 	releaseSlot, err := s.acquireFetchSlot(ctx)
 	if err != nil {
-		return nil, &httpStatusError{
+		return nil, "", false, &httpStatusError{
 			code: http.StatusServiceUnavailable,
 			msg:  fmt.Sprintf("proxy fetch concurrency saturated for packument %s: %v", pkg, err),
 		}
@@ -1043,7 +1240,7 @@ func (s *Server) fetchSecurityPackumentStream(
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, &httpStatusError{
+		return nil, "", false, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("build upstream request: %v", err),
 		}
@@ -1068,23 +1265,27 @@ func (s *Server) fetchSecurityPackumentStream(
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, &httpStatusError{
+		return nil, "", false, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("upstream request failed: %v", err),
 		}
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, resp.Header.Get("ETag"), true, nil
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, &httpStatusError{
+		return nil, "", false, &httpStatusError{
 			code: http.StatusNotFound,
 			msg:  "package or tarball not found upstream",
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, &httpStatusError{
+		return nil, "", false, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode),
 		}
@@ -1093,17 +1294,17 @@ func (s *Server) fetchSecurityPackumentStream(
 	doc, err := DecodePackumentSecurityMeta(&countingReader{r: resp.Body, counter: &s.telemetry.securityPackumentBytes}, maxBytes)
 	if err != nil {
 		if errors.Is(err, ErrPackumentTooLarge) {
-			return nil, &httpStatusError{
+			return nil, "", false, &httpStatusError{
 				code: http.StatusBadGateway,
 				msg:  fmt.Sprintf("upstream payload exceeds %d byte limit", maxBytes),
 			}
 		}
-		return nil, &httpStatusError{
+		return nil, "", false, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("proxy: decode security packument for %s: %v", pkg, err),
 		}
 	}
-	return buildPackumentMetaFromSecurityDoc(pkg, doc), nil
+	return buildPackumentMetaFromSecurityDoc(pkg, doc), resp.Header.Get("ETag"), false, nil
 }
 
 // fetchPackumentBudgeted fetches a packument using deadlock-free two-tier
@@ -1406,12 +1607,20 @@ func (s *Server) putPackRespCache(key string, entry cachedPackResp) {
 }
 
 func authScopeHash(h http.Header) string {
-	auth := strings.TrimSpace(h.Get("Authorization"))
-	authType := strings.TrimSpace(h.Get("Npm-Auth-Type"))
-	if auth == "" && authType == "" {
+	if h == nil {
 		return "anon"
 	}
-	sum := sha256.Sum256([]byte(auth + "|" + authType))
+	auth := strings.TrimSpace(h.Get("Authorization"))
+	cookie := strings.TrimSpace(h.Get("Cookie"))
+	otp := strings.TrimSpace(h.Get("Npm-Otp"))
+	proxyAuth := strings.TrimSpace(h.Get("Proxy-Authorization"))
+	// npm sends Npm-Auth-Type (e.g. "web") even on unauthenticated public reads;
+	// only real credential headers establish an authenticated scope.
+	if auth == "" && cookie == "" && otp == "" && proxyAuth == "" {
+		return "anon"
+	}
+	authType := strings.TrimSpace(h.Get("Npm-Auth-Type"))
+	sum := sha256.Sum256([]byte(auth + "|" + authType + "|" + cookie + "|" + otp + "|" + proxyAuth))
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -1420,15 +1629,12 @@ func cloneAuthHeaders(h http.Header) http.Header {
 		return nil
 	}
 	auth := h.Get("Authorization")
-	authType := h.Get("Npm-Auth-Type")
-	if auth == "" && authType == "" {
+	if auth == "" {
 		return nil
 	}
 	out := make(http.Header, 2)
-	if auth != "" {
-		out.Set("Authorization", auth)
-	}
-	if authType != "" {
+	out.Set("Authorization", auth)
+	if authType := h.Get("Npm-Auth-Type"); authType != "" {
 		out.Set("Npm-Auth-Type", authType)
 	}
 	return out

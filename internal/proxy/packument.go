@@ -726,7 +726,8 @@ func isPrerelease(v string) bool {
 }
 
 // compareSemver compares two semver-like version strings, returning >0 if a > b,
-// <0 if a < b, and 0 if equal.
+// <0 if a < b, and 0 if equal. Iterates dot-separated segments in place with
+// zero heap allocations.
 func compareSemver(a, b string) int {
 	aCore, aPre, _ := strings.Cut(strings.TrimPrefix(a, "v"), "-")
 	bCore, bPre, _ := strings.Cut(strings.TrimPrefix(b, "v"), "-")
@@ -734,30 +735,21 @@ func compareSemver(a, b string) int {
 	aCore, _, _ = strings.Cut(aCore, "+")
 	bCore, _, _ = strings.Cut(bCore, "+")
 
-	aParts := strings.Split(aCore, ".")
-	bParts := strings.Split(bCore, ".")
-	maxLen := len(aParts)
-	if len(bParts) > maxLen {
-		maxLen = len(bParts)
-	}
-
-	for i := range maxLen {
+	aRest, bRest := aCore, bCore
+	aMore, bMore := true, true
+	for aMore || bMore {
+		var as, bs string
 		var av, bv int
 		var aErr, bErr error
-		if i < len(aParts) {
-			av, aErr = strconv.Atoi(aParts[i])
+		if aMore {
+			as, aRest, aMore = strings.Cut(aRest, ".")
+			av, aErr = strconv.Atoi(as)
 		}
-		if i < len(bParts) {
-			bv, bErr = strconv.Atoi(bParts[i])
+		if bMore {
+			bs, bRest, bMore = strings.Cut(bRest, ".")
+			bv, bErr = strconv.Atoi(bs)
 		}
 		if aErr != nil || bErr != nil {
-			var as, bs string
-			if i < len(aParts) {
-				as = aParts[i]
-			}
-			if i < len(bParts) {
-				bs = bParts[i]
-			}
 			if as != bs {
 				if as > bs {
 					return 1

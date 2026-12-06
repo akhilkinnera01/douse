@@ -77,21 +77,60 @@ func (s *Server) baselineMalware(ctx context.Context, pkg, version string) (stri
 	osvBaseStart := time.Now()
 	malID, _, err := s.cfg.OSVClient.HasMalwareAdvisory(context.WithoutCancel(ctx), pkg, version)
 	addElapsedNs(&s.telemetry.osvBaselineWaitNs, osvBaseStart)
-	if err != nil {
+	return s.finishBaselineMalware(pkg, version, baselineOSVResult{
+		malID:     malID,
+		osvStatus: model.OSVAnswered,
+		err:       err,
+	})
+}
+
+type baselineOSVResult struct {
+	malID     string
+	osvStatus model.OSVStatus
+	err       error
+}
+
+// startBaselineMalware overlaps an older release's OSV malware lookup with
+// downloading and inspecting its tarball so target and predecessor OSV lookups
+// coalesce into the same /v1/querybatch request. Errors are logged and counted
+// only when finishBaselineMalware consumes the result after the tarball succeeds.
+func (s *Server) startBaselineMalware(ctx context.Context, pkg, version string) <-chan baselineOSVResult {
+	ch := make(chan baselineOSVResult, 1)
+	if s.cfg.OSVClient == nil {
+		if s.hasMalwareMark(pkg, version) {
+			ch <- baselineOSVResult{malID: s.recordedMalwareID(pkg, version), osvStatus: model.OSVDisabled}
+		} else {
+			ch <- baselineOSVResult{osvStatus: model.OSVDisabled}
+		}
+		return ch
+	}
+	s.telemetry.osvBaselineLookups.Add(1)
+	bgCtx := context.WithoutCancel(ctx)
+	go func() {
+		osvBaseStart := time.Now()
+		malID, _, err := s.cfg.OSVClient.HasMalwareAdvisory(bgCtx, pkg, version)
+		addElapsedNs(&s.telemetry.osvBaselineWaitNs, osvBaseStart)
+		ch <- baselineOSVResult{malID: malID, osvStatus: model.OSVAnswered, err: err}
+	}()
+	return ch
+}
+
+func (s *Server) finishBaselineMalware(pkg, version string, res baselineOSVResult) (string, model.OSVStatus, error) {
+	if res.err != nil {
 		s.metrics.osvLookupErrors.Add(1)
-		s.logger.Warn("OSV advisory lookup failed for an older release", "pkg", pkg, "release", version, "osv_fail_mode", s.cfg.OSVFailMode, "error", err)
-		if malID != "" {
-			return malID, model.OSVUnavailable, nil
+		s.logger.Warn("OSV advisory lookup failed for an older release", "pkg", pkg, "release", version, "osv_fail_mode", s.cfg.OSVFailMode, "error", res.err)
+		if res.malID != "" {
+			return res.malID, model.OSVUnavailable, nil
 		}
 		if s.hasMalwareMark(pkg, version) {
 			return s.recordedMalwareID(pkg, version), model.OSVUnavailable, nil
 		}
 		if s.cfg.OSVFailMode == FailClosed {
-			return "", model.OSVUnavailable, &baselineOSVError{pkg: pkg, version: version, err: err}
+			return "", model.OSVUnavailable, &baselineOSVError{pkg: pkg, version: version, err: res.err}
 		}
 		return "", model.OSVUnavailable, nil
 	}
-	return malID, model.OSVAnswered, nil
+	return res.malID, res.osvStatus, nil
 }
 
 // baselineOSVError means OSV did not answer for an older release that the

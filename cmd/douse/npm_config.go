@@ -271,6 +271,41 @@ func prepareNPMProbeArgs(toolArgs []string) []string {
 	return out
 }
 
+func hasNPMFlagToken(args []string) bool {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			return true
+		}
+	}
+	return false
+}
+
+// isNPMLockfileInstallCommand reports whether cmdArgs invokes an npm install
+// command that reads package-lock.json (ci, install, add, update).
+func isNPMLockfileInstallCommand(cmdArgs []string) bool {
+	inv := detectNPMInvocation(cmdArgs)
+	if !inv.isNPM || inv.tool != "npm" {
+		return false
+	}
+	for _, arg := range inv.toolArgs {
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(arg)) {
+		case "ci", "clean-install", "ic", "install-clean",
+			"install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add",
+			"update", "up", "upgrade", "udpate":
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func resolveNPMBinary(tool, toolPath string) (string, error) {
 	if tool == "npm" && toolPath != "" {
 		if strings.ContainsAny(toolPath, `/\`) {
@@ -322,7 +357,17 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeAr
 		return outBuf.String(), errBuf.String(), err
 	}
 
-	sentinelEnv := setNPMConfigEnvVar(env, "NPM_CONFIG_REGISTRY", sentinelRegistry)
+	// Only run the CLI-precedence sentinel probe when probeArgs contains at
+	// least one option token starting with "-". npm's nopt parser ignores all
+	// non-hyphen tokens as positional arguments, so flag-free invocations such
+	// as `npm ci` or `npm install express` cannot override NPM_CONFIG_REGISTRY
+	// via CLI flags; Probe #1 still validates .npmrc, env, and user/global
+	// config via npm's native JSON config dump.
+	needSentinel := hasNPMFlagToken(probeArgs)
+	var sentinelEnv []string
+	if needSentinel {
+		sentinelEnv = setNPMConfigEnvVar(env, "NPM_CONFIG_REGISTRY", sentinelRegistry)
+	}
 
 	var (
 		cfgOut, cfgErrOut       string
@@ -333,15 +378,18 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeAr
 		prefixErr               error
 		wg                      sync.WaitGroup
 	)
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		cfgOut, cfgErrOut, cfgErr = runProbe(env, maxNPMProbeStdout, []string{"config", "list"}, npmConfigListTailFlags)
 	}()
-	go func() {
-		defer wg.Done()
-		sentOut, sentErrOut, sentErr = runProbe(sentinelEnv, maxNPMProbeStdout, []string{"config", "list"}, npmConfigListTailFlags)
-	}()
+	if needSentinel {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sentOut, sentErrOut, sentErr = runProbe(sentinelEnv, maxNPMProbeStdout, []string{"config", "list"}, npmConfigListTailFlags)
+		}()
+	}
 	go func() {
 		defer wg.Done()
 		prefixOut, prefixErrOut, prefixErr = runProbe(env, maxNPMProbeStderr, []string{"prefix"}, npmPrefixTailFlags)
@@ -360,16 +408,21 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeAr
 		return npmProbeResult{}, fmt.Errorf("parse effective npm configuration JSON: %w", err)
 	}
 
-	if sentErr != nil {
-		detail := redactDiagnosticText(strings.TrimSpace(sentErrOut))
-		if detail != "" {
-			return npmProbeResult{}, fmt.Errorf("verify npm CLI registry precedence: %w (%s)", sentErr, detail)
-		}
-		return npmProbeResult{}, fmt.Errorf("verify npm CLI registry precedence: %w", sentErr)
-	}
 	var sent npmEffectiveConfig
-	if err := json.Unmarshal([]byte(sentOut), &sent); err != nil {
-		return npmProbeResult{}, fmt.Errorf("parse npm CLI precedence JSON: %w", err)
+	if needSentinel {
+		if sentErr != nil {
+			detail := redactDiagnosticText(strings.TrimSpace(sentErrOut))
+			if detail != "" {
+				return npmProbeResult{}, fmt.Errorf("verify npm CLI registry precedence: %w (%s)", sentErr, detail)
+			}
+			return npmProbeResult{}, fmt.Errorf("verify npm CLI registry precedence: %w", sentErr)
+		}
+		if err := json.Unmarshal([]byte(sentOut), &sent); err != nil {
+			return npmProbeResult{}, fmt.Errorf("parse npm CLI precedence JSON: %w", err)
+		}
+	} else {
+		sent = eff
+		sent.Registry = sentinelRegistry
 	}
 
 	if eff.Global {
