@@ -531,6 +531,71 @@ func TestPortableNPMLockfile(t *testing.T) {
 		}
 	})
 
+	// 9. replace-registry-host validation protects BOTH private registry routing
+	// (rejecting `always`, which otherwise rewrites private locked tarballs onto
+	// Douse's public upstream even with @scope:registry) and canonical public
+	// lockfile inspection (rejecting `never`, which otherwise bypasses Douse for
+	// https://registry.npmjs.org/... locked tarballs).
+	t.Run("replace_registry_host_guards_private_and_canonical_public_routing", func(t *testing.T) {
+		canonicalLock := strings.Replace(legacy, `"http://127.0.0.1:1/plain-demo/-/plain-demo-1.0.0.tgz"`, `"https://registry.npmjs.org/plain-demo/-/plain-demo-1.0.0.tgz"`, 1)
+		if canonicalLock == legacy {
+			t.Fatal("failed to construct canonical public lockfile fixture")
+		}
+
+		// With replace-registry-host=always (via .npmrc, env, or CLI), Douse MUST
+		// reject before npm runs so private locked tarballs are never redirected to
+		// the public upstream.
+		for _, tc := range []struct {
+			name    string
+			npmrc   string
+			envVal  string
+			npmArgs []string
+		}{
+			{name: "always_via_npmrc", npmrc: "replace-registry-host=always\n", npmArgs: []string{"ci"}},
+			{name: "always_via_env", envVal: "always", npmArgs: []string{"ci"}},
+			{name: "always_via_cli", npmArgs: []string{"ci", "-replace-registry-host=always"}},
+			{name: "never_via_npmrc", npmrc: "replace-registry-host=never\n", npmArgs: []string{"ci"}},
+			{name: "never_via_env", envVal: "never", npmArgs: []string{"ci"}},
+			{name: "never_via_cli", npmArgs: []string{"ci", "--replace-registry-host=never"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				project(protectedConfig)
+				write("package-lock.json", canonicalLock)
+				if tc.npmrc != "" {
+					write(".npmrc", tc.npmrc)
+				}
+				if tc.envVal != "" {
+					t.Setenv("NPM_CONFIG_REPLACE_REGISTRY_HOST", tc.envVal)
+				}
+				beforePub, beforeScoped := primary.downloads.Load(), scoped.downloads.Load()
+				var out, errBuf bytes.Buffer
+				runArgs := append([]string{"run", "--osv=false", "--data-dir", t.TempDir(), "--", npm}, tc.npmArgs...)
+				err := run(runArgs, &out, &errBuf)
+				var ec exitCodeError
+				if !errors.As(err, &ec) || ec.code != 2 {
+					t.Fatalf("expected exitCodeError(2), got err=%v\nstderr=%s", err, redact(errBuf.String()))
+				}
+				if primary.downloads.Load() != beforePub || scoped.downloads.Load() != beforeScoped {
+					t.Fatal("npm contacted a registry despite replace-registry-host rejection")
+				}
+				if _, statErr := os.Stat("node_modules"); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("node_modules must not exist after rejection, statErr=%v", statErr)
+				}
+			})
+		}
+
+		// With default replace-registry-host=npmjs, canonical public lockfile
+		// tarballs route through Douse (inspected) while private locked tarballs
+		// stay strictly on the private registry.
+		project(protectedConfig)
+		write("package-lock.json", canonicalLock)
+		beforePub, beforeScoped := primary.downloads.Load(), scoped.downloads.Load()
+		protected(true, "ci")
+		if primary.downloads.Load() <= beforePub || scoped.downloads.Load() <= beforeScoped {
+			t.Fatal("canonical public + private scoped ci with npmjs did not route both archives to their intended registries")
+		}
+	})
+
 	if unexpectedCredentials.Load() {
 		t.Fatal("default registry received credentials scoped to the private registry")
 	}

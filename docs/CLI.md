@@ -52,7 +52,10 @@ before `--`, honoring `.npmrc`, environment variables such as
 `--local`/`--no-global`, and npm's CLI flag spellings) and exits `2` before npm
 runs or modifies files if:
 - `--upstream` is set to a non-public registry URL,
-- npm's effective default `registry` is not `https://registry.npmjs.org`, or
+- npm's effective default `registry` is not `https://registry.npmjs.org`,
+- npm's effective `replace-registry-host` is not `npmjs` (`always` can redirect
+  private locked tarballs to Douse's public upstream, and `never` or custom
+  hostnames can bypass Douse on canonical `registry.npmjs.org` lockfiles), or
 - any CLI argument before `--` overrides `NPM_CONFIG_REGISTRY` (for example
   `--registry`, `--reg`, `-reg`, `-registry`, or `---registry`; for `npx`,
   place executed-command flags after `--`).
