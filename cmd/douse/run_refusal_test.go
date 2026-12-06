@@ -4,9 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -128,13 +130,16 @@ func TestHelperRunRefusalChild(t *testing.T) {
 }
 
 type runSummaryJSONLine struct {
-	Event                 string           `json:"event"`
-	ChildExitCode         int              `json:"child_exit_code"`
-	ExitCode              int              `json:"exit_code"`
-	UnresolvedRefusals    int              `json:"unresolved_refusals"`
-	UnresolvedQuarantines int              `json:"unresolved_quarantines"`
-	RecoveredRefusals     int              `json:"recovered_refusals"`
-	Summary               proxy.RunSummary `json:"summary"`
+	Event                    string           `json:"event"`
+	ChildExitCode            int              `json:"child_exit_code"`
+	ExitCode                 int              `json:"exit_code"`
+	UnresolvedRefusals       int              `json:"unresolved_refusals"`
+	RefusalOverflowEvents    int              `json:"refusal_overflow_events"`
+	UnresolvedQuarantines    int              `json:"unresolved_quarantines"`
+	QuarantineOverflowEvents int              `json:"quarantine_overflow_events"`
+	RecoveredRefusals        int              `json:"recovered_refusals"`
+	ProxyError               string           `json:"proxy_error"`
+	Summary                  proxy.RunSummary `json:"summary"`
 }
 
 func parseRunSummaryJSON(t *testing.T, stderr string) runSummaryJSONLine {
@@ -547,4 +552,67 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 			t.Fatalf("expected refusal diagnostics on required dep failure:\n%s", stderr)
 		}
 	})
+}
+
+func TestCLIRunShutdownErrorAndOverflowHandling(t *testing.T) {
+	// 1. Proxy shutdown timeout after child exit 0 must fail closed with exit 2
+	// and surface in both text and JSON diagnostics.
+	childCode, finalCode, finalErr := resolveRunExit(nil, context.DeadlineExceeded, proxy.RunSummary{}, true)
+	var ec exitCodeError
+	if childCode != 0 || finalCode != 2 || !asExitCode(finalErr, &ec) || ec.code != 2 {
+		t.Fatalf("shutdown error: got child=%d final=%d err=%v, want exit 2", childCode, finalCode, finalErr)
+	}
+
+	var textBuf bytes.Buffer
+	ctx := runSummaryContext{
+		Profile:          "balanced",
+		FlowDiff:         "shadow",
+		FailMode:         "closed",
+		OSVFailMode:      "open",
+		FailOnQuarantine: true,
+		ChildExitCode:    childCode,
+		ExitCode:         finalCode,
+		ProxyErr:         context.DeadlineExceeded,
+	}
+	printRunSummary(&textBuf, proxy.RunSummary{}, ctx, nil)
+	for _, want := range []string{"Local proxy did not shut down cleanly", "context deadline exceeded", "Exiting 2"} {
+		if !strings.Contains(textBuf.String(), want) {
+			t.Fatalf("missing %q in text shutdown diagnostic:\n%s", want, textBuf.String())
+		}
+	}
+
+	var jsonBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&jsonBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logRunSummaryJSON(logger, proxy.RunSummary{}, ctx, nil)
+	rec := parseRunSummaryJSON(t, jsonBuf.String())
+	if rec.ExitCode != 2 || rec.ProxyError == "" {
+		t.Fatalf("expected JSON proxy_error and exit_code=2, got %+v", rec)
+	}
+
+	// 2. Quarantine still takes exit code 1 precedence over shutdown error when --fail-on-quarantine=true.
+	_, finalCode, finalErr = resolveRunExit(nil, context.DeadlineExceeded, proxy.RunSummary{UnresolvedQuarantines: 1}, true)
+	if finalCode != 1 || !asExitCode(finalErr, &ec) || ec.code != 1 {
+		t.Fatalf("quarantine + shutdown error: got final=%d err=%v, want exit 1", finalCode, finalErr)
+	}
+
+	// 3. Conservative overflow events (even with zero detailed items) still fail closed with exit 2
+	// and distinguish overflow events from exact unique tracked counts.
+	overflowSum := proxy.RunSummary{RefusalOverflowEvents: 3}
+	_, finalCode, finalErr = resolveRunExit(nil, nil, overflowSum, true)
+	if finalCode != 2 || !asExitCode(finalErr, &ec) || ec.code != 2 {
+		t.Fatalf("overflow refusal events: got final=%d err=%v, want exit 2", finalCode, finalErr)
+	}
+	textBuf.Reset()
+	ctx.ProxyErr = nil
+	ctx.ExitCode = finalCode
+	printRunSummary(&textBuf, overflowSum, ctx, nil)
+	if !strings.Contains(textBuf.String(), "3 additional refusal event(s) after tracking capacity was reached") {
+		t.Fatalf("expected explicit overflow event diagnostic:\n%s", textBuf.String())
+	}
+	jsonBuf.Reset()
+	logRunSummaryJSON(logger, overflowSum, ctx, nil)
+	rec = parseRunSummaryJSON(t, jsonBuf.String())
+	if rec.RefusalOverflowEvents != 3 || rec.UnresolvedRefusals != 0 || rec.ExitCode != 2 {
+		t.Fatalf("unexpected overflow JSON summary: %+v", rec)
+	}
 }

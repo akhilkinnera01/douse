@@ -468,11 +468,12 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
-	<-srvErrCh
+	shutdownErr := srv.Shutdown(shutdownCtx)
+	serveErr := <-srvErrCh
+	proxyErr := errors.Join(shutdownErr, serveErr)
 
 	summary := srv.RunSummary()
-	childCode, finalCode, finalErr := resolveRunExit(cmdErr, summary, *failOnQuarantine)
+	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, summary, *failOnQuarantine)
 	summaryCtx := runSummaryContext{
 		Profile:          strings.ToLower(strings.TrimSpace(*profile)),
 		FlowDiff:         string(engine.FlowDiffMode()),
@@ -482,6 +483,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		FailOnQuarantine: *failOnQuarantine,
 		ChildExitCode:    childCode,
 		ExitCode:         finalCode,
+		ProxyErr:         proxyErr,
 	}
 	if jsonLogs {
 		logRunSummaryJSON(logger, summary, summaryCtx, cmdErr)
@@ -491,7 +493,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	return finalErr
 }
 
-func resolveRunExit(cmdErr error, summary proxy.RunSummary, failOnQuarantine bool) (childCode int, finalCode int, finalErr error) {
+func resolveRunExit(cmdErr, proxyErr error, summary proxy.RunSummary, failOnQuarantine bool) (childCode int, finalCode int, finalErr error) {
 	if cmdErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(cmdErr, &exitErr) {
@@ -500,10 +502,13 @@ func resolveRunExit(cmdErr error, summary proxy.RunSummary, failOnQuarantine boo
 		}
 		return -1, 2, cmdErr
 	}
-	if failOnQuarantine && (summary.UnresolvedQuarantines > 0 || len(summary.Quarantined) > 0) {
+	if failOnQuarantine && summary.HasUnresolvedQuarantines() {
 		return 0, 1, exitCodeError{code: 1}
 	}
-	if summary.UnresolvedRefusals > 0 || len(summary.Refusals) > 0 {
+	if summary.HasUnresolvedRefusals() {
+		return 0, 2, exitCodeError{code: 2}
+	}
+	if proxyErr != nil {
 		return 0, 2, exitCodeError{code: 2}
 	}
 	return 0, 0, nil
@@ -518,6 +523,7 @@ type runSummaryContext struct {
 	FailOnQuarantine bool
 	ChildExitCode    int
 	ExitCode         int
+	ProxyErr         error
 }
 
 func formatRunRefusalTarget(ref proxy.RunRefusal) string {
@@ -535,9 +541,9 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 		return
 	}
 	level := slog.LevelInfo
-	if ctx.ExitCode != 0 || summary.UnresolvedRefusals > 0 || len(summary.Refusals) > 0 || summary.UnresolvedQuarantines > 0 || len(summary.Quarantined) > 0 {
+	if ctx.ExitCode != 0 || ctx.ProxyErr != nil || summary.HasUnresolvedRefusals() || summary.HasUnresolvedQuarantines() {
 		level = slog.LevelError
-	} else if len(summary.Warned) > 0 {
+	} else if len(summary.Warned) > 0 || summary.WarnedOmitted > 0 || summary.WarnedOverflowEvents > 0 {
 		level = slog.LevelWarn
 	}
 	attrs := []slog.Attr{
@@ -552,12 +558,17 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 		slog.Int("child_exit_code", ctx.ChildExitCode),
 		slog.Int("exit_code", ctx.ExitCode),
 		slog.Int("unresolved_refusals", summary.UnresolvedRefusals),
+		slog.Int("refusal_overflow_events", summary.RefusalOverflowEvents),
 		slog.Int("unresolved_quarantines", summary.UnresolvedQuarantines),
+		slog.Int("quarantine_overflow_events", summary.QuarantineOverflowEvents),
 		slog.Int("recovered_refusals", summary.RecoveredRefusals),
 		slog.Any("summary", summary),
 	}
 	if cmdErr != nil {
 		attrs = append(attrs, slog.String("child_error", cmdErr.Error()))
+	}
+	if ctx.ProxyErr != nil {
+		attrs = append(attrs, slog.String("proxy_error", ctx.ProxyErr.Error()))
 	}
 	logger.LogAttrs(context.Background(), level, "douse run summary", attrs...)
 }
@@ -565,6 +576,8 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContext, cmdErr error) {
 	m := summary.Metrics
 	refCount := max(summary.UnresolvedRefusals, len(summary.Refusals))
+	hasRefusals := summary.HasUnresolvedRefusals()
+	hasQuarantines := summary.HasUnresolvedQuarantines()
 	fmt.Fprintf(w, "[douse] requests=%d fast_lane=%d warns=%d approved=%d quarantined=%d cache_hits=%d upstream=%d refusals=%d\n",
 		m.RequestsTotal, m.FastLaneAllows, m.Warns, m.Approvals, m.Quarantines, m.CacheHits, m.UpstreamFetches, refCount)
 
@@ -580,7 +593,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	fmt.Fprintf(w, "[douse] %s | profile=%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
 		version, ctx.Profile, ctx.FlowDiff, osvState, ctx.FailMode)
 
-	if summary.TarballDecisions == 0 && refCount == 0 {
+	if summary.TarballDecisions == 0 && !hasRefusals && !hasQuarantines && ctx.ProxyErr == nil {
 		if m.RequestsTotal == 0 {
 			fmt.Fprintln(w, "[douse] npm made no registry requests. Douse inspected no downloads on this run.")
 		} else {
@@ -592,7 +605,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	var lfGraph = loadOptionalLockfileGraph("package-lock.json")
 
 	quarCount := max(summary.UnresolvedQuarantines, len(summary.Quarantined))
-	if quarCount > 0 {
+	if hasQuarantines {
 		if cmdErr == nil {
 			fmt.Fprintf(w, "[douse] WARNING: Install incomplete — command exited 0, but Douse blocked %d package(s) (likely optional dependencies):\n", quarCount)
 		} else {
@@ -618,19 +631,22 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		if summary.QuarantinedOmitted > 0 {
 			fmt.Fprintf(w, "  ... and %d more quarantined package(s) omitted\n", summary.QuarantinedOmitted)
 		}
+		if summary.QuarantineOverflowEvents > 0 {
+			fmt.Fprintf(w, "  ... plus %d additional quarantine event(s) after tracking capacity was reached (may include retries)\n", summary.QuarantineOverflowEvents)
+		}
 		fmt.Fprintln(w, "  Next step: run `douse explain --last` to inspect evidence and recovery options.")
 		if cmdErr == nil {
 			if ctx.FailOnQuarantine {
 				fmt.Fprintln(w, "  Exiting 1 because Douse blocked package(s) during this install. Pass --fail-on-quarantine=false to intentionally accept an incomplete install.")
-			} else if refCount == 0 {
+			} else if !hasRefusals && ctx.ProxyErr == nil {
 				fmt.Fprintln(w, "  Allowing exit 0 because --fail-on-quarantine=false was explicitly set.")
 			} else {
-				fmt.Fprintln(w, "  Not failing on quarantined package(s) because --fail-on-quarantine=false was set; unresolved inspection refusals still fail this run.")
+				fmt.Fprintln(w, "  Not failing on quarantined package(s) because --fail-on-quarantine=false was set; unresolved inspection or proxy errors still fail this run.")
 			}
 		}
 	}
 
-	if refCount > 0 {
+	if hasRefusals {
 		if cmdErr == nil {
 			fmt.Fprintf(w, "[douse] ERROR: Install incomplete — command exited 0, but Douse could not complete inspection for %d package(s):\n", refCount)
 		} else {
@@ -642,12 +658,22 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		if summary.RefusalsOmitted > 0 {
 			fmt.Fprintf(w, "  ... and %d more unresolved refusal(s) omitted\n", summary.RefusalsOmitted)
 		}
+		if summary.RefusalOverflowEvents > 0 {
+			fmt.Fprintf(w, "  ... plus %d additional refusal event(s) after tracking capacity was reached (may include retries)\n", summary.RefusalOverflowEvents)
+		}
 		if cmdErr == nil && ctx.ExitCode == 2 {
 			fmt.Fprintln(w, "  Exiting 2 because Douse could not complete inspection for one or more requested package(s).")
 		}
 	}
 
-	if len(summary.Warned) > 0 {
+	if ctx.ProxyErr != nil {
+		fmt.Fprintf(w, "[douse] ERROR: Local proxy did not shut down cleanly: %v\n", ctx.ProxyErr)
+		if cmdErr == nil && ctx.ExitCode == 2 && !hasRefusals {
+			fmt.Fprintln(w, "  Exiting 2 because in-flight proxy inspections may not have finished before shutdown.")
+		}
+	}
+
+	if len(summary.Warned) > 0 || summary.WarnedOmitted > 0 || summary.WarnedOverflowEvents > 0 {
 		fmt.Fprintf(w, "[douse] Installed with warnings (%d):\n", len(summary.Warned)+summary.WarnedOmitted)
 		for _, ev := range summary.Warned {
 			base := "none"
@@ -668,6 +694,9 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		}
 		if summary.WarnedOmitted > 0 {
 			fmt.Fprintf(w, "  ... and %d more warned package(s) omitted\n", summary.WarnedOmitted)
+		}
+		if summary.WarnedOverflowEvents > 0 {
+			fmt.Fprintf(w, "  ... plus %d additional warning event(s) after tracking capacity was reached (may include retries)\n", summary.WarnedOverflowEvents)
 		}
 		fmt.Fprintln(w, "  Details: run `douse explain --last` (or `douse explain <pkg>@<ver>`).")
 	}

@@ -1,15 +1,22 @@
 package proxy
 
 import (
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"unsafe"
 
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -298,10 +305,10 @@ func TestRunSummaryRefusalOverflowCount(t *testing.T) {
 			},
 		},
 		tarballSHA512: parseSHA512FromSRI(overflowIntegrity),
-	}, versionMeta{version: "1.0.0", integrity: overflowIntegrity}, overflowPkg+"-1.0.0.tgz", true, srv.nextRunAttemptSeq())
+	}, versionMeta{version: "1.0.0", integrity: overflowIntegrity}, "anon", overflowPkg+"-1.0.0.tgz", true, srv.nextRunAttemptSeq())
 
 	sum = srv.RunSummary()
-	if sum.UnresolvedRefusals != total-1 || sum.RecoveredRefusals != 1 || sum.RefusalsOmitted != 9 {
+	if sum.UnresolvedRefusals != total-1 || sum.RecoveredRefusals != 1 || sum.RefusalsOmitted != 9 || sum.RefusalOverflowEvents != 0 {
 		t.Fatalf("overflow recovery mismatch: %+v", sum)
 	}
 }
@@ -345,7 +352,7 @@ func TestRunSummaryRegistryAndDigestBoundIdentity(t *testing.T) {
 			},
 		},
 		tarballSHA512: shaB,
-	}, versionMeta{version: "1.0.0", integrity: sriB}, "demo-pkg-1.0.0.tgz", true, srv.nextRunAttemptSeq())
+	}, versionMeta{version: "1.0.0", integrity: sriB}, "anon", "demo-pkg-1.0.0.tgz", true, srv.nextRunAttemptSeq())
 
 	sum := srv.RunSummary()
 	if sum.UnresolvedRefusals != 1 || sum.RecoveredRefusals != 0 {
@@ -375,7 +382,7 @@ func TestRunSummaryRegistryAndDigestBoundIdentity(t *testing.T) {
 			},
 		},
 		tarballSHA512: shaA,
-	}, versionMeta{version: "1.0.0", integrity: sriA}, "demo-pkg-1.0.0.tgz", true, srv.nextRunAttemptSeq())
+	}, versionMeta{version: "1.0.0", integrity: sriA}, "anon", "demo-pkg-1.0.0.tgz", true, srv.nextRunAttemptSeq())
 
 	sum = srv.RunSummary()
 	if sum.UnresolvedRefusals != 1 || sum.RecoveredRefusals != 1 || len(sum.Refusals) != 1 {
@@ -407,6 +414,7 @@ func TestRunSummaryConcurrentSequenceAndMemoryBounds(t *testing.T) {
 	sha := parseSHA512FromSRI(sri)
 	id := artifactIdentity{
 		registry:    srv.upstreamOrigin,
+		authScope:   "anon",
 		pkg:         "race-pkg",
 		version:     "1.0.0",
 		tarballFile: "race-pkg-1.0.0.tgz",
@@ -427,27 +435,28 @@ func TestRunSummaryConcurrentSequenceAndMemoryBounds(t *testing.T) {
 
 	seq1 := srv.nextRunAttemptSeq()
 	seq2 := srv.nextRunAttemptSeq()
-	srv.recordRunEvent(res, vm, "race-pkg-1.0.0.tgz", true, seq2)
+	srv.recordRunEvent(res, vm, "anon", "race-pkg-1.0.0.tgz", true, seq2)
 	srv.recordRunRefusal(id, &httpStatusError{code: http.StatusBadGateway, msg: "late stale 502"}, seq1)
-	if sum := srv.RunSummary(); sum.UnresolvedRefusals != 0 {
+	if sum := srv.RunSummary(); sum.HasUnresolvedRefusals() {
 		t.Fatalf("stale seq1 refusal clobbered newer seq2 delivery: %+v", sum)
 	}
 
 	seq3 := srv.nextRunAttemptSeq()
 	seq4 := srv.nextRunAttemptSeq()
 	srv.recordRunRefusal(id, &httpStatusError{code: http.StatusServiceUnavailable, msg: "newer 503"}, seq4)
-	srv.recordRunEvent(res, vm, "race-pkg-1.0.0.tgz", true, seq3)
+	srv.recordRunEvent(res, vm, "anon", "race-pkg-1.0.0.tgz", true, seq3)
 	if sum := srv.RunSummary(); sum.UnresolvedRefusals != 1 {
 		t.Fatalf("stale seq3 delivery cleared newer seq4 refusal: %+v", sum)
 	}
 	seq5 := srv.nextRunAttemptSeq()
-	srv.recordRunEvent(res, vm, "race-pkg-1.0.0.tgz", true, seq5)
-	if sum := srv.RunSummary(); sum.UnresolvedRefusals != 0 {
+	srv.recordRunEvent(res, vm, "anon", "race-pkg-1.0.0.tgz", true, seq5)
+	if sum := srv.RunSummary(); sum.HasUnresolvedRefusals() {
 		t.Fatalf("newer seq5 delivery failed to clear seq4 refusal: %+v", sum)
 	}
 
 	// 2. Concurrent flood of 12,000 distinct failing artifacts with oversized
-	// messages must remain race-free and strictly bounded in tracker map sizes.
+	// messages must remain race-free, strictly bounded in tracker map sizes,
+	// and cleanly separate exact unique tracked counts from conservative overflow events.
 	const workers = 12
 	const perWorker = 1000
 	giantMsg := strings.Repeat("X", 4096)
@@ -461,6 +470,7 @@ func TestRunSummaryConcurrentSequenceAndMemoryBounds(t *testing.T) {
 				pkg := fmt.Sprintf("flood-%05d", n)
 				srv.recordRunRefusal(artifactIdentity{
 					registry:    srv.upstreamOrigin,
+					authScope:   "anon",
 					pkg:         pkg,
 					version:     "1.0.0",
 					tarballFile: pkg + "-1.0.0.tgz",
@@ -472,8 +482,18 @@ func TestRunSummaryConcurrentSequenceAndMemoryBounds(t *testing.T) {
 	wg.Wait()
 
 	sum := srv.RunSummary()
-	if sum.UnresolvedRefusals != workers*perWorker {
-		t.Fatalf("UnresolvedRefusals = %d, want %d", sum.UnresolvedRefusals, workers*perWorker)
+	const trackedCap = maxRunSummaryItems + maxTrackedRunHashes
+	if sum.UnresolvedRefusals != trackedCap {
+		t.Fatalf("UnresolvedRefusals = %d, want exact tracked cap %d", sum.UnresolvedRefusals, trackedCap)
+	}
+	if sum.RefusalsOmitted != maxTrackedRunHashes {
+		t.Fatalf("RefusalsOmitted = %d, want %d", sum.RefusalsOmitted, maxTrackedRunHashes)
+	}
+	if sum.RefusalOverflowEvents != workers*perWorker-trackedCap {
+		t.Fatalf("RefusalOverflowEvents = %d, want %d", sum.RefusalOverflowEvents, workers*perWorker-trackedCap)
+	}
+	if !sum.HasUnresolvedRefusals() {
+		t.Fatalf("expected HasUnresolvedRefusals=true")
 	}
 	if len(sum.Refusals) != maxRunSummaryItems {
 		t.Fatalf("len(Refusals) = %d, want cap %d", len(sum.Refusals), maxRunSummaryItems)
@@ -498,5 +518,538 @@ func TestRunSummaryConcurrentSequenceAndMemoryBounds(t *testing.T) {
 	}
 	if seqLen > maxTrackedRunHashes || seqRingLen > maxTrackedRunHashes {
 		t.Fatalf("seq tracking maps exceeded cap: map=%d ring=%d cap=%d", seqLen, seqRingLen, maxTrackedRunHashes)
+	}
+}
+
+func TestRunSummarySequenceEvictionPreservesUnresolvedOrdering(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{
+		UpstreamURL:     "https://registry.npmjs.org",
+		Store:           st,
+		TrackRunSummary: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeArtifact := func(name string) (artifactIdentity, versionMeta, tarballEvalResult) {
+		sri := sriSHA512([]byte("payload-" + name))
+		sha := parseSHA512FromSRI(sri)
+		id := artifactIdentity{
+			registry:    srv.upstreamOrigin,
+			authScope:   "anon",
+			pkg:         name,
+			version:     "1.0.0",
+			tarballFile: name + "-1.0.0.tgz",
+			integrity:   sri,
+		}
+		vm := versionMeta{version: "1.0.0", integrity: sri}
+		res := tarballEvalResult{
+			decision: model.PolicyDecision{
+				Decision: model.DecisionAllowFastLane,
+				Delta: model.DeltaReport{
+					Package:    name,
+					NewVersion: "1.0.0",
+					NewSHA512:  sha,
+				},
+			},
+			tarballSHA512: sha,
+		}
+		return id, vm, res
+	}
+
+	// Case 1: Detailed unresolved refusal survives seqByKey ring eviction;
+	// stale failure (seq=50) must NOT downgrade seq=100, and intermediate stale
+	// delivery (seq=75) must NOT clear the refusal.
+	idA, vmA, resA := makeArtifact("evict-detailed")
+	srv.recordRunRefusal(idA, &httpStatusError{code: http.StatusServiceUnavailable, msg: "newer 503"}, 100)
+
+	// Fill seqByKey past maxTrackedRunHashes so idA is evicted from the ring.
+	for i := range maxTrackedRunHashes + 64 {
+		otherID, otherVM, otherRes := makeArtifact(fmt.Sprintf("evictor-%05d", i))
+		srv.recordRunEvent(otherRes, otherVM, "anon", otherID.tarballFile, true, uint64(200+i))
+	}
+
+	// Stale failure (50) and stale delivery (75) arrive after eviction.
+	srv.recordRunRefusal(idA, &httpStatusError{code: http.StatusBadGateway, msg: "stale 502"}, 50)
+	srv.recordRunEvent(resA, vmA, "anon", idA.tarballFile, true, 75)
+	sum := srv.RunSummary()
+	if sum.UnresolvedRefusals != 1 || len(sum.Refusals) != 1 || sum.Refusals[0].StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("eviction allowed stale seq to downgrade or clear detailed refusal: %+v", sum)
+	}
+	// Fresh retry after eviction clears it cleanly.
+	srv.recordRunEvent(resA, vmA, "anon", idA.tarballFile, true, 10000)
+	if sum := srv.RunSummary(); sum.HasUnresolvedRefusals() {
+		t.Fatalf("fresh post-eviction delivery failed to clear detailed refusal: %+v", sum)
+	}
+
+	// Case 2: Evicted delivery followed by stale refusal (uncertain ordering)
+	// fails closed and cannot be cleared by a pre-eviction stale delivery.
+	idB, vmB, resB := makeArtifact("evict-delivered")
+	srv.recordRunEvent(resB, vmB, "anon", idB.tarballFile, true, 10100)
+	for i := range maxTrackedRunHashes + 64 {
+		otherID, otherVM, otherRes := makeArtifact(fmt.Sprintf("evictor2-%05d", i))
+		srv.recordRunEvent(otherRes, otherVM, "anon", otherID.tarballFile, true, uint64(11000+i))
+	}
+	// Stale refusal arrives after idB was evicted from seqByKey -> fail closed.
+	srv.recordRunRefusal(idB, &httpStatusError{code: http.StatusBadGateway, msg: "uncertain stale 502"}, 10050)
+	// Pre-eviction stale delivery must not clear the fail-closed refusal.
+	srv.recordRunEvent(resB, vmB, "anon", idB.tarballFile, true, 10075)
+	if sum := srv.RunSummary(); sum.UnresolvedRefusals != 1 {
+		t.Fatalf("pre-eviction stale delivery cleared uncertain-ordering refusal: %+v", sum)
+	}
+	// Fresh post-eviction delivery clears it.
+	srv.recordRunEvent(resB, vmB, "anon", idB.tarballFile, true, 30000)
+	if sum := srv.RunSummary(); sum.HasUnresolvedRefusals() {
+		t.Fatalf("fresh post-eviction delivery failed to clear fail-closed refusal: %+v", sum)
+	}
+}
+
+func TestRunSummaryDetachesBackingStringsAndBoundsHeap(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{
+		UpstreamURL:     "https://registry.npmjs.org",
+		Store:           st,
+		TrackRunSummary: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Deterministic pointer detachment check for short trimmed strings,
+	// truncated strings, and nested FlowFinding string fields.
+	bigBuf := make([]byte, 2<<20) // 2 MiB backing buffer
+	for i := range bigBuf {
+		bigBuf[i] = 'a'
+	}
+	copy(bigBuf, "short-token")
+	bigStr := string(bigBuf)
+	shortSlice := bigStr[:11] // shares 2 MiB backing array
+	bigStart := uintptr(unsafe.Pointer(unsafe.StringData(bigStr)))
+	bigEnd := bigStart + uintptr(len(bigStr))
+	assertDetached := func(label, got string) {
+		t.Helper()
+		if len(got) == 0 {
+			return
+		}
+		ptr := uintptr(unsafe.Pointer(unsafe.StringData(got)))
+		if ptr >= bigStart && ptr < bigEnd {
+			t.Fatalf("%s still points into 2 MiB backing allocation", label)
+		}
+	}
+
+	srv.recordRunRefusal(artifactIdentity{
+		registry:    srv.upstreamOrigin,
+		authScope:   "anon",
+		pkg:         shortSlice,
+		version:     "1.0.0",
+		tarballFile: shortSlice + "-1.0.0.tgz",
+		integrity:   sriSHA512([]byte("detach-1")),
+	}, &httpStatusError{code: http.StatusBadGateway, msg: bigStr}, srv.nextRunAttemptSeq())
+
+	sriQ := sriSHA512([]byte("detach-quarantine"))
+	shaQ := parseSHA512FromSRI(sriQ)
+	srv.recordRunEvent(tarballEvalResult{
+		decision: model.PolicyDecision{
+			Decision:      model.DecisionQuarantine,
+			Reason:        shortSlice,
+			ForensicLines: []string{shortSlice, bigStr},
+			Delta: model.DeltaReport{
+				Package:    shortSlice,
+				NewVersion: "1.0.0",
+				NewSHA512:  shaQ,
+				FlowFindings: []model.FlowFinding{{
+					Tier:    1,
+					Rule:    shortSlice,
+					Key:     shortSlice,
+					File:    shortSlice,
+					Snippet: bigStr,
+					Reason:  bigStr,
+				}},
+			},
+		},
+		tarballSHA512: shaQ,
+	}, versionMeta{version: "1.0.0", integrity: sriQ}, "anon", "q.tgz", true, srv.nextRunAttemptSeq())
+
+	sum := srv.RunSummary()
+	assertDetached("Refusal.Package", sum.Refusals[0].Package)
+	assertDetached("Refusal.Message", sum.Refusals[0].Message)
+	assertDetached("Quarantined.Package", sum.Quarantined[0].Package)
+	assertDetached("Quarantined.Reason", sum.Quarantined[0].Reason)
+	assertDetached("Quarantined.ForensicLines[0]", sum.Quarantined[0].ForensicLines[0])
+	assertDetached("Quarantined.ForensicLines[1]", sum.Quarantined[0].ForensicLines[1])
+	ff := sum.Quarantined[0].FlowFindings[0]
+	assertDetached("FlowFinding.Rule", ff.Rule)
+	assertDetached("FlowFinding.Key", ff.Key)
+	assertDetached("FlowFinding.File", ff.File)
+	assertDetached("FlowFinding.Snippet", ff.Snippet)
+	assertDetached("FlowFinding.Reason", ff.Reason)
+	if len(ff.Snippet) > maxRunRefusalMsgBytes+3 || len(ff.Reason) > maxRunRefusalMsgBytes+3 {
+		t.Fatalf("nested FlowFinding fields not bounded: snippet=%d reason=%d", len(ff.Snippet), len(ff.Reason))
+	}
+
+	// 2. Heap-retention test: feed 64 distinct 2 MiB backing strings (128 MiB
+	// total) through refusals + quarantined FlowFindings, drop references, run GC,
+	// and verify retained heap stays far below the 128 MiB input volume.
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	for i := range 64 {
+		buf := make([]byte, 2<<20)
+		for j := range 32 {
+			buf[j] = byte('a' + (i+j)%26)
+		}
+		huge := string(buf)
+		pkg := fmt.Sprintf("heap-pkg-%03d", i)
+		sri := sriSHA512([]byte(pkg))
+		sha := parseSHA512FromSRI(sri)
+		srv.recordRunRefusal(artifactIdentity{
+			registry:    srv.upstreamOrigin,
+			authScope:   "anon",
+			pkg:         pkg,
+			version:     "1.0.0",
+			tarballFile: pkg + "-1.0.0.tgz",
+			integrity:   sri,
+		}, &httpStatusError{code: http.StatusBadGateway, msg: huge[:16]}, srv.nextRunAttemptSeq())
+		srv.recordRunEvent(tarballEvalResult{
+			decision: model.PolicyDecision{
+				Decision: model.DecisionQuarantine,
+				Reason:   huge[:24],
+				Delta: model.DeltaReport{
+					Package:    pkg + "-q",
+					NewVersion: "1.0.0",
+					NewSHA512:  sha,
+					FlowFindings: []model.FlowFinding{{
+						Tier:    1,
+						Rule:    huge[:12],
+						Key:     huge[:16],
+						File:    huge[:20],
+						Snippet: huge,
+						Reason:  huge,
+					}},
+				},
+			},
+			tarballSHA512: sha,
+		}, versionMeta{version: "1.0.0", integrity: sri}, "anon", pkg+"-q.tgz", true, srv.nextRunAttemptSeq())
+	}
+
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(srv)
+
+	var retained int64
+	if after.HeapAlloc > before.HeapAlloc {
+		retained = int64(after.HeapAlloc - before.HeapAlloc)
+	}
+	// If 2 MiB backing arrays were pinned, retained heap would be ~128 MiB+.
+	const maxAllowedRetained = 24 << 20
+	if retained > maxAllowedRetained {
+		t.Fatalf("tracker retained %d MiB heap after GC (max %d MiB); backing strings may be pinned", retained>>20, maxAllowedRetained>>20)
+	}
+}
+
+func TestRunSummaryRecoveryAcrossAllSupportedIntegrityAlgorithms(t *testing.T) {
+	makeSRI := func(algo string, data []byte) string {
+		switch algo {
+		case "sha512":
+			sum := sha512.Sum512(data)
+			return "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+		case "sha384":
+			sum := sha512.Sum384(data)
+			return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
+		case "sha256":
+			sum := sha256.Sum256(data)
+			return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
+		case "sha1":
+			sum := sha1.Sum(data)
+			return "sha1-" + base64.StdEncoding.EncodeToString(sum[:])
+		default:
+			t.Fatalf("unsupported algo %s", algo)
+			return ""
+		}
+	}
+
+	cases := []struct {
+		name      string
+		buildDist func(tgz []byte) (integrity, shasum string)
+	}{
+		{
+			name: "sri_sha512",
+			buildDist: func(tgz []byte) (string, string) {
+				return makeSRI("sha512", tgz), ""
+			},
+		},
+		{
+			name: "sri_sha384",
+			buildDist: func(tgz []byte) (string, string) {
+				return makeSRI("sha384", tgz), ""
+			},
+		},
+		{
+			name: "sri_sha256",
+			buildDist: func(tgz []byte) (string, string) {
+				return makeSRI("sha256", tgz), ""
+			},
+		},
+		{
+			name: "sri_sha1",
+			buildDist: func(tgz []byte) (string, string) {
+				return makeSRI("sha1", tgz), ""
+			},
+		},
+		{
+			name: "sri_multi_sha1_sha256",
+			buildDist: func(tgz []byte) (string, string) {
+				return makeSRI("sha1", tgz) + " " + makeSRI("sha256", tgz), ""
+			},
+		},
+		{
+			name: "legacy_shasum_only",
+			buildDist: func(tgz []byte) (string, string) {
+				sum := sha1.Sum(tgz)
+				return "", hex.EncodeToString(sum[:])
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := "sri-pkg-" + strings.ReplaceAll(tc.name, "_", "-")
+			tgz1 := buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": "exports.v = 1;\n"})
+			tgz2 := buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": "exports.v = 2;\n"})
+			integrity1, shasum1 := tc.buildDist(tgz1)
+			integrity2, shasum2 := tc.buildDist(tgz2)
+
+			var attempts atomic.Int32
+			var upstream *httptest.Server
+			upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/" + pkg:
+					dist := map[string]string{"tarball": fmt.Sprintf("%s/%s/-/%s-1.0.0.tgz", upstream.URL, pkg, pkg)}
+					if integrity1 != "" {
+						dist["integrity"] = integrity1
+					}
+					if shasum1 != "" {
+						dist["shasum"] = shasum1
+					}
+					doc := map[string]any{
+						"name":      pkg,
+						"dist-tags": map[string]string{"latest": "1.0.0"},
+						"time":      map[string]string{"1.0.0": "2020-01-01T00:00:00Z"},
+						"versions": map[string]any{
+							"1.0.0": map[string]any{
+								"name":    pkg,
+								"version": "1.0.0",
+								"dist":    dist,
+							},
+						},
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(doc)
+				case "/" + pkg + "/-/" + pkg + "-1.0.0.tgz":
+					if attempts.Add(1) == 1 {
+						http.Error(w, "transient 502", http.StatusBadGateway)
+						return
+					}
+					_, _ = w.Write(tgz1)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer upstream.Close()
+
+			st, err := store.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv, err := NewServer(Config{
+				UpstreamURL:          upstream.URL,
+				Store:                st,
+				Engine:               policy.NewEngine(policy.DefaultOptions()),
+				FailMode:             FailClosed,
+				AllowPrivateUpstream: true,
+				TrackRunSummary:      true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// 1. Initial GET fails with 502 -> unresolved refusal recorded under tc's integrity format.
+			w1 := httptest.NewRecorder()
+			srv.ServeHTTP(w1, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/"+pkg+"/-/"+pkg+"-1.0.0.tgz", nil))
+			if w1.Code != http.StatusBadGateway {
+				t.Fatalf("attempt 1: got %d, want 502", w1.Code)
+			}
+			if sum := srv.RunSummary(); sum.UnresolvedRefusals != 1 {
+				t.Fatalf("attempt 1: expected 1 unresolved refusal, got %+v", sum)
+			}
+
+			// 2. Delivering a DIFFERENT digest under the same integrity algorithm must NOT clear refusal 1.
+			sha2 := store.SHA512Hex(tgz2)
+			srv.recordRunEvent(tarballEvalResult{
+				decision: model.PolicyDecision{
+					Decision: model.DecisionAllowFastLane,
+					Delta: model.DeltaReport{
+						Package:    pkg,
+						NewVersion: "1.0.0",
+						NewSHA512:  sha2,
+					},
+				},
+				tarballSHA512: sha2,
+			}, versionMeta{version: "1.0.0", integrity: integrity2, shasum: shasum2}, "anon", pkg+"-1.0.0.tgz", true, srv.nextRunAttemptSeq())
+			if sum := srv.RunSummary(); sum.UnresolvedRefusals != 1 || sum.RecoveredRefusals != 0 {
+				t.Fatalf("different digest cleared refusal for %s: %+v", tc.name, sum)
+			}
+
+			// 3. Retry GET for the exact matching artifact succeeds and clears refusal 1.
+			w2 := httptest.NewRecorder()
+			srv.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/"+pkg+"/-/"+pkg+"-1.0.0.tgz", nil))
+			if w2.Code != http.StatusOK {
+				t.Fatalf("attempt 2: got %d, want 200", w2.Code)
+			}
+			sum := srv.RunSummary()
+			if sum.HasUnresolvedRefusals() || sum.RecoveredRefusals != 1 {
+				t.Fatalf("matching retry failed to clear refusal for %s: %+v", tc.name, sum)
+			}
+		})
+	}
+}
+
+func TestRunSummaryPackumentDeliveryStrictnessAndAuthScope(t *testing.T) {
+	tgz := buildTestTarball(t, "auth-meta-pkg", "1.0.0", nil, map[string]string{"index.js": "exports.ok = 1;\n"})
+	sri := sriSHA512(tgz)
+
+	var metaFail atomic.Bool
+	var tarFail atomic.Bool
+	metaFail.Store(true)
+
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth-meta-pkg":
+			if metaFail.Load() {
+				http.Error(w, "upstream metadata 503", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"name":"auth-meta-pkg","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"auth-meta-pkg","version":"1.0.0","dist":{"tarball":"%s/auth-meta-pkg/-/auth-meta-pkg-1.0.0.tgz","integrity":"%s"}}}}`,
+				upstream.URL, sri)
+		case "/auth-meta-pkg/-/auth-meta-pkg-1.0.0.tgz":
+			if tarFail.Load() {
+				http.Error(w, "upstream tarball 502", http.StatusBadGateway)
+				return
+			}
+			_, _ = w.Write(tgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{
+		UpstreamURL:          upstream.URL,
+		Store:                st,
+		Engine:               policy.NewEngine(policy.DefaultOptions()),
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
+		TrackRunSummary:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doReq := func(method, path, auth string, rw http.ResponseWriter) {
+		req := httptest.NewRequest(method, "http://127.0.0.1:4873"+path, nil)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		srv.ServeHTTP(rw, req)
+	}
+
+	// 1. Packument GET fails for anon -> unresolved refusal.
+	w := httptest.NewRecorder()
+	doReq(http.MethodGet, "/auth-meta-pkg", "", w)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("packument fail: got %d, want 502", w.Code)
+	}
+	if sum := srv.RunSummary(); sum.UnresolvedRefusals != 1 {
+		t.Fatalf("expected 1 packument refusal, got %+v", sum)
+	}
+
+	// Upstream recovers, but HEAD must NOT clear the GET packument refusal.
+	metaFail.Store(false)
+	w = httptest.NewRecorder()
+	doReq(http.MethodHead, "/auth-meta-pkg", "", w)
+	if w.Code != http.StatusOK {
+		t.Fatalf("packument HEAD: got %d, want 200", w.Code)
+	}
+	if sum := srv.RunSummary(); sum.UnresolvedRefusals != 1 {
+		t.Fatalf("packument HEAD must not clear GET refusal, got %+v", sum)
+	}
+
+	// Incomplete packument body write (cache MISS or HIT) must NOT clear the refusal.
+	failW := &failingBodyWriter{failAfter: 10}
+	doReq(http.MethodGet, "/auth-meta-pkg", "", failW)
+	if sum := srv.RunSummary(); sum.UnresolvedRefusals != 1 || !strings.Contains(sum.Refusals[0].Message, "packument delivery incomplete") {
+		t.Fatalf("incomplete packument delivery must stay unresolved, got %+v", sum)
+	}
+
+	// A different auth scope delivering the packument must NOT clear anon's refusal.
+	w = httptest.NewRecorder()
+	doReq(http.MethodGet, "/auth-meta-pkg", "Bearer token-A", w)
+	if w.Code != http.StatusOK {
+		t.Fatalf("auth packument GET: got %d, want 200", w.Code)
+	}
+	if sum := srv.RunSummary(); sum.UnresolvedRefusals != 1 {
+		t.Fatalf("different auth scope must not clear anon packument refusal, got %+v", sum)
+	}
+
+	// Full GET for anon clears anon's packument refusal cleanly.
+	w = httptest.NewRecorder()
+	doReq(http.MethodGet, "/auth-meta-pkg", "", w)
+	if w.Code != http.StatusOK {
+		t.Fatalf("anon packument recovery: got %d, want 200", w.Code)
+	}
+	if sum := srv.RunSummary(); sum.HasUnresolvedRefusals() || sum.RecoveredRefusals != 1 {
+		t.Fatalf("anon packument recovery failed: %+v", sum)
+	}
+
+	// 2. Tarball auth scope isolation: token-A refusal must not be cleared by token-B or anon.
+	tarFail.Store(true)
+	w = httptest.NewRecorder()
+	doReq(http.MethodGet, "/auth-meta-pkg/-/auth-meta-pkg-1.0.0.tgz", "Bearer token-A", w)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("token-A tarball fail: got %d, want 502", w.Code)
+	}
+	tarFail.Store(false)
+
+	w = httptest.NewRecorder()
+	doReq(http.MethodGet, "/auth-meta-pkg/-/auth-meta-pkg-1.0.0.tgz", "Bearer token-B", w)
+	if w.Code != http.StatusOK {
+		t.Fatalf("token-B tarball GET: got %d, want 200", w.Code)
+	}
+	if sum := srv.RunSummary(); sum.UnresolvedRefusals != 1 {
+		t.Fatalf("token-B delivery must not clear token-A refusal, got %+v", sum)
+	}
+
+	w = httptest.NewRecorder()
+	doReq(http.MethodGet, "/auth-meta-pkg/-/auth-meta-pkg-1.0.0.tgz", "Bearer token-A", w)
+	if w.Code != http.StatusOK {
+		t.Fatalf("token-A tarball recovery: got %d, want 200", w.Code)
+	}
+	if sum := srv.RunSummary(); sum.HasUnresolvedRefusals() || sum.RecoveredRefusals != 2 {
+		t.Fatalf("token-A tarball recovery failed: %+v", sum)
 	}
 }
