@@ -229,7 +229,7 @@ func TestCLIRunUnresolvedInspectionRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runChild := func(t *testing.T, mode string, extraFlags ...string) (error, string) {
+	runChild := func(t *testing.T, mode string, extraFlags ...string) (string, error) {
 		t.Helper()
 		t.Setenv("GO_WANT_DOUSE_REFUSAL_CHILD", mode)
 		args := []string{
@@ -240,11 +240,11 @@ func TestCLIRunUnresolvedInspectionRefusals(t *testing.T) {
 		args = append(args, "--", exe, "-test.run=^TestHelperRunRefusalChild$")
 		var out, errBuf bytes.Buffer
 		err := run(args, &out, &errBuf)
-		return err, errBuf.String()
+		return errBuf.String(), err
 	}
 
 	t.Run("persistent_502_after_child_success_exits_2", func(t *testing.T) {
-		err, stderr := runChild(t, "persistent_502_exit_0")
+		stderr, err := runChild(t, "persistent_502_exit_0")
 		var ec exitCodeError
 		if !asExitCode(err, &ec) || ec.code != 2 {
 			t.Fatalf("got err=%v, want exitCodeError(2)\nstderr:\n%s", err, stderr)
@@ -256,7 +256,7 @@ func TestCLIRunUnresolvedInspectionRefusals(t *testing.T) {
 		}
 
 		// Machine-readable JSON output identifies the unresolved artifact.
-		err, stderr = runChild(t, "persistent_502_exit_0", "--log-format", "json")
+		stderr, err = runChild(t, "persistent_502_exit_0", "--log-format", "json")
 		if !asExitCode(err, &ec) || ec.code != 2 {
 			t.Fatalf("json mode: got err=%v, want exitCodeError(2)\nstderr:\n%s", err, stderr)
 		}
@@ -273,7 +273,7 @@ func TestCLIRunUnresolvedInspectionRefusals(t *testing.T) {
 	})
 
 	t.Run("persistent_503_after_child_success_exits_2", func(t *testing.T) {
-		err, stderr := runChild(t, "persistent_503_exit_0")
+		stderr, err := runChild(t, "persistent_503_exit_0")
 		var ec exitCodeError
 		if !asExitCode(err, &ec) || ec.code != 2 {
 			t.Fatalf("got err=%v, want exitCodeError(2)\nstderr:\n%s", err, stderr)
@@ -286,7 +286,7 @@ func TestCLIRunUnresolvedInspectionRefusals(t *testing.T) {
 	})
 
 	t.Run("failing_child_exit_code_is_retained", func(t *testing.T) {
-		err, stderr := runChild(t, "persistent_502_exit_7")
+		stderr, err := runChild(t, "persistent_502_exit_7")
 		var ec exitCodeError
 		if !asExitCode(err, &ec) || ec.code != 7 {
 			t.Fatalf("got err=%v, want exitCodeError(7)\nstderr:\n%s", err, stderr)
@@ -301,7 +301,7 @@ func TestCLIRunUnresolvedInspectionRefusals(t *testing.T) {
 
 	t.Run("same_artifact_503_recovery_exits_0", func(t *testing.T) {
 		flakyPrevCount.Store(0)
-		err, stderr := runChild(t, "recover_503_exit_0", "--log-format", "json")
+		stderr, err := runChild(t, "recover_503_exit_0", "--log-format", "json")
 		if err != nil {
 			t.Fatalf("expected recovered retry to exit 0, got err=%v\nstderr:\n%s", err, stderr)
 		}
@@ -313,7 +313,7 @@ func TestCLIRunUnresolvedInspectionRefusals(t *testing.T) {
 
 	t.Run("mixed_artifacts_reports_only_unresolved_refusal", func(t *testing.T) {
 		flakyPrevCount.Store(0)
-		err, stderr := runChild(t, "mixed_artifacts_exit_0", "--log-format", "json")
+		stderr, err := runChild(t, "mixed_artifacts_exit_0", "--log-format", "json")
 		var ec exitCodeError
 		if !asExitCode(err, &ec) || ec.code != 2 {
 			t.Fatalf("got err=%v, want exitCodeError(2)\nstderr:\n%s", err, stderr)
@@ -329,7 +329,7 @@ func TestCLIRunUnresolvedInspectionRefusals(t *testing.T) {
 
 	t.Run("quarantine_and_refusal_precedence_and_override", func(t *testing.T) {
 		// Default (--fail-on-quarantine=true): quarantine takes exit code 1 while both are reported.
-		err, stderr := runChild(t, "quarantine_and_refusal_exit_0")
+		stderr, err := runChild(t, "quarantine_and_refusal_exit_0")
 		var ec exitCodeError
 		if !asExitCode(err, &ec) || ec.code != 1 {
 			t.Fatalf("got err=%v, want exitCodeError(1)\nstderr:\n%s", err, stderr)
@@ -341,7 +341,7 @@ func TestCLIRunUnresolvedInspectionRefusals(t *testing.T) {
 		}
 
 		// --fail-on-quarantine=false does NOT suppress unresolved inspection refusal (exits 2).
-		err, stderr = runChild(t, "quarantine_and_refusal_exit_0", "--fail-on-quarantine=false")
+		stderr, err = runChild(t, "quarantine_and_refusal_exit_0", "--fail-on-quarantine=false")
 		if !asExitCode(err, &ec) || ec.code != 2 {
 			t.Fatalf("with --fail-on-quarantine=false, got err=%v, want exitCodeError(2)\nstderr:\n%s", err, stderr)
 		}
@@ -432,7 +432,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	runNPM := func(t *testing.T, pkgJSON string, retries string, douseFlags ...string) (dir string, err error, stderr string) {
+	runNPM := func(t *testing.T, pkgJSON string, retries string, douseFlags ...string) (dir string, stderr string, err error) {
 		t.Helper()
 		dir = t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(pkgJSON), 0o600); err != nil {
@@ -455,11 +455,11 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 		args = append(args, "--", npmBin, "install")
 		var out, errBuf bytes.Buffer
 		err = run(args, &out, &errBuf)
-		return dir, err, errBuf.String()
+		return dir, errBuf.String(), err
 	}
 
 	t.Run("optional_persistent_502_fails_ci", func(t *testing.T) {
-		dir, err, stderr := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-502":"1.0.0"}}`, "0")
+		dir, stderr, err := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-502":"1.0.0"}}`, "0")
 		var ec exitCodeError
 		if !asExitCode(err, &ec) || ec.code != 2 {
 			t.Fatalf("got err=%v, want exitCodeError(2)\nstderr:\n%s", err, stderr)
@@ -475,7 +475,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 	})
 
 	t.Run("optional_persistent_503_fails_ci", func(t *testing.T) {
-		_, err, stderr := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-503":"1.0.1"}}`, "0", "--log-format", "json")
+		_, stderr, err := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-503":"1.0.1"}}`, "0", "--log-format", "json")
 		var ec exitCodeError
 		if !asExitCode(err, &ec) || ec.code != 2 {
 			t.Fatalf("got err=%v, want exitCodeError(2)\nstderr:\n%s", err, stderr)
@@ -491,7 +491,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 
 	t.Run("optional_same_artifact_503_recovery_succeeds", func(t *testing.T) {
 		optRecPrevHits.Store(0)
-		dir, err, stderr := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-recover":"1.0.1"}}`, "2", "--log-format", "json")
+		dir, stderr, err := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-recover":"1.0.1"}}`, "2", "--log-format", "json")
 		if err != nil {
 			t.Fatalf("expected recovered optional dep to exit 0, got err=%v\nstderr:\n%s", err, stderr)
 		}
@@ -506,7 +506,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 
 	t.Run("mixed_optional_recovery_and_persistent_failure", func(t *testing.T) {
 		optRecPrevHits.Store(0)
-		dir, err, stderr := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-recover":"1.0.1","opt-502":"1.0.0"}}`, "2", "--log-format", "json")
+		dir, stderr, err := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-recover":"1.0.1","opt-502":"1.0.0"}}`, "2", "--log-format", "json")
 		var ec exitCodeError
 		if !asExitCode(err, &ec) || ec.code != 2 {
 			t.Fatalf("got err=%v, want exitCodeError(2)\nstderr:\n%s", err, stderr)
@@ -522,7 +522,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 
 	t.Run("inapplicable_optional_platform_dependency_succeeds", func(t *testing.T) {
 		optOtherOSTarballHits.Store(0)
-		dir, err, stderr := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-other-os":"1.0.0"}}`, "0")
+		dir, stderr, err := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"fixture-benign-main":"1.0.0"},"optionalDependencies":{"opt-other-os":"1.0.0"}}`, "0")
 		if err != nil {
 			t.Fatalf("expected inapplicable optional platform dep to succeed, got err=%v\nstderr:\n%s", err, stderr)
 		}
@@ -538,7 +538,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 	})
 
 	t.Run("required_dependency_failure_retains_npm_exit_code", func(t *testing.T) {
-		_, err, stderr := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"opt-502":"1.0.0"}}`, "0")
+		_, stderr, err := runNPM(t, `{"name":"app","version":"1.0.0","dependencies":{"opt-502":"1.0.0"}}`, "0")
 		var ec exitCodeError
 		if !asExitCode(err, &ec) || ec.code != 1 {
 			t.Fatalf("expected child npm exit code 1 to be retained, got err=%v\nstderr:\n%s", err, stderr)
