@@ -45,14 +45,17 @@ douse run [flags] -- <command> [args...]
 **Public npm scope & pre-run validation (v1.2.0).** For wrapped `npm` and `npx`
 commands (including Windows `cmd.exe /c npm|npx` batch shims), `douse run` is
 scoped to the public npm registry (`https://registry.npmjs.org`). Before
-starting npm, Douse resolves npm's effective configuration (evaluating `.npmrc`,
-environment variables such as `NPM_CONFIG_REGISTRY`, `--userconfig`,
-`--globalconfig`, `--prefix`/`-C`, and CLI flags) and exits `2` before npm runs
-or modifies files if:
+starting npm, Douse delegates configuration resolution directly to npm itself
+(`npm config list --json` and `npm prefix` with the wrapped command's arguments
+before `--`, honoring `.npmrc`, environment variables such as
+`NPM_CONFIG_REGISTRY`, `--userconfig`, `--globalconfig`, `--prefix`/`-C`,
+`--local`/`--no-global`, and npm's CLI flag spellings) and exits `2` before npm
+runs or modifies files if:
 - `--upstream` is set to a non-public registry URL,
 - npm's effective default `registry` is not `https://registry.npmjs.org`, or
-- the wrapped command passes a CLI `--registry` override (which would bypass
-  `NPM_CONFIG_REGISTRY`).
+- any CLI argument before `--` overrides `NPM_CONFIG_REGISTRY` (for example
+  `--registry`, `--reg`, `-reg`, `-registry`, or `---registry`; for `npx`,
+  place executed-command flags after `--`).
 
 For custom or private default registries, run a persistent proxy with
 `douse start --upstream ... --public-base-url ...` instead of `douse run`.
@@ -79,11 +82,19 @@ or cannot be safely updated, Douse retains the lockfile untouched and exits `2`.
 Projects written outside npm's resolved prefix (for example by a shell wrapper
 that changes directories) are outside the post-install check.
 
-Douse cannot attest a dead listener from an earlier run. For a legacy lock,
-restore the affected entry from reviewed history or verify its original registry
-and tarball against trusted registry metadata for the identical version and SRI.
-Keep unrelated private URLs intact. A bulk omission of registry URLs can discard
-the only mapping that keeps a private package name on its intended registry.
+Douse cannot attest a dead listener from an earlier run. To recover an existing
+legacy lockfile containing a dead `127.0.0.1:<port>` entry:
+1. Verify each affected public entry's `version` and `integrity` (SHA-512 SRI)
+   against trusted `registry.npmjs.org` metadata (or reviewed Git history).
+2. Restore only the verified public entry—either restore its canonical
+   `https://registry.npmjs.org/...` URL or remove only that entry's dead
+   loopback `resolved` field—while keeping all private/scoped `resolved` URLs
+   and `integrity` hashes intact.
+3. Verify the recovered lockfile with clean fresh-cache ordinary `npm ci` and
+   protected `douse run -- npm ci`.
+
+Never bulk-strip `resolved` URLs from a mixed lockfile: that can discard the
+only mapping that keeps a private package name on its intended registry.
 
 | Flag | Default | Description |
 |---|---|---|

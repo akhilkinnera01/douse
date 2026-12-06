@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,11 +27,42 @@ const (
 	maxNPMProbeStderr     = 64 << 10
 )
 
+var (
+	npmConfigListTailFlags = []string{
+		"--json",
+		"--no-parseable",
+		"--no-long",
+		"--no-all",
+		"--no-usage",
+		"--no-version",
+		"--no-versions",
+		"--no-timing",
+		"--no-progress",
+		"--ignore-scripts",
+		"--no-update-notifier",
+		"--loglevel=error",
+	}
+	npmPrefixTailFlags = []string{
+		"--no-json",
+		"--no-parseable",
+		"--no-long",
+		"--no-usage",
+		"--no-version",
+		"--no-versions",
+		"--no-timing",
+		"--no-progress",
+		"--ignore-scripts",
+		"--no-update-notifier",
+		"--loglevel=error",
+	}
+)
+
 type npmInvocation struct {
-	isNPM    bool
-	tool     string // "npm" or "npx"
-	toolPath string
-	toolArgs []string
+	isNPM        bool
+	tool         string // "npm" or "npx"
+	toolPath     string
+	toolArgs     []string
+	ambiguousErr error
 }
 
 type npmRunPlan struct {
@@ -44,9 +76,15 @@ type npmEffectiveConfig struct {
 	Global   bool   `json:"global"`
 }
 
+type npmProbeResult struct {
+	effective npmEffectiveConfig
+	sentinel  npmEffectiveConfig
+	prefix    string
+}
+
 // npmConfigProbeHook allows unit tests to stub npm config/prefix probes
 // without spawning npm. Always nil in production binaries.
-var npmConfigProbeHook func(ctx context.Context, tool, toolPath string, forwardedFlags []string, env []string) (npmEffectiveConfig, string, error)
+var npmConfigProbeHook func(ctx context.Context, tool, toolPath string, probeArgs []string, env []string, sentinelRegistry string) (npmProbeResult, error)
 
 func detectNPMInvocation(cmdArgs []string) npmInvocation {
 	if len(cmdArgs) == 0 {
@@ -95,8 +133,7 @@ func isWindowsCmdExe(exe string) bool {
 }
 
 func unwrapWindowsCmdInvocation(args []string) npmInvocation {
-	i := 0
-	for i < len(args) {
+	for i := 0; i < len(args); i++ {
 		low := strings.ToLower(strings.TrimSpace(args[i]))
 		switch {
 		case low == "/c" || low == "/k":
@@ -116,6 +153,13 @@ func unwrapWindowsCmdInvocation(args []string) npmInvocation {
 				toks := splitSimpleCommandString(rest[0])
 				if len(toks) > 0 {
 					if kind := npmToolKind(toks[0]); kind != "" {
+						if strings.ContainsAny(rest[0], "&|;") {
+							return npmInvocation{
+								isNPM:        true,
+								tool:         kind,
+								ambiguousErr: errors.New("ambiguous cmd.exe shell command string invoking npm/npx; pass npm/npx and its arguments directly instead of chaining shell operators"),
+							}
+						}
 						return npmInvocation{
 							isNPM:    true,
 							tool:     kind,
@@ -127,7 +171,7 @@ func unwrapWindowsCmdInvocation(args []string) npmInvocation {
 			}
 			return npmInvocation{}
 		case isCmdExeOption(low):
-			i++
+			continue
 		default:
 			return npmInvocation{}
 		}
@@ -180,140 +224,50 @@ func splitSimpleCommandString(s string) []string {
 	return tokens
 }
 
-func isRegistryOverrideFlag(name string) bool {
-	low := strings.ToLower(strings.TrimSpace(name))
-	low = strings.TrimPrefix(low, "no-")
-	if low == ":registry" {
-		return true
+// isWorkspaceSelectorToken reports whether arg is a workspace selection flag
+// token (`-w`, `-ws`, `--workspace`, `--workspaces`, `--no-workspaces`, with
+// any leading-hyphen count accepted by nopt). `npm config list` and
+// `npm prefix` reject workspace flags with ENOWORKSPACES even though workspace
+// selectors do not alter default registry configuration. We drop only the
+// flag token itself—never a subsequent argument—so a following registry flag
+// (e.g. `-w -reg https://...`) remains visible to npm's own parser.
+func isWorkspaceSelectorToken(arg string) bool {
+	if !strings.HasPrefix(arg, "-") {
+		return false
 	}
-	// npm's nopt parser accepts unambiguous prefixes of "registry" starting at
-	// "--reg" (no other npm config key begins with "reg").
-	return len(low) >= 3 && strings.HasPrefix("registry", low)
-}
-
-func canonicalConfigValueFlag(name string) (string, bool) {
-	low := strings.ToLower(strings.TrimSpace(name))
-	switch {
-	case len(low) >= 5 && strings.HasPrefix("userconfig", low):
-		return "--userconfig", true
-	case len(low) >= 7 && strings.HasPrefix("globalconfig", low):
-		return "--globalconfig", true
-	case len(low) >= 5 && strings.HasPrefix("prefix", low):
-		return "--prefix", true
-	case len(low) >= 5 && strings.HasPrefix("location", low):
-		return "--location", true
+	trimmed := strings.TrimLeft(arg, "-")
+	if trimmed == "" {
+		return false
+	}
+	name, _, _ := strings.Cut(trimmed, "=")
+	switch strings.ToLower(name) {
+	case "w", "ws", "workspace", "workspaces", "no-workspaces":
+		return true
 	default:
-		return "", false
+		return false
 	}
 }
 
-func isNPXValueFlag(arg string) bool {
-	if !strings.HasPrefix(arg, "-") || strings.Contains(arg, "=") {
-		return false
-	}
-	switch arg {
-	case "-p", "-c", "-w", "-C":
-		return true
-	}
-	if !strings.HasPrefix(arg, "--") {
-		return false
-	}
-	low := strings.ToLower(strings.TrimPrefix(arg, "--"))
-	switch low {
-	case "package", "call", "cache", "workspace", "node-options", "shell", "script-shell", "loglevel", "before", "tag":
-		return true
-	}
-	_, ok := canonicalConfigValueFlag(low)
-	return ok
-}
-
-// scanNPMCLIArgs inspects wrapped npm/npx arguments before npm runs. It
-// rejects CLI registry flags (which outrank NPM_CONFIG_REGISTRY and would
-// bypass Douse) and collects config-location flags (--userconfig,
-// --globalconfig, --prefix/-C, --location, --global/-g) for the effective
-// configuration probe.
-func scanNPMCLIArgs(tool string, args []string) ([]string, error) {
-	var forwarded []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
+// prepareNPMProbeArgs passes the wrapped command's arguments up to `--`
+// directly to npm's own CLI parser (dropping only workspace selector tokens
+// rejected by `npm config list` / `npm prefix`). Delegating argument parsing
+// to npm itself ensures single-hyphen flags (`-reg`, `-registry`), repeated
+// hyphens (`---registry`), shorthand aliases (`--local`, `-C`), and arbitrary
+// npx option-value pairs follow npm's exact parser semantics, while
+// conservatively rejecting ambiguous npx invocations that pass registry flags
+// without separating command arguments after `--`.
+func prepareNPMProbeArgs(toolArgs []string) []string {
+	out := make([]string, 0, len(toolArgs))
+	for _, arg := range toolArgs {
 		if arg == "--" {
 			break
 		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			if tool == "npx" {
-				// npx stops parsing its own flags at the first positional
-				// command/package argument; subsequent flags belong to that command.
-				break
-			}
+		if isWorkspaceSelectorToken(arg) {
 			continue
 		}
-
-		// Short options.
-		if !strings.HasPrefix(arg, "--") {
-			if arg == "-g" {
-				forwarded = append(forwarded, "--global")
-				continue
-			}
-			if arg == "-C" {
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					i++
-					forwarded = append(forwarded, "--prefix="+args[i])
-				}
-				continue
-			}
-			if strings.HasPrefix(arg, "-C=") {
-				forwarded = append(forwarded, "--prefix="+strings.TrimPrefix(arg, "-C="))
-				continue
-			}
-			if len(arg) > 2 && strings.HasPrefix(arg, "-C") {
-				forwarded = append(forwarded, "--prefix="+arg[2:])
-				continue
-			}
-			if tool == "npx" && isNPXValueFlag(arg) && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				i++
-			}
-			continue
-		}
-
-		// Long options (--name or --name=value).
-		rawName := strings.TrimPrefix(arg, "--")
-		name, val, hasEq := strings.Cut(rawName, "=")
-		lowName := strings.ToLower(name)
-
-		if isRegistryOverrideFlag(lowName) {
-			return nil, fmt.Errorf("CLI flag %q overrides NPM_CONFIG_REGISTRY and would bypass Douse; remove it and use Douse's public npm registry default (https://registry.npmjs.org)", "--"+name)
-		}
-
-		if lowName == "global" {
-			if hasEq {
-				forwarded = append(forwarded, "--global="+val)
-			} else {
-				forwarded = append(forwarded, "--global")
-			}
-			continue
-		}
-		if lowName == "no-global" {
-			forwarded = append(forwarded, "--no-global")
-			continue
-		}
-
-		if canon, ok := canonicalConfigValueFlag(lowName); ok {
-			if hasEq {
-				forwarded = append(forwarded, canon+"="+val)
-			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				i++
-				forwarded = append(forwarded, canon+"="+args[i])
-			} else {
-				forwarded = append(forwarded, canon)
-			}
-			continue
-		}
-
-		if tool == "npx" && !hasEq && isNPXValueFlag(arg) && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-			i++
-		}
+		out = append(out, arg)
 	}
-	return forwarded, nil
+	return out
 }
 
 func resolveNPMBinary(tool, toolPath string) (string, error) {
@@ -337,25 +291,25 @@ func resolveNPMBinary(tool, toolPath string) (string, error) {
 	return exec.LookPath("npm")
 }
 
-func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, forwardedFlags []string, env []string) (npmEffectiveConfig, string, error) {
+func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeArgs []string, env []string, sentinelRegistry string) (npmProbeResult, error) {
 	if npmConfigProbeHook != nil {
-		return npmConfigProbeHook(ctx, tool, toolPath, forwardedFlags, env)
+		return npmConfigProbeHook(ctx, tool, toolPath, probeArgs, env, sentinelRegistry)
 	}
 	npmBin, err := resolveNPMBinary(tool, toolPath)
 	if err != nil {
-		return npmEffectiveConfig{}, "", fmt.Errorf("locate npm to validate effective registry configuration: %w", err)
+		return npmProbeResult{}, fmt.Errorf("locate npm to validate effective registry configuration: %w", err)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, npmConfigProbeTimeout)
 	defer cancel()
 
-	runProbe := func(maxOut int64, extra ...string) (string, string, error) {
-		args := make([]string, 0, len(forwardedFlags)+len(extra)+3)
-		args = append(args, forwardedFlags...)
-		args = append(args, "--ignore-scripts", "--no-update-notifier", "--loglevel=error")
-		args = append(args, extra...)
+	runProbe := func(runEnv []string, maxOut int64, head, tail []string) (string, string, error) {
+		args := make([]string, 0, len(head)+len(probeArgs)+len(tail))
+		args = append(args, head...)
+		args = append(args, probeArgs...)
+		args = append(args, tail...)
 
 		cmd := exec.CommandContext(probeCtx, npmBin, args...)
-		cmd.Env = env
+		cmd.Env = runEnv
 		outBuf := &limitedBuffer{limit: maxOut}
 		errBuf := &limitedBuffer{limit: maxNPMProbeStderr}
 		cmd.Stdout = outBuf
@@ -367,64 +321,101 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, forward
 		return outBuf.String(), errBuf.String(), err
 	}
 
+	sentinelEnv := setNPMConfigEnvVar(env, "NPM_CONFIG_REGISTRY", sentinelRegistry)
+
 	var (
 		cfgOut, cfgErrOut       string
 		cfgErr                  error
+		sentOut, sentErrOut     string
+		sentErr                 error
 		prefixOut, prefixErrOut string
 		prefixErr               error
 		wg                      sync.WaitGroup
 	)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		cfgOut, cfgErrOut, cfgErr = runProbe(maxNPMProbeStdout, "config", "list", "--json")
+		cfgOut, cfgErrOut, cfgErr = runProbe(env, maxNPMProbeStdout, []string{"config", "list"}, npmConfigListTailFlags)
 	}()
 	go func() {
 		defer wg.Done()
-		prefixOut, prefixErrOut, prefixErr = runProbe(maxNPMProbeStderr, "prefix")
+		sentOut, sentErrOut, sentErr = runProbe(sentinelEnv, maxNPMProbeStdout, []string{"config", "list"}, npmConfigListTailFlags)
+	}()
+	go func() {
+		defer wg.Done()
+		prefixOut, prefixErrOut, prefixErr = runProbe(env, maxNPMProbeStderr, []string{"prefix"}, npmPrefixTailFlags)
 	}()
 	wg.Wait()
 
 	if cfgErr != nil {
 		detail := redactDiagnosticText(strings.TrimSpace(cfgErrOut))
 		if detail != "" {
-			return npmEffectiveConfig{}, "", fmt.Errorf("inspect effective npm configuration: %w (%s)", cfgErr, detail)
+			return npmProbeResult{}, fmt.Errorf("inspect effective npm configuration: %w (%s)", cfgErr, detail)
 		}
-		return npmEffectiveConfig{}, "", fmt.Errorf("inspect effective npm configuration: %w", cfgErr)
+		return npmProbeResult{}, fmt.Errorf("inspect effective npm configuration: %w", cfgErr)
+	}
+	var eff npmEffectiveConfig
+	if err := json.Unmarshal([]byte(cfgOut), &eff); err != nil {
+		return npmProbeResult{}, fmt.Errorf("parse effective npm configuration JSON: %w", err)
 	}
 
-	var cfg npmEffectiveConfig
-	if err := json.Unmarshal([]byte(cfgOut), &cfg); err != nil {
-		return npmEffectiveConfig{}, "", fmt.Errorf("parse effective npm configuration JSON: %w", err)
+	if sentErr != nil {
+		detail := redactDiagnosticText(strings.TrimSpace(sentErrOut))
+		if detail != "" {
+			return npmProbeResult{}, fmt.Errorf("verify npm CLI registry precedence: %w (%s)", sentErr, detail)
+		}
+		return npmProbeResult{}, fmt.Errorf("verify npm CLI registry precedence: %w", sentErr)
+	}
+	var sent npmEffectiveConfig
+	if err := json.Unmarshal([]byte(sentOut), &sent); err != nil {
+		return npmProbeResult{}, fmt.Errorf("parse npm CLI precedence JSON: %w", err)
 	}
 
-	if cfg.Global {
-		return cfg, "", nil
+	if eff.Global {
+		return npmProbeResult{effective: eff, sentinel: sent}, nil
 	}
 	if prefixErr != nil {
 		detail := redactDiagnosticText(strings.TrimSpace(prefixErrOut))
 		if detail != "" {
-			return npmEffectiveConfig{}, "", fmt.Errorf("resolve effective npm project prefix: %w (%s)", prefixErr, detail)
+			return npmProbeResult{}, fmt.Errorf("resolve effective npm project prefix: %w (%s)", prefixErr, detail)
 		}
-		return npmEffectiveConfig{}, "", fmt.Errorf("resolve effective npm project prefix: %w", prefixErr)
+		return npmProbeResult{}, fmt.Errorf("resolve effective npm project prefix: %w", prefixErr)
 	}
 	prefix := strings.TrimSpace(prefixOut)
-	if prefix == "" {
-		return npmEffectiveConfig{}, "", errors.New("resolve effective npm project prefix: empty prefix returned")
-	}
 	if idx := strings.IndexAny(prefix, "\r\n"); idx >= 0 {
 		prefix = strings.TrimSpace(prefix[:idx])
 	}
-	return cfg, prefix, nil
+	if prefix == "" {
+		return npmProbeResult{}, errors.New("resolve effective npm project prefix: empty prefix returned")
+	}
+	return npmProbeResult{effective: eff, sentinel: sent, prefix: prefix}, nil
+}
+
+func sameCanonicalRegistryOrigin(got, want string) bool {
+	ug, err1 := url.Parse(strings.TrimSpace(got))
+	uw, err2 := url.Parse(strings.TrimSpace(want))
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	if !strings.EqualFold(ug.Scheme, uw.Scheme) || !strings.EqualFold(ug.Host, uw.Host) || ug.User != nil {
+		return false
+	}
+	gp := strings.TrimRight(ug.Path, "/")
+	wp := strings.TrimRight(uw.Path, "/")
+	return gp == wp && ug.RawQuery == uw.RawQuery && ug.Fragment == uw.Fragment
 }
 
 // validateEffectiveNPMRunConfig validates that a wrapped npm/npx command uses
-// the supported v1.2.0 public npm registry (https://registry.npmjs.org) before
-// Douse binds its proxy or starts npm.
+// the supported v1.2.0 public npm registry (https://registry.npmjs.org) and
+// does not override NPM_CONFIG_REGISTRY via CLI arguments before Douse binds
+// its proxy or starts npm.
 func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs []string, env []string) (npmRunPlan, error) {
 	inv := detectNPMInvocation(cmdArgs)
 	if !inv.isNPM {
 		return npmRunPlan{lockRoot: "."}, nil
+	}
+	if inv.ambiguousErr != nil {
+		return npmRunPlan{}, inv.ambiguousErr
 	}
 	if !proxy.IsCanonicalPublicNPMRegistry(upstream) {
 		return npmRunPlan{}, fmt.Errorf(
@@ -432,24 +423,32 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 			redactURLForDiagnostic(upstream),
 		)
 	}
-	forwardedFlags, err := scanNPMCLIArgs(inv.tool, inv.toolArgs)
+
+	probeArgs := prepareNPMProbeArgs(inv.toolArgs)
+	sentinel := "https://douse-probe-" + strings.ToLower(rand.Text()) + ".invalid/"
+	res, err := probeEffectiveNPMConfig(ctx, inv.tool, inv.toolPath, probeArgs, env, sentinel)
 	if err != nil {
 		return npmRunPlan{}, err
 	}
-	cfg, prefix, err := probeEffectiveNPMConfig(ctx, inv.tool, inv.toolPath, forwardedFlags, env)
-	if err != nil {
-		return npmRunPlan{}, err
-	}
-	if !proxy.IsCanonicalPublicNPMRegistry(cfg.Registry) {
+
+	if !sameCanonicalRegistryOrigin(res.sentinel.Registry, sentinel) {
 		return npmRunPlan{}, fmt.Errorf(
-			"unsupported effective npm default registry %q: douse run supports only the public npm registry (https://registry.npmjs.org) in v1.2.0; remove custom default registry overrides (.npmrc, NPM_CONFIG_REGISTRY, or config files) or use 'douse start --upstream ... --public-base-url ...' for custom default registries",
-			redactURLForDiagnostic(cfg.Registry),
+			"CLI arguments override NPM_CONFIG_REGISTRY (effective registry %q) and would bypass Douse; remove CLI registry flags (or separate executed-command flags after '--' for npx) and use Douse's public npm registry default (https://registry.npmjs.org)",
+			redactURLForDiagnostic(res.sentinel.Registry),
 		)
 	}
+
+	if !proxy.IsCanonicalPublicNPMRegistry(res.effective.Registry) {
+		return npmRunPlan{}, fmt.Errorf(
+			"unsupported effective npm default registry %q: douse run supports only the public npm registry (https://registry.npmjs.org) in v1.2.0; remove custom default registry overrides (.npmrc, NPM_CONFIG_REGISTRY, or config files) or use 'douse start --upstream ... --public-base-url ...' for custom default registries",
+			redactURLForDiagnostic(res.effective.Registry),
+		)
+	}
+
 	return npmRunPlan{
 		isNPM:    true,
-		isGlobal: cfg.Global,
-		lockRoot: prefix,
+		isGlobal: res.effective.Global,
+		lockRoot: res.prefix,
 	}, nil
 }
 

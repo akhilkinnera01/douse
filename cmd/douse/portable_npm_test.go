@@ -315,6 +315,27 @@ func TestPortableNPMLockfile(t *testing.T) {
 			douseArgs: nil,
 			npmArgs:   []string{"install", "--reg", primary.url},
 		},
+		{
+			name:      "cli_single_hyphen_reg_override",
+			envReg:    "https://registry.npmjs.org/",
+			userCfg:   protectedConfig,
+			douseArgs: nil,
+			npmArgs:   []string{"install", "-reg", "https://registry.npmjs.org/"},
+		},
+		{
+			name:      "cli_single_hyphen_registry_override",
+			envReg:    "https://registry.npmjs.org/",
+			userCfg:   protectedConfig,
+			douseArgs: nil,
+			npmArgs:   []string{"install", "-registry=https://registry.npmjs.org/"},
+		},
+		{
+			name:      "cli_triple_hyphen_registry_override",
+			envReg:    "https://registry.npmjs.org/",
+			userCfg:   protectedConfig,
+			douseArgs: nil,
+			npmArgs:   []string{"install", "---registry=https://registry.npmjs.org/"},
+		},
 	}
 	for _, tc := range rejectCases {
 		t.Run("reject_"+tc.name, func(t *testing.T) {
@@ -359,6 +380,156 @@ func TestPortableNPMLockfile(t *testing.T) {
 			}
 		})
 	}
+
+	// 7. NPM_CONFIG_GLOBAL=true overridden by --local must still normalize the
+	// project lockfile (and reject a custom default registry in project .npmrc).
+	t.Run("local_flag_overrides_global_env_and_normalizes_lockfile", func(t *testing.T) {
+		project(protectedConfig)
+		write("package.json", `{"name":"local-override","version":"1.0.0","dependencies":{"plain-demo":"1.0.0"}}`)
+		t.Setenv("NPM_CONFIG_GLOBAL", "true")
+		protected(true, "install", "--local")
+		gotLock, err := os.ReadFile("package-lock.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(gotLock, []byte("http://127.0.0.1:")) {
+			t.Fatalf("--local install retained ephemeral listener URL:\n%s", gotLock)
+		}
+	})
+
+	// 8. #88 manual recovery path for an existing legacy lockfile containing a
+	// dead ephemeral listener URL alongside a private scoped registry pin.
+	t.Run("legacy_lockfile_manual_recovery_preserves_private_pin", func(t *testing.T) {
+		// Step 1: Confirm the legacy dead-port lockfile fails BOTH ordinary and
+		// protected fresh-cache `npm ci` before recovery.
+		for _, wrapped := range []bool{false, true} {
+			cfg := ordinaryConfig
+			if wrapped {
+				cfg = protectedConfig
+			}
+			project(cfg)
+			write("package-lock.json", legacy)
+			if wrapped {
+				var out, errBuf bytes.Buffer
+				err := run([]string{"run", "--osv=false", "--data-dir", t.TempDir(), "--", npm, "ci"}, &out, &errBuf)
+				if err == nil {
+					t.Fatal("expected legacy dead-port lockfile to fail protected npm ci before recovery")
+				}
+			} else {
+				cmd := exec.Command(npm, "ci")
+				var env []string
+				for _, e := range os.Environ() {
+					k, _, _ := strings.Cut(e, "=")
+					if strings.EqualFold(k, "NPM_CONFIG_REGISTRY") {
+						continue
+					}
+					env = append(env, e)
+				}
+				cmd.Env = env
+				if out, err := cmd.CombinedOutput(); err == nil {
+					t.Fatalf("expected legacy dead-port lockfile to fail ordinary npm ci before recovery:\n%s", redact(string(out)))
+				}
+			}
+		}
+
+		// Step 2: Follow the documented manual recovery procedure:
+		// verify the affected public entry's version and SHA-512 SRI against
+		// trusted registry metadata, then remove only that verified public
+		// entry's dead loopback `resolved` field (leaving the private scoped
+		// registry URL intact).
+		resp, err := http.Get(primary.url + "/plain-demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var meta struct {
+			Versions map[string]struct {
+				Dist struct {
+					Tarball   string `json:"tarball"`
+					Integrity string `json:"integrity"`
+				} `json:"dist"`
+			} `json:"versions"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
+			resp.Body.Close()
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if meta.Versions["1.0.0"].Dist.Integrity != primary.integrity {
+			t.Fatalf("trusted metadata integrity mismatch: got %q want %q", meta.Versions["1.0.0"].Dist.Integrity, primary.integrity)
+		}
+
+		// Recovery form A: remove only the verified dead loopback `resolved` line.
+		recoveredOmitted := strings.Replace(legacy, `"resolved": "http://127.0.0.1:1/plain-demo/-/plain-demo-1.0.0.tgz",`+"\n      ", "", 1)
+		if recoveredOmitted == legacy {
+			t.Fatal("failed to apply documented omission recovery edit")
+		}
+		// Recovery form B: restore the reviewed canonical public registry URL.
+		recoveredCanonical := strings.Replace(legacy, `"http://127.0.0.1:1/plain-demo/-/plain-demo-1.0.0.tgz"`, `"https://registry.npmjs.org/plain-demo/-/plain-demo-1.0.0.tgz"`, 1)
+		if recoveredCanonical == legacy {
+			t.Fatal("failed to apply documented canonical URL recovery edit")
+		}
+
+		// Verify recoveredOmitted passes both fresh-cache ordinary npm ci and
+		// fresh-cache protected `douse run -- npm ci` while keeping the private pin.
+		for _, wrapped := range []bool{false, true} {
+			cfg := ordinaryConfig
+			if wrapped {
+				cfg = protectedConfig
+			}
+			project(cfg)
+			write("package-lock.json", recoveredOmitted)
+			p, s := primary.downloads.Load(), scoped.downloads.Load()
+			if wrapped {
+				protected(true, "ci")
+			} else {
+				cmd := exec.Command(npm, "ci")
+				var env []string
+				for _, e := range os.Environ() {
+					k, _, _ := strings.Cut(e, "=")
+					if strings.EqualFold(k, "NPM_CONFIG_REGISTRY") {
+						continue
+					}
+					env = append(env, e)
+				}
+				cmd.Env = env
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("recovered ordinary npm ci: %v\n%s", err, redact(string(out)))
+				}
+			}
+			if primary.downloads.Load() <= p || scoped.downloads.Load() <= s {
+				t.Fatal("recovered clean install did not fetch both public and scoped archives")
+			}
+			after, err := os.ReadFile("package-lock.json")
+			if err != nil || string(after) != recoveredOmitted {
+				t.Fatalf("recovered clean install altered lockfile: err=%v", err)
+			}
+			var parsed struct {
+				Packages map[string]struct{ Version, Resolved, Integrity string }
+			}
+			if err := json.Unmarshal(after, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			priv := parsed.Packages["node_modules/@team/private-demo"]
+			if priv.Resolved != scoped.url+"/@team/private-demo/-/private-demo-1.0.0.tgz" || priv.Integrity != scoped.integrity {
+				t.Fatalf("recovery lost or altered private scoped pin: %+v", priv)
+			}
+		}
+
+		// Also verify recoveredCanonical (restored https://registry.npmjs.org/... URL)
+		// passes protected `douse run -- npm ci` (routing via replace-registry-host=npmjs)
+		// and preserves the private scoped pin.
+		project(protectedConfig)
+		write("package-lock.json", recoveredCanonical)
+		p, s := primary.downloads.Load(), scoped.downloads.Load()
+		protected(true, "ci")
+		if primary.downloads.Load() <= p || scoped.downloads.Load() <= s {
+			t.Fatal("canonical-URL recovered protected ci did not fetch both archives")
+		}
+		afterCanon, err := os.ReadFile("package-lock.json")
+		if err != nil || string(afterCanon) != recoveredCanonical {
+			t.Fatalf("canonical-URL recovered protected ci altered lockfile: err=%v", err)
+		}
+	})
 
 	if unexpectedCredentials.Load() {
 		t.Fatal("default registry received credentials scoped to the private registry")
