@@ -103,6 +103,17 @@ func selectBestSRI(integrity string) (*sriCandidate, error) {
 	return best, nil
 }
 
+// CanonicalSRIToken returns the strongest supported SRI digest in canonical
+// "<algo>:<lowercase-hex>" form matching selectBestSRI, or "" if integrity
+// contains no valid supported SRI token.
+func CanonicalSRIToken(integrity string) string {
+	best, err := selectBestSRI(integrity)
+	if err != nil || best == nil {
+		return ""
+	}
+	return best.algo + ":" + hex.EncodeToString(best.digest)
+}
+
 // VerifySRI verifies data against an npm Subresource Integrity (SRI) string such
 // as "sha512-<base64>" (or space-separated SRI tokens), returning the lowercase
 // SHA-512 hex digest of data on success.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/store"
 )
 
 const (
@@ -66,31 +67,60 @@ type RunRefusal struct {
 
 // RunSummary aggregates per-run metrics and final per-artifact outcomes
 // observed by a Server configured with TrackRunSummary=true.
+//
+// UnresolvedRefusals and UnresolvedQuarantines report exact counts of tracked
+// unique unresolved artifacts (detailed slice + compact overflow hash set).
+// RefusalOverflowEvents and QuarantineOverflowEvents report conservative event
+// counts observed after the hash-tracking ceiling was saturated; these may
+// include repeated attempts for the same artifact and still fail closed.
 type RunSummary struct {
-	Metrics               MetricsSnapshot `json:"metrics"`
-	TarballDecisions      int             `json:"tarball_decisions"`
-	OSVAnswered           int             `json:"osv_answered"`
-	OSVUnavailable        int             `json:"osv_unavailable"`
-	OSVDisabled           int             `json:"osv_disabled"`
-	Quarantined           []RunEvent      `json:"quarantined,omitempty"`
-	QuarantinedOmitted    int             `json:"quarantined_omitted,omitempty"`
-	Warned                []RunEvent      `json:"warned,omitempty"`
-	WarnedOmitted         int             `json:"warned_omitted,omitempty"`
-	Refusals              []RunRefusal    `json:"refusals,omitempty"`
-	RefusalsOmitted       int             `json:"refusals_omitted,omitempty"`
-	UnresolvedQuarantines int             `json:"unresolved_quarantines,omitempty"`
-	UnresolvedRefusals    int             `json:"unresolved_refusals,omitempty"`
-	RecoveredRefusals     int             `json:"recovered_refusals,omitempty"`
+	Metrics                  MetricsSnapshot `json:"metrics"`
+	TarballDecisions         int             `json:"tarball_decisions"`
+	OSVAnswered              int             `json:"osv_answered"`
+	OSVUnavailable           int             `json:"osv_unavailable"`
+	OSVDisabled              int             `json:"osv_disabled"`
+	Quarantined              []RunEvent      `json:"quarantined,omitempty"`
+	QuarantinedOmitted       int             `json:"quarantined_omitted,omitempty"`
+	QuarantineOverflowEvents int             `json:"quarantine_overflow_events,omitempty"`
+	Warned                   []RunEvent      `json:"warned,omitempty"`
+	WarnedOmitted            int             `json:"warned_omitted,omitempty"`
+	WarnedOverflowEvents     int             `json:"warned_overflow_events,omitempty"`
+	Refusals                 []RunRefusal    `json:"refusals,omitempty"`
+	RefusalsOmitted          int             `json:"refusals_omitted,omitempty"`
+	RefusalOverflowEvents    int             `json:"refusal_overflow_events,omitempty"`
+	UnresolvedQuarantines    int             `json:"unresolved_quarantines,omitempty"`
+	UnresolvedRefusals       int             `json:"unresolved_refusals,omitempty"`
+	RecoveredRefusals        int             `json:"recovered_refusals,omitempty"`
+}
+
+// HasUnresolvedRefusals reports whether any artifact refusal remains unresolved
+// or conservative refusal overflow occurred.
+func (s RunSummary) HasUnresolvedRefusals() bool {
+	return s.UnresolvedRefusals > 0 || s.RefusalOverflowEvents > 0 || len(s.Refusals) > 0
+}
+
+// HasUnresolvedQuarantines reports whether any policy quarantine remains
+// unresolved or conservative quarantine overflow occurred.
+func (s RunSummary) HasUnresolvedQuarantines() bool {
+	return s.UnresolvedQuarantines > 0 || s.QuarantineOverflowEvents > 0 || len(s.Quarantined) > 0
 }
 
 type artifactIdentity struct {
 	registry    string
+	authScope   string
 	pkg         string
 	version     string
 	tarballFile string
 	integrity   string
 	shasum      string
 	sha512      string
+}
+
+func (id artifactIdentity) normalizedAuthScope() string {
+	if s := strings.TrimSpace(id.authScope); s != "" {
+		return s
+	}
+	return "anon"
 }
 
 func (id artifactIdentity) canonicalSHA512() string {
@@ -104,6 +134,9 @@ func (id artifactIdentity) digestToken() string {
 	if s := id.canonicalSHA512(); s != "" {
 		return "sha512:" + s
 	}
+	if sriTok := store.CanonicalSRIToken(id.integrity); sriTok != "" {
+		return sriTok
+	}
 	if sri := strings.TrimSpace(id.integrity); sri != "" {
 		return "sri:" + sri
 	}
@@ -113,48 +146,58 @@ func (id artifactIdentity) digestToken() string {
 	return ""
 }
 
-func hashArtifactTuple(registry, kind, pkg, version, file, digest string) [32]byte {
-	raw, _ := json.Marshal([6]string{registry, kind, pkg, version, file, digest})
+func hashArtifactTuple(registry, authScope, kind, pkg, version, file, digest string) [32]byte {
+	raw, _ := json.Marshal([7]string{registry, authScope, kind, pkg, version, file, digest})
 	return sha256.Sum256(raw)
 }
 
 func (id artifactIdentity) primaryKey() [32]byte {
+	scope := id.normalizedAuthScope()
 	if id.version != "" {
-		return hashArtifactTuple(id.registry, "tarball", id.pkg, id.version, "", id.digestToken())
+		return hashArtifactTuple(id.registry, scope, "tarball", id.pkg, id.version, "", id.digestToken())
 	}
 	if id.tarballFile != "" {
-		return hashArtifactTuple(id.registry, "tarball_unresolved", id.pkg, "", id.tarballFile, "")
+		return hashArtifactTuple(id.registry, scope, "tarball_unresolved", id.pkg, "", id.tarballFile, "")
 	}
-	return hashArtifactTuple(id.registry, "packument", id.pkg, "", "", "")
+	return hashArtifactTuple(id.registry, scope, "packument", id.pkg, "", "", "")
 }
 
-// clearableKeys returns the exact digest-bound artifact key plus any narrower
-// pre-metadata / shasum-only fallback keys that the verified delivery of id
-// legitimately supersedes. It never matches a different registry or a different
-// cryptographic digest of the same package@version.
+// clearableKeys returns the exact registry+authScope+digest-bound artifact key
+// plus any verified alternate digest key (non-SHA-512 SRI or legacy shasum that
+// was cryptographically verified against the delivered tarball) and pre-metadata
+// fallback key for the exact same (registry, authScope, pkg, tarballFile). It
+// never matches a different registry, authentication scope, or digest.
 func (id artifactIdentity) clearableKeys() [][32]byte {
-	keys := make([][32]byte, 0, 3)
+	scope := id.normalizedAuthScope()
+	keys := make([][32]byte, 0, 4)
 	primary := id.primaryKey()
 	keys = append(keys, primary)
 	if id.version != "" && id.tarballFile != "" {
-		// Pre-metadata failure for the same (registry, pkg, tarballFile) before
-		// any version/digest was known.
-		keys = append(keys, hashArtifactTuple(id.registry, "tarball_unresolved", id.pkg, "", id.tarballFile, ""))
+		keys = append(keys, hashArtifactTuple(id.registry, scope, "tarball_unresolved", id.pkg, "", id.tarballFile, ""))
 	}
-	if id.version != "" && strings.TrimSpace(id.integrity) == "" {
-		if sh := strings.ToLower(strings.TrimSpace(id.shasum)); sh != "" {
-			// Legacy shasum-only packument: refusal knew shasum:<sha1>, while
-			// verified delivery also computed sha512:<hex>.
-			shKey := hashArtifactTuple(id.registry, "tarball", id.pkg, id.version, "", "shasum:"+sh)
-			if shKey != primary {
-				keys = append(keys, shKey)
+	if id.version != "" {
+		if sriTok := store.CanonicalSRIToken(id.integrity); sriTok != "" {
+			// Non-SHA-512 SRI (sha384/sha256/sha1): refusal before download was
+			// keyed by sriTok, while verified delivery also computed sha512:<hex>.
+			sriKey := hashArtifactTuple(id.registry, scope, "tarball", id.pkg, id.version, "", sriTok)
+			if sriKey != primary {
+				keys = append(keys, sriKey)
 			}
-		} else {
-			// Fail-open packument with neither integrity nor shasum: refusal had
-			// empty digestToken before bytes were fetched.
-			emptyKey := hashArtifactTuple(id.registry, "tarball", id.pkg, id.version, "", "")
-			if emptyKey != primary {
-				keys = append(keys, emptyKey)
+		} else if strings.TrimSpace(id.integrity) == "" {
+			if sh := strings.ToLower(strings.TrimSpace(id.shasum)); sh != "" {
+				// Legacy shasum-only packument: refusal knew shasum:<sha1>, while
+				// verified delivery also computed sha512:<hex>.
+				shKey := hashArtifactTuple(id.registry, scope, "tarball", id.pkg, id.version, "", "shasum:"+sh)
+				if shKey != primary {
+					keys = append(keys, shKey)
+				}
+			} else {
+				// Fail-open packument with neither integrity nor shasum: refusal had
+				// empty digestToken before bytes were fetched.
+				emptyKey := hashArtifactTuple(id.registry, scope, "tarball", id.pkg, id.version, "", "")
+				if emptyKey != primary {
+					keys = append(keys, emptyKey)
+				}
 			}
 		}
 	}
@@ -195,6 +238,7 @@ type runSummaryTracker struct {
 	seqByKey            map[[32]byte]uint64
 	seqRing             [][32]byte
 	seqRingCursor       int
+	evictedSeqWatermark uint64
 }
 
 func newRunSummaryTracker() *runSummaryTracker {
@@ -244,12 +288,14 @@ func removeOrderHash(order [][32]byte, key [32]byte) [][32]byte {
 	return order
 }
 
+// truncateRunString bounds s to maxBytes and clones the result so short slices
+// never pin oversized backing allocations in memory.
 func truncateRunString(s string, maxBytes int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= maxBytes {
-		return s
+	if len(s) > maxBytes {
+		return strings.Clone(s[:maxBytes]) + "..."
 	}
-	return s[:maxBytes] + "..."
+	return strings.Clone(s)
 }
 
 func boundStringSlice(in []string, maxItems, maxItemBytes int) []string {
@@ -270,33 +316,123 @@ func boundFlowFindings(in []model.FlowFinding, maxItems int) []model.FlowFinding
 	}
 	n := min(len(in), maxItems)
 	out := make([]model.FlowFinding, n)
-	copy(out, in[:n])
+	for i := range n {
+		f := in[i]
+		out[i] = model.FlowFinding{
+			Tier:    f.Tier,
+			Rule:    truncateRunString(f.Rule, maxRunShortFieldBytes),
+			Key:     truncateRunString(f.Key, maxRunShortFieldBytes),
+			File:    truncateRunString(f.File, maxRunShortFieldBytes),
+			Line:    f.Line,
+			Files:   f.Files,
+			Snippet: truncateRunString(f.Snippet, maxRunRefusalMsgBytes),
+			Reason:  truncateRunString(f.Reason, maxRunRefusalMsgBytes),
+		}
+	}
 	return out
 }
 
-func (t *runSummaryTracker) recordLatestSeqLocked(key [32]byte, seq uint64) bool {
+// authoritativeSeqLocked returns the highest sequence number known for key
+// across both the bounded seqByKey ring and all active unresolved maps so that
+// ring eviction can never cause an unresolved refusal or quarantine to lose its
+// ordering authority.
+func (t *runSummaryTracker) authoritativeSeqLocked(key [32]byte) (uint64, bool) {
+	var best uint64
+	found := false
+	if s, ok := t.seqByKey[key]; ok {
+		best = s
+		found = true
+	}
+	if cur, ok := t.refusals[key]; ok {
+		if !found || cur.seq > best {
+			best = cur.seq
+		}
+		found = true
+	}
+	if s, ok := t.overflowRefusals[key]; ok {
+		if !found || s > best {
+			best = s
+		}
+		found = true
+	}
+	if cur, ok := t.quarantined[key]; ok {
+		if !found || cur.seq > best {
+			best = cur.seq
+		}
+		found = true
+	}
+	if s, ok := t.overflowQuarantined[key]; ok {
+		if !found || s > best {
+			best = s
+		}
+		found = true
+	}
+	return best, found
+}
+
+func (t *runSummaryTracker) storeSeqRingLocked(key [32]byte, seq uint64) {
 	if seq == 0 {
-		return true
+		return
 	}
 	if prev, ok := t.seqByKey[key]; ok {
-		if seq < prev {
-			return false
+		if seq > prev {
+			t.seqByKey[key] = seq
 		}
-		t.seqByKey[key] = seq
-		return true
+		return
 	}
-	if len(t.seqByKey) >= maxTrackedRunHashes {
-		if len(t.seqRing) > 0 {
-			evict := t.seqRing[t.seqRingCursor]
+	if len(t.seqByKey) >= maxTrackedRunHashes && len(t.seqRing) > 0 {
+		evict := t.seqRing[t.seqRingCursor]
+		if evictSeq, ok := t.seqByKey[evict]; ok {
+			if evictSeq > t.evictedSeqWatermark {
+				t.evictedSeqWatermark = evictSeq
+			}
 			delete(t.seqByKey, evict)
-			t.seqRing[t.seqRingCursor] = key
-			t.seqRingCursor = (t.seqRingCursor + 1) % len(t.seqRing)
 		}
+		t.seqRing[t.seqRingCursor] = key
+		t.seqRingCursor = (t.seqRingCursor + 1) % len(t.seqRing)
 	} else {
 		t.seqRing = append(t.seqRing, key)
 	}
 	t.seqByKey[key] = seq
+}
+
+// acceptDeliverySeqLocked validates and advances ordering for a non-refusal
+// outcome (delivery or quarantine). If an authoritative sequence exists and
+// seq < prev, the stale attempt is rejected.
+func (t *runSummaryTracker) acceptDeliverySeqLocked(key [32]byte, seq uint64) bool {
+	if seq == 0 {
+		return true
+	}
+	if prev, known := t.authoritativeSeqLocked(key); known && seq < prev {
+		return false
+	}
+	t.storeSeqRingLocked(key, seq)
 	return true
+}
+
+// acceptRefusalSeqLocked validates ordering for a refusal and returns the
+// authoritative sequence to store. If key has a newer authoritative sequence
+// (including in active unresolved maps even after ring eviction), the stale
+// refusal is ignored. If ordering cannot be established because seq falls at or
+// below evictedSeqWatermark, it fails closed with effectiveSeq = watermark so
+// no pre-eviction stale delivery can clear it.
+func (t *runSummaryTracker) acceptRefusalSeqLocked(key [32]byte, seq uint64) (effectiveSeq uint64, accept bool) {
+	if seq == 0 {
+		return 0, true
+	}
+	if prev, known := t.authoritativeSeqLocked(key); known {
+		if seq < prev {
+			return prev, false
+		}
+		t.storeSeqRingLocked(key, seq)
+		return seq, true
+	}
+	effective := seq
+	if effective < t.evictedSeqWatermark {
+		effective = t.evictedSeqWatermark
+	}
+	t.storeSeqRingLocked(key, effective)
+	return effective, true
 }
 
 func (t *runSummaryTracker) clearRefusalKeysLocked(seq uint64, countRecovery bool, keys ...[32]byte) {
@@ -307,7 +443,7 @@ func (t *runSummaryTracker) clearRefusalKeysLocked(seq uint64, countRecovery boo
 			}
 			delete(t.refusals, key)
 			t.refusalOrder = removeOrderHash(t.refusalOrder, key)
-			t.recordLatestSeqLocked(key, seq)
+			t.storeSeqRingLocked(key, seq)
 			if countRecovery {
 				t.recoveredRefusals++
 			}
@@ -316,10 +452,15 @@ func (t *runSummaryTracker) clearRefusalKeysLocked(seq uint64, countRecovery boo
 				continue
 			}
 			delete(t.overflowRefusals, key)
-			t.recordLatestSeqLocked(key, seq)
+			t.storeSeqRingLocked(key, seq)
 			if countRecovery {
 				t.recoveredRefusals++
 			}
+		} else if seq != 0 {
+			// Advance sequence tracking for verified alternate keys (e.g. non-SHA-512
+			// SRI or shasum) so a late-unwinding stale refusal for that key cannot
+			// clobber this newer verified delivery.
+			t.storeSeqRingLocked(key, seq)
 		}
 	}
 }
@@ -353,13 +494,14 @@ func (t *runSummaryTracker) clearWarnedKeyLocked(key [32]byte, seq uint64) {
 	delete(t.overflowWarned, key)
 }
 
-func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, tarballFile string, delivered bool, seq uint64) {
+func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, authScope, tarballFile string, delivered bool, seq uint64) {
 	if s.runTracker == nil {
 		return
 	}
 	d := res.decision
 	id := artifactIdentity{
 		registry:    s.upstreamOrigin,
+		authScope:   authScope,
 		pkg:         d.Delta.Package,
 		version:     d.Delta.NewVersion,
 		tarballFile: tarballFile,
@@ -412,7 +554,7 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, tarballFi
 	// they must not advance the delivery sequence to suppress a concurrent GET
 	// refusal.
 	finalizesDelivery := delivered || ev.Decision == model.DecisionQuarantine
-	if finalizesDelivery && !t.recordLatestSeqLocked(key, seq) {
+	if finalizesDelivery && !t.acceptDeliverySeqLocked(key, seq) {
 		return
 	}
 
@@ -421,14 +563,18 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, tarballFi
 		// Inspection completed with a definitive policy quarantine, so any
 		// earlier transient transport/outage refusal for this artifact is superseded.
 		t.clearRefusalKeysLocked(seq, false, clearKeys...)
-		if _, exists := t.quarantined[key]; exists {
-			t.quarantined[key] = trackedRunEvent{ev: ev, seq: seq}
+		if cur, exists := t.quarantined[key]; exists {
+			if seq == 0 || seq >= cur.seq {
+				t.quarantined[key] = trackedRunEvent{ev: ev, seq: seq}
+			}
 		} else if len(t.quarantined) < maxRunSummaryItems {
 			delete(t.overflowQuarantined, key)
 			t.quarantined[key] = trackedRunEvent{ev: ev, seq: seq}
 			t.quarantinedOrder = append(t.quarantinedOrder, key)
-		} else if _, exists := t.overflowQuarantined[key]; exists {
-			t.overflowQuarantined[key] = seq
+		} else if curSeq, exists := t.overflowQuarantined[key]; exists {
+			if seq == 0 || seq >= curSeq {
+				t.overflowQuarantined[key] = seq
+			}
 		} else if len(t.overflowQuarantined) < maxTrackedRunHashes {
 			t.overflowQuarantined[key] = seq
 		} else {
@@ -440,8 +586,10 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, tarballFi
 			t.clearRefusalKeysLocked(seq, true, clearKeys...)
 			t.clearQuarantineKeyLocked(key, seq)
 		}
-		if _, exists := t.warned[key]; exists {
-			t.warned[key] = trackedRunEvent{ev: ev, seq: seq}
+		if cur, exists := t.warned[key]; exists {
+			if seq == 0 || seq >= cur.seq {
+				t.warned[key] = trackedRunEvent{ev: ev, seq: seq}
+			}
 		} else if len(t.warned) < maxRunSummaryItems {
 			delete(t.overflowWarned, key)
 			t.warned[key] = trackedRunEvent{ev: ev, seq: seq}
@@ -493,31 +641,36 @@ func (s *Server) recordRunRefusal(id artifactIdentity, err error, seq uint64) {
 	t := s.runTracker
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.recordLatestSeqLocked(key, seq) {
+	effectiveSeq, accept := t.acceptRefusalSeqLocked(key, seq)
+	if !accept {
 		return
 	}
-	if _, exists := t.refusals[key]; exists {
-		t.refusals[key] = trackedRunRefusal{ref: ref, seq: seq}
+	if cur, exists := t.refusals[key]; exists {
+		if effectiveSeq == 0 || effectiveSeq >= cur.seq {
+			t.refusals[key] = trackedRunRefusal{ref: ref, seq: effectiveSeq}
+		}
 		return
 	}
 	if len(t.refusals) < maxRunSummaryItems {
 		delete(t.overflowRefusals, key)
-		t.refusals[key] = trackedRunRefusal{ref: ref, seq: seq}
+		t.refusals[key] = trackedRunRefusal{ref: ref, seq: effectiveSeq}
 		t.refusalOrder = append(t.refusalOrder, key)
 		return
 	}
-	if _, exists := t.overflowRefusals[key]; exists {
-		t.overflowRefusals[key] = seq
+	if curSeq, exists := t.overflowRefusals[key]; exists {
+		if effectiveSeq == 0 || effectiveSeq >= curSeq {
+			t.overflowRefusals[key] = effectiveSeq
+		}
 		return
 	}
 	if len(t.overflowRefusals) < maxTrackedRunHashes {
-		t.overflowRefusals[key] = seq
+		t.overflowRefusals[key] = effectiveSeq
 		return
 	}
 	t.refusalOverflow++
 }
 
-func (s *Server) recordPackumentRefusal(pkg string, err error, seq uint64) {
+func (s *Server) recordPackumentRefusal(pkg, authScope string, err error, seq uint64) {
 	if s.runTracker == nil || err == nil || pkg == "" {
 		return
 	}
@@ -529,22 +682,24 @@ func (s *Server) recordPackumentRefusal(pkg string, err error, seq uint64) {
 		return
 	}
 	s.recordRunRefusal(artifactIdentity{
-		registry: s.upstreamOrigin,
-		pkg:      pkg,
+		registry:  s.upstreamOrigin,
+		authScope: authScope,
+		pkg:       pkg,
 	}, err, seq)
 }
 
-func (s *Server) clearPackumentRefusal(pkg string, seq uint64) {
+func (s *Server) clearPackumentRefusal(pkg, authScope string, seq uint64) {
 	if s.runTracker == nil || pkg == "" {
 		return
 	}
 	key := artifactIdentity{
-		registry: s.upstreamOrigin,
-		pkg:      pkg,
+		registry:  s.upstreamOrigin,
+		authScope: authScope,
+		pkg:       pkg,
 	}.primaryKey()
 	t := s.runTracker
 	t.mu.Lock()
-	if t.recordLatestSeqLocked(key, seq) {
+	if t.acceptDeliverySeqLocked(key, seq) {
 		t.clearRefusalKeysLocked(seq, true, key)
 	}
 	t.mu.Unlock()
@@ -568,8 +723,9 @@ func (s *Server) RunSummary() RunSummary {
 	out.OSVDisabled = t.osvDisabled
 	out.RecoveredRefusals = t.recoveredRefusals
 
-	totalQuar := len(t.quarantined) + len(t.overflowQuarantined) + t.quarantinedOverflow
-	out.UnresolvedQuarantines = totalQuar
+	trackedQuar := len(t.quarantined) + len(t.overflowQuarantined)
+	out.UnresolvedQuarantines = trackedQuar
+	out.QuarantineOverflowEvents = t.quarantinedOverflow
 	if len(t.quarantinedOrder) > 0 {
 		limit := min(len(t.quarantinedOrder), maxRunSummaryItems)
 		out.Quarantined = make([]RunEvent, 0, limit)
@@ -579,11 +735,12 @@ func (s *Server) RunSummary() RunSummary {
 			}
 		}
 	}
-	if totalQuar > len(out.Quarantined) {
-		out.QuarantinedOmitted = totalQuar - len(out.Quarantined)
+	if trackedQuar > len(out.Quarantined) {
+		out.QuarantinedOmitted = trackedQuar - len(out.Quarantined)
 	}
 
-	totalWarn := len(t.warned) + len(t.overflowWarned) + t.warnedOverflow
+	trackedWarn := len(t.warned) + len(t.overflowWarned)
+	out.WarnedOverflowEvents = t.warnedOverflow
 	if len(t.warnedOrder) > 0 {
 		limit := min(len(t.warnedOrder), maxRunSummaryItems)
 		out.Warned = make([]RunEvent, 0, limit)
@@ -593,12 +750,13 @@ func (s *Server) RunSummary() RunSummary {
 			}
 		}
 	}
-	if totalWarn > len(out.Warned) {
-		out.WarnedOmitted = totalWarn - len(out.Warned)
+	if trackedWarn > len(out.Warned) {
+		out.WarnedOmitted = trackedWarn - len(out.Warned)
 	}
 
-	totalRef := len(t.refusals) + len(t.overflowRefusals) + t.refusalOverflow
-	out.UnresolvedRefusals = totalRef
+	trackedRef := len(t.refusals) + len(t.overflowRefusals)
+	out.UnresolvedRefusals = trackedRef
+	out.RefusalOverflowEvents = t.refusalOverflow
 	if len(t.refusalOrder) > 0 {
 		limit := min(len(t.refusalOrder), maxRunSummaryItems)
 		out.Refusals = make([]RunRefusal, 0, limit)
@@ -608,8 +766,8 @@ func (s *Server) RunSummary() RunSummary {
 			}
 		}
 	}
-	if totalRef > len(out.Refusals) {
-		out.RefusalsOmitted = totalRef - len(out.Refusals)
+	if trackedRef > len(out.Refusals) {
+		out.RefusalsOmitted = trackedRef - len(out.Refusals)
 	}
 	return out
 }
