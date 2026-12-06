@@ -54,8 +54,12 @@ func lockMembers(raw []byte) ([]lockMember, error) {
 
 type deletion struct{ start, end int }
 
+func containsListenerURL(raw []byte, listener string) bool {
+	return bytes.Contains(raw, []byte(listener+"/")) || bytes.Contains(raw, []byte(listener+`\/`))
+}
+
 func normalizeLock(raw []byte, listener string, verified lockBinding) ([]byte, error) {
-	if !bytes.Contains(raw, []byte(listener+"/")) {
+	if !containsListenerURL(raw, listener) {
 		return raw, nil
 	}
 	if !json.Valid(raw) {
@@ -76,7 +80,7 @@ func normalizeLock(raw []byte, listener string, verified lockBinding) ([]byte, e
 			return err
 		}
 		for _, node := range nodes {
-			if !bytes.Contains(node.raw, []byte(listener+"/")) {
+			if !containsListenerURL(node.raw, listener) {
 				continue
 			}
 			pkg := node.name
@@ -114,7 +118,7 @@ func normalizeLock(raw []byte, listener string, verified lockBinding) ([]byte, e
 					}
 					resolved = i
 				case "dependencies":
-					if legacy && bytes.Contains(field.raw, []byte(listener+"/")) {
+					if legacy && containsListenerURL(field.raw, listener) {
 						if err := visit(field.raw, entryBase+field.end-len(field.raw), true, depth+1); err != nil {
 							return err
 						}
@@ -171,10 +175,18 @@ var npmLockPaths = []string{"npm-shrinkwrap.json", "package-lock.json", filepath
 
 const maxLockSize = 64 << 20
 
-func snapshotRunLockfiles(listener string) map[string]bool {
+func snapshotRunLockfiles(dir, listener string) map[string]bool {
 	before := make(map[string]bool)
-	root, err := os.OpenRoot(".")
+	if strings.TrimSpace(dir) == "" {
+		dir = "."
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			for _, name := range npmLockPaths {
+				before[name] = true
+			}
+		}
 		return before
 	}
 	defer root.Close()
@@ -194,15 +206,21 @@ func snapshotRunLockfiles(listener string) map[string]bool {
 		raw, err := io.ReadAll(io.LimitReader(f, maxLockSize+1))
 		f.Close()
 		if err == nil && len(raw) <= maxLockSize {
-			before[name] = !bytes.Contains(raw, []byte(listener+"/"))
+			before[name] = !containsListenerURL(raw, listener)
 		}
 	}
 	return before
 }
 
-func normalizeRunLockfiles(before map[string]bool, listener string, verified lockBinding) error {
-	root, err := os.OpenRoot(".")
+func normalizeRunLockfiles(dir string, before map[string]bool, listener string, verified lockBinding) error {
+	if strings.TrimSpace(dir) == "" {
+		dir = "."
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
 	defer root.Close()
@@ -239,7 +257,7 @@ func normalizeLockFile(root *os.Root, name, listener string, verified lockBindin
 	if len(raw) > maxLockSize {
 		return errors.New("lockfile exceeds size limit")
 	}
-	if bytes.Contains(raw, []byte(listener+"/")) && !safeBefore {
+	if containsListenerURL(raw, listener) && !safeBefore {
 		return errors.New("cannot prove lockfile binding was introduced by this run")
 	}
 	out, err := normalizeLock(raw, listener, verified)

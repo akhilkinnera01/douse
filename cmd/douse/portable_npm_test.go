@@ -16,26 +16,33 @@ import (
 	"testing"
 )
 
-// Exercise npm itself: checking metadata alone doesn't tell us where npm ci
-// will fetch a tarball when both the original listener and caches are gone.
+// Exercise npm itself against a simulated public registry.npmjs.org upstream
+// and an authenticated scoped registry: checking metadata alone doesn't prove
+// where npm ci fetches tarballs when both the original listener and caches are
+// gone, nor that unsupported custom default registries are rejected before npm
+// runs.
 func TestPortableNPMLockfile(t *testing.T) {
 	npm, err := exec.LookPath("npm")
 	if err != nil {
 		t.Skip("requires npm")
 	}
+	t.Setenv("NPM_CONFIG_REGISTRY", "https://registry.npmjs.org/")
+	t.Setenv("npm_config_registry", "https://registry.npmjs.org/")
 	t.Setenv("npm_config_audit", "false")
 	t.Setenv("npm_config_fund", "false")
 	t.Setenv("npm_config_fetch_retries", "0")
 	t.Setenv("npm_config_ignore_scripts", "true")
+	t.Setenv("npm_config_globalconfig", filepath.Join(t.TempDir(), "global.npmrc"))
 
 	type fixture struct {
+		server      *httptest.Server
 		url         string
 		downloads   atomic.Int32
 		unavailable atomic.Bool
 		integrity   string
 	}
 	var unexpectedCredentials atomic.Bool
-	registry := func(pkg, token string) *fixture {
+	registry := func(pkg, token string, canonicalPublic bool) *fixture {
 		tarball, integrity := buildTestTarball(t, pkg, "1.0.0", nil, nil)
 		f := &fixture{integrity: integrity}
 		path := "/" + pkg + "/-/" + filepath.Base(pkg) + "-1.0.0.tgz"
@@ -53,7 +60,11 @@ func TestPortableNPMLockfile(t *testing.T) {
 			switch r.URL.Path {
 			case "/" + pkg:
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprintf(w, `{"name":%q,"dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":%q,"version":"1.0.0","dist":{"tarball":%q,"integrity":%q}}}}`, pkg, pkg, "http://"+r.Host+path, integrity)
+				tarballOrigin := "http://" + r.Host
+				if canonicalPublic && r.Header.Get("X-Douse-Test-Public-Registry") == "1" {
+					tarballOrigin = "https://registry.npmjs.org"
+				}
+				fmt.Fprintf(w, `{"name":%q,"dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":%q,"version":"1.0.0","dist":{"tarball":%q,"integrity":%q}}}}`, pkg, pkg, tarballOrigin+path, integrity)
 			case path:
 				f.downloads.Add(1)
 				if f.unavailable.Load() {
@@ -66,16 +77,20 @@ func TestPortableNPMLockfile(t *testing.T) {
 			}
 		}))
 		t.Cleanup(server.Close)
+		f.server = server
 		f.url = server.URL
 		return f
 	}
 	token := rand.Text()
 	t.Setenv("DOUSE_TEST_SCOPE_TOKEN", token)
 	redact := func(output string) string { return strings.ReplaceAll(output, token, "[redacted]") }
-	primary, scoped := registry("plain-demo", ""), registry("@team/private-demo", token)
+	primary := registry("plain-demo", "", true)
+	scoped := registry("@team/private-demo", token, false)
+	withMockPublicNPMUpstream(t, primary.server)
+
 	write := func(name, body string) {
 		t.Helper()
-		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -83,11 +98,13 @@ func TestPortableNPMLockfile(t *testing.T) {
 	configDir := t.TempDir()
 	ordinaryConfig := filepath.Join(configDir, "ordinary.npmrc")
 	protectedConfig := filepath.Join(configDir, "protected.npmrc")
+	customDefaultConfig := filepath.Join(configDir, "custom-default.npmrc")
 	scopedRoute := "@team:registry=" + scoped.url + "/\n" +
 		strings.TrimPrefix(scoped.url, "http:") + "/:_authToken=${DOUSE_TEST_SCOPE_TOKEN}\n"
 	write(ordinaryConfig, "registry="+primary.url+"/\n"+scopedRoute)
-	// A protected install must get its default registry from the wrapper.
-	write(protectedConfig, "registry=http://127.0.0.1:1/\n"+scopedRoute)
+	write(protectedConfig, "registry=https://registry.npmjs.org/\n"+scopedRoute)
+	write(customDefaultConfig, "registry=http://127.0.0.1:1/\n"+scopedRoute)
+
 	project := func(config string) {
 		t.Chdir(t.TempDir())
 		t.Setenv("npm_config_cache", t.TempDir())
@@ -98,7 +115,7 @@ func TestPortableNPMLockfile(t *testing.T) {
 		t.Helper()
 		data := t.TempDir()
 		var stdout, stderr bytes.Buffer
-		err := run(append([]string{"run", "--upstream", primary.url, "--allow-private-upstream", "--osv=false", "--data-dir", data, "--", npm}, args...), &stdout, &stderr)
+		err := run(append([]string{"run", "--osv=false", "--data-dir", data, "--", npm}, args...), &stdout, &stderr)
 		if err != nil {
 			t.Fatalf("protected npm %v: %v\n%s\n%s", args, err, redact(stdout.String()), redact(stderr.String()))
 		}
@@ -106,6 +123,10 @@ func TestPortableNPMLockfile(t *testing.T) {
 			t.Fatalf("missing inspection decision: %s", redact(stderr.String()))
 		}
 	}
+
+	// 1. Protected public install omits ephemeral resolved URL while preserving
+	// version/integrity, and adding a scoped dependency causes no churn on the
+	// existing portable entry.
 	project(protectedConfig)
 	write("package.json", `{"name":"app","version":"1.0.0","dependencies":{"plain-demo":"1.0.0"}}`)
 	protected(true, "install")
@@ -136,15 +157,18 @@ func TestPortableNPMLockfile(t *testing.T) {
 	if err := json.Unmarshal(lock, &lf); err != nil {
 		t.Fatal(err)
 	}
-	for name, f := range map[string]*fixture{"plain-demo": primary, "@team/private-demo": scoped} {
-		entry := lf.Packages["node_modules/"+name]
-		if entry.Version != "1.0.0" || entry.Integrity != f.integrity || (entry.Resolved != "" && !strings.HasPrefix(entry.Resolved, f.url+"/")) {
-			t.Fatalf("unexpected lock entry %s: %+v", name, entry)
-		}
+	plainEntry := lf.Packages["node_modules/plain-demo"]
+	if plainEntry.Version != "1.0.0" || plainEntry.Integrity != primary.integrity || plainEntry.Resolved != "" {
+		t.Fatalf("unexpected public lock entry: %+v", plainEntry)
 	}
-	// An old port cannot establish provenance. Even an offline wrapped
-	// update must leave it alone until the owner restores a reviewed entry.
-	project(ordinaryConfig)
+	scopedEntry := lf.Packages["node_modules/@team/private-demo"]
+	if scopedEntry.Version != "1.0.0" || scopedEntry.Integrity != scoped.integrity || !strings.HasPrefix(scopedEntry.Resolved, scoped.url+"/") {
+		t.Fatalf("unexpected scoped lock entry: %+v", scopedEntry)
+	}
+
+	// 2. An old dead-port listener cannot establish provenance. Even an offline
+	// wrapped update must leave it alone until the owner restores a reviewed entry.
+	project(protectedConfig)
 	integrityField := `"integrity": "` + primary.integrity + `"`
 	legacy := strings.Replace(string(lock), integrityField, `"resolved": "http://127.0.0.1:1/plain-demo/-/plain-demo-1.0.0.tgz",`+"\n      "+integrityField, 1)
 	if legacy == string(lock) {
@@ -165,14 +189,34 @@ func TestPortableNPMLockfile(t *testing.T) {
 	if pin := stale.Packages["node_modules/plain-demo"]; pin.Resolved != "http://127.0.0.1:1/plain-demo/-/plain-demo-1.0.0.tgz" || pin.Integrity != primary.integrity {
 		t.Fatal("offline update changed an unverified prior listener binding")
 	}
-	for _, config := range []string{ordinaryConfig, protectedConfig} {
-		project(config)
+
+	// 3. Independent fresh-cache ordinary npm ci and protected douse run -- npm ci
+	// both download each package from its intended registry without mutating the lockfile.
+	for _, wrapped := range []bool{false, true} {
+		cfg := ordinaryConfig
+		if wrapped {
+			cfg = protectedConfig
+		}
+		project(cfg)
 		write("package-lock.json", string(lock))
 		p, s := primary.downloads.Load(), scoped.downloads.Load()
-		if config == protectedConfig {
+		if wrapped {
 			protected(true, "ci")
-		} else if out, err := exec.Command(npm, "ci").CombinedOutput(); err != nil {
-			t.Fatalf("npm ci: %v\n%s", err, redact(string(out)))
+		} else {
+			cmd := exec.Command(npm, "ci")
+			// Ordinary npm ci must use ordinaryConfig's registry, not the env default.
+			var env []string
+			for _, e := range os.Environ() {
+				k, _, _ := strings.Cut(e, "=")
+				if strings.EqualFold(k, "NPM_CONFIG_REGISTRY") {
+					continue
+				}
+				env = append(env, e)
+			}
+			cmd.Env = env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("npm ci: %v\n%s", err, redact(string(out)))
+			}
 		}
 		if primary.downloads.Load() <= p || scoped.downloads.Load() <= s {
 			t.Fatal("clean install did not fetch both archives from their respective registries")
@@ -182,13 +226,29 @@ func TestPortableNPMLockfile(t *testing.T) {
 			t.Fatalf("ci changed lock: %v", err)
 		}
 	}
-	// A required archive becomes unavailable, then recovers. Use the same
+
+	// 4. Alternate --prefix project root is normalized without leaving dead ports.
+	project(protectedConfig)
+	sub := filepath.Join(t.TempDir(), "nested-app")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(sub, "package.json"), `{"name":"nested","version":"1.0.0","dependencies":{"plain-demo":"1.0.0"}}`)
+	protected(true, "--prefix", sub, "install")
+	subLock, err := os.ReadFile(filepath.Join(sub, "package-lock.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(subLock, []byte("http://127.0.0.1:")) {
+		t.Fatalf("--prefix lockfile retained ephemeral listener URL:\n%s", subLock)
+	}
+
+	// 5. Required archive becomes unavailable, then recovers using the same
 	// checkout and Douse store so a cached failure cannot mask recovery.
 	project(protectedConfig)
 	write("package-lock.json", string(lock))
 	store := t.TempDir()
-	args := []string{"run", "--upstream", primary.url, "--allow-private-upstream", "--osv=false",
-		"--data-dir", store, "--", npm, "ci"}
+	args := []string{"run", "--osv=false", "--data-dir", store, "--", npm, "ci"}
 	primary.unavailable.Store(true)
 	var stdout, stderr bytes.Buffer
 	before := primary.downloads.Load()
@@ -210,6 +270,96 @@ func TestPortableNPMLockfile(t *testing.T) {
 	if _, err := os.Stat(installed); err != nil {
 		t.Fatal(err)
 	}
+
+	// 6. Pre-run config validation rejects unsupported custom default registries
+	// and CLI --registry overrides BEFORE npm executes (no downloads, no files).
+	rejectCases := []struct {
+		name      string
+		envReg    string
+		userCfg   string
+		douseArgs []string
+		npmArgs   []string
+	}{
+		{
+			name:      "custom_upstream_flag",
+			envReg:    "https://registry.npmjs.org/",
+			userCfg:   protectedConfig,
+			douseArgs: []string{"--upstream", primary.url, "--allow-private-upstream"},
+			npmArgs:   []string{"install"},
+		},
+		{
+			name:      "custom_userconfig_default_registry",
+			envReg:    "",
+			userCfg:   customDefaultConfig,
+			douseArgs: nil,
+			npmArgs:   []string{"install"},
+		},
+		{
+			name:      "custom_env_default_registry",
+			envReg:    "http://127.0.0.1:1/",
+			userCfg:   protectedConfig,
+			douseArgs: nil,
+			npmArgs:   []string{"install"},
+		},
+		{
+			name:      "cli_registry_override_even_when_public",
+			envReg:    "https://registry.npmjs.org/",
+			userCfg:   protectedConfig,
+			douseArgs: nil,
+			npmArgs:   []string{"install", "--registry=https://registry.npmjs.org/"},
+		},
+		{
+			name:      "cli_reg_abbreviation_override",
+			envReg:    "https://registry.npmjs.org/",
+			userCfg:   protectedConfig,
+			douseArgs: nil,
+			npmArgs:   []string{"install", "--reg", primary.url},
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			project(tc.userCfg)
+			if tc.envReg == "" {
+				// Clear inherited NPM_CONFIG_REGISTRY so userCfg takes effect.
+				origUpper, hadUpper := os.LookupEnv("NPM_CONFIG_REGISTRY")
+				origLower, hadLower := os.LookupEnv("npm_config_registry")
+				_ = os.Unsetenv("NPM_CONFIG_REGISTRY")
+				_ = os.Unsetenv("npm_config_registry")
+				t.Cleanup(func() {
+					if hadUpper {
+						_ = os.Setenv("NPM_CONFIG_REGISTRY", origUpper)
+					}
+					if hadLower {
+						_ = os.Setenv("npm_config_registry", origLower)
+					}
+				})
+			} else {
+				t.Setenv("NPM_CONFIG_REGISTRY", tc.envReg)
+				t.Setenv("npm_config_registry", tc.envReg)
+			}
+			beforePub, beforeScoped := primary.downloads.Load(), scoped.downloads.Load()
+			stdout.Reset()
+			stderr.Reset()
+			runArgs := append([]string{"run", "--osv=false", "--data-dir", t.TempDir()}, tc.douseArgs...)
+			runArgs = append(runArgs, "--", npm)
+			runArgs = append(runArgs, tc.npmArgs...)
+			err := run(runArgs, &stdout, &stderr)
+			var ec exitCodeError
+			if !errors.As(err, &ec) || ec.code != 2 {
+				t.Fatalf("expected exitCodeError(2) before npm starts, got err=%v\nstdout=%s\nstderr=%s", err, redact(stdout.String()), redact(stderr.String()))
+			}
+			if primary.downloads.Load() != beforePub || scoped.downloads.Load() != beforeScoped {
+				t.Fatal("npm contacted a registry despite pre-run config rejection")
+			}
+			if _, statErr := os.Stat("node_modules"); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("node_modules must not be created on pre-run rejection, statErr=%v", statErr)
+			}
+			if _, statErr := os.Stat("package-lock.json"); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("package-lock.json must not be created on pre-run rejection, statErr=%v", statErr)
+			}
+		})
+	}
+
 	if unexpectedCredentials.Load() {
 		t.Fatal("default registry received credentials scoped to the private registry")
 	}
@@ -224,6 +374,8 @@ func TestWrappedNPMPreservesPrivateRegistryPin(t *testing.T) {
 	}
 	dir := t.TempDir()
 	t.Chdir(dir)
+	t.Setenv("NPM_CONFIG_REGISTRY", "https://registry.npmjs.org/")
+	t.Setenv("npm_config_registry", "https://registry.npmjs.org/")
 	t.Setenv("npm_config_cache", filepath.Join(dir, "cache"))
 	t.Setenv("npm_config_userconfig", filepath.Join(dir, "user.npmrc"))
 	t.Setenv("npm_config_globalconfig", filepath.Join(dir, "global.npmrc"))
@@ -233,7 +385,7 @@ func TestWrappedNPMPreservesPrivateRegistryPin(t *testing.T) {
 	lock := fmt.Sprintf(`{"name":"app","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{
 		"":%s,"node_modules/@team/demo":{"version":"1.0.0","resolved":%q,"integrity":%q}}}`, manifest, origin, integrity)
 	for file, content := range map[string]string{"package.json": manifest, "package-lock.json": lock} {
-		if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

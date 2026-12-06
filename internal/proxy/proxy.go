@@ -117,7 +117,12 @@ type Config struct {
 	// OnSlowCheck is called at most once per in-flight tarball check that
 	// exceeds SlowCheckAfter so interactive wrappers can surface progress.
 	OnSlowCheck func(pkg, ver, stage string)
-	Logger      *slog.Logger
+	// HTTPClient optionally overrides the upstream HTTP client (primarily for
+	// deterministic in-process tests). Outbound URL validation via egressGuard
+	// still runs before every request. When nil, NewServer builds Douse's
+	// SSRF-hardened client with dial-time IP filtering and redirect checks.
+	HTTPClient *http.Client
+	Logger     *slog.Logger
 }
 
 // MetricsSnapshot holds atomic counters exposed via GET /metrics.
@@ -208,24 +213,25 @@ func (e *httpStatusError) Error() string {
 
 // Server is the douse npm registry proxy implementing http.Handler.
 type Server struct {
-	cfg              Config
-	upstreamOrigin   string
-	egress           *egressGuard
-	httpClient       *http.Client
-	fetchSem         chan struct{}
-	largePackSem     chan struct{}
-	memBudget        *byteBudget
-	metadataBudget   *byteBudget
-	refusalMu        sync.Mutex
-	refusedUntil     map[string]time.Time
-	targetStages     chan struct{}
-	prevStages       chan struct{}
-	sf               singleflight.Group
-	metrics          metricsCounters
-	runTracker       *runSummaryTracker
-	lockBindings     sync.Map // session-local public packument bindings (hashed, bounded)
-	lockBindingCount atomic.Int64
-	logger           *slog.Logger
+	cfg                 Config
+	upstreamOrigin      string
+	egress              *egressGuard
+	httpClient          *http.Client
+	fetchSem            chan struct{}
+	largePackSem        chan struct{}
+	memBudget           *byteBudget
+	metadataBudget      *byteBudget
+	refusalMu           sync.Mutex
+	refusedUntil        map[string]time.Time
+	targetStages        chan struct{}
+	prevStages          chan struct{}
+	sf                  singleflight.Group
+	metrics             metricsCounters
+	runTracker          *runSummaryTracker
+	lockBindingsMu      sync.RWMutex
+	packLockBindings    map[[32]byte]struct{} // session-local public packument bindings (hashed, bounded)
+	tarballLockBindings map[[32]byte]struct{} // session-local served public tarball bindings (hashed, bounded)
+	logger              *slog.Logger
 
 	// inspectTarball is tarball.Inspect. Tests replace it to make
 	// inspection fail in ways no real archive can.
@@ -342,6 +348,10 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	guard := newEgressGuard(parsedUpstream, cfg.AllowPrivateUpstream, cfg.AllowedTarballHosts)
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = guard.newHTTPClient(cfg.UpstreamTimeout)
+	}
 
 	// Keep metadata responsive when an inspection fills its budget. Both pools
 	// draw from the configured total.
@@ -350,7 +360,7 @@ func NewServer(cfg Config) (*Server, error) {
 		cfg:            cfg,
 		upstreamOrigin: strings.ToLower(parsedUpstream.Scheme) + "://" + strings.ToLower(parsedUpstream.Host),
 		egress:         guard,
-		httpClient:     guard.newHTTPClient(cfg.UpstreamTimeout),
+		httpClient:     httpClient,
 		fetchSem:       make(chan struct{}, cfg.MaxConcurrentFetches),
 		largePackSem:   make(chan struct{}, 1),
 		memBudget:      newByteBudget(max(1, cfg.MaxInFlightBytes-metadataBytes)),
@@ -776,6 +786,11 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 			s.isVersionQuarantined(pkg, entry.upstreamLatest, "") == entry.rewroteLatest
 		if quarantineStatusMatches {
 			if fresh {
+				if s.cfg.TrackRunSummary && r.Method == http.MethodGet && isAnonymousPublicRequest(r.Header) {
+					if cachedMeta, ok := s.getPackumentCache(packCacheKey(pkg, r.Header)); ok {
+						s.rememberPublicLockfileBindings(baseURL, cachedMeta)
+					}
+				}
 				s.writePackumentResponse(w, r, pkg, authScope, entry.contentType, entry.etag, "HIT", entry.rewritten, attemptSeq)
 				return
 			}
@@ -835,6 +850,11 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 			staleEntry.etag = upMeta.etag
 		}
 		s.putPackRespCache(respKey, staleEntry)
+		if s.cfg.TrackRunSummary && r.Method == http.MethodGet && isAnonymousPublicRequest(r.Header) {
+			if cachedMeta, ok := s.getPackumentCache(packCacheKey(pkg, r.Header)); ok {
+				s.rememberPublicLockfileBindings(baseURL, cachedMeta)
+			}
+		}
 		s.writePackumentResponse(w, r, pkg, authScope, staleEntry.contentType, staleEntry.etag, "REVALIDATED", staleEntry.rewritten, attemptSeq)
 		return
 	}
@@ -857,9 +877,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	// the client did not request an abbreviated install-v1+json view. Abbreviated
 	// client responses (e.g. pnpm) omit the `time` map and must never poison the
 	// security metadata cache.
-	// npm sends Npm-Auth-Type even on anonymous reads; it names the
-	// authentication method. Exclude requests carrying actual credentials.
-	if s.cfg.TrackRunSummary && r.Method == http.MethodGet && r.Header.Get("Authorization") == "" && r.Header.Get("Cookie") == "" && r.Header.Get("Npm-Otp") == "" {
+	if s.cfg.TrackRunSummary && r.Method == http.MethodGet && isAnonymousPublicRequest(r.Header) {
 		s.rememberPublicLockfileBindings(baseURL, meta)
 	}
 	if meta.hasTimeMap || !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
@@ -870,16 +888,18 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	if contentType == "" {
 		contentType = "application/json"
 	}
-	s.putPackRespCache(respKey, cachedPackResp{
-		rewritten:      rewritten,
-		contentType:    contentType,
-		etag:           upMeta.etag,
-		expiresAt:      time.Now().Add(s.cfg.PackumentTTL),
-		decisionEpoch:  curEpoch,
-		upstreamLatest: meta.upstreamLatest,
-		rewroteLatest:  meta.rewroteLatest,
-		approxBytes:    int64(len(rewritten)) + 128,
-	})
+	if r.Method == http.MethodGet {
+		s.putPackRespCache(respKey, cachedPackResp{
+			rewritten:      rewritten,
+			contentType:    contentType,
+			etag:           upMeta.etag,
+			expiresAt:      time.Now().Add(s.cfg.PackumentTTL),
+			decisionEpoch:  curEpoch,
+			upstreamLatest: meta.upstreamLatest,
+			rewroteLatest:  meta.rewroteLatest,
+			approxBytes:    int64(len(rewritten)) + 128,
+		})
+	}
 
 	s.writePackumentResponse(w, r, pkg, authScope, contentType, upMeta.etag, "MISS", rewritten, attemptSeq)
 }
@@ -943,6 +963,11 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 				s.recordRunRefusal(tarballID, err, attemptSeq)
 				return
 			}
+			if delivered && res.decision.Decision != model.DecisionQuarantine && s.cfg.TrackRunSummary && isAnonymousPublicRequest(r.Header) {
+				if baseURL, err := s.resolveBaseURL(r); err == nil {
+					s.rememberServedPublicLockfileBinding(baseURL, meta.name, vm)
+				}
+			}
 			s.recordRunEvent(res, vm, authScope, file, delivered, attemptSeq)
 			return
 		}
@@ -971,6 +996,11 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 	if err := s.writeTarballResponse(w, r, res); err != nil {
 		s.recordRunRefusal(tarballID, err, attemptSeq)
 		return
+	}
+	if delivered && res.decision.Decision != model.DecisionQuarantine && s.cfg.TrackRunSummary && isAnonymousPublicRequest(r.Header) {
+		if baseURL, err := s.resolveBaseURL(r); err == nil {
+			s.rememberServedPublicLockfileBinding(baseURL, meta.name, vm)
+		}
 	}
 	s.recordRunEvent(res, vm, authScope, file, delivered, attemptSeq)
 }
