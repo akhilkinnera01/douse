@@ -557,6 +557,8 @@ func TestPortableNPMLockfile(t *testing.T) {
 			{name: "never_via_npmrc", npmrc: "replace-registry-host=never\n", npmArgs: []string{"ci"}},
 			{name: "never_via_env", envVal: "never", npmArgs: []string{"ci"}},
 			{name: "never_via_cli", npmArgs: []string{"ci", "--replace-registry-host=never"}},
+			{name: "uppercase_npmjs_via_env", envVal: "NPMJS", npmArgs: []string{"ci"}},
+			{name: "mixed_case_npmjs_via_cli", npmArgs: []string{"ci", "--replace-registry-host=Npmjs"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				project(protectedConfig)
