@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
 	"github.com/akhilkinnera01/douse/internal/store"
 )
@@ -1051,5 +1052,157 @@ func TestRunSummaryPackumentDeliveryStrictnessAndAuthScope(t *testing.T) {
 	}
 	if sum := srv.RunSummary(); sum.HasUnresolvedRefusals() || sum.RecoveredRefusals != 2 {
 		t.Fatalf("token-A tarball recovery failed: %+v", sum)
+	}
+}
+
+func TestRunSummaryCoverageAndTelemetry(t *testing.T) {
+	tarBytes := buildTestTarball(t, "cov-demo", "1.0.0", nil, map[string]string{
+		"index.js": "module.exports = () => 42;\n",
+	})
+	sri512 := sriSHA512(tarBytes)
+	sha512Hex := parseSHA512FromSRI(sri512)
+	sum256 := sha256.Sum256(tarBytes)
+	sri256 := "sha256-" + base64.StdEncoding.EncodeToString(sum256[:])
+	tamperedSRI := sriSHA512([]byte("tampered-payload"))
+	tamperedSHA := parseSHA512FromSRI(tamperedSRI)
+
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cov-demo":
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
+				fmt.Fprintf(w, `{"name":"cov-demo","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"cov-demo","version":"1.0.0","dist":{"tarball":"%s/cov-demo/-/cov-demo-1.0.0.tgz","integrity":%q}}}}`, upstream.URL, sri512)
+				return
+			}
+			fmt.Fprintf(w, `{"name":"cov-demo","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"cov-demo","version":"1.0.0","dist":{"tarball":"%s/cov-demo/-/cov-demo-1.0.0.tgz","integrity":%q}}}}`, upstream.URL, sri512)
+		case "/cov-demo/-/cov-demo-1.0.0.tgz":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(tarBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	osvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer osvSrv.Close()
+
+	dataDir := t.TempDir()
+	newSrv := func() *Server {
+		t.Helper()
+		st, err := store.New(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL:          upstream.URL,
+			Store:                st,
+			OSVClient:            osv.NewClient(osv.Options{BaseURL: osvSrv.URL}),
+			AllowPrivateUpstream: true,
+			TrackRunSummary:      true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv
+	}
+
+	// 1. Cold CAS run: freshly inspected under current policy.
+	coldSrv := newSrv()
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/cov-demo", nil)
+	req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	w := httptest.NewRecorder()
+	coldSrv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("cold packument status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/cov-demo/-/cov-demo-1.0.0.tgz", nil)
+	w = httptest.NewRecorder()
+	coldSrv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("cold tarball status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	coldSum := coldSrv.RunSummary()
+	if coldSum.ObservedEvaluatedFresh != 1 || coldSum.ObservedEvaluatedWarmCAS != 0 || coldSum.ObservedPriorVerdictReused != 0 {
+		t.Fatalf("unexpected cold coverage counts: %+v", coldSum)
+	}
+	if kind, ok := coldSrv.LookupObservedArtifact("cov-demo", "1.0.0", sha512Hex, sri512); !ok || kind != CoverageEvaluatedFresh {
+		t.Fatalf("expected CoverageEvaluatedFresh for exact digest, got (%q, %v)", kind, ok)
+	}
+	// Digest binding: tampered digest or missing digest must NOT match!
+	if kind, ok := coldSrv.LookupObservedArtifact("cov-demo", "1.0.0", tamperedSHA, tamperedSRI); ok || kind != CoverageUnobserved {
+		t.Fatalf("tampered digest must be unobserved, got (%q, %v)", kind, ok)
+	}
+	if kind, ok := coldSrv.LookupObservedArtifact("cov-demo", "1.0.0", "", ""); ok || kind != CoverageUnobserved {
+		t.Fatalf("missing digest must be unobserved, got (%q, %v)", kind, ok)
+	}
+	// Telemetry verification on cold run (abbreviated client packument + full security packument!).
+	tel := coldSum.Telemetry
+	if tel.PackumentRequests != 1 || tel.PackumentUpstreamFetches != 1 || tel.SecurityPackumentFetches != 1 {
+		t.Fatalf("expected 1 client packument + 1 security packument fetch, got %+v", tel)
+	}
+	if tel.TarballRequests != 1 || tel.TarballUpstreamFetches != 1 || tel.TarballCacheHits != 0 {
+		t.Fatalf("unexpected cold tarball telemetry: %+v", tel)
+	}
+	if tel.OSVTargetLookups != 1 || tel.OSVHTTPRequests != 1 || tel.TarballUpstreamBytes != int64(len(tarBytes)) || tel.TarballResponseBytes != int64(len(tarBytes)) {
+		t.Fatalf("unexpected cold byte/OSV telemetry: %+v", tel)
+	}
+
+	// 2. Warm CAS run in a fresh server sharing dataDir: re-evaluated under current policy.
+	warmSrv := newSrv()
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4873/cov-demo/-/cov-demo-1.0.0.tgz", nil)
+	w = httptest.NewRecorder()
+	warmSrv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("warm tarball status=%d body=%s", w.Code, w.Body.String())
+	}
+	warmSum := warmSrv.RunSummary()
+	if warmSum.ObservedEvaluatedFresh != 0 || warmSum.ObservedEvaluatedWarmCAS != 1 || warmSum.ObservedPriorVerdictReused != 0 {
+		t.Fatalf("unexpected warm coverage counts: %+v", warmSum)
+	}
+	if kind, ok := warmSrv.LookupObservedArtifact("cov-demo", "1.0.0", sha512Hex, sri512); !ok || kind != CoverageEvaluatedWarmCAS {
+		t.Fatalf("expected CoverageEvaluatedWarmCAS, got (%q, %v)", kind, ok)
+	}
+	if warmSum.Telemetry.TarballCacheHits != 1 || warmSum.Telemetry.TarballUpstreamFetches != 0 || warmSum.Telemetry.OSVHTTPRequests != 1 {
+		t.Fatalf("unexpected warm telemetry: %+v", warmSum.Telemetry)
+	}
+
+	// 3. Non-SHA-512 SRI lookup + fresh precedence over warm_cas.
+	warmSrv.recordRunEvent(tarballEvalResult{
+		decision: model.PolicyDecision{
+			Decision: model.DecisionAllowFastLane,
+			Delta: model.DeltaReport{
+				Package:    "cov-demo",
+				NewVersion: "1.0.0",
+				NewSHA512:  sha512Hex,
+			},
+		},
+		tarballSHA512: sha512Hex,
+		cacheHit:      false,
+	}, versionMeta{version: "1.0.0", integrity: sri256}, "anon", "cov-demo-1.0.0.tgz", true, warmSrv.nextRunAttemptSeq())
+	if kind, ok := warmSrv.LookupObservedArtifact("cov-demo", "1.0.0", "", sri256); !ok || kind != CoverageEvaluatedFresh {
+		t.Fatalf("expected CoverageEvaluatedFresh via non-SHA-512 SRI, got (%q, %v)", kind, ok)
+	}
+	// A subsequent warm hit must not downgrade CoverageEvaluatedFresh.
+	warmSrv.recordRunEvent(tarballEvalResult{
+		decision: model.PolicyDecision{
+			Decision: model.DecisionAllowFastLane,
+			Delta: model.DeltaReport{
+				Package:    "cov-demo",
+				NewVersion: "1.0.0",
+				NewSHA512:  sha512Hex,
+			},
+		},
+		tarballSHA512: sha512Hex,
+		cacheHit:      true,
+	}, versionMeta{version: "1.0.0", integrity: sri256}, "anon", "cov-demo-1.0.0.tgz", true, warmSrv.nextRunAttemptSeq())
+	if kind, ok := warmSrv.LookupObservedArtifact("cov-demo", "1.0.0", sha512Hex, sri512); !ok || kind != CoverageEvaluatedFresh {
+		t.Fatalf("fresh evaluation must not downgrade to warm_cas, got (%q, %v)", kind, ok)
 	}
 }

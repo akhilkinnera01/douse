@@ -91,6 +91,7 @@ func (s *Server) tryServeFromCAS(
 	authScope string,
 	keepOpen bool,
 ) (tarballEvalResult, bool, error) {
+	casLookupStart := time.Now()
 	hasTB, err := s.cfg.Store.HasTarball(sha512Hex)
 	if err != nil || !hasTB {
 		return tarballEvalResult{}, false, err
@@ -165,6 +166,7 @@ func (s *Server) tryServeFromCAS(
 			}
 		}
 	}
+	addElapsedNs(&s.telemetry.casLookupVerifyNs, casLookupStart)
 
 	start := time.Now()
 	setStage, stopSlow := s.startSlowCheckTimer(pkg, vm.version, "checking release history")
@@ -172,7 +174,9 @@ func (s *Server) tryServeFromCAS(
 	// A cached tarball was clean when it was stored, but OSV can flag the
 	// version later, so every cache hit asks again (through the client cache).
 	osvResult := s.startTargetLookup(ctx, pkg, vm.version)
+	prevStart := time.Now()
 	prevFP, baselineSource, baselineOSV, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
+	addElapsedNs(&s.telemetry.predecessorBaselineNs, prevStart)
 	if err != nil {
 		if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
 			return tarballEvalResult{}, false, refusal
@@ -197,17 +201,25 @@ func (s *Server) tryServeFromCAS(
 	delta := ComputeFullDelta(prevFP, &fpCopy)
 	s.enrichWarnedFlowBaseline(&delta, fpCopy, prevFP, meta)
 	setStage("checking dependency history")
+	depHistStart := time.Now()
 	if err := s.checkDependencyHistory(ctx, &delta, &fpCopy, authHeaders); err != nil {
+		addElapsedNs(&s.telemetry.predecessorBaselineNs, depHistStart)
 		return tarballEvalResult{}, false, err
 	}
+	addElapsedNs(&s.telemetry.predecessorBaselineNs, depHistStart)
 	setStage("checking advisories")
-	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
+	osvWaitStart := time.Now()
+	advRes := <-osvResult
+	addElapsedNs(&s.telemetry.osvTargetWaitNs, osvWaitStart)
+	if err := s.applyTargetAdvisories(pkg, vm.version, advRes, &delta); err != nil {
 		return tarballEvalResult{}, false, err
 	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
 		setStage("checking release history")
+		agedStart := time.Now()
 		established, err := s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		addElapsedNs(&s.telemetry.predecessorBaselineNs, agedStart)
 		if err != nil {
 			if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
 				err = refusal
@@ -517,13 +529,17 @@ func (s *Server) fetchAndEvaluateTarball(
 	setStage, stopSlow := s.startSlowCheckTimer(pkg, vm.version, "inspecting package")
 	defer stopSlow()
 	s.metrics.upstreamFetches.Add(1)
+	s.telemetry.tarballUpstreamFetches.Add(1)
 
+	fetchStart := time.Now()
 	archive, err := s.fetchUpstreamTarballStaged(ctx, pkg, vm, authHeaders, maxComp)
+	addElapsedNs(&s.telemetry.tarballUpstreamFetchNs, fetchStart)
 	releaseSlot()
 	if err != nil {
 		return tarballEvalResult{}, err
 	}
 	defer archive.Close()
+	s.telemetry.tarballUpstreamBytes.Add(archive.Size())
 	sha512Hex := archive.SHA512Hex()
 
 	releaseInspect, err := s.reserveInspectionStaged(ctx, pkg, vm.version, sha512Hex, archive)
@@ -532,8 +548,10 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 	defer releaseInspect()
 
+	inspectStart := time.Now()
 	res, err := s.inspectTarball(archive.Reader(), s.cfg.TarballLimits)
 	if err != nil {
+		addElapsedNs(&s.telemetry.tarballInspectNs, inspectStart)
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, vm.version, err),
@@ -541,6 +559,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 	if s.cfg.FailMode == FailClosed {
 		if err := validateTarballManifestIdentity(pkg, vm.version, res); err != nil {
+			addElapsedNs(&s.telemetry.tarballInspectNs, inspectStart)
 			return tarballEvalResult{}, &httpStatusError{
 				code: http.StatusBadGateway,
 				msg:  fmt.Sprintf("manifest identity check failed for %s@%s: %v", pkg, vm.version, err),
@@ -549,6 +568,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	}
 
 	fp, err := s.fingerprintFromTarballResult(pkg, vm.version, sha512Hex, res)
+	addElapsedNs(&s.telemetry.tarballInspectNs, inspectStart)
 	if err != nil {
 		s.rememberLimit(sha512Hex, err)
 		return tarballEvalResult{}, &httpStatusError{
@@ -565,7 +585,9 @@ func (s *Server) fetchAndEvaluateTarball(
 	releaseInspect()
 
 	setStage("checking release history")
+	prevStart := time.Now()
 	prevFP, baselineSource, baselineOSV, err := s.ensurePrevFingerprint(ctx, pkg, vm.version, meta, authHeaders, authScope)
+	addElapsedNs(&s.telemetry.predecessorBaselineNs, prevStart)
 	if err != nil {
 		if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
 			return tarballEvalResult{}, refusal
@@ -584,17 +606,25 @@ func (s *Server) fetchAndEvaluateTarball(
 	delta := ComputeFullDelta(prevFP, &fp)
 	s.enrichWarnedFlowBaseline(&delta, fp, prevFP, meta)
 	setStage("checking dependency history")
+	depHistStart := time.Now()
 	if err := s.checkDependencyHistory(ctx, &delta, &fp, authHeaders); err != nil {
+		addElapsedNs(&s.telemetry.predecessorBaselineNs, depHistStart)
 		return tarballEvalResult{}, err
 	}
+	addElapsedNs(&s.telemetry.predecessorBaselineNs, depHistStart)
 	setStage("checking advisories")
-	if err := s.applyTargetAdvisories(pkg, vm.version, <-osvResult, &delta); err != nil {
+	osvWaitStart := time.Now()
+	advRes := <-osvResult
+	addElapsedNs(&s.telemetry.osvTargetWaitNs, osvWaitStart)
+	if err := s.applyTargetAdvisories(pkg, vm.version, advRes, &delta); err != nil {
 		return tarballEvalResult{}, err
 	}
 	delta.LatencyMs = elapsedMs(start)
 	if prevFP == nil {
 		setStage("checking release history")
+		agedStart := time.Now()
 		established, err := s.hasAgedRelease(ctx, pkg, vm.version, meta)
+		addElapsedNs(&s.telemetry.predecessorBaselineNs, agedStart)
 		if err != nil {
 			if refusal := refuseUncheckedBaseline(pkg, vm.version, err); refusal != nil {
 				err = refusal
@@ -632,18 +662,22 @@ func (s *Server) fetchAndEvaluateTarball(
 	// quarantined artifacts are never cached or indexed as safe predecessors.
 	// Stream the verified staged archive directly into CAS using a bounded
 	// 32 KiB buffer so cold responses never reload or retain full archives in heap.
+	casCommitStart := time.Now()
 	if _, _, err := s.cfg.Store.PutTarballFromReader(sha512Hex, archive.Reader()); err != nil {
+		addElapsedNs(&s.telemetry.storeCASCommitNs, casCommitStart)
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusInternalServerError,
 			msg:  fmt.Sprintf("persist tarball in CAS: %v", err),
 		}
 	}
 	if err := s.cfg.Store.PutFingerprint(fp); err != nil {
+		addElapsedNs(&s.telemetry.storeCASCommitNs, casCommitStart)
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusInternalServerError,
 			msg:  fmt.Sprintf("persist fingerprint in CAS: %v", err),
 		}
 	}
+	addElapsedNs(&s.telemetry.storeCASCommitNs, casCommitStart)
 
 	return tarballEvalResult{
 		decision:       decision,
@@ -1028,6 +1062,10 @@ func (s *Server) fetchSecurityPackumentStream(
 		req.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
 
+	s.telemetry.securityPackumentFetches.Add(1)
+	secStart := time.Now()
+	defer func() { addElapsedNs(&s.telemetry.securityPackumentNs, secStart) }()
+
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return nil, &httpStatusError{
@@ -1052,7 +1090,7 @@ func (s *Server) fetchSecurityPackumentStream(
 		}
 	}
 
-	doc, err := DecodePackumentSecurityMeta(resp.Body, maxBytes)
+	doc, err := DecodePackumentSecurityMeta(&countingReader{r: resp.Body, counter: &s.telemetry.securityPackumentBytes}, maxBytes)
 	if err != nil {
 		if errors.Is(err, ErrPackumentTooLarge) {
 			return nil, &httpStatusError{

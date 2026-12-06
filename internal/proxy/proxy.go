@@ -227,6 +227,7 @@ type Server struct {
 	prevStages          chan struct{}
 	sf                  singleflight.Group
 	metrics             metricsCounters
+	telemetry           proxyTelemetryCounters
 	runTracker          *runSummaryTracker
 	lockBindingsMu      sync.RWMutex
 	packLockBindings    map[[32]byte]struct{} // session-local public packument bindings (hashed, bounded)
@@ -382,10 +383,13 @@ func NewServer(cfg Config) (*Server, error) {
 	// CG-05 / CG-15: Verify existing audit chain integrity on fail-closed startup
 	// and load durable quarantine state from decisions.json (not lossy audit replay).
 	if cfg.FailMode == FailClosed {
+		verifyStart := time.Now()
 		if _, err := cfg.Store.VerifyAuditChain(); err != nil {
 			return nil, fmt.Errorf("proxy: fail-closed startup audit chain verification failed: %w", err)
 		}
+		addElapsedNs(&s.telemetry.startupVerifyAuditNs, verifyStart)
 	}
+	seedStart := time.Now()
 	if purged, err := cfg.Store.PurgeBootstrapQuarantines(); err != nil {
 		s.logger.Warn("failed to migrate legacy bootstrap quarantine records", "error", err)
 	} else if purged > 0 {
@@ -402,6 +406,7 @@ func NewServer(cfg Config) (*Server, error) {
 		s.logger.Error("failed to load durable decision state; starting with the quarantine state available (fail-open)", "error", err)
 	}
 	cleanupStaleTempFiles(cfg.Store.BaseDir(), time.Hour, logger)
+	addElapsedNs(&s.telemetry.startupSeedStateNs, seedStart)
 	return s, nil
 }
 
@@ -755,6 +760,9 @@ func (s *Server) writePackumentResponse(
 		return
 	}
 	n, err := w.Write(body)
+	if n > 0 {
+		s.telemetry.packumentResponseBytes.Add(int64(n))
+	}
 	if err != nil || n != len(body) {
 		msg := fmt.Sprintf("packument delivery incomplete (%d/%d bytes)", n, len(body))
 		if err != nil {
@@ -767,6 +775,7 @@ func (s *Server) writePackumentResponse(
 }
 
 func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg string) {
+	s.telemetry.packumentRequests.Add(1)
 	attemptSeq := s.nextRunAttemptSeq()
 	authScope := authScopeHash(r.Header)
 	baseURL, err := s.resolveBaseURL(r)
@@ -786,6 +795,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 			s.isVersionQuarantined(pkg, entry.upstreamLatest, "") == entry.rewroteLatest
 		if quarantineStatusMatches {
 			if fresh {
+				s.telemetry.packumentCacheHits.Add(1)
 				if s.cfg.TrackRunSummary && r.Method == http.MethodGet && isAnonymousPublicRequest(r.Header) {
 					if cachedMeta, ok := s.getPackumentCache(packCacheKey(pkg, r.Header)); ok {
 						s.rememberPublicLockfileBindings(baseURL, cachedMeta)
@@ -835,16 +845,23 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	if staleETag != "" {
 		headers.Set("If-None-Match", staleETag)
 	}
+	s.telemetry.packumentUpstreamFetches.Add(1)
+	packFetchStart := time.Now()
 	rawBody, upMeta, releaseMem, err := s.fetchPackumentBudgeted(r.Context(), pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
+	addElapsedNs(&s.telemetry.packumentFetchNs, packFetchStart)
 	if err != nil {
 		s.recordPackumentRefusal(pkg, authScope, err, attemptSeq)
 		s.writeUpstreamError(w, err)
 		return
 	}
 	defer releaseMem()
+	if len(rawBody) > 0 {
+		s.telemetry.packumentUpstreamBytes.Add(int64(len(rawBody)))
+	}
 
 	// 2. Upstream returned 304 Not Modified -> refresh TTL and serve cached rewritten bytes.
 	if upMeta.notModified && len(staleEntry.rewritten) > 0 {
+		s.telemetry.packumentRevalidated.Add(1)
 		staleEntry.expiresAt = time.Now().Add(s.cfg.PackumentTTL)
 		if upMeta.etag != "" {
 			staleEntry.etag = upMeta.etag
@@ -859,6 +876,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		return
 	}
 
+	rewriteStart := time.Now()
 	rewritten, meta, err := parseAndRewritePackumentWithLimit(
 		pkg,
 		rawBody,
@@ -866,6 +884,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		s.maxPackumentOutputBytes(len(rawBody)),
 		s.isVersionQuarantined,
 	)
+	addElapsedNs(&s.telemetry.packumentRewriteNs, rewriteStart)
 	rawBody = nil
 	if err != nil {
 		s.recordPackumentRefusal(pkg, authScope, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}, attemptSeq)
@@ -905,6 +924,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 }
 
 func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file string) {
+	s.telemetry.tarballRequests.Add(1)
 	attemptSeq := s.nextRunAttemptSeq()
 	authScope := authScopeHash(r.Header)
 	meta, err := s.getOrFetchPackument(r.Context(), pkg, r.Header)
@@ -958,6 +978,7 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		}
 		if hit {
 			s.metrics.cacheHits.Add(1)
+			s.telemetry.tarballCacheHits.Add(1)
 			s.incrementDecisionMetric(res.decision.Decision)
 			if err := s.writeTarballResponse(w, r, res); err != nil {
 				s.recordRunRefusal(tarballID, err, attemptSeq)

@@ -15,14 +15,27 @@ import (
 )
 
 const (
-	defaultSlowCheckAfter = 3 * time.Second
-	maxRunSummaryItems    = 256
-	maxTrackedRunHashes   = 4096
-	maxRunRefusalMsgBytes = 512
-	maxRunShortFieldBytes = 256
-	maxRunForensicLines   = 16
-	maxRunFlowFindings    = 16
-	maxRunChangedBinaries = 32
+	defaultSlowCheckAfter       = 3 * time.Second
+	maxRunSummaryItems          = 256
+	maxTrackedRunHashes         = 4096
+	maxTrackedCoverageArtifacts = 16384
+	maxRunRefusalMsgBytes       = 512
+	maxRunShortFieldBytes       = 256
+	maxRunForensicLines         = 16
+	maxRunFlowFindings          = 16
+	maxRunChangedBinaries       = 32
+)
+
+// ArtifactCoverageKind classifies how Douse observed a distinct package
+// artifact during a wrapped run. Douse never infers inspection from an npm
+// cache hit alone.
+type ArtifactCoverageKind string
+
+const (
+	CoverageUnobserved         ArtifactCoverageKind = "unobserved"
+	CoverageEvaluatedFresh     ArtifactCoverageKind = "evaluated_fresh"
+	CoverageEvaluatedWarmCAS   ArtifactCoverageKind = "evaluated_warm_cas"
+	CoveragePriorVerdictReused ArtifactCoverageKind = "prior_verdict_reused"
 )
 
 // RunEvent captures the outcome of a single evaluated tarball request for
@@ -74,23 +87,29 @@ type RunRefusal struct {
 // counts observed after the hash-tracking ceiling was saturated; these may
 // include repeated attempts for the same artifact and still fail closed.
 type RunSummary struct {
-	Metrics                  MetricsSnapshot `json:"metrics"`
-	TarballDecisions         int             `json:"tarball_decisions"`
-	OSVAnswered              int             `json:"osv_answered"`
-	OSVUnavailable           int             `json:"osv_unavailable"`
-	OSVDisabled              int             `json:"osv_disabled"`
-	Quarantined              []RunEvent      `json:"quarantined,omitempty"`
-	QuarantinedOmitted       int             `json:"quarantined_omitted,omitempty"`
-	QuarantineOverflowEvents int             `json:"quarantine_overflow_events,omitempty"`
-	Warned                   []RunEvent      `json:"warned,omitempty"`
-	WarnedOmitted            int             `json:"warned_omitted,omitempty"`
-	WarnedOverflowEvents     int             `json:"warned_overflow_events,omitempty"`
-	Refusals                 []RunRefusal    `json:"refusals,omitempty"`
-	RefusalsOmitted          int             `json:"refusals_omitted,omitempty"`
-	RefusalOverflowEvents    int             `json:"refusal_overflow_events,omitempty"`
-	UnresolvedQuarantines    int             `json:"unresolved_quarantines,omitempty"`
-	UnresolvedRefusals       int             `json:"unresolved_refusals,omitempty"`
-	RecoveredRefusals        int             `json:"recovered_refusals,omitempty"`
+	Metrics                    MetricsSnapshot `json:"metrics"`
+	Telemetry                  RunTelemetry    `json:"telemetry"`
+	TarballDecisions           int             `json:"tarball_decisions"`
+	ObservedEvaluatedFresh     int             `json:"observed_evaluated_fresh"`
+	ObservedEvaluatedWarmCAS   int             `json:"observed_evaluated_warm_cas"`
+	ObservedPriorVerdictReused int             `json:"observed_prior_verdict_reused"`
+	ObservedQuarantined        int             `json:"observed_quarantined,omitempty"`
+	CoverageTrackingTruncated  bool            `json:"coverage_tracking_truncated,omitempty"`
+	OSVAnswered                int             `json:"osv_answered"`
+	OSVUnavailable             int             `json:"osv_unavailable"`
+	OSVDisabled                int             `json:"osv_disabled"`
+	Quarantined                []RunEvent      `json:"quarantined,omitempty"`
+	QuarantinedOmitted         int             `json:"quarantined_omitted,omitempty"`
+	QuarantineOverflowEvents   int             `json:"quarantine_overflow_events,omitempty"`
+	Warned                     []RunEvent      `json:"warned,omitempty"`
+	WarnedOmitted              int             `json:"warned_omitted,omitempty"`
+	WarnedOverflowEvents       int             `json:"warned_overflow_events,omitempty"`
+	Refusals                   []RunRefusal    `json:"refusals,omitempty"`
+	RefusalsOmitted            int             `json:"refusals_omitted,omitempty"`
+	RefusalOverflowEvents      int             `json:"refusal_overflow_events,omitempty"`
+	UnresolvedQuarantines      int             `json:"unresolved_quarantines,omitempty"`
+	UnresolvedRefusals         int             `json:"unresolved_refusals,omitempty"`
+	RecoveredRefusals          int             `json:"recovered_refusals,omitempty"`
 }
 
 // HasUnresolvedRefusals reports whether any artifact refusal remains unresolved
@@ -148,6 +167,11 @@ func (id artifactIdentity) digestToken() string {
 
 func hashArtifactTuple(registry, authScope, kind, pkg, version, file, digest string) [32]byte {
 	raw, _ := json.Marshal([7]string{registry, authScope, kind, pkg, version, file, digest})
+	return sha256.Sum256(raw)
+}
+
+func coverageDigestKey(pkg, version, digestTok string) [32]byte {
+	raw, _ := json.Marshal([3]string{pkg, version, digestTok})
 	return sha256.Sum256(raw)
 }
 
@@ -239,6 +263,10 @@ type runSummaryTracker struct {
 	seqRing             [][32]byte
 	seqRingCursor       int
 	evictedSeqWatermark uint64
+	observedPrimary     map[[32]byte]ArtifactCoverageKind
+	observedLookup      map[[32]byte]ArtifactCoverageKind
+	observedQuarantined map[[32]byte]struct{}
+	coverageTruncated   bool
 }
 
 func newRunSummaryTracker() *runSummaryTracker {
@@ -250,6 +278,72 @@ func newRunSummaryTracker() *runSummaryTracker {
 		refusals:            make(map[[32]byte]trackedRunRefusal),
 		overflowRefusals:    make(map[[32]byte]uint64),
 		seqByKey:            make(map[[32]byte]uint64),
+		observedPrimary:     make(map[[32]byte]ArtifactCoverageKind),
+		observedLookup:      make(map[[32]byte]ArtifactCoverageKind),
+		observedQuarantined: make(map[[32]byte]struct{}),
+	}
+}
+
+func mergeCoverageKind(prev, next ArtifactCoverageKind) ArtifactCoverageKind {
+	if prev == CoverageEvaluatedFresh || next == CoverageEvaluatedFresh {
+		return CoverageEvaluatedFresh
+	}
+	if prev == CoverageEvaluatedWarmCAS || next == CoverageEvaluatedWarmCAS {
+		return CoverageEvaluatedWarmCAS
+	}
+	if next != "" {
+		return next
+	}
+	return prev
+}
+
+func (t *runSummaryTracker) recordObservedCoverageLocked(id artifactIdentity, decision model.DecisionKind, cacheHit, delivered bool) {
+	if id.pkg == "" || id.version == "" {
+		return
+	}
+	primaryTok := id.digestToken()
+	if primaryTok == "" {
+		return
+	}
+	primaryKey := coverageDigestKey(id.pkg, id.version, primaryTok)
+	if decision == model.DecisionQuarantine {
+		if _, exists := t.observedQuarantined[primaryKey]; !exists {
+			if len(t.observedQuarantined) >= maxTrackedCoverageArtifacts {
+				t.coverageTruncated = true
+			} else {
+				t.observedQuarantined[primaryKey] = struct{}{}
+			}
+		}
+		return
+	}
+	if !delivered {
+		return
+	}
+	delete(t.observedQuarantined, primaryKey)
+	kind := CoverageEvaluatedFresh
+	if cacheHit {
+		kind = CoverageEvaluatedWarmCAS
+	}
+	if prev, exists := t.observedPrimary[primaryKey]; exists {
+		merged := mergeCoverageKind(prev, kind)
+		t.observedPrimary[primaryKey] = merged
+		t.observedLookup[primaryKey] = merged
+	} else if len(t.observedPrimary) >= maxTrackedCoverageArtifacts {
+		t.coverageTruncated = true
+		return
+	} else {
+		t.observedPrimary[primaryKey] = kind
+		t.observedLookup[primaryKey] = kind
+	}
+	if sriTok := store.CanonicalSRIToken(id.integrity); sriTok != "" && sriTok != primaryTok {
+		altKey := coverageDigestKey(id.pkg, id.version, sriTok)
+		if prev, exists := t.observedLookup[altKey]; exists {
+			t.observedLookup[altKey] = mergeCoverageKind(prev, kind)
+		} else if len(t.observedLookup) < maxTrackedCoverageArtifacts*2 {
+			t.observedLookup[altKey] = kind
+		} else {
+			t.coverageTruncated = true
+		}
 	}
 }
 
@@ -560,6 +654,7 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, authScope
 
 	switch ev.Decision {
 	case model.DecisionQuarantine:
+		t.recordObservedCoverageLocked(id, ev.Decision, ev.CacheHit, delivered)
 		// Inspection completed with a definitive policy quarantine, so any
 		// earlier transient transport/outage refusal for this artifact is superseded.
 		t.clearRefusalKeysLocked(seq, false, clearKeys...)
@@ -583,6 +678,7 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, authScope
 		t.clearWarnedKeyLocked(key, seq)
 	case model.DecisionAllowWarn:
 		if delivered {
+			t.recordObservedCoverageLocked(id, ev.Decision, ev.CacheHit, delivered)
 			t.clearRefusalKeysLocked(seq, true, clearKeys...)
 			t.clearQuarantineKeyLocked(key, seq)
 		}
@@ -601,6 +697,7 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, authScope
 		}
 	default:
 		if delivered {
+			t.recordObservedCoverageLocked(id, ev.Decision, ev.CacheHit, delivered)
 			t.clearRefusalKeysLocked(seq, true, clearKeys...)
 			t.clearQuarantineKeyLocked(key, seq)
 			t.clearWarnedKeyLocked(key, seq)
@@ -705,11 +802,46 @@ func (s *Server) clearPackumentRefusal(pkg, authScope string, seq uint64) {
 	t.mu.Unlock()
 }
 
+// LookupObservedArtifact reports whether Douse evaluated and delivered the
+// exact digest-bound (pkg, version, sha512/integrity) artifact during this run.
+// Matching requires a cryptographic digest so an unverified or tampered
+// artifact with the same name and version is never reported as covered.
+func (s *Server) LookupObservedArtifact(pkg, version, sha512Hex, integrity string) (ArtifactCoverageKind, bool) {
+	if s == nil || s.runTracker == nil {
+		return CoverageUnobserved, false
+	}
+	pkg = strings.TrimSpace(pkg)
+	version = strings.TrimSpace(version)
+	if pkg == "" || version == "" {
+		return CoverageUnobserved, false
+	}
+	normSHA := strings.ToLower(strings.TrimSpace(sha512Hex))
+	if normSHA == "" {
+		normSHA = parseSHA512FromSRI(integrity)
+	}
+	t := s.runTracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if normSHA != "" {
+		if kind, ok := t.observedLookup[coverageDigestKey(pkg, version, "sha512:"+normSHA)]; ok {
+			return kind, true
+		}
+	}
+	if sriTok := store.CanonicalSRIToken(integrity); sriTok != "" {
+		if kind, ok := t.observedLookup[coverageDigestKey(pkg, version, sriTok)]; ok {
+			return kind, true
+		}
+	}
+	return CoverageUnobserved, false
+}
+
 // RunSummary returns a snapshot of server metrics and tracked final per-artifact
-// outcomes. When Config.TrackRunSummary is false, only Metrics is populated.
+// outcomes. When Config.TrackRunSummary is false, only Metrics and Telemetry
+// are populated.
 func (s *Server) RunSummary() RunSummary {
 	out := RunSummary{
-		Metrics: s.Metrics(),
+		Metrics:   s.Metrics(),
+		Telemetry: s.Telemetry(),
 	}
 	if s.runTracker == nil {
 		return out
@@ -718,6 +850,18 @@ func (s *Server) RunSummary() RunSummary {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out.TarballDecisions = t.tarballDecisions
+	for _, kind := range t.observedPrimary {
+		switch kind {
+		case CoverageEvaluatedFresh:
+			out.ObservedEvaluatedFresh++
+		case CoverageEvaluatedWarmCAS:
+			out.ObservedEvaluatedWarmCAS++
+		case CoveragePriorVerdictReused:
+			out.ObservedPriorVerdictReused++
+		}
+	}
+	out.ObservedQuarantined = len(t.observedQuarantined)
+	out.CoverageTrackingTruncated = t.coverageTruncated
 	out.OSVAnswered = t.osvAnswered
 	out.OSVUnavailable = t.osvUnavailable
 	out.OSVDisabled = t.osvDisabled

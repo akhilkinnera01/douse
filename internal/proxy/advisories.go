@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
@@ -29,6 +30,7 @@ func (s *Server) startTargetLookup(ctx context.Context, pkg, version string) <-c
 		ch <- targetAdvisories{status: model.OSVDisabled}
 		return ch
 	}
+	s.telemetry.osvTargetLookups.Add(1)
 	// A client that hangs up must not turn into "OSV unavailable".
 	ctx = context.WithoutCancel(ctx)
 	go func() {
@@ -71,7 +73,10 @@ func (s *Server) baselineMalware(ctx context.Context, pkg, version string) (stri
 		}
 		return "", model.OSVDisabled, nil
 	}
+	s.telemetry.osvBaselineLookups.Add(1)
+	osvBaseStart := time.Now()
 	malID, _, err := s.cfg.OSVClient.HasMalwareAdvisory(context.WithoutCancel(ctx), pkg, version)
+	addElapsedNs(&s.telemetry.osvBaselineWaitNs, osvBaseStart)
 	if err != nil {
 		s.metrics.osvLookupErrors.Add(1)
 		s.logger.Warn("OSV advisory lookup failed for an older release", "pkg", pkg, "release", version, "osv_fail_mode", s.cfg.OSVFailMode, "error", err)
