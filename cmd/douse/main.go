@@ -472,7 +472,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	<-srvErrCh
 
 	summary := srv.RunSummary()
-	childCode, finalErr, finalCode := resolveRunExit(cmdErr, summary, *failOnQuarantine)
+	childCode, finalCode, finalErr := resolveRunExit(cmdErr, summary, *failOnQuarantine)
 	summaryCtx := runSummaryContext{
 		Profile:          strings.ToLower(strings.TrimSpace(*profile)),
 		FlowDiff:         string(engine.FlowDiffMode()),
@@ -491,22 +491,22 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	return finalErr
 }
 
-func resolveRunExit(cmdErr error, summary proxy.RunSummary, failOnQuarantine bool) (childCode int, finalErr error, finalCode int) {
+func resolveRunExit(cmdErr error, summary proxy.RunSummary, failOnQuarantine bool) (childCode int, finalCode int, finalErr error) {
 	if cmdErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(cmdErr, &exitErr) {
 			code := exitErr.ExitCode()
-			return code, exitCodeError{code: code}, code
+			return code, code, exitCodeError{code: code}
 		}
-		return -1, cmdErr, 2
+		return -1, 2, cmdErr
 	}
 	if failOnQuarantine && (summary.UnresolvedQuarantines > 0 || len(summary.Quarantined) > 0) {
-		return 0, exitCodeError{code: 1}, 1
+		return 0, 1, exitCodeError{code: 1}
 	}
 	if summary.UnresolvedRefusals > 0 || len(summary.Refusals) > 0 {
-		return 0, exitCodeError{code: 2}, 2
+		return 0, 2, exitCodeError{code: 2}
 	}
-	return 0, nil, 0
+	return 0, 0, nil
 }
 
 type runSummaryContext struct {
