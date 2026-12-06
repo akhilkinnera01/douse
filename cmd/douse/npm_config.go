@@ -66,9 +66,10 @@ type npmInvocation struct {
 }
 
 type npmRunPlan struct {
-	isNPM    bool
-	isGlobal bool
-	lockRoot string
+	isNPM           bool
+	isGlobal        bool
+	lockRoot        string
+	scopeRegistries map[string]string
 }
 
 type npmEffectiveConfig struct {
@@ -78,9 +79,10 @@ type npmEffectiveConfig struct {
 }
 
 type npmProbeResult struct {
-	effective npmEffectiveConfig
-	sentinel  npmEffectiveConfig
-	prefix    string
+	effective       npmEffectiveConfig
+	sentinel        npmEffectiveConfig
+	prefix          string
+	scopeRegistries map[string]string
 }
 
 // npmConfigProbeHook allows unit tests to stub npm config/prefix probes
@@ -359,6 +361,7 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeAr
 	if err := json.Unmarshal([]byte(cfgOut), &eff); err != nil {
 		return npmProbeResult{}, fmt.Errorf("parse effective npm configuration JSON: %w", err)
 	}
+	scopeRegs := extractNPMScopeRegistries([]byte(cfgOut))
 
 	if sentErr != nil {
 		detail := redactDiagnosticText(strings.TrimSpace(sentErrOut))
@@ -373,7 +376,7 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeAr
 	}
 
 	if eff.Global {
-		return npmProbeResult{effective: eff, sentinel: sent}, nil
+		return npmProbeResult{effective: eff, sentinel: sent, scopeRegistries: scopeRegs}, nil
 	}
 	if prefixErr != nil {
 		detail := redactDiagnosticText(strings.TrimSpace(prefixErrOut))
@@ -389,7 +392,38 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeAr
 	if prefix == "" {
 		return npmProbeResult{}, errors.New("resolve effective npm project prefix: empty prefix returned")
 	}
-	return npmProbeResult{effective: eff, sentinel: sent, prefix: prefix}, nil
+	return npmProbeResult{effective: eff, sentinel: sent, prefix: prefix, scopeRegistries: scopeRegs}, nil
+}
+
+func extractNPMScopeRegistries(cfgJSON []byte) map[string]string {
+	var raw map[string]any
+	if err := json.Unmarshal(cfgJSON, &raw); err != nil || len(raw) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for k, v := range raw {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if !strings.HasPrefix(lk, "@") || !strings.HasSuffix(lk, ":registry") {
+			continue
+		}
+		scope := strings.TrimSuffix(lk, ":registry")
+		if scope == "@" || strings.ContainsAny(scope, "/ ") {
+			continue
+		}
+		val, ok := v.(string)
+		if !ok {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		if val == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[scope] = val
+	}
+	return out
 }
 
 func sameCanonicalRegistryOrigin(got, want string) bool {
@@ -458,9 +492,10 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 	}
 
 	return npmRunPlan{
-		isNPM:    true,
-		isGlobal: res.effective.Global,
-		lockRoot: res.prefix,
+		isNPM:           true,
+		isGlobal:        res.effective.Global,
+		lockRoot:        res.prefix,
+		scopeRegistries: res.scopeRegistries,
 	}, nil
 }
 

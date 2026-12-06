@@ -9,10 +9,11 @@
 - **Toolchain:** `go1.26.11 linux/amd64`, Node `v24.23.0`, npm `11.21.3`, static `CGO_ENABLED=0` `douse v1.2.0` binary (`10 MiB`, zero third-party Go modules).
 - **Harness:** [`bench/results/run_repeat_install_baseline.cjs`](../../bench/results/run_repeat_install_baseline.cjs) wrapped with [`bench/results/testdata/measure_cmd.go`](../../bench/results/testdata/measure_cmd.go) (`wait4` `rusage` for both raw `npm` and `douse`).
 - **Raw data:** [`bench/results/repeat_install_baseline.json`](../../bench/results/repeat_install_baseline.json) (retains all raw per-iteration samples, request counts, byte volumes, stage timings, CPU, peak RSS, disk I/O, and coverage records).
-- **Exact transitive dependency graph verification:** Each workload generates one pinned canonical `package-lock.json` up front. Every single iteration across all 10 modes asserts an **identical SHA-256 digest of the sorted `(path, package, version, integrity)` installed graph** from `node_modules/.package-lock.json` (not merely equal package counts).
+- **Lockfile-derived recorded graph verification:** Each workload generates one pinned canonical `package-lock.json` up front. Every iteration across all 10 modes asserts an **identical SHA-256 digest of the sorted `(path, package, version, integrity)` records in `node_modules/.package-lock.json`**. This establishes matching recorded package identities from npm's installed-tree metadata across modes and iterations; it is **not** cryptographic verification of actual extracted filesystem contents on disk.
+- **Installed instances vs. unique artifacts:** Throughout this report and in `RunCoverage`, **installed package instances** (`installed_instances`) count total package entries recorded in `node_modules/.package-lock.json` (e.g. `68` in `app_express` where two packages appear at multiple `node_modules/` paths), while **unique artifacts** (`installed_artifacts`) count distinct registry-aware `(origin, package, version, digest)` identities (e.g. `66` in `app_express`).
 - **Isolation:** 5 interleaved iterations per workload across 10 modes; warm npm cache and warm Douse CAS directories are copied cleanly before each iteration to avoid cross-iteration drift.
 
-| Workload | Requested Dependencies | Installed Entries / Distinct Artifacts | Verified Graph SHA-256 (prefix) | Warm CAS Size | Warm npm Cache |
+| Workload | Requested Dependencies | Installed Instances / Unique Artifacts | Recorded Graph Metadata SHA-256 (prefix) | Warm CAS Size | Warm npm Cache |
 | --- | --- | ---: | --- | ---: | ---: |
 | `small_zod` | `zod@3.24.2` | 1 / 1 | `96b4b2e5ec47b0c5` | 0.13 MB (9 files) | 4.31 MB |
 | `medium_toolchain` | `esbuild@0.28.2`, `typescript@5.8.3` | 3 / 3 | `5f282d461a0aae16` | 9.11 MB (20 files) | 31.04 MB |
@@ -40,21 +41,21 @@ All `*_ci` modes execute fresh-checkout `npm ci --no-audit --no-fund --ignore-sc
 | **`douse_warm_npm_warm_cas_omitted_resolved_ci`** *(diagnostic: #88 omitted `resolved`)* | 2,072.0 `[1,741.3..2,352.2]` | 7,527.0 `[4,201.0..12,075.8]` | 8,707.7 `[5,465.8..20,062.6]` | 4,603.9 `[4,412.7..6,535.0]` |
 | **`douse_start_cold_npm_warm_cas_ci`** *(diagnostic: persistent daemon)* | 270.5 `[268.3..2,427.7]` | 2,301.0 `[1,999.7..3,516.3]` | 6,302.4 `[3,565.9..7,048.2]` | 1,212.3 `[487.5..4,170.1]` |
 
-> **Key empirical insight from the `douse start` daemon diagnostic:** On iterations where the daemon's in-memory packument (`30s` TTL) and OSV (`10m` TTL) caches stayed warm, **`douse_start_cold_npm_warm_cas_ci` dropped to `268.3 ms` on `small_zod` (6.0× faster than `douse run`) and `487.5 ms` on `app_express` (68 packages, 7.9× faster than `douse run` and 2.4× faster than raw `npm_cold_ci` 1,182 ms!)** — even with an empty npm cache, full SHA-512 verification, policy evaluation, audit fsyncs, and 68 redundant `HEAD` probes! On `web_vite_react`, each full 10-mode iteration took >30s, expiring the 30s `PackumentTTL` between every daemon iteration and proving that **re-fetching full packuments + unbatched OSV lookups across ephemeral `douse run` processes is the dominant latency driver**.
+> **Key empirical insight from the `douse start` daemon diagnostic (median-to-median comparison):** Comparing median wall-clock latency of `douse_start_cold_npm_warm_cas_ci` against ephemeral `douse_cold_npm_warm_cas_ci`, the persistent daemon achieved **`1,212.3 ms` vs. `3,846.5 ms` (`3.17×` faster)** on `app_express`, **`270.5 ms` vs. `1,606.2 ms` (`5.94×` faster)** on `small_zod`, and **`2,301.0 ms` vs. `3,723.8 ms` (`1.62×` faster)** on `medium_toolchain` — even with an empty npm cache, full SHA-512 verification, live policy evaluation, audit fsyncs, and redundant `HEAD` probes. Across individual iterations (`min..max` range), latency varied widely depending on whether the daemon's 30 s in-memory `PackumentTTL` remained warm between interleaved iterations (for example, `web_vite_react` iterations exceeded 30 s per cycle, expiring `PackumentTTL` between every daemon iteration and yielding a `6,302.4 ms` median). This confirms that re-fetching full packuments and issuing unbatched OSV lookups across ephemeral `douse run` processes are primary latency drivers.
 
 ---
 
 ## 3. Truthful Inspection Coverage Semantics & Empirical Findings
 
-Douse's post-run coverage audit (`cmd/douse/run_coverage.go`, `internal/proxy/run_summary.go`) reconciles `node_modules/.package-lock.json` against cryptographically digest-bound `(package, version, sha512/integrity)` proxy observations. It strictly distinguishes:
+Douse's post-run coverage audit (`cmd/douse/run_coverage.go`, `internal/proxy/run_summary.go`) reconciles the recorded metadata in `node_modules/.package-lock.json` (audited before lockfile normalization strips ephemeral listener URLs) against registry-aware, auth-context-aware, digest-bound `(registry_origin, auth_scope, package, version, sha512/integrity)` proxy observations. It reports both `installed_instances` (total recorded package entries) and `installed_artifacts` (unique registry-aware artifact identities), and strictly distinguishes:
 
-1. **`evaluated_current_policy` (`evaluated_fresh` + `evaluated_warm_cas`):** Artifacts Douse actually evaluated during this run under the current policy, approval state, and OSV advisory state. Warm CAS hits reuse only the cached tarball (re-verified by SHA-512/SRI) and cached static fingerprint (checked against `AnalyzerVersion` and `flow_diff` mode) — they **always** re-run policy, approval, and OSV evaluation.
+1. **`evaluated_current_policy` (`evaluated_fresh` + `evaluated_warm_cas`):** Unique artifacts Douse actually evaluated and delivered for that exact registry origin and digest during this run under the current policy, approval state, and OSV advisory state, with unambiguous authentication provenance. Warm CAS hits reuse only the cached tarball (re-verified by SHA-512/SRI) and cached static fingerprint (checked against `AnalyzerVersion` and `flow_diff` mode) — they **always** re-run policy, approval, and OSV evaluation.
 2. **`prior_verdict_reused`:** Currently **always `0`**. Exposed explicitly so cached artifact reuse is never conflated with skipping current policy/advisory evaluation.
-3. **`unobserved`:** Installed artifacts in `node_modules/.package-lock.json` for which Douse did not observe and deliver a digest-matching tarball on this run (e.g., satisfied by npm's warm `_cacache`, pre-existing `node_modules`, a scoped registry `@scope:registry`, or a tampered/missing digest). **Douse never infers inspection from an npm cache hit or an on-disk CAS file alone.**
+3. **`unobserved`:** Unique recorded artifacts in `node_modules/.package-lock.json` for which Douse cannot establish unambiguous registry- and digest-bound delivery on this run (e.g., satisfied by npm's warm `_cacache`, pre-existing `node_modules`, a different or scoped registry origin `@scope:registry`, conflicting authentication contexts for the same artifact, omitted `resolved` with ambiguous provenance, or a tampered/missing digest). **Douse never infers inspection from an npm cache hit or an on-disk CAS file alone, and conservatively reports ambiguous provenance as `unobserved`.**
 
-> **Post-run coverage is auditing, not preventive enforcement.** Preventive enforcement requires blocking uninspected execution before lifecycle scripts run (`--ignore-scripts=true`, pre-run effective config validation, and upcoming `--fresh-npm-cache` / pre-install verification).
+> **Post-run coverage is lockfile-metadata auditing, not preventive enforcement or filesystem content hashing.** Preventive enforcement requires blocking uninspected execution before lifecycle scripts run (`--ignore-scripts=true`, pre-run effective config validation, and future `--fresh-npm-cache` / pre-install verification).
 
-### 3.1 Observed Coverage Across All Modes (`web_vite_react`, 14 artifacts; `app_express`, 66 distinct artifacts)
+### 3.1 Observed Coverage Across All Modes (`web_vite_react`: 14 instances / 14 unique artifacts; `app_express`: 68 instances / 66 unique artifacts)
 
 | Mode | Lockfile Shape | `evaluated_fresh` | `evaluated_warm_cas` | `prior_verdict_reused` | `unobserved` | Why? |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -84,7 +85,7 @@ Automated tests (`TestRunCoverageTruthfulnessAndStateChanges`, `TestRunCoverageR
 - **Policy changes:** Adding `--policy` `blocked_packages` or tightening `--profile audit-only` -> `--profile strict` immediately quarantines previously admitted warm CAS artifacts (`cache_hits=1`, `exit 1`).
 - **Approval changes:** `douse approve <pkg>@<ver> --sha512 <hex>` transitions a quarantined warm CAS artifact to `ALLOW_APPROVED` (`exit 0`, `evaluated_warm_cas=1`); `douse revoke` immediately restores `QUARANTINE` (`exit 1`).
 - **OSV advisory changes:** Flipping a mock OSV server from `{}` to `MAL-*` immediately quarantines a warm CAS artifact (`cache_hits=1`, `exit 1`); withdrawing the advisory recovers cleanly on the next run. Meanwhile, under `warm_npm_warm_cas` with a canonical lockfile, npm bypasses Douse via its own cache and Douse truthfully reports `unobserved` rather than claiming enforcement.
-- **Tampered/scoped entries:** A lockfile entry with a mismatched SHA-512 digest or a non-public registry `resolved` URL is always classified as `unobserved`.
+- **Tampered, cross-registry, cross-auth, and ambiguous entries:** Tampered digests, identical `(pkg, version, digest)` entries originating from a different registry origin (never collapsed in deduplication), identical artifacts observed across conflicting authentication contexts (or quarantined under another auth context), and omitted-`resolved` entries with ambiguous or external-scope provenance are all conservatively classified as `unobserved`.
 
 ---
 
@@ -108,7 +109,7 @@ Automated tests (`TestRunCoverageTruthfulnessAndStateChanges`, `TestRunCoverageR
 
 ### 4.2 Proxy Cumulative Stage Latencies, Requests, and Bytes Transferred (median across 5 runs)
 
-*Note: Proxy stage durations sum wall time across concurrent request goroutines, making relative bottleneck magnitudes directly comparable.*
+*Note: Proxy stage durations sum wall time across concurrent request goroutines and therefore overlap; they indicate relative per-stage work across goroutines and **cannot** be summed or read directly as elapsed installation wall-clock latency.*
 
 | Workload / Mode | Packument Up (client / security) | Security Packument Bytes / ms | Tarball Up (target + prev) | CAS Lookup & Verify (`cas_vfy`) | Tarball Inspect | Predecessor Baseline (`prev`) | OSV HTTP / Wait (`tgt` + `base`) | Policy Eval | Store Writes (`audit` + `dec` + `cas`) | Deliver (`tarball_resp`) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -139,23 +140,29 @@ Automated tests (`TestRunCoverageTruthfulnessAndStateChanges`, `TestRunCoverageR
 
 ### 5.1 Live `pprof` Profiles (`go build -tags profile` on `web_vite_react` & `app_express`)
 
-1. **Douse is 92–95% network-blocked, NOT CPU-bound:**
-   - `vite_cold`: 33.52s wall, only **2.50s CPU (7.46%)** — `437.8s` cumulative goroutine block delay (`runtime.selectgo` HTTP/2 waits).
-   - `vite_warm`: 7.12s wall, only **430 ms CPU (6.04%)** — `115.25s` block delay (`getOrFetchPackument -> fetchSecurityPackumentStream` = `22.07s` / `19.15%`, HTTP/2 `doRequest` = `37.78s` / `32.78%`).
-   - `express_warm`: 4.15s wall, only **200 ms CPU (4.82%)** — `203.93s` block delay (**`osv.(*Client).Lookup -> queryPage` = `77.15s` / `37.83%`**!).
-2. **Surprise #1 — `Npm-Auth-Type` triggers bogus upstream `HEAD` probes on EVERY public warm CAS hit:**
-   - `npm` sends `Npm-Auth-Type: web` on every anonymous public request. `lockfile_bindings.go` (`isAnonymousPublicRequest`) already ignores it, but `fetcher.go:1370` (`authScopeHash`) includes `Npm-Auth-Type`, causing `authScope != "anon"`, setting `fp.AuthGated = true` on every public package, and forcing `verifyTarballDownloadAuth` (`HEAD https://registry.npmjs.org/...`) on **every single warm CAS hit**!
-   - Measured cost: **`4,025 ms` cum (68 `HEAD` requests)** on `app_express`, **`2,367 ms` cum (14 `HEAD` requests)** on `web_vite_react`, **`444 ms` cum** on `medium_toolchain`!
-3. **Surprise #2 — `PutFingerprint` runs an O(N²) full `filepath.WalkDir` under `indexMu.Lock()` on every write:**
-   - In `express_cold/mutex.pprof` (`285.52 ms` total contention): **`store.(*Store).PutFingerprint` = `233.27 ms` (`81.70%` of all mutex contention!)**, and in `express_cold/allocs.pprof`: `os.(*unixDirent).Info` (`8.0 MB`, `7.09%`) + `os.(*File).readdir` (`5.51 MB`, `4.88%`) + `os.lstatNolog` (`5.50 MB`, `4.87%`).
-   - Unlike `PutTarballFromReader` (which caches `s.cacheBytes`), `PutFingerprint` unconditionally calls `evictFingerprintsLocked` -> full `filepath.WalkDir` on every single package!
-4. **Surprise #3 — `listPreviousVersions` accounts for 25.6% of all allocations on `vite_warm`:**
+*Methodology note: Cumulative goroutine block durations (`block.pprof`) sum wait time across all concurrent goroutines and overlap heavily; they identify dominant blocking stacks, not elapsed installation wall-clock time. Likewise, low Douse CPU utilization alone does not prove network blocking (elapsed wall time also includes child `npm` execution, disk `fsync`, and mutex waits), so CPU utilization and network-wait profiling evidence are reported separately below.*
+
+1. **Observed Douse CPU utilization vs. elapsed wall time:**
+   - `vite_cold`: `33.52 s` elapsed wall time, **`2.50 s` Douse CPU time (`7.46%` of wall)**.
+   - `vite_warm`: `7.12 s` elapsed wall time, **`430 ms` Douse CPU time (`6.04%` of wall)**.
+   - `express_warm`: `4.15 s` elapsed wall time, **`200 ms` Douse CPU time (`4.82%` of wall)**.
+2. **Network-related blocking evidence (`block.pprof`, overlapping goroutine sums):**
+   - `vite_cold`: `437.8 s` cumulative overlapping goroutine block delay, dominated by `runtime.selectgo` inside HTTP/2 transport waits.
+   - `vite_warm`: `115.25 s` cumulative overlapping block delay, led by HTTP/2 `doRequest` (`37.78 s` / `32.78%` of block samples) and `getOrFetchPackument -> fetchSecurityPackumentStream` (`22.07 s` / `19.15%`).
+   - `express_warm`: `203.93 s` cumulative overlapping block delay, led by `osv.(*Client).Lookup -> queryPage` (`77.15 s` / `37.83%` of block samples).
+3. **Surprise #1 — `Npm-Auth-Type` triggers bogus upstream `HEAD` probes on EVERY public warm CAS hit:**
+   - `npm` sends `Npm-Auth-Type: web` on every anonymous public request. `lockfile_bindings.go` (`isAnonymousPublicRequest`) already ignores it, but `fetcher.go:1370` (`authScopeHash`) includes `Npm-Auth-Type`, causing `authScope != "anon"`, setting `fp.AuthGated = true` on every public package, and forcing `verifyTarballDownloadAuth` (`HEAD https://registry.npmjs.org/...`) on **every single warm CAS hit**.
+   - Measured overlapping cumulative stage cost (`cas_vfy`): **`4,025 ms` across 68 `HEAD` requests** on `app_express`, **`2,367 ms` across 14 requests** on `web_vite_react`, and **`444 ms`** on `medium_toolchain`.
+4. **Surprise #2 — `PutFingerprint` runs an O(N²) full `filepath.WalkDir` under `indexMu.Lock()` on every write:**
+   - In `express_cold/mutex.pprof` (`285.52 ms` cumulative contention): **`store.(*Store).PutFingerprint` = `233.27 ms` (`81.70%` of mutex contention)**, and in `express_cold/allocs.pprof`: `os.(*unixDirent).Info` (`8.0 MB`, `7.09%`) + `os.(*File).readdir` (`5.51 MB`, `4.88%`) + `os.lstatNolog` (`5.50 MB`, `4.87%`).
+   - Unlike `PutTarballFromReader` (which caches `s.cacheBytes`), `PutFingerprint` unconditionally calls `evictFingerprintsLocked` -> full `filepath.WalkDir` on every single package.
+5. **Surprise #3 — `listPreviousVersions` accounts for 25.6% of all allocations on `vite_warm`:**
    - In `vite_warm/allocs.pprof` (`44.58 MB` total): `proxy.listPreviousVersions` = **`11.41 MB` (`25.60%`)**, led by `strings.genSplit` (`7.17 MB`, `16.08%` inside `compareSemver` during sorting of thousands of historical versions) and `os.statNolog` (`2.56 MB`, `5.74%` calling `isDisallowedBaseline` on every historical version before sorting, even though `predecessorWalk` only ever visits up to `maxPredecessorBootstrapHops = 4` candidates).
-5. **Cold CPU & Heap Allocators (`vite_cold`):**
-   - CPU (`2.50s` total): `compress/flate` (`700 ms`, `28.0%`), `lexer.(*scanner).run` (`310 ms`, `12.4%`), `capability.(*fileScan).analyze` (`310 ms`, `12.4%`), `jsonStreamScanner.skipString` (`140 ms`, `5.6%`, skipping 56.68 MB of full packuments).
+6. **Cold CPU & Heap Allocators (`vite_cold`):**
+   - CPU (`2.50 s` total): `compress/flate` (`700 ms`, `28.0%`), `lexer.(*scanner).run` (`310 ms`, `12.4%`), `capability.(*fileScan).analyze` (`310 ms`, `12.4%`), `jsonStreamScanner.skipString` (`140 ms`, `5.6%`, skipping 56.68 MB of full packuments).
    - Allocations (`424.3 MB` total): `capability.(*dxAnalysis)` (`~176 MB`, `41.5%` across `addBinding`, `findFunctions`, `collectCalls`, `matchBrackets`, `indexBindings`, `collectAssignments`), `lexer.lexRawInto` (`104.5 MB`, `24.6%`), `tarball.readBoundedEntry` (`28.3 MB`, `6.7%`).
-6. **Warm Mutex Contention (`express_warm`):**
-   - `121.38 ms` total: `store.(*Store).AppendAudit` = **`67.77 ms` (`55.83%`)**, `lockVersions` = `23.74 ms` (`19.56%`), `store.putDecision` = `11.46 ms` (`9.44%`).
+7. **Warm Mutex Contention (`express_warm`):**
+   - `121.38 ms` cumulative contention: `store.(*Store).AppendAudit` = **`67.77 ms` (`55.83%`)**, `lockVersions` = `23.74 ms` (`19.56%`), `store.putDecision` = `11.46 ms` (`9.44%`).
 
 ### 5.2 Offline Deterministic Hot-Path Microbenchmarks (`bench/results/hotpath_profile_test.go`)
 
@@ -170,27 +177,28 @@ BenchmarkHotPathStoreAuditAndDecisionCommit-32  1,664,718 ns/op (1.66 ms)    47,
 
 ---
 
-## 6. Ranked Phase 2 Optimization Priorities (By Measured Impact)
+## 6. Projected Phase 2 Optimization Backlog (Estimates — Not Measured in Phase 1)
 
-All candidates preserve Douse's single-binary, zero-third-party-Go-dependency architecture and **never weaken integrity verification, OSV malware enforcement, auth isolation, durable audit guarantees, or fail-closed semantics**.
+> **Distinction between measured results and projections:** Sections 2–5 report **measured Phase 1 baseline data**. The table and targets below are **unmeasured engineering projections** to guide independently reviewable Phase 2 PRs, each of which must be benchmarked against its immediate predecessor while preserving Douse's single-binary, zero-third-party-Go-dependency architecture and all security invariants (integrity verification, live OSV advisory freshness without cross-process persistent OSV caching, auth isolation, durable hash-chained audit, and fail-closed semantics).
 
-| Rank | Optimization | Measured Bottleneck Addressed | Expected Impact (Warm CAS / Cold CAS) | Security Invariant Proof |
+| Seq | Optimization (Independently Reviewable PR) | Measured Phase 1 Bottleneck Addressed | Projected Impact (Estimate) | Security Invariant Requirement |
 | :---: | --- | --- | --- | --- |
-| **1** | **Persistent conditional security-packument cache on disk (`ETag`/`If-None-Match` + compact JSON/gob security meta)** | `sec_pack`: **56.68 MB / 17.0s cum** on `vite_warm`, **17.49 MB / 4.3s** on `toolchain_warm`, **7.96s** on `express_warm` | Cuts warm CAS by **~60–75%** (`vite`: `5.4s -> ~1.5s`, `toolchain`: `3.7s -> ~0.9s`); cuts omitted-`resolved` packument bandwidth by >90% | Keyed by `(upstreamOrigin, authScope, pkg)`; conditional `If-None-Match` or bounded TTL; never serves across auth scopes; live quarantine/malware marks always applied from `decisions.json` |
-| **2** | **OSV `/v1/querybatch` coalescing + parallel target/baseline lookups + disk-backed short-TTL OSV cache** | `osv_base` + `osv_tgt`: **35.4s cum (135 HTTP POSTs, 37.8% of block delay)** on `express_warm`; **8.4s cum (28 POSTs)** on `vite_warm` | Cuts `express_warm` by **~70%** (`3.8s -> <0.6s`) and `express_cold` by **~50%** (`4.7s -> ~2.0s`) | Reuses same 10m TTL semantics as existing in-memory `osv.Client` cache; **never** caches failed/partial responses; recorded malware marks in `decisions.json` always stand; `osv-fail-mode=closed` unchanged |
-| **3** | **Fix `Npm-Auth-Type` anonymous bug in `authScopeHash` & `fp.AuthGated`** | `cas_vfy`: **4,025 ms cum (68 bogus `HEAD` calls)** on `express_warm`, **2,367 ms (14 calls)** on `vite_warm`, **444 ms** on `toolchain_warm` | Eliminates 100% of bogus public warm-CAS `HEAD` round-trips (**zero risk, ~15 lines**) | Matches `isAnonymousPublicRequest`: real credentials (`Authorization`, `Cookie`, `Npm-Otp`, `Proxy-Authorization`) and `--verify-warm-cache-auth` STILL enforce per-request `verifyTarballDownloadAuth` |
-| **4** | **Cold-path predecessor pipelining + single-fetch packument reuse** | `prev` (`51.4s` cum on `vite_cold`, `44.5s` cum on `toolchain_cold`) runs serially after target fetch+inspect; omitted-`resolved` fetches both abbreviated + full packuments (`66.8 MB`) | Cuts `vite_cold` (`26.8s -> ~7-9s`) and `toolchain_cold` (`34.2s -> ~10-12s`) by overlapping predecessor downloads/inspection with target work | Exact same trust bootstrap state machine, 72h continuity anchor, manifest identity, and SRI checks |
-| **5** | **Store commit optimization: incremental `fingerprintCacheBytes` tracking + group-commit / append-log for `decisions.json` & `latest_index.json` + pooled audit tail hash** | `PutFingerprint` = **81.7% of cold mutex contention**; `AppendAudit` + `putDecision` = **92% of offline warm hit (`1.66 ms/op`)** and **12–25× disk write amplification** | Cuts offline warm CAS hit from `1.81 ms -> <0.25 ms`, slashes disk writes >10×, removes O(N²) dir walks | Preserves strict fail-closed durability: `fsync` before HTTP response is written, exact `prev_hash -> entry_hash` FIFO audit chaining, atomic cross-process locking |
-| **6** | **Allocation & RSS reductions: zero-alloc semver + lazy `isDisallowedBaseline` in `listPreviousVersions`, `dxAnalysis`/lexer slice pooling, single-pass verify+stream for small CAS tarballs** | `listPreviousVersions` = **25.6% of `vite_warm` allocs**; `dxAnalysis` + `lexer` = **66% of `vite_cold` allocs (`280 MB`)**; `toolchain_cold` peak RSS = **349 MB** | Cuts GC churn & peak RSS by >2–3×; trims warm CAS CPU and cold inspect latency | Purely algorithmic / pooling changes with identical AST/token/capability outputs verified by full corpus & fuzz tests |
-| **7** | **Consolidate 3 parallel npm-native config probes into 1 fast npm-native probe** | `config_probe_ms` = **60–72 ms** on Linux (**88%** of `repeat_existing_nm` & `warm_npm_*` overhead; significantly higher on Windows) | Cuts `repeat_existing_nm` & `warm_npm_*` overhead from ~68 ms toward ~20–30 ms on Linux | Must retain exact npm-native CLI/env/`.npmrc` precedence, random sentinel detection, and strict `replace-registry-host === "npmjs"` verification |
+| **1** | **Anonymous public authentication classification fix (`Npm-Auth-Type`)** | `cas_vfy`: `4,025 ms` overlapping cum (68 bogus `HEAD` calls) on `express_warm`, `2,367 ms` (14 calls) on `vite_warm`, `444 ms` on `toolchain_warm` | Eliminates 100% of bogus public warm-CAS `HEAD` round-trips | Real credentials (`Authorization`, `Cookie`, `Npm-Otp`, `Proxy-Authorization`), existing `AuthGated` records, and `--verify-warm-cache-auth` continue to enforce per-request `verifyTarballDownloadAuth` |
+| **2** | **Incremental fingerprint cache accounting and durable store group commit** | `PutFingerprint` = `81.7%` of cold mutex contention; `AppendAudit` + `putDecision` = `92%` of offline warm hit (`1.66 ms/op`) and `12–25×` disk write amplification | Projected >2× faster offline warm CAS commit and removal of O(N²) dir walks | Strict fail-closed durability: `f.Sync()` before returning, exact FIFO audit chaining, and every caller depending on an uncommitted batch mutation inherits persistence failures |
+| **3** | **Canonical-public-only conditional disk packument caching (`ETag` / `If-None-Match`)** | `sec_pack`: `56.68 MB` (`17.0 s` overlapping cum) on `vite_warm`, `17.49 MB` (`4.3 s` cum) on `toolchain_warm`, `7.96 s` cum on `express_warm` | Projected major warm-CAS bandwidth and latency reduction via `304 Not Modified` | Restricted strictly to anonymous requests against the canonical public npm registry; live `If-None-Match` validation on every fresh run; live quarantine/malware marks always applied |
+| **4** | **Live OSV `/v1/querybatch` micro-batching (no persistent OSV cache)** | `osv_base` + `osv_tgt`: `135` HTTP POSTs (`35.4 s` overlapping cum) on `express_warm`; `28` POSTs on `vite_warm` | Projected steep drop in OSV HTTP request count and upstream throttling without cross-run staleness | Hydrates every non-empty hit via `/v1/query`; preserves `MAL-*` stubs on hydration failure; never caches errors; `osv-fail-mode=closed` unchanged |
+| **5** | **Strict provenance- and scope-bound lockfile pre-warming** | Wave-by-wave npm socket serialization (`maxsockets=15`) splitting OSV and `304` checks across multiple serial waves | Projected consolidation of lockfile graph checks into one live OSV batch + parallel `304` checks | Triggered lazily on first anonymous request only; bound strictly to effective npm `@scope:registry` routing and verified public-origin provenance; skips all private/ambiguous entries |
+| **6** | **Cold-path predecessor and baseline-OSV pipelining** | `prev` (`51.4 s` overlapping cum on `vite_cold`, `44.5 s` cum on `toolchain_cold`) runs serially after target fetch + inspect | Projected cold-install wall reduction by overlapping target and predecessor work | Preserves exact trust bootstrap state machine, 72 h continuity anchor, memory budget backpressure, and panic-safe resource release |
+| **7** | **Analyzer, allocation, zero-alloc semver, and warm-CAS read optimizations** | `listPreviousVersions` = `25.6%` of `vite_warm` allocs; `dxAnalysis` + `lexer` = `66%` of `vite_cold` allocs (`280 MB`) | Projected lower CPU, GC churn, and warm-CAS syscalls | Verified by output-equivalence tests across corpus, replay, and fuzzing suites |
+| **8** | **npm configuration probe optimization** | `config_probe_ms` = `60–72 ms` on Linux (`88%` of `repeat_existing_nm` & `warm_npm_*` overhead) | Projected lower process-spawn overhead on flag-free commands | Preserves npm-native CLI/env/`.npmrc` parsing, random sentinel checks whenever any flag token is present, and exact `replace-registry-host === "npmjs"` validation |
 
-### Revised Post-Profiling Phase 2 Targets (Linux `node:24-slim`)
+### Projected Phase 2 Targets vs. Measured Phase 1 Baseline (Linux `node:24-slim`)
 
-| Workload / Metric | Phase 1 Baseline (`7d819c4`) | Raw `npm_cold_ci` / `npm_warm_ci` | Phase 2 Target |
+| Workload / Metric | Measured Phase 1 Baseline (`7d819c4`) | Measured Raw `npm_cold_ci` / `npm_warm_ci` | Projected Phase 2 Target (Estimate) |
 | --- | ---: | ---: | ---: |
-| `web_vite_react` Cold CAS (`douse run -- npm ci`) | 26.84s | 5.78s cold | **< 7.5s** (<30% overhead vs cold npm) |
-| `web_vite_react` Warm CAS (`douse run -- npm ci`, empty npm cache) | 5.37s | 5.78s cold / 0.29s warm | **< 0.65s** (~9× faster than cold npm!) |
-| `app_express` (68 pkgs) Cold CAS (`douse run -- npm ci`) | 4.72s | 1.18s cold | **< 2.0s** |
-| `app_express` (68 pkgs) Warm CAS (`douse run -- npm ci`, empty npm cache) | 3.85s | 1.18s cold / 0.33s warm | **< 0.50s** (~2.4× faster than cold npm!) |
-| `small_zod` Warm CAS (`douse run -- npm ci`, empty npm cache) | 1.61s | 0.59s cold / 0.19s warm | **< 0.28s** (~2× faster than cold npm!) |
+| `web_vite_react` Cold CAS (`douse run -- npm ci`) | 26.84 s | 5.78 s cold | Improve cold ratio vs. same-run `npm_cold_ci` (interleaved comparison) |
+| `web_vite_react` Warm CAS (`douse run -- npm ci`, empty npm cache) | 5.37 s | 5.78 s cold / 0.29 s warm | **< 2.0 s** (faster than cold npm, live OSV + live ETag) |
+| `app_express` (68 instances / 66 unique artifacts) Warm CAS (`douse run -- npm ci`) | 3.85 s | 1.18 s cold / 0.33 s warm | **< 1.6 s** (comparable to or faster than cold npm, live OSV + live ETag) |
+| `small_zod` Warm CAS (`douse run -- npm ci`, empty npm cache) | 1.61 s | 0.59 s cold / 0.19 s warm | **< 1.1 s** (live OSV + live ETag) |
+| Persistent `douse start` Warm CAS (empty npm cache) | 0.27 s – 6.30 s | 0.19 s – 0.37 s warm | **<= 1.4×** raw `npm_warm_ci` with 100% live evaluation |
 | Security & coverage regressions | 0 | — | **0 (hard gate)** |

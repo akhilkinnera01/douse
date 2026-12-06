@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
 	"github.com/akhilkinnera01/douse/internal/proxy"
 )
 
@@ -52,12 +53,17 @@ func TestHelperCoverageChild(t *testing.T) {
 		return
 	}
 	reg := strings.TrimRight(os.Getenv("NPM_CONFIG_REGISTRY"), "/")
+	upstreamOrigin := strings.TrimRight(os.Getenv("DOUSE_TEST_COVERAGE_UPSTREAM"), "/")
+	if upstreamOrigin == "" {
+		upstreamOrigin = reg
+	}
 	pkg := os.Getenv("DOUSE_TEST_COVERAGE_PKG")
 	ver := os.Getenv("DOUSE_TEST_COVERAGE_VER")
 	sri := os.Getenv("DOUSE_TEST_COVERAGE_SRI")
 	resolved := os.Getenv("DOUSE_TEST_COVERAGE_RESOLVED")
-	if resolved == "" {
-		resolved = fmt.Sprintf("https://registry.npmjs.org/%s/-/%s-%s.tgz", pkg, filepath.Base(pkg), ver)
+	omitResolved := os.Getenv("DOUSE_TEST_COVERAGE_OMIT_RESOLVED") == "1"
+	if resolved == "" && !omitResolved {
+		resolved = fmt.Sprintf("%s/%s/-/%s-%s.tgz", upstreamOrigin, pkg, filepath.Base(pkg), ver)
 	}
 
 	writeTree := func() {
@@ -66,17 +72,37 @@ func TestHelperCoverageChild(t *testing.T) {
 			fmt.Fprintf(os.Stderr, "mkdir node_modules: %v\n", err)
 			os.Exit(2)
 		}
-		entry := map[string]any{
-			"version":   ver,
-			"resolved":  resolved,
-			"integrity": sri,
+		packages := map[string]any{}
+		if rawTree := os.Getenv("DOUSE_TEST_COVERAGE_PACKAGES_JSON"); rawTree != "" {
+			if err := json.Unmarshal([]byte(rawTree), &packages); err != nil {
+				fmt.Fprintf(os.Stderr, "decode packages json: %v\n", err)
+				os.Exit(2)
+			}
+			// Substitute __UPSTREAM__ / __PROXY__ placeholders with test URLs.
+			for k, v := range packages {
+				if m, ok := v.(map[string]any); ok {
+					if r, ok := m["resolved"].(string); ok {
+						r = strings.ReplaceAll(r, "__UPSTREAM__", upstreamOrigin)
+						r = strings.ReplaceAll(r, "__PROXY__", reg)
+						m["resolved"] = r
+					}
+					packages[k] = m
+				}
+			}
+		} else {
+			entry := map[string]any{
+				"version":   ver,
+				"integrity": sri,
+			}
+			if !omitResolved {
+				entry["resolved"] = resolved
+			}
+			packages["node_modules/"+pkg] = entry
 		}
 		doc := map[string]any{
 			"name":            "coverage-child",
 			"lockfileVersion": 3,
-			"packages": map[string]any{
-				"node_modules/" + pkg: entry,
-			},
+			"packages":        packages,
 		}
 		raw, _ := json.MarshalIndent(doc, "", "  ")
 		if err := os.WriteFile(filepath.Join(nmDir, ".package-lock.json"), raw, 0o600); err != nil {
@@ -88,15 +114,31 @@ func TestHelperCoverageChild(t *testing.T) {
 	switch mode {
 	case "fetch_and_install":
 		tarURL := fmt.Sprintf("%s/%s/-/%s-%s.tgz", reg, pkg, filepath.Base(pkg), ver)
-		resp, err := http.Get(tarURL)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fetch %s: %v\n", tarURL, err)
-			os.Exit(2)
+		doFetch := func(authHeader string) int {
+			req, err := http.NewRequest(http.MethodGet, tarURL, nil)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "build req %s: %v\n", tarURL, err)
+				os.Exit(2)
+			}
+			if authHeader != "" {
+				req.Header.Set("Authorization", authHeader)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "fetch %s: %v\n", tarURL, err)
+				os.Exit(2)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			return resp.StatusCode
 		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
+		if code := doFetch(os.Getenv("DOUSE_TEST_COVERAGE_AUTH1")); code != http.StatusOK {
 			os.Exit(1)
+		}
+		if auth2 := os.Getenv("DOUSE_TEST_COVERAGE_AUTH2"); auth2 != "" {
+			if code := doFetch(auth2); code != http.StatusOK {
+				os.Exit(1)
+			}
 		}
 		writeTree()
 		os.Exit(0)
@@ -167,6 +209,7 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 		t.Helper()
 		t.Chdir(workDir)
 		t.Setenv("DOUSE_TEST_COVERAGE_CHILD", mode)
+		t.Setenv("DOUSE_TEST_COVERAGE_UPSTREAM", upstream.URL)
 		t.Setenv("DOUSE_TEST_COVERAGE_PKG", pkg)
 		t.Setenv("DOUSE_TEST_COVERAGE_VER", ver)
 		t.Setenv("DOUSE_TEST_COVERAGE_SRI", sri)
@@ -258,6 +301,102 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 		t.Fatalf("non-public registry entry must be unobserved, got %+v", rec.Coverage)
 	}
+
+	// 5b. Different registry origin with identical (pkg, version, digest):
+	//     upstream is local httptest server, while hidden lockfile claims
+	//     https://registry.npmjs.org -> MUST NOT be conflated with upstream!
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "https://registry.npmjs.org/clean-cov/-/clean-cov-1.0.0.tgz")
+	if err != nil {
+		t.Fatalf("mismatched-origin run failed: %v", err)
+	}
+	if rec.Coverage.InstalledArtifacts != 1 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("mismatched registry origin must be unobserved, got %+v", rec.Coverage)
+	}
+
+	// 5c. Registry-aware deduplication: identical (pkg, version, digest) installed
+	//     from BOTH this proxy's upstream AND a separate private registry MUST NOT
+	//     collapse into 1 covered artifact! Must report 2 instances, 2 unique
+	//     registry-aware artifacts, 1 evaluated_warm_cas, 1 unobserved.
+	t.Run("identical_artifact_across_two_registries_not_conflated", func(t *testing.T) {
+		pkgsJSON, _ := json.Marshal(map[string]any{
+			"node_modules/clean-cov": map[string]any{
+				"version":   "1.0.0",
+				"resolved":  "__UPSTREAM__/clean-cov/-/clean-cov-1.0.0.tgz",
+				"integrity": cleanSRI,
+			},
+			"node_modules/other/node_modules/clean-cov": map[string]any{
+				"version":   "1.0.0",
+				"resolved":  "https://private.corp.example/clean-cov/-/clean-cov-1.0.0.tgz",
+				"integrity": cleanSRI,
+			},
+		})
+		t.Setenv("DOUSE_TEST_COVERAGE_PACKAGES_JSON", string(pkgsJSON))
+		rec, err := runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "")
+		if err != nil {
+			t.Fatalf("dual-registry run failed: %v", err)
+		}
+		if rec.Coverage.InstalledInstances != 2 || rec.Coverage.InstalledArtifacts != 2 ||
+			rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledUnobserved != 1 {
+			t.Fatalf("expected 2 instances / 2 artifacts (1 warm_cas + 1 unobserved), got %+v", rec.Coverage)
+		}
+	})
+
+	// 5d. Same (registry, pkg, version, digest) installed at two node_modules paths:
+	//     explicitly distinguishes 2 installed instances vs 1 unique artifact.
+	t.Run("duplicate_instances_same_registry_distinguished", func(t *testing.T) {
+		pkgsJSON, _ := json.Marshal(map[string]any{
+			"node_modules/clean-cov": map[string]any{
+				"version":   "1.0.0",
+				"resolved":  "__UPSTREAM__/clean-cov/-/clean-cov-1.0.0.tgz",
+				"integrity": cleanSRI,
+			},
+			"node_modules/other/node_modules/clean-cov": map[string]any{
+				"version":   "1.0.0",
+				"resolved":  "__UPSTREAM__/clean-cov/-/clean-cov-1.0.0.tgz",
+				"integrity": cleanSRI,
+			},
+		})
+		t.Setenv("DOUSE_TEST_COVERAGE_PACKAGES_JSON", string(pkgsJSON))
+		rec, err := runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "")
+		if err != nil {
+			t.Fatalf("duplicate-instance run failed: %v", err)
+		}
+		if rec.Coverage.InstalledInstances != 2 || rec.Coverage.InstalledArtifacts != 1 ||
+			rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledUnobserved != 0 {
+			t.Fatalf("expected 2 instances / 1 unique artifact (1 warm_cas, 0 unobserved), got %+v", rec.Coverage)
+		}
+	})
+
+	// 5e. Ambiguous provenance: omitted resolved on non-npm / custom upstream
+	//     MUST conservatively report unobserved rather than assuming coverage.
+	t.Run("omitted_resolved_ambiguous_provenance_unobserved", func(t *testing.T) {
+		t.Setenv("DOUSE_TEST_COVERAGE_OMIT_RESOLVED", "1")
+		rec, err := runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "")
+		if err != nil {
+			t.Fatalf("ambiguous omitted-resolved run failed: %v", err)
+		}
+		if rec.Coverage.InstalledArtifacts != 1 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
+			t.Fatalf("ambiguous omitted-resolved provenance must be unobserved, got %+v", rec.Coverage)
+		}
+	})
+
+	// 5f. Conflicting auth contexts for identical (registry, pkg, version, digest):
+	//     observed under two distinct Authorization headers in the same run ->
+	//     conservatively reported as unobserved in auth-unaware lockfile audit.
+	t.Run("multi_auth_context_ambiguous_provenance_unobserved", func(t *testing.T) {
+		t.Setenv("DOUSE_TEST_COVERAGE_AUTH1", "Bearer tenant-alpha")
+		t.Setenv("DOUSE_TEST_COVERAGE_AUTH2", "Bearer tenant-beta")
+		rec, err := runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "")
+		if err != nil {
+			t.Fatalf("multi-auth run failed: %v", err)
+		}
+		if rec.Coverage.ObservedEvaluatedCurrentPolicy != 2 {
+			t.Fatalf("expected 2 distinct auth-scoped proxy observations, got %+v", rec.Coverage)
+		}
+		if rec.Coverage.InstalledArtifacts != 1 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
+			t.Fatalf("multi-auth provenance must be conservatively reported unobserved, got %+v", rec.Coverage)
+		}
+	})
 
 	// 6. OSV advisory state change against warm CAS:
 	//    When OSV later flags clean-cov@1.0.0 as MAL-2026-9999, warm CAS MUST
@@ -524,6 +663,28 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 		t.Fatalf("warm_npm_warm_cas (omitted resolved) coverage mismatch: %+v", rec.Coverage)
 	}
 
+	// Mode 4c: scoped private package with omitted `resolved` in hidden lockfile
+	// must NEVER be treated as covered by the default public registry even if its
+	// provenance string is empty, because effective npm config maps @priv:registry
+	// to scopedSrv.
+	t.Run("scoped_omitted_resolved_reported_unobserved", func(t *testing.T) {
+		var omittedScopedDoc map[string]any
+		if err := json.Unmarshal(omittedResolvedLock, &omittedScopedDoc); err != nil {
+			t.Fatal(err)
+		}
+		pkgs := omittedScopedDoc["packages"].(map[string]any)
+		delete(pkgs["node_modules/@priv/cov-scoped"].(map[string]any), "resolved")
+		scopedOmittedBytes, _ := json.MarshalIndent(omittedScopedDoc, "", "  ")
+		rec, err := runDouseNPM(t, newCheckout(t, scopedOmittedBytes), t.TempDir(), warmCASDir, "ci")
+		if err != nil {
+			t.Fatalf("scoped omitted-resolved npm ci failed: %v", err)
+		}
+		if rec.Coverage.InstalledInstances != 2 || rec.Coverage.InstalledArtifacts != 2 ||
+			rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledUnobserved != 1 {
+			t.Fatalf("expected 1 public warm_cas + 1 scoped unobserved, got %+v", rec.Coverage)
+		}
+	})
+
 	// Mode 5: repeat install with existing node_modules (`npm install` on seedDir)
 	rec, err = runDouseNPM(t, seedDir, warmNPMCache, warmCASDir, "install")
 	if err != nil {
@@ -550,5 +711,113 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 	}
 	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 2 {
 		t.Fatalf("warm_npm_warm_cas after OSV flip must truthfully report unobserved=2, got %+v", rec.Coverage)
+	}
+}
+
+func TestClassifyInstalledEntryProvenance(t *testing.T) {
+	proxyOrigin := "http://127.0.0.1:43123"
+	publicOrigin := "https://registry.npmjs.org"
+	customOrigin := "https://corp.example.test"
+
+	npmPublicPlan := npmRunPlan{
+		isNPM: true,
+		scopeRegistries: map[string]string{
+			"@priv": "https://private.example.test/",
+			"@pub":  "https://registry.npmjs.org/",
+		},
+	}
+
+	cases := []struct {
+		name           string
+		entry          lockdiff.Entry
+		plan           npmRunPlan
+		upstreamOrigin string
+		wantLookup     string
+		wantAmbiguous  bool
+	}{
+		{
+			name:           "proxy listener URL attributes to upstream",
+			entry:          lockdiff.Entry{Package: "zod", Version: "3.24.2", Resolved: proxyOrigin + "/zod/-/zod-3.24.2.tgz"},
+			plan:           npmPublicPlan,
+			upstreamOrigin: publicOrigin,
+			wantLookup:     publicOrigin,
+		},
+		{
+			name:           "canonical upstream URL attributes to upstream",
+			entry:          lockdiff.Entry{Package: "zod", Version: "3.24.2", Resolved: publicOrigin + "/zod/-/zod-3.24.2.tgz"},
+			plan:           npmPublicPlan,
+			upstreamOrigin: publicOrigin,
+			wantLookup:     publicOrigin,
+		},
+		{
+			name:           "external registry URL never attributes to upstream",
+			entry:          lockdiff.Entry{Package: "zod", Version: "3.24.2", Resolved: "https://mirror.example.test/zod/-/zod-3.24.2.tgz"},
+			plan:           npmPublicPlan,
+			upstreamOrigin: publicOrigin,
+			wantLookup:     "",
+		},
+		{
+			name:           "credentialed URL is ambiguous and unobserved",
+			entry:          lockdiff.Entry{Package: "zod", Version: "3.24.2", Resolved: "https://user:secret@registry.npmjs.org/zod/-/zod-3.24.2.tgz"},
+			plan:           npmPublicPlan,
+			upstreamOrigin: publicOrigin,
+			wantLookup:     "",
+			wantAmbiguous:  true,
+		},
+		{
+			name:           "non-http URL is ambiguous and unobserved",
+			entry:          lockdiff.Entry{Package: "zod", Version: "3.24.2", Resolved: "file:../vendor/zod-3.24.2.tgz"},
+			plan:           npmPublicPlan,
+			upstreamOrigin: publicOrigin,
+			wantLookup:     "",
+			wantAmbiguous:  true,
+		},
+		{
+			name:           "omitted resolved for unscoped npm public package",
+			entry:          lockdiff.Entry{Package: "zod", Version: "3.24.2", Resolved: ""},
+			plan:           npmPublicPlan,
+			upstreamOrigin: publicOrigin,
+			wantLookup:     publicOrigin,
+		},
+		{
+			name:           "omitted resolved for public-mapped scoped npm package",
+			entry:          lockdiff.Entry{Package: "@pub/util", Version: "1.0.0", Resolved: ""},
+			plan:           npmPublicPlan,
+			upstreamOrigin: publicOrigin,
+			wantLookup:     publicOrigin,
+		},
+		{
+			name:           "omitted resolved for private-scoped npm package is ambiguous",
+			entry:          lockdiff.Entry{Package: "@priv/secret", Version: "1.0.0", Resolved: ""},
+			plan:           npmPublicPlan,
+			upstreamOrigin: publicOrigin,
+			wantLookup:     "",
+			wantAmbiguous:  true,
+		},
+		{
+			name:           "omitted resolved on custom non-public upstream is ambiguous",
+			entry:          lockdiff.Entry{Package: "zod", Version: "3.24.2", Resolved: ""},
+			plan:           npmPublicPlan,
+			upstreamOrigin: customOrigin,
+			wantLookup:     "",
+			wantAmbiguous:  true,
+		},
+		{
+			name:           "omitted resolved for non-npm tool is ambiguous",
+			entry:          lockdiff.Entry{Package: "zod", Version: "3.24.2", Resolved: ""},
+			plan:           npmRunPlan{isNPM: false},
+			upstreamOrigin: publicOrigin,
+			wantLookup:     "",
+			wantAmbiguous:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyInstalledEntryProvenance(tc.entry, tc.plan, proxyOrigin, tc.upstreamOrigin)
+			if got.lookupOrigin != tc.wantLookup || got.ambiguous != tc.wantAmbiguous {
+				t.Fatalf("classifyInstalledEntryProvenance(%+v) = %+v, want lookupOrigin=%q ambiguous=%v", tc.entry, got, tc.wantLookup, tc.wantAmbiguous)
+			}
+		})
 	}
 }

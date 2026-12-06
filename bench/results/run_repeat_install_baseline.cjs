@@ -116,10 +116,10 @@ function pkgNameFromLockPath(p) {
   return p.slice(idx + "node_modules/".length);
 }
 
-// Compute an exact canonical SHA-256 digest of the installed transitive
-// dependency graph from node_modules/.package-lock.json so every run is
-// verified to have installed the identical package+version+integrity graph,
-// not merely the same package count.
+// Compute a canonical SHA-256 digest of the lockfile-derived recorded package
+// entries in node_modules/.package-lock.json so every run is verified to have
+// matching recorded (path, package, version, integrity) identities. Note that
+// this hashes npm's lockfile metadata rather than extracted filesystem bytes.
 function computeInstalledGraphDigest(workDir, expectedDeps) {
   const hiddenLockPath = path.join(workDir, "node_modules", ".package-lock.json");
   if (!fs.existsSync(hiddenLockPath)) {
@@ -431,6 +431,7 @@ function summarizeMode(runs) {
     const lastCov = withDouse[withDouse.length - 1].douse.coverage;
     out.coverage = {
       installed_tree_source: lastCov.installed_tree_source,
+      installed_instances: lastCov.installed_instances,
       installed_artifacts: lastCov.installed_artifacts,
       installed_evaluated_current_policy: Math.round(medOf((r) => r.douse.coverage.installed_evaluated_current_policy || 0)),
       installed_evaluated_fresh: Math.round(medOf((r) => r.douse.coverage.installed_evaluated_fresh || 0)),
@@ -758,7 +759,8 @@ async function main() {
     issue: 93,
     methodology:
       `${ITERS} interleaved iterations per mode against identical pre-generated pinned package-lock.json files, ` +
-      `verifying exact SHA-256 identity of the sorted (path, package, version, integrity) installed graph on every run. ` +
+      `verifying matching lockfile-derived SHA-256 digests of the sorted (path, package, version, integrity) records in ` +
+      `node_modules/.package-lock.json on every run (recorded package identity verification, not filesystem content hashing). ` +
       `All douse run invocations include the three parallel npm-native pre-run configuration probes. ` +
       `Warm npm cache and warm Douse CAS directories are copied cleanly before each iteration to prevent cross-iteration drift.`,
     environment: readRunnerMetadata(),

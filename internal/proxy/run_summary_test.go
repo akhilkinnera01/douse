@@ -1132,14 +1132,22 @@ func TestRunSummaryCoverageAndTelemetry(t *testing.T) {
 	if coldSum.ObservedEvaluatedFresh != 1 || coldSum.ObservedEvaluatedWarmCAS != 0 || coldSum.ObservedPriorVerdictReused != 0 {
 		t.Fatalf("unexpected cold coverage counts: %+v", coldSum)
 	}
-	if kind, ok := coldSrv.LookupObservedArtifact("cov-demo", "1.0.0", sha512Hex, sri512); !ok || kind != CoverageEvaluatedFresh {
-		t.Fatalf("expected CoverageEvaluatedFresh for exact digest, got (%q, %v)", kind, ok)
+	regOrigin := coldSrv.UpstreamOrigin()
+	if kind, ok := coldSrv.LookupObservedArtifact(regOrigin, "cov-demo", "1.0.0", sha512Hex, sri512); !ok || kind != CoverageEvaluatedFresh {
+		t.Fatalf("expected CoverageEvaluatedFresh for exact registry+digest, got (%q, %v)", kind, ok)
+	}
+	// Registry binding: identical (pkg, version, digest) from a different registry origin or empty origin must NOT match!
+	if kind, ok := coldSrv.LookupObservedArtifact("https://other.registry.example", "cov-demo", "1.0.0", sha512Hex, sri512); ok || kind != CoverageUnobserved {
+		t.Fatalf("different registry origin must be unobserved, got (%q, %v)", kind, ok)
+	}
+	if kind, ok := coldSrv.LookupObservedArtifact("", "cov-demo", "1.0.0", sha512Hex, sri512); ok || kind != CoverageUnobserved {
+		t.Fatalf("empty registry origin must be unobserved, got (%q, %v)", kind, ok)
 	}
 	// Digest binding: tampered digest or missing digest must NOT match!
-	if kind, ok := coldSrv.LookupObservedArtifact("cov-demo", "1.0.0", tamperedSHA, tamperedSRI); ok || kind != CoverageUnobserved {
+	if kind, ok := coldSrv.LookupObservedArtifact(regOrigin, "cov-demo", "1.0.0", tamperedSHA, tamperedSRI); ok || kind != CoverageUnobserved {
 		t.Fatalf("tampered digest must be unobserved, got (%q, %v)", kind, ok)
 	}
-	if kind, ok := coldSrv.LookupObservedArtifact("cov-demo", "1.0.0", "", ""); ok || kind != CoverageUnobserved {
+	if kind, ok := coldSrv.LookupObservedArtifact(regOrigin, "cov-demo", "1.0.0", "", ""); ok || kind != CoverageUnobserved {
 		t.Fatalf("missing digest must be unobserved, got (%q, %v)", kind, ok)
 	}
 	// Telemetry verification on cold run (abbreviated client packument + full security packument!).
@@ -1166,14 +1174,14 @@ func TestRunSummaryCoverageAndTelemetry(t *testing.T) {
 	if warmSum.ObservedEvaluatedFresh != 0 || warmSum.ObservedEvaluatedWarmCAS != 1 || warmSum.ObservedPriorVerdictReused != 0 {
 		t.Fatalf("unexpected warm coverage counts: %+v", warmSum)
 	}
-	if kind, ok := warmSrv.LookupObservedArtifact("cov-demo", "1.0.0", sha512Hex, sri512); !ok || kind != CoverageEvaluatedWarmCAS {
+	if kind, ok := warmSrv.LookupObservedArtifact(regOrigin, "cov-demo", "1.0.0", sha512Hex, sri512); !ok || kind != CoverageEvaluatedWarmCAS {
 		t.Fatalf("expected CoverageEvaluatedWarmCAS, got (%q, %v)", kind, ok)
 	}
 	if warmSum.Telemetry.TarballCacheHits != 1 || warmSum.Telemetry.TarballUpstreamFetches != 0 || warmSum.Telemetry.OSVHTTPRequests != 1 {
 		t.Fatalf("unexpected warm telemetry: %+v", warmSum.Telemetry)
 	}
 
-	// 3. Non-SHA-512 SRI lookup + fresh precedence over warm_cas.
+	// 3. Non-SHA-512 SRI lookup + fresh precedence over warm_cas (same registry & auth scope).
 	warmSrv.recordRunEvent(tarballEvalResult{
 		decision: model.PolicyDecision{
 			Decision: model.DecisionAllowFastLane,
@@ -1186,7 +1194,7 @@ func TestRunSummaryCoverageAndTelemetry(t *testing.T) {
 		tarballSHA512: sha512Hex,
 		cacheHit:      false,
 	}, versionMeta{version: "1.0.0", integrity: sri256}, "anon", "cov-demo-1.0.0.tgz", true, warmSrv.nextRunAttemptSeq())
-	if kind, ok := warmSrv.LookupObservedArtifact("cov-demo", "1.0.0", "", sri256); !ok || kind != CoverageEvaluatedFresh {
+	if kind, ok := warmSrv.LookupObservedArtifact(regOrigin, "cov-demo", "1.0.0", "", sri256); !ok || kind != CoverageEvaluatedFresh {
 		t.Fatalf("expected CoverageEvaluatedFresh via non-SHA-512 SRI, got (%q, %v)", kind, ok)
 	}
 	// A subsequent warm hit must not downgrade CoverageEvaluatedFresh.
@@ -1202,7 +1210,151 @@ func TestRunSummaryCoverageAndTelemetry(t *testing.T) {
 		tarballSHA512: sha512Hex,
 		cacheHit:      true,
 	}, versionMeta{version: "1.0.0", integrity: sri256}, "anon", "cov-demo-1.0.0.tgz", true, warmSrv.nextRunAttemptSeq())
-	if kind, ok := warmSrv.LookupObservedArtifact("cov-demo", "1.0.0", sha512Hex, sri512); !ok || kind != CoverageEvaluatedFresh {
+	if kind, ok := warmSrv.LookupObservedArtifact(regOrigin, "cov-demo", "1.0.0", sha512Hex, sri512); !ok || kind != CoverageEvaluatedFresh {
 		t.Fatalf("fresh evaluation must not downgrade to warm_cas, got (%q, %v)", kind, ok)
+	}
+}
+
+func TestRunSummaryCoverageRegistryAndAuthContextIsolation(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{
+		UpstreamURL:     "https://registry.npmjs.org",
+		Store:           st,
+		FailMode:        FailClosed,
+		TrackRunSummary: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tarBytes := buildTestTarball(t, "iso-pkg", "1.0.0", nil, map[string]string{"index.js": "exports.a = 1;\n"})
+	sha512Hex := store.SHA512Hex(tarBytes)
+	sri512 := sriSHA512(tarBytes)
+
+	// 1. Identical (pkg, version, digest) across two different registry origins
+	//    recorded in tracker must stay completely isolated.
+	tkr := srv.runTracker
+	tkr.mu.Lock()
+	tkr.recordObservedCoverageLocked(artifactIdentity{
+		registry:  "https://registry.npmjs.org",
+		authScope: "anon",
+		pkg:       "iso-pkg",
+		version:   "1.0.0",
+		integrity: sri512,
+		sha512:    sha512Hex,
+	}, model.DecisionAllowFastLane, false, true)
+	tkr.recordObservedCoverageLocked(artifactIdentity{
+		registry:  "https://private.corp.example",
+		authScope: "anon",
+		pkg:       "iso-pkg",
+		version:   "1.0.0",
+		integrity: sri512,
+		sha512:    sha512Hex,
+	}, model.DecisionAllowFastLane, true, true)
+	tkr.mu.Unlock()
+
+	sum := srv.RunSummary()
+	if sum.ObservedEvaluatedFresh != 1 || sum.ObservedEvaluatedWarmCAS != 1 {
+		t.Fatalf("expected 1 fresh (npmjs) + 1 warm (private) kept distinct, got %+v", sum)
+	}
+	if k, ok := srv.LookupObservedArtifact("https://registry.npmjs.org", "iso-pkg", "1.0.0", sha512Hex, sri512); !ok || k != CoverageEvaluatedFresh {
+		t.Fatalf("npmjs lookup = (%q, %v), want fresh", k, ok)
+	}
+	if k, ok := srv.LookupObservedArtifact("https://private.corp.example", "iso-pkg", "1.0.0", sha512Hex, sri512); !ok || k != CoverageEvaluatedWarmCAS {
+		t.Fatalf("private lookup = (%q, %v), want warm_cas", k, ok)
+	}
+	if k, ok := srv.LookupObservedArtifact("https://unseen.registry.example", "iso-pkg", "1.0.0", sha512Hex, sri512); ok || k != CoverageUnobserved {
+		t.Fatalf("unseen registry must be unobserved, got (%q, %v)", k, ok)
+	}
+
+	// 2. Identical (registry, pkg, version, digest) across two distinct auth
+	//    contexts: auth-scoped lookup isolates each context, while auth-unaware
+	//    LookupObservedArtifact conservatively treats multi-auth provenance as ambiguous/unobserved.
+	srv.recordRunEvent(tarballEvalResult{
+		decision: model.PolicyDecision{
+			Decision: model.DecisionAllowFastLane,
+			Delta:    model.DeltaReport{Package: "auth-pkg", NewVersion: "1.0.0", NewSHA512: sha512Hex},
+		},
+		tarballSHA512: sha512Hex,
+		cacheHit:      false,
+	}, versionMeta{version: "1.0.0", integrity: sri512}, "auth:tenant-a", "auth-pkg-1.0.0.tgz", true, srv.nextRunAttemptSeq())
+	// Single auth scope: exact lookup succeeds; wrong auth scope fails.
+	if k, ok := srv.LookupObservedArtifactInAuthScope("https://registry.npmjs.org", "auth:tenant-a", "auth-pkg", "1.0.0", sha512Hex, sri512); !ok || k != CoverageEvaluatedFresh {
+		t.Fatalf("tenant-a auth-scoped lookup = (%q, %v), want fresh", k, ok)
+	}
+	if k, ok := srv.LookupObservedArtifactInAuthScope("https://registry.npmjs.org", "auth:tenant-b", "auth-pkg", "1.0.0", sha512Hex, sri512); ok || k != CoverageUnobserved {
+		t.Fatalf("tenant-b must NOT match tenant-a observation, got (%q, %v)", k, ok)
+	}
+	// Second distinct auth context observes the same (registry, pkg, version, digest):
+	// both auth scopes remain tracked distinctly, while auth-unaware reconciliation
+	// refuses to guess and reports CoverageUnobserved.
+	srv.recordRunEvent(tarballEvalResult{
+		decision: model.PolicyDecision{
+			Decision: model.DecisionAllowFastLane,
+			Delta:    model.DeltaReport{Package: "auth-pkg", NewVersion: "1.0.0", NewSHA512: sha512Hex},
+		},
+		tarballSHA512: sha512Hex,
+		cacheHit:      true,
+	}, versionMeta{version: "1.0.0", integrity: sri512}, "auth:tenant-b", "auth-pkg-1.0.0.tgz", true, srv.nextRunAttemptSeq())
+
+	if k, ok := srv.LookupObservedArtifactInAuthScope("https://registry.npmjs.org", "auth:tenant-b", "auth-pkg", "1.0.0", sha512Hex, sri512); !ok || k != CoverageEvaluatedWarmCAS {
+		t.Fatalf("tenant-b auth-scoped lookup = (%q, %v), want warm_cas", k, ok)
+	}
+	if k, ok := srv.LookupObservedArtifact("https://registry.npmjs.org", "auth-pkg", "1.0.0", sha512Hex, sri512); ok || k != CoverageUnobserved {
+		t.Fatalf("multi-auth ambiguous provenance must be unobserved in auth-unaware lookup, got (%q, %v)", k, ok)
+	}
+
+	// 3. Quarantined under one auth scope and delivered under another:
+	//    auth-unaware LookupObservedArtifact must conservatively report unobserved.
+	srv.recordRunEvent(tarballEvalResult{
+		decision: model.PolicyDecision{
+			Decision: model.DecisionQuarantine,
+			Reason:   "blocked under tenant-a",
+			Delta:    model.DeltaReport{Package: "quar-pkg", NewVersion: "1.0.0", NewSHA512: sha512Hex},
+		},
+		tarballSHA512: sha512Hex,
+	}, versionMeta{version: "1.0.0", integrity: sri512}, "auth:tenant-a", "quar-pkg-1.0.0.tgz", false, srv.nextRunAttemptSeq())
+	srv.recordRunEvent(tarballEvalResult{
+		decision: model.PolicyDecision{
+			Decision: model.DecisionAllowFastLane,
+			Delta:    model.DeltaReport{Package: "quar-pkg", NewVersion: "1.0.0", NewSHA512: sha512Hex},
+		},
+		tarballSHA512: sha512Hex,
+	}, versionMeta{version: "1.0.0", integrity: sri512}, "auth:tenant-b", "quar-pkg-1.0.0.tgz", true, srv.nextRunAttemptSeq())
+
+	if k, ok := srv.LookupObservedArtifact("https://registry.npmjs.org", "quar-pkg", "1.0.0", sha512Hex, sri512); ok || k != CoverageUnobserved {
+		t.Fatalf("artifact quarantined under another auth context must be unobserved, got (%q, %v)", k, ok)
+	}
+	if k, ok := srv.LookupObservedArtifactInAuthScope("https://registry.npmjs.org", "auth:tenant-a", "quar-pkg", "1.0.0", sha512Hex, sri512); ok || k != CoverageUnobserved {
+		t.Fatalf("quarantined auth scope must be unobserved, got (%q, %v)", k, ok)
+	}
+
+	// 4. Primary SHA-512 quarantined after earlier alt-SRI delivery must NOT fall
+	//    through to the alternate SRI token.
+	sum256 := sha256.Sum256(tarBytes)
+	sri256 := "sha256-" + base64.StdEncoding.EncodeToString(sum256[:])
+	srv.recordRunEvent(tarballEvalResult{
+		decision: model.PolicyDecision{
+			Decision: model.DecisionAllowFastLane,
+			Delta:    model.DeltaReport{Package: "alt-pkg", NewVersion: "1.0.0", NewSHA512: sha512Hex},
+		},
+		tarballSHA512: sha512Hex,
+	}, versionMeta{version: "1.0.0", integrity: sri256}, "anon", "alt-pkg-1.0.0.tgz", true, srv.nextRunAttemptSeq())
+	srv.recordRunEvent(tarballEvalResult{
+		decision: model.PolicyDecision{
+			Decision: model.DecisionQuarantine,
+			Reason:   "quarantined later",
+			Delta:    model.DeltaReport{Package: "alt-pkg", NewVersion: "1.0.0", NewSHA512: sha512Hex},
+		},
+		tarballSHA512: sha512Hex,
+	}, versionMeta{version: "1.0.0"}, "anon", "alt-pkg-1.0.0.tgz", false, srv.nextRunAttemptSeq())
+	if k, ok := srv.LookupObservedArtifact("https://registry.npmjs.org", "alt-pkg", "1.0.0", sha512Hex, sri256); ok || k != CoverageUnobserved {
+		t.Fatalf("quarantined primary SHA-512 must not fall through to alt SRI, got (%q, %v)", k, ok)
+	}
+	if k, ok := srv.LookupObservedArtifactInAuthScope("https://registry.npmjs.org", "anon", "alt-pkg", "1.0.0", sha512Hex, sri256); ok || k != CoverageUnobserved {
+		t.Fatalf("quarantined primary SHA-512 must not fall through in auth-scoped lookup, got (%q, %v)", k, ok)
 	}
 }

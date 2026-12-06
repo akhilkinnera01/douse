@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -165,13 +167,61 @@ func (id artifactIdentity) digestToken() string {
 	return ""
 }
 
+// NormalizeRegistryOrigin returns a canonical lowercase "scheme://host[:port]"
+// origin for an HTTP/HTTPS registry or tarball URL (stripping default ports
+// :80/:443, path, query, and fragment), or "" if raw is not a valid
+// credential-free HTTP/HTTPS URL.
+func NormalizeRegistryOrigin(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return ""
+	}
+	port := strings.TrimSpace(u.Port())
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]"
+	}
+	return scheme + "://" + host
+}
+
+// UpstreamOrigin returns the canonical normalized origin of this server's
+// configured upstream registry (e.g. "https://registry.npmjs.org").
+func (s *Server) UpstreamOrigin() string {
+	if s == nil {
+		return ""
+	}
+	return NormalizeRegistryOrigin(s.upstreamOrigin)
+}
+
 func hashArtifactTuple(registry, authScope, kind, pkg, version, file, digest string) [32]byte {
 	raw, _ := json.Marshal([7]string{registry, authScope, kind, pkg, version, file, digest})
 	return sha256.Sum256(raw)
 }
 
-func coverageDigestKey(pkg, version, digestTok string) [32]byte {
-	raw, _ := json.Marshal([3]string{pkg, version, digestTok})
+func coverageArtifactKey(registry, authScope, pkg, version, digestTok string) [32]byte {
+	raw, _ := json.Marshal([5]string{registry, authScope, pkg, version, digestTok})
+	return sha256.Sum256(raw)
+}
+
+func coverageRegistryDigestKey(registry, pkg, version, digestTok string) [32]byte {
+	raw, _ := json.Marshal([4]string{registry, pkg, version, digestTok})
 	return sha256.Sum256(raw)
 }
 
@@ -238,49 +288,59 @@ type trackedRunRefusal struct {
 	seq uint64
 }
 
+type observedRegistryEntry struct {
+	kind      ArtifactCoverageKind
+	authScope string
+	ambiguous bool // true if >1 distinct authScope delivered the same (registry, pkg, version, digest)
+}
+
 type runSummaryTracker struct {
 	nextSeq atomic.Uint64
 
-	mu                  sync.Mutex
-	tarballDecisions    int
-	osvAnswered         int
-	osvUnavailable      int
-	osvDisabled         int
-	quarantined         map[[32]byte]trackedRunEvent
-	quarantinedOrder    [][32]byte
-	overflowQuarantined map[[32]byte]uint64
-	quarantinedOverflow int
-	warned              map[[32]byte]trackedRunEvent
-	warnedOrder         [][32]byte
-	overflowWarned      map[[32]byte]struct{}
-	warnedOverflow      int
-	refusals            map[[32]byte]trackedRunRefusal
-	refusalOrder        [][32]byte
-	overflowRefusals    map[[32]byte]uint64
-	refusalOverflow     int
-	recoveredRefusals   int
-	seqByKey            map[[32]byte]uint64
-	seqRing             [][32]byte
-	seqRingCursor       int
-	evictedSeqWatermark uint64
-	observedPrimary     map[[32]byte]ArtifactCoverageKind
-	observedLookup      map[[32]byte]ArtifactCoverageKind
-	observedQuarantined map[[32]byte]struct{}
-	coverageTruncated   bool
+	mu                      sync.Mutex
+	tarballDecisions        int
+	osvAnswered             int
+	osvUnavailable          int
+	osvDisabled             int
+	quarantined             map[[32]byte]trackedRunEvent
+	quarantinedOrder        [][32]byte
+	overflowQuarantined     map[[32]byte]uint64
+	quarantinedOverflow     int
+	warned                  map[[32]byte]trackedRunEvent
+	warnedOrder             [][32]byte
+	overflowWarned          map[[32]byte]struct{}
+	warnedOverflow          int
+	refusals                map[[32]byte]trackedRunRefusal
+	refusalOrder            [][32]byte
+	overflowRefusals        map[[32]byte]uint64
+	refusalOverflow         int
+	recoveredRefusals       int
+	seqByKey                map[[32]byte]uint64
+	seqRing                 [][32]byte
+	seqRingCursor           int
+	evictedSeqWatermark     uint64
+	observedPrimary         map[[32]byte]ArtifactCoverageKind
+	observedByAuth          map[[32]byte]ArtifactCoverageKind
+	observedLookup          map[[32]byte]observedRegistryEntry
+	observedQuarantined     map[[32]byte]struct{}
+	observedQuarantinedAuth map[[32]byte]map[string]struct{}
+	coverageTruncated       bool
 }
 
 func newRunSummaryTracker() *runSummaryTracker {
 	return &runSummaryTracker{
-		quarantined:         make(map[[32]byte]trackedRunEvent),
-		overflowQuarantined: make(map[[32]byte]uint64),
-		warned:              make(map[[32]byte]trackedRunEvent),
-		overflowWarned:      make(map[[32]byte]struct{}),
-		refusals:            make(map[[32]byte]trackedRunRefusal),
-		overflowRefusals:    make(map[[32]byte]uint64),
-		seqByKey:            make(map[[32]byte]uint64),
-		observedPrimary:     make(map[[32]byte]ArtifactCoverageKind),
-		observedLookup:      make(map[[32]byte]ArtifactCoverageKind),
-		observedQuarantined: make(map[[32]byte]struct{}),
+		quarantined:             make(map[[32]byte]trackedRunEvent),
+		overflowQuarantined:     make(map[[32]byte]uint64),
+		warned:                  make(map[[32]byte]trackedRunEvent),
+		overflowWarned:          make(map[[32]byte]struct{}),
+		refusals:                make(map[[32]byte]trackedRunRefusal),
+		overflowRefusals:        make(map[[32]byte]uint64),
+		seqByKey:                make(map[[32]byte]uint64),
+		observedPrimary:         make(map[[32]byte]ArtifactCoverageKind),
+		observedByAuth:          make(map[[32]byte]ArtifactCoverageKind),
+		observedLookup:          make(map[[32]byte]observedRegistryEntry),
+		observedQuarantined:     make(map[[32]byte]struct{}),
+		observedQuarantinedAuth: make(map[[32]byte]map[string]struct{}),
 	}
 }
 
@@ -301,18 +361,65 @@ func (t *runSummaryTracker) recordObservedCoverageLocked(id artifactIdentity, de
 	if id.pkg == "" || id.version == "" {
 		return
 	}
+	reg := NormalizeRegistryOrigin(id.registry)
+	if reg == "" {
+		return
+	}
 	primaryTok := id.digestToken()
 	if primaryTok == "" {
 		return
 	}
-	primaryKey := coverageDigestKey(id.pkg, id.version, primaryTok)
+	scope := id.normalizedAuthScope()
+	primaryKey := coverageArtifactKey(reg, scope, id.pkg, id.version, primaryTok)
+	regPrimaryKey := coverageRegistryDigestKey(reg, id.pkg, id.version, primaryTok)
+	altTok := ""
+	if sriTok := store.CanonicalSRIToken(id.integrity); sriTok != "" && sriTok != primaryTok {
+		altTok = sriTok
+	}
+
+	markRegQuarantine := func(rk [32]byte) {
+		scopes := t.observedQuarantinedAuth[rk]
+		if scopes == nil {
+			if len(t.observedQuarantinedAuth) >= maxTrackedCoverageArtifacts*2 {
+				t.coverageTruncated = true
+				return
+			}
+			scopes = make(map[string]struct{}, 1)
+			t.observedQuarantinedAuth[rk] = scopes
+		}
+		scopes[scope] = struct{}{}
+	}
+	clearRegQuarantine := func(rk [32]byte) {
+		if scopes := t.observedQuarantinedAuth[rk]; scopes != nil {
+			delete(scopes, scope)
+			if len(scopes) == 0 {
+				delete(t.observedQuarantinedAuth, rk)
+			}
+		}
+	}
+
 	if decision == model.DecisionQuarantine {
+		delete(t.observedPrimary, primaryKey)
+		delete(t.observedByAuth, primaryKey)
 		if _, exists := t.observedQuarantined[primaryKey]; !exists {
-			if len(t.observedQuarantined) >= maxTrackedCoverageArtifacts {
+			if len(t.observedQuarantined) >= maxTrackedCoverageArtifacts*2 {
 				t.coverageTruncated = true
 			} else {
 				t.observedQuarantined[primaryKey] = struct{}{}
 			}
+		}
+		markRegQuarantine(regPrimaryKey)
+		if altTok != "" {
+			altAuthKey := coverageArtifactKey(reg, scope, id.pkg, id.version, altTok)
+			delete(t.observedByAuth, altAuthKey)
+			if _, exists := t.observedQuarantined[altAuthKey]; !exists {
+				if len(t.observedQuarantined) >= maxTrackedCoverageArtifacts*2 {
+					t.coverageTruncated = true
+				} else {
+					t.observedQuarantined[altAuthKey] = struct{}{}
+				}
+			}
+			markRegQuarantine(coverageRegistryDigestKey(reg, id.pkg, id.version, altTok))
 		}
 		return
 	}
@@ -320,6 +427,12 @@ func (t *runSummaryTracker) recordObservedCoverageLocked(id artifactIdentity, de
 		return
 	}
 	delete(t.observedQuarantined, primaryKey)
+	clearRegQuarantine(regPrimaryKey)
+	if altTok != "" {
+		delete(t.observedQuarantined, coverageArtifactKey(reg, scope, id.pkg, id.version, altTok))
+		clearRegQuarantine(coverageRegistryDigestKey(reg, id.pkg, id.version, altTok))
+	}
+
 	kind := CoverageEvaluatedFresh
 	if cacheHit {
 		kind = CoverageEvaluatedWarmCAS
@@ -327,23 +440,44 @@ func (t *runSummaryTracker) recordObservedCoverageLocked(id artifactIdentity, de
 	if prev, exists := t.observedPrimary[primaryKey]; exists {
 		merged := mergeCoverageKind(prev, kind)
 		t.observedPrimary[primaryKey] = merged
-		t.observedLookup[primaryKey] = merged
+		t.observedByAuth[primaryKey] = merged
 	} else if len(t.observedPrimary) >= maxTrackedCoverageArtifacts {
 		t.coverageTruncated = true
 		return
 	} else {
 		t.observedPrimary[primaryKey] = kind
-		t.observedLookup[primaryKey] = kind
+		t.observedByAuth[primaryKey] = kind
 	}
-	if sriTok := store.CanonicalSRIToken(id.integrity); sriTok != "" && sriTok != primaryTok {
-		altKey := coverageDigestKey(id.pkg, id.version, sriTok)
-		if prev, exists := t.observedLookup[altKey]; exists {
-			t.observedLookup[altKey] = mergeCoverageKind(prev, kind)
+
+	updateRegLookup := func(rk [32]byte) {
+		if prev, exists := t.observedLookup[rk]; exists {
+			if prev.authScope != scope {
+				prev.ambiguous = true
+			} else {
+				prev.kind = mergeCoverageKind(prev.kind, kind)
+			}
+			t.observedLookup[rk] = prev
 		} else if len(t.observedLookup) < maxTrackedCoverageArtifacts*2 {
-			t.observedLookup[altKey] = kind
+			t.observedLookup[rk] = observedRegistryEntry{
+				kind:      kind,
+				authScope: scope,
+			}
 		} else {
 			t.coverageTruncated = true
 		}
+	}
+	updateRegLookup(regPrimaryKey)
+
+	if altTok != "" {
+		altAuthKey := coverageArtifactKey(reg, scope, id.pkg, id.version, altTok)
+		if prev, exists := t.observedByAuth[altAuthKey]; exists {
+			t.observedByAuth[altAuthKey] = mergeCoverageKind(prev, kind)
+		} else if len(t.observedByAuth) < maxTrackedCoverageArtifacts*2 {
+			t.observedByAuth[altAuthKey] = kind
+		} else {
+			t.coverageTruncated = true
+		}
+		updateRegLookup(coverageRegistryDigestKey(reg, id.pkg, id.version, altTok))
 	}
 }
 
@@ -803,36 +937,126 @@ func (s *Server) clearPackumentRefusal(pkg, authScope string, seq uint64) {
 }
 
 // LookupObservedArtifact reports whether Douse evaluated and delivered the
-// exact digest-bound (pkg, version, sha512/integrity) artifact during this run.
-// Matching requires a cryptographic digest so an unverified or tampered
-// artifact with the same name and version is never reported as covered.
-func (s *Server) LookupObservedArtifact(pkg, version, sha512Hex, integrity string) (ArtifactCoverageKind, bool) {
+// exact registry-bound and digest-bound (registryOrigin, pkg, version,
+// sha512/integrity) artifact during this run with unambiguous authentication
+// provenance. Matching requires both a canonical registry origin and a
+// cryptographic digest; artifacts observed across conflicting authentication
+// contexts or with an unresolved quarantine under any auth context are
+// conservatively reported as unobserved.
+func (s *Server) LookupObservedArtifact(registryOrigin, pkg, version, sha512Hex, integrity string) (ArtifactCoverageKind, bool) {
 	if s == nil || s.runTracker == nil {
 		return CoverageUnobserved, false
 	}
+	reg := NormalizeRegistryOrigin(registryOrigin)
 	pkg = strings.TrimSpace(pkg)
 	version = strings.TrimSpace(version)
-	if pkg == "" || version == "" {
+	if reg == "" || pkg == "" || version == "" {
 		return CoverageUnobserved, false
 	}
 	normSHA := strings.ToLower(strings.TrimSpace(sha512Hex))
 	if normSHA == "" {
 		normSHA = parseSHA512FromSRI(integrity)
 	}
+	tokens := make([]string, 0, 2)
+	if normSHA != "" {
+		tokens = append(tokens, "sha512:"+normSHA)
+	}
+	if sriTok := store.CanonicalSRIToken(integrity); sriTok != "" && (len(tokens) == 0 || tokens[0] != sriTok) {
+		tokens = append(tokens, sriTok)
+	}
+	if len(tokens) == 0 {
+		return CoverageUnobserved, false
+	}
 	t := s.runTracker
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	var matched bool
+	var matchedAuth string
+	var matchedKind ArtifactCoverageKind
+	for _, tok := range tokens {
+		rk := coverageRegistryDigestKey(reg, pkg, version, tok)
+		if len(t.observedQuarantinedAuth[rk]) > 0 {
+			return CoverageUnobserved, false
+		}
+		entry, ok := t.observedLookup[rk]
+		if !ok {
+			continue
+		}
+		if entry.ambiguous {
+			return CoverageUnobserved, false
+		}
+		if matched {
+			if entry.authScope != matchedAuth {
+				return CoverageUnobserved, false
+			}
+			matchedKind = mergeCoverageKind(matchedKind, entry.kind)
+		} else {
+			matched = true
+			matchedAuth = entry.authScope
+			matchedKind = entry.kind
+		}
+	}
+	if !matched {
+		return CoverageUnobserved, false
+	}
+	return matchedKind, true
+}
+
+// LookupObservedArtifactInAuthScope reports whether Douse evaluated and
+// delivered the exact (registryOrigin, authScope, pkg, version,
+// sha512/integrity) artifact within a specific authentication context without
+// conflating distinct registries or authentication scopes.
+func (s *Server) LookupObservedArtifactInAuthScope(registryOrigin, authScope, pkg, version, sha512Hex, integrity string) (ArtifactCoverageKind, bool) {
+	if s == nil || s.runTracker == nil {
+		return CoverageUnobserved, false
+	}
+	reg := NormalizeRegistryOrigin(registryOrigin)
+	scope := strings.TrimSpace(authScope)
+	if scope == "" {
+		scope = "anon"
+	}
+	pkg = strings.TrimSpace(pkg)
+	version = strings.TrimSpace(version)
+	if reg == "" || pkg == "" || version == "" {
+		return CoverageUnobserved, false
+	}
+	normSHA := strings.ToLower(strings.TrimSpace(sha512Hex))
+	if normSHA == "" {
+		normSHA = parseSHA512FromSRI(integrity)
+	}
+	tokens := make([]string, 0, 2)
 	if normSHA != "" {
-		if kind, ok := t.observedLookup[coverageDigestKey(pkg, version, "sha512:"+normSHA)]; ok {
-			return kind, true
+		tokens = append(tokens, "sha512:"+normSHA)
+	}
+	if sriTok := store.CanonicalSRIToken(integrity); sriTok != "" && (len(tokens) == 0 || tokens[0] != sriTok) {
+		tokens = append(tokens, sriTok)
+	}
+	if len(tokens) == 0 {
+		return CoverageUnobserved, false
+	}
+	t := s.runTracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var matched bool
+	var matchedKind ArtifactCoverageKind
+	for _, tok := range tokens {
+		k := coverageArtifactKey(reg, scope, pkg, version, tok)
+		if _, quar := t.observedQuarantined[k]; quar {
+			return CoverageUnobserved, false
+		}
+		if kind, ok := t.observedByAuth[k]; ok {
+			if matched {
+				matchedKind = mergeCoverageKind(matchedKind, kind)
+			} else {
+				matched = true
+				matchedKind = kind
+			}
 		}
 	}
-	if sriTok := store.CanonicalSRIToken(integrity); sriTok != "" {
-		if kind, ok := t.observedLookup[coverageDigestKey(pkg, version, sriTok)]; ok {
-			return kind, true
-		}
+	if !matched {
+		return CoverageUnobserved, false
 	}
-	return CoverageUnobserved, false
+	return matchedKind, true
 }
 
 // RunSummary returns a snapshot of server metrics and tracked final per-artifact

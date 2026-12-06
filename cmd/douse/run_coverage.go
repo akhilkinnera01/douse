@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,11 +24,17 @@ const maxUnobservedCoverageSample = 10
 
 // RunCoverage reports truthful per-run inspection coverage.
 //
-// Proxy-observed fields count distinct tarball artifacts actually processed by
-// Douse during this run. Installed-tree fields reconcile the post-run
-// node_modules/.package-lock.json against digest-bound proxy observations
-// (auditing only; never preventive enforcement, and never inferred from an npm
-// cache hit or on-disk CAS entry alone).
+// Proxy-observed fields count distinct (registry, auth_scope, package, version,
+// digest) tarball artifacts actually processed by Douse during this run.
+// Installed-tree fields reconcile the post-run node_modules/.package-lock.json
+// recorded metadata against registry- and digest-bound proxy observations
+// (auditing only; never preventive enforcement, not cryptographic verification
+// of extracted filesystem contents, and never inferred from an npm cache hit
+// or on-disk CAS entry alone).
+//
+// InstalledInstances counts total recorded package entries in
+// node_modules/.package-lock.json; InstalledArtifacts counts unique
+// registry-aware (origin, package, version, digest) artifact identities.
 type RunCoverage struct {
 	ObservedEvaluatedCurrentPolicy int  `json:"observed_evaluated_current_policy"`
 	ObservedEvaluatedFresh         int  `json:"observed_evaluated_fresh"`
@@ -39,6 +44,7 @@ type RunCoverage struct {
 	TrackingTruncated              bool `json:"tracking_truncated,omitempty"`
 
 	InstalledTreeSource       string   `json:"installed_tree_source"`
+	InstalledInstances        int      `json:"installed_instances"`
 	InstalledArtifacts        int      `json:"installed_artifacts"`
 	InstalledEvaluatedCurrent int      `json:"installed_evaluated_current_policy"`
 	InstalledEvaluatedFresh   int      `json:"installed_evaluated_fresh"`
@@ -107,22 +113,80 @@ func captureRunResources(cmd *exec.Cmd) RunResources {
 	return res
 }
 
-func isPublicOrListenerResolvedURL(resolved, proxyURL string) bool {
-	resolved = strings.TrimSpace(resolved)
-	if resolved == "" {
-		return true
-	}
-	if proxyURL != "" && strings.HasPrefix(resolved, proxyURL+"/") {
-		return true
-	}
-	u, err := url.Parse(resolved)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return false
-	}
-	return proxy.IsCanonicalPublicNPMRegistry(u.Scheme + "://" + u.Host)
+type installedEntryProvenance struct {
+	dedupOrigin  string // registry/provenance bucket included in dedup key so distinct origins never conflate
+	lookupOrigin string // canonical upstream origin to query srv.LookupObservedArtifact, or "" if external/ambiguous
+	ambiguous    bool   // true when provenance cannot be safely grouped or attributed
 }
 
-func auditRunCoverage(lockRoot, proxyURL string, isGlobal bool, srv *proxy.Server, summary proxy.RunSummary) RunCoverage {
+func packageScope(pkg string) string {
+	pkg = strings.TrimSpace(pkg)
+	if !strings.HasPrefix(pkg, "@") {
+		return ""
+	}
+	scope, _, ok := strings.Cut(pkg, "/")
+	if !ok || scope == "@" {
+		return ""
+	}
+	return strings.ToLower(scope)
+}
+
+func classifyInstalledEntryProvenance(e lockdiff.Entry, plan npmRunPlan, proxyOrigin, upstreamOrigin string) installedEntryProvenance {
+	resolved := strings.TrimSpace(e.Resolved)
+	if resolved != "" {
+		resolvedOrigin := proxy.NormalizeRegistryOrigin(resolved)
+		if resolvedOrigin == "" {
+			return installedEntryProvenance{
+				dedupOrigin: "raw:" + resolved,
+				ambiguous:   true,
+			}
+		}
+		if proxyOrigin != "" && resolvedOrigin == proxyOrigin {
+			return installedEntryProvenance{
+				dedupOrigin:  "upstream:" + upstreamOrigin,
+				lookupOrigin: upstreamOrigin,
+			}
+		}
+		if upstreamOrigin != "" && resolvedOrigin == upstreamOrigin {
+			return installedEntryProvenance{
+				dedupOrigin:  "upstream:" + upstreamOrigin,
+				lookupOrigin: upstreamOrigin,
+			}
+		}
+		return installedEntryProvenance{
+			dedupOrigin: "external:" + resolvedOrigin,
+		}
+	}
+
+	// Omitted `resolved`: only attributable to this proxy's upstream origin when
+	// running npm against the canonical public registry AND the package's scope
+	// (if any) is not mapped to a custom/private registry. All other omitted-
+	// resolved entries (non-npm tools, custom upstreams, scoped private
+	// registries, or missing digests) have ambiguous provenance and are
+	// conservatively reported as unobserved.
+	if scope := packageScope(e.Package); scope != "" {
+		if scopeReg, mapped := plan.scopeRegistries[scope]; mapped {
+			if normScope := proxy.NormalizeRegistryOrigin(scopeReg); normScope == "" || !proxy.IsCanonicalPublicNPMRegistry(normScope) {
+				return installedEntryProvenance{
+					dedupOrigin: "scoped_external:" + strings.ToLower(strings.TrimSpace(scopeReg)),
+					ambiguous:   true,
+				}
+			}
+		}
+	}
+	if plan.isNPM && upstreamOrigin != "" && proxy.IsCanonicalPublicNPMRegistry(upstreamOrigin) {
+		return installedEntryProvenance{
+			dedupOrigin:  "omitted:" + upstreamOrigin,
+			lookupOrigin: upstreamOrigin,
+		}
+	}
+	return installedEntryProvenance{
+		dedupOrigin: "ambiguous:" + e.Path,
+		ambiguous:   true,
+	}
+}
+
+func auditRunCoverage(plan npmRunPlan, proxyURL string, srv *proxy.Server, summary proxy.RunSummary) RunCoverage {
 	cov := RunCoverage{
 		ObservedEvaluatedCurrentPolicy: summary.ObservedEvaluatedFresh + summary.ObservedEvaluatedWarmCAS,
 		ObservedEvaluatedFresh:         summary.ObservedEvaluatedFresh,
@@ -132,10 +196,11 @@ func auditRunCoverage(lockRoot, proxyURL string, isGlobal bool, srv *proxy.Serve
 		TrackingTruncated:              summary.CoverageTrackingTruncated,
 		InstalledTreeSource:            "none",
 	}
-	if isGlobal || srv == nil {
+	if plan.isGlobal || srv == nil {
 		return cov
 	}
-	if strings.TrimSpace(lockRoot) == "" {
+	lockRoot := strings.TrimSpace(plan.lockRoot)
+	if lockRoot == "" {
 		lockRoot = "."
 	}
 	root, err := os.OpenRoot(lockRoot)
@@ -174,13 +239,19 @@ func auditRunCoverage(lockRoot, proxyURL string, isGlobal bool, srv *proxy.Serve
 	}
 
 	cov.InstalledTreeSource = "node_modules/.package-lock.json"
+	cov.InstalledInstances = len(lf.Entries)
+
+	proxyOrigin := proxy.NormalizeRegistryOrigin(proxyURL)
+	upstreamOrigin := srv.UpstreamOrigin()
 
 	type dedupEntry struct {
 		entry lockdiff.Entry
+		prov  installedEntryProvenance
 	}
 	seen := make(map[[32]byte]dedupEntry, len(lf.Entries))
 	order := make([][32]byte, 0, len(lf.Entries))
 	for _, e := range lf.Entries {
+		prov := classifyInstalledEntryProvenance(e, plan, proxyOrigin, upstreamOrigin)
 		digestTok := ""
 		if e.SHA512 != "" {
 			digestTok = "sha512:" + strings.ToLower(strings.TrimSpace(e.SHA512))
@@ -188,30 +259,31 @@ func auditRunCoverage(lockRoot, proxyURL string, isGlobal bool, srv *proxy.Serve
 			digestTok = sriTok
 		}
 		var keyParts [5]string
-		if digestTok != "" {
-			keyParts = [5]string{e.Package, e.Version, digestTok, "", ""}
+		if digestTok != "" && !prov.ambiguous {
+			keyParts = [5]string{prov.dedupOrigin, e.Package, e.Version, digestTok, ""}
 		} else {
-			keyParts = [5]string{e.Package, e.Version, "", e.Resolved, e.Path}
+			keyParts = [5]string{prov.dedupOrigin, e.Package, e.Version, e.Resolved, e.Path}
 		}
 		kb, _ := json.Marshal(keyParts)
 		key := sha256.Sum256(kb)
 		if _, exists := seen[key]; exists {
 			continue
 		}
-		seen[key] = dedupEntry{entry: e}
+		seen[key] = dedupEntry{entry: e, prov: prov}
 		order = append(order, key)
 	}
 
 	var unobservedNames []string
 	for _, key := range order {
-		e := seen[key].entry
+		item := seen[key]
+		e := item.entry
 		cov.InstalledArtifacts++
-		if !isPublicOrListenerResolvedURL(e.Resolved, proxyURL) {
+		if item.prov.lookupOrigin == "" || item.prov.ambiguous {
 			cov.InstalledUnobserved++
 			unobservedNames = append(unobservedNames, formatInstalledArtifactLabel(e))
 			continue
 		}
-		kind, ok := srv.LookupObservedArtifact(e.Package, e.Version, e.SHA512, e.Integrity)
+		kind, ok := srv.LookupObservedArtifact(item.prov.lookupOrigin, e.Package, e.Version, e.SHA512, e.Integrity)
 		if !ok {
 			cov.InstalledUnobserved++
 			unobservedNames = append(unobservedNames, formatInstalledArtifactLabel(e))
@@ -251,8 +323,8 @@ func formatInstalledArtifactLabel(e lockdiff.Entry) string {
 func printRunCoverageLine(w io.Writer, cov RunCoverage) {
 	switch cov.InstalledTreeSource {
 	case "node_modules/.package-lock.json":
-		fmt.Fprintf(w, "[douse] coverage (post-run node_modules audit): installed=%d evaluated_current_policy=%d (fresh=%d, warm_cas=%d) prior_verdict_reused=%d unobserved=%d",
-			cov.InstalledArtifacts, cov.InstalledEvaluatedCurrent, cov.InstalledEvaluatedFresh, cov.InstalledEvaluatedWarmCAS, cov.InstalledPriorVerdict, cov.InstalledUnobserved)
+		fmt.Fprintf(w, "[douse] coverage (post-run node_modules/.package-lock.json audit): unique_artifacts=%d (installed_instances=%d) evaluated_current_policy=%d (fresh=%d, warm_cas=%d) prior_verdict_reused=%d unobserved=%d",
+			cov.InstalledArtifacts, cov.InstalledInstances, cov.InstalledEvaluatedCurrent, cov.InstalledEvaluatedFresh, cov.InstalledEvaluatedWarmCAS, cov.InstalledPriorVerdict, cov.InstalledUnobserved)
 		if cov.InstalledUnobserved > 0 {
 			fmt.Fprint(w, " (not fetched through Douse on this run: e.g. npm cache, existing node_modules, or scoped registry)")
 		}

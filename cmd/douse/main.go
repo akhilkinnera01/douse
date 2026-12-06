@@ -535,17 +535,20 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	proxyErr := errors.Join(shutdownErr, serveErr)
 	shutdownDur := time.Since(shutdownStart)
 
+	// Audit post-run coverage BEFORE normalizing lockfiles so raw proxy-listener
+	// resolved URLs written by npm into node_modules/.package-lock.json retain
+	// explicit registry provenance during reconciliation.
+	summary := srv.RunSummary()
+	covStart := time.Now()
+	coverage := auditRunCoverage(runPlan, proxyURL, srv, summary)
+	covDur := time.Since(covStart)
+
 	var lockErr error
-	if !runPlan.isGlobal && srv.RunSummary().Metrics.RequestsTotal > 0 {
+	if !runPlan.isGlobal && summary.Metrics.RequestsTotal > 0 {
 		normStart := time.Now()
 		lockErr = normalizeRunLockfiles(runPlan.lockRoot, beforeLocks, proxyURL, srv.PublicLockfileBinding)
 		lockNormDur += time.Since(normStart)
 	}
-
-	summary := srv.RunSummary()
-	covStart := time.Now()
-	coverage := auditRunCoverage(runPlan.lockRoot, proxyURL, runPlan.isGlobal, srv, summary)
-	covDur := time.Since(covStart)
 
 	timing := RunTiming{
 		TotalMs:             roundDurationMs(time.Since(runStart)),
