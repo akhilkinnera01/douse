@@ -188,6 +188,39 @@ func TestPackagedOutageAndRecovery(t *testing.T) {
 				t.Fatalf("[%s] NPM_CONFIG_GLOBAL=true with --local custom .npmrc: got exit %d hits=%d, want exit 2 hits=0\nstderr:\n%s", runtime.GOOS, code, trapHits.Load(), stderr)
 			}
 		})
+
+		t.Run("replace_registry_host_rejected", func(t *testing.T) {
+			// .npmrc replace-registry-host=always
+			t.Chdir(t.TempDir())
+			t.Setenv("npm_config_cache", t.TempDir())
+			if err := os.WriteFile("package.json", []byte(`{"name":"rej-rrh","version":"1.0.0","dependencies":{"semver":"7.7.2"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(".npmrc", []byte("replace-registry-host=always\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, stderr, code := runExec(t, secret, nil, binary, "run", "--data-dir", t.TempDir(), "--", npm, "install")
+			if code != 2 {
+				t.Fatalf("[%s] .npmrc replace-registry-host=always: got exit %d, want 2\nstderr:\n%s", runtime.GOOS, code, stderr)
+			}
+			if _, statErr := os.Stat("node_modules"); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("[%s] node_modules must not exist after replace-registry-host=always rejection", runtime.GOOS)
+			}
+
+			// CLI --replace-registry-host=never
+			t.Chdir(t.TempDir())
+			t.Setenv("npm_config_cache", t.TempDir())
+			if err := os.WriteFile("package.json", []byte(`{"name":"rej-rrh-never","version":"1.0.0","dependencies":{"semver":"7.7.2"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, stderr, code = runExec(t, secret, nil, binary, "run", "--data-dir", t.TempDir(), "--", npm, "install", "--replace-registry-host=never")
+			if code != 2 {
+				t.Fatalf("[%s] CLI --replace-registry-host=never: got exit %d, want 2\nstderr:\n%s", runtime.GOOS, code, stderr)
+			}
+			if _, statErr := os.Stat("node_modules"); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("[%s] node_modules must not exist after replace-registry-host=never rejection", runtime.GOOS)
+			}
+		})
 	})
 
 	// Shared local OSV fixture toggled between outage (500) and healthy (200 {}).

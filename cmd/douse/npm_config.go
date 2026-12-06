@@ -72,8 +72,9 @@ type npmRunPlan struct {
 }
 
 type npmEffectiveConfig struct {
-	Registry string `json:"registry"`
-	Global   bool   `json:"global"`
+	Registry            string `json:"registry"`
+	Global              bool   `json:"global"`
+	ReplaceRegistryHost string `json:"replace-registry-host"`
 }
 
 type npmProbeResult struct {
@@ -442,6 +443,17 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 		return npmRunPlan{}, fmt.Errorf(
 			"unsupported effective npm default registry %q: douse run supports only the public npm registry (https://registry.npmjs.org) in v1.2.0; remove custom default registry overrides (.npmrc, NPM_CONFIG_REGISTRY, or config files) or use 'douse start --upstream ... --public-base-url ...' for custom default registries",
 			redactURLForDiagnostic(res.effective.Registry),
+		)
+	}
+
+	if !strings.EqualFold(strings.TrimSpace(res.effective.ReplaceRegistryHost), "npmjs") {
+		gotVal := redactDiagnosticText(res.effective.ReplaceRegistryHost)
+		if gotVal == "" {
+			gotVal = "(empty)"
+		}
+		return npmRunPlan{}, fmt.Errorf(
+			"unsupported effective npm replace-registry-host %q: douse run requires replace-registry-host=npmjs in v1.2.0 ('always' can route private locked tarballs to the public registry, while 'never' or custom hostnames can bypass Douse on canonical public lockfiles); remove replace-registry-host overrides (.npmrc, NPM_CONFIG_REPLACE_REGISTRY_HOST, or CLI flags)",
+			gotVal,
 		)
 	}
 
