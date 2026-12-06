@@ -66,7 +66,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-snapshot
@@ -94,3 +99,28 @@ jobs:
           $r = .\douse-bin\douse.exe bench --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $r.MaliciousDetected -ne $r.TotalMalicious -or $r.BenignFalsePositives -ne 0) { throw 'Benchmark smoke failed' }
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.12.0'
+      - name: Pin and report npm
+        shell: bash
+        run: |
+          npm install --global --ignore-scripts --no-audit --no-fund npm@11.17.0
+          node --version
+          npm --version
+          test "$(npm --version | tr -d '\r')" = 11.17.0
+      - name: Exercise the packaged npm wrapper
+        env:
+          DOUSE_BINARY: ${{ runner.os == 'Windows' && './douse-bin/douse.exe' || './douse' }}
+        shell: bash
+        run: node scripts/ci/packaged-npm-smoke.mjs "$DOUSE_BINARY"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Verify mixed registry routing, config validation, and outage recovery
+        shell: pwsh
+        run: |
+          $binary = if ($IsWindows) { './douse-bin/douse.exe' } else { './douse' }
+          $env:DOUSE_TEST_PACKAGED_BINARY = (Resolve-Path $binary).Path
+          go test -v -count=1 -run '^(TestPackagedMixedRegistries|TestPackagedOutageAndRecovery)$' ./cmd/douse

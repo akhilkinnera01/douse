@@ -260,10 +260,14 @@ func TestValve(t *testing.T) {
 		"a.js": []byte(`x = "https://a.io"`),
 		"b.js": []byte(`x = "https://b.io"`),
 	}
-	// A budget of one nanosecond is spent before the second file.
-	s := Summarize(files, Frontend{}, Limits{Floor: time.Nanosecond})
-	if !s.Partial {
-		t.Fatal("valve did not trip")
+	// Model the time spent scanning a previous file. A real tiny file
+	// can start and finish within one clock tick.
+	s := NewSummarizer(Frontend{}, Limits{Floor: time.Millisecond})
+	s.b.walk = 2 * time.Millisecond
+	src := files["b.js"]
+	s.Add("b.js", src, s.b.fe.Tokens("b.js", src), 0)
+	if got := s.Finish(); !got.Partial || len(got.Inventory) != 0 {
+		t.Fatal("exhausted clock budget must stop before scanning the next file")
 	}
 	if s := Summarize(files, Frontend{}, Limits{}); s.Partial || len(s.Inventory) != 2 {
 		t.Fatalf("zero Limits must disable the valve: %+v", s)

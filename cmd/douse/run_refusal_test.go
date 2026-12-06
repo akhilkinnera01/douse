@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,6 +130,40 @@ func TestHelperRunRefusalChild(t *testing.T) {
 	}
 }
 
+type mockPublicNPMRoundTripper struct {
+	target *url.URL
+	base   http.RoundTripper
+}
+
+func (rt mockPublicNPMRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if strings.EqualFold(clone.URL.Hostname(), "registry.npmjs.org") {
+		clone.URL.Scheme = rt.target.Scheme
+		clone.URL.Host = rt.target.Host
+		clone.Host = rt.target.Host
+		clone.Header.Set("X-Douse-Test-Public-Registry", "1")
+	}
+	return rt.base.RoundTrip(clone)
+}
+
+func withMockPublicNPMUpstream(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := runTestHTTPClient
+	runTestHTTPClient = &http.Client{
+		Transport: mockPublicNPMRoundTripper{
+			target: target,
+			base:   srv.Client().Transport,
+		},
+	}
+	t.Cleanup(func() {
+		runTestHTTPClient = prev
+	})
+}
+
 type runSummaryJSONLine struct {
 	Event                    string           `json:"event"`
 	ChildExitCode            int              `json:"child_exit_code"`
@@ -139,6 +174,7 @@ type runSummaryJSONLine struct {
 	QuarantineOverflowEvents int              `json:"quarantine_overflow_events"`
 	RecoveredRefusals        int              `json:"recovered_refusals"`
 	ProxyError               string           `json:"proxy_error"`
+	LockfileError            string           `json:"lockfile_error"`
 	Summary                  proxy.RunSummary `json:"summary"`
 }
 
@@ -380,20 +416,20 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 	var optRecPrevHits atomic.Int32
 	var optOtherOSTarballHits atomic.Int32
 
-	var upstream *httptest.Server
-	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	const publicOrigin = "https://registry.npmjs.org"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/fixture-benign-main":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{"name":"fixture-benign-main","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"fixture-benign-main","version":"1.0.0","dist":{"tarball":"%s/fixture-benign-main/-/fixture-benign-main-1.0.0.tgz","integrity":"%s"}}}}`,
-				upstream.URL, sriFromBytes(coreOK))
+				publicOrigin, sriFromBytes(coreOK))
 		case "/fixture-benign-main/-/fixture-benign-main-1.0.0.tgz":
 			_, _ = w.Write(coreOK)
 
 		case "/opt-502":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{"name":"opt-502","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"opt-502","version":"1.0.0","dist":{"tarball":"%s/opt-502/-/opt-502-1.0.0.tgz","integrity":"%s"}}}}`,
-				upstream.URL, sriFromBytes(opt502))
+				publicOrigin, sriFromBytes(opt502))
 		case "/opt-502/-/opt-502-1.0.0.tgz":
 			http.Error(w, "upstream bad gateway", http.StatusBadGateway)
 
@@ -402,7 +438,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 			fmt.Fprintf(w, `{"name":"opt-503","dist-tags":{"latest":"1.0.1"},"time":{"1.0.0":"2020-01-01T00:00:00Z","1.0.1":"2026-01-01T00:00:00Z"},"versions":{`+
 				`"1.0.0":{"name":"opt-503","version":"1.0.0","dist":{"tarball":"%s/opt-503/-/opt-503-1.0.0.tgz","integrity":"%s"}},`+
 				`"1.0.1":{"name":"opt-503","version":"1.0.1","dist":{"tarball":"%s/opt-503/-/opt-503-1.0.1.tgz","integrity":"%s"}}}}`,
-				upstream.URL, sriFromBytes(opt503Prev), upstream.URL, sriFromBytes(opt503Next))
+				publicOrigin, sriFromBytes(opt503Prev), publicOrigin, sriFromBytes(opt503Next))
 		case "/opt-503/-/opt-503-1.0.0.tgz":
 			http.Error(w, "predecessor unavailable", http.StatusServiceUnavailable)
 		case "/opt-503/-/opt-503-1.0.1.tgz":
@@ -413,7 +449,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 			fmt.Fprintf(w, `{"name":"opt-recover","dist-tags":{"latest":"1.0.1"},"time":{"1.0.0":"2020-01-01T00:00:00Z","1.0.1":"2026-01-01T00:00:00Z"},"versions":{`+
 				`"1.0.0":{"name":"opt-recover","version":"1.0.0","dist":{"tarball":"%s/opt-recover/-/opt-recover-1.0.0.tgz","integrity":"%s"}},`+
 				`"1.0.1":{"name":"opt-recover","version":"1.0.1","dist":{"tarball":"%s/opt-recover/-/opt-recover-1.0.1.tgz","integrity":"%s"}}}}`,
-				upstream.URL, sriFromBytes(optRecPrev), upstream.URL, sriFromBytes(optRecNext))
+				publicOrigin, sriFromBytes(optRecPrev), publicOrigin, sriFromBytes(optRecNext))
 		case "/opt-recover/-/opt-recover-1.0.0.tgz":
 			if optRecPrevHits.Add(1) == 1 {
 				http.Error(w, "transient predecessor outage", http.StatusServiceUnavailable)
@@ -426,7 +462,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 		case "/opt-other-os":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{"name":"opt-other-os","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"opt-other-os","version":"1.0.0","os":["douse-nonexistent-os"],"dist":{"tarball":"%s/opt-other-os/-/opt-other-os-1.0.0.tgz","integrity":"%s"}}}}`,
-				upstream.URL, sriFromBytes(optOtherOS))
+				publicOrigin, sriFromBytes(optOtherOS))
 		case "/opt-other-os/-/opt-other-os-1.0.0.tgz":
 			optOtherOSTarballHits.Add(1)
 			http.Error(w, "should not be fetched on mismatched OS", http.StatusBadGateway)
@@ -436,6 +472,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
+	withMockPublicNPMUpstream(t, upstream)
 
 	runNPM := func(t *testing.T, pkgJSON string, retries string, douseFlags ...string) (dir string, stderr string, err error) {
 		t.Helper()
@@ -444,6 +481,8 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Chdir(dir)
+		t.Setenv("NPM_CONFIG_REGISTRY", "https://registry.npmjs.org/")
+		t.Setenv("npm_config_registry", "https://registry.npmjs.org/")
 		t.Setenv("npm_config_cache", t.TempDir())
 		t.Setenv("npm_config_audit", "false")
 		t.Setenv("npm_config_fund", "false")
@@ -451,9 +490,10 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 		t.Setenv("npm_config_fetch_retry_mintimeout", "10")
 		t.Setenv("npm_config_fetch_retry_maxtimeout", "50")
 		t.Setenv("npm_config_userconfig", filepath.Join(t.TempDir(), "empty.npmrc"))
+		t.Setenv("npm_config_globalconfig", filepath.Join(t.TempDir(), "global.npmrc"))
 
 		args := []string{
-			"run", "--upstream", upstream.URL, "--allow-private-upstream", "--osv=false",
+			"run", "--osv=false",
 			"--data-dir", t.TempDir(),
 		}
 		args = append(args, douseFlags...)
@@ -557,7 +597,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 func TestCLIRunShutdownErrorAndOverflowHandling(t *testing.T) {
 	// 1. Proxy shutdown timeout after child exit 0 must fail closed with exit 2
 	// and surface in both text and JSON diagnostics.
-	childCode, finalCode, finalErr := resolveRunExit(nil, context.DeadlineExceeded, proxy.RunSummary{}, true)
+	childCode, finalCode, finalErr := resolveRunExit(nil, context.DeadlineExceeded, nil, proxy.RunSummary{}, true)
 	var ec exitCodeError
 	if childCode != 0 || finalCode != 2 || !asExitCode(finalErr, &ec) || ec.code != 2 {
 		t.Fatalf("shutdown error: got child=%d final=%d err=%v, want exit 2", childCode, finalCode, finalErr)
@@ -589,8 +629,8 @@ func TestCLIRunShutdownErrorAndOverflowHandling(t *testing.T) {
 		t.Fatalf("expected JSON proxy_error and exit_code=2, got %+v", rec)
 	}
 
-	// 2. Quarantine still takes exit code 1 precedence over shutdown error when --fail-on-quarantine=true.
-	_, finalCode, finalErr = resolveRunExit(nil, context.DeadlineExceeded, proxy.RunSummary{UnresolvedQuarantines: 1}, true)
+	// 2. Quarantine still takes exit code 1 precedence over shutdown/lockfile errors when --fail-on-quarantine=true.
+	_, finalCode, finalErr = resolveRunExit(nil, context.DeadlineExceeded, nil, proxy.RunSummary{UnresolvedQuarantines: 1}, true)
 	if finalCode != 1 || !asExitCode(finalErr, &ec) || ec.code != 1 {
 		t.Fatalf("quarantine + shutdown error: got final=%d err=%v, want exit 1", finalCode, finalErr)
 	}
@@ -598,7 +638,7 @@ func TestCLIRunShutdownErrorAndOverflowHandling(t *testing.T) {
 	// 3. Conservative overflow events (even with zero detailed items) still fail closed with exit 2
 	// and distinguish overflow events from exact unique tracked counts.
 	overflowSum := proxy.RunSummary{RefusalOverflowEvents: 3}
-	_, finalCode, finalErr = resolveRunExit(nil, nil, overflowSum, true)
+	_, finalCode, finalErr = resolveRunExit(nil, nil, nil, overflowSum, true)
 	if finalCode != 2 || !asExitCode(finalErr, &ec) || ec.code != 2 {
 		t.Fatalf("overflow refusal events: got final=%d err=%v, want exit 2", finalCode, finalErr)
 	}
@@ -614,5 +654,28 @@ func TestCLIRunShutdownErrorAndOverflowHandling(t *testing.T) {
 	rec = parseRunSummaryJSON(t, jsonBuf.String())
 	if rec.RefusalOverflowEvents != 3 || rec.UnresolvedRefusals != 0 || rec.ExitCode != 2 {
 		t.Fatalf("unexpected overflow JSON summary: %+v", rec)
+	}
+
+	// 4. Lockfile normalization error after child exit 0 must fail closed with exit 2
+	// and surface cleanly in both text and JSON diagnostics.
+	lockErr := fmt.Errorf("package-lock.json: cannot establish a portable registry binding")
+	_, finalCode, finalErr = resolveRunExit(nil, nil, lockErr, proxy.RunSummary{}, true)
+	if finalCode != 2 || !asExitCode(finalErr, &ec) || ec.code != 2 {
+		t.Fatalf("lockfile error: got final=%d err=%v, want exit 2", finalCode, finalErr)
+	}
+	textBuf.Reset()
+	ctx.LockfileErr = lockErr
+	ctx.ExitCode = finalCode
+	printRunSummary(&textBuf, proxy.RunSummary{}, ctx, nil)
+	for _, want := range []string{"Lockfile normalization failed", "cannot establish a portable registry binding", "Exiting 2"} {
+		if !strings.Contains(textBuf.String(), want) {
+			t.Fatalf("missing %q in text lockfile diagnostic:\n%s", want, textBuf.String())
+		}
+	}
+	jsonBuf.Reset()
+	logRunSummaryJSON(logger, proxy.RunSummary{}, ctx, nil)
+	rec = parseRunSummaryJSON(t, jsonBuf.String())
+	if rec.ExitCode != 2 || !strings.Contains(rec.LockfileError, "cannot establish a portable registry binding") {
+		t.Fatalf("expected JSON lockfile_error and exit_code=2, got %+v", rec)
 	}
 }
