@@ -201,7 +201,7 @@ flowchart LR
 - **PR lockfile review & scheduled monitoring:**
   - `douse lockdiff` reviews Git refs and emits GitHub PR Markdown comments, SARIF 2.1.0, and `--compare-profile` dry runs.
   - `douse scan` checks the lockfile in batch against OSV and local durable malware marks.
-  - Strict CI exit codes: `0` clean, `1` finding, `2` operational error. `douse run` exits `1` on quarantine and otherwise propagates the child command's exit code.
+  - Strict CI exit codes: `0` clean, `1` finding, `2` operational error. `douse run` propagates a failing child exit code, exits `1` on quarantine, and exits `2` on unresolved inspection refusals.
 - **Bundled MCP inspection:** Statically diffs `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `mcp.json`, and literal MCP tool schemas/annotations before `npx` runs.
 
 ## Comparison

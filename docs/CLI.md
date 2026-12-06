@@ -17,8 +17,10 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 | `2` | Operational error — invalid flags, missing lockfile, Git failure, network/OSV outage under fail-closed mode, or corrupted store |
 
 **`douse run`** wraps a child command (`npm`, `pnpm`, `yarn`, `npx`):
-- If `--fail-on-quarantine=true` (the default) and Douse quarantined any package during the run, `douse run` exits `1` even when the child command exited `0` (for example, after skipping a quarantined optional dependency).
-- Otherwise, `douse run` propagates the wrapped child command's exit code (so an `npm` network/script/syntax failure returns whatever non-zero code `npm` returned), or exits non-zero on proxy startup/configuration errors.
+- If the wrapped command exits non-zero, `douse run` propagates that child exit code (so an `npm` network/script/syntax failure returns whatever non-zero code `npm` returned).
+- If the wrapped command exits `0` and `--fail-on-quarantine=true` (the default) with one or more still-unresolved quarantined packages, `douse run` exits `1` (for example, after `npm` skips a quarantined optional dependency).
+- If the wrapped command exits `0` and one or more requested artifacts still have unresolved inspection refusals (such as persistent HTTP `502`/`503` upstream, OSV fail-closed, budget, or delivery failures that did not recover on retry), `douse run` exits `2`.
+- Otherwise, `douse run` exits `0`, or exits `2` on proxy startup/configuration errors.
 
 ### Default Data Directory
 
@@ -34,7 +36,7 @@ Quarantined and warned packages receive deterministic 12-hex Review IDs (`ds-<12
 
 ### `douse run`
 
-Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, prints a run summary on stderr, and exits `1` if any package was quarantined even when the package manager exits `0` (for example, after skipping a quarantined optional dependency).
+Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
 
 ```bash
 douse run [flags] -- <command> [args...]

@@ -601,7 +601,7 @@ func (s *Server) incrementDecisionMetric(d model.DecisionKind) {
 	}
 }
 
-func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, res tarballEvalResult) {
+func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, res tarballEvalResult) error {
 	if res.file != nil {
 		defer res.file.Close()
 	}
@@ -625,7 +625,7 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 			Delta:         res.decision.Delta,
 		}
 		writeJSON(w, http.StatusForbidden, payload)
-		return
+		return nil
 	}
 
 	f := res.file
@@ -634,13 +634,15 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 		var err error
 		f, size, err = s.cfg.Store.OpenTarball(res.tarballSHA512)
 		if err != nil {
-			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("cached tarball unavailable: %v", err))
-			return
+			msg := fmt.Sprintf("cached tarball unavailable: %v", err)
+			writeJSONError(w, http.StatusBadGateway, msg)
+			return &httpStatusError{code: http.StatusBadGateway, msg: msg}
 		}
 		defer f.Close()
 		if res.tarballSize > 0 && size != res.tarballSize {
-			writeJSONError(w, http.StatusBadGateway, "cached tarball size mismatch")
-			return
+			msg := "cached tarball size mismatch"
+			writeJSONError(w, http.StatusBadGateway, msg)
+			return &httpStatusError{code: http.StatusBadGateway, msg: msg}
 		}
 	}
 
@@ -651,7 +653,15 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		bufPtr := tarballStreamBufPool.Get().(*[]byte)
-		_, _ = io.CopyBuffer(w, f, *bufPtr)
+		written, err := io.CopyBuffer(w, f, *bufPtr)
 		tarballStreamBufPool.Put(bufPtr)
+		if err != nil || (size > 0 && written != size) {
+			msg := fmt.Sprintf("tarball delivery incomplete (%d/%d bytes)", written, size)
+			if err != nil {
+				msg = fmt.Sprintf("%s: %v", msg, err)
+			}
+			return &httpStatusError{code: http.StatusBadGateway, msg: msg}
+		}
 	}
+	return nil
 }

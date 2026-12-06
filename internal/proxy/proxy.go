@@ -721,7 +721,42 @@ func validatePkgName(raw string) (string, error) {
 	return raw, nil
 }
 
+func (s *Server) writePackumentResponse(
+	w http.ResponseWriter,
+	r *http.Request,
+	pkg, authScope, contentType, etag, cacheStatus string,
+	body []byte,
+	attemptSeq uint64,
+) {
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Douse-Packument-Cache", cacheStatus)
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		// HEAD does not deliver metadata JSON bytes and must not clear an
+		// earlier failed GET packument refusal.
+		return
+	}
+	n, err := w.Write(body)
+	if err != nil || n != len(body) {
+		msg := fmt.Sprintf("packument delivery incomplete (%d/%d bytes)", n, len(body))
+		if err != nil {
+			msg = fmt.Sprintf("%s: %v", msg, err)
+		}
+		s.recordPackumentRefusal(pkg, authScope, &httpStatusError{code: http.StatusBadGateway, msg: msg}, attemptSeq)
+		return
+	}
+	s.clearPackumentRefusal(pkg, authScope, attemptSeq)
+}
+
 func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg string) {
+	attemptSeq := s.nextRunAttemptSeq()
+	authScope := authScopeHash(r.Header)
 	baseURL, err := s.resolveBaseURL(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -739,19 +774,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 			s.isVersionQuarantined(pkg, entry.upstreamLatest, "") == entry.rewroteLatest
 		if quarantineStatusMatches {
 			if fresh {
-				ct := entry.contentType
-				if ct == "" {
-					ct = "application/json"
-				}
-				if entry.etag != "" {
-					w.Header().Set("ETag", entry.etag)
-				}
-				w.Header().Set("Content-Type", ct)
-				w.Header().Set("X-Douse-Packument-Cache", "HIT")
-				w.WriteHeader(http.StatusOK)
-				if r.Method != http.MethodHead {
-					_, _ = w.Write(entry.rewritten)
-				}
+				s.writePackumentResponse(w, r, pkg, authScope, entry.contentType, entry.etag, "HIT", entry.rewritten, attemptSeq)
 				return
 			}
 			if entry.etag != "" {
@@ -771,7 +794,9 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	if err := s.rebuildRecordedMarks(pkg); err != nil {
 		s.logger.Error("failed to read the malware advisories on record for a packument", "pkg", pkg, "fail_mode", s.cfg.FailMode, "error", err)
 		if s.cfg.FailMode == FailClosed {
-			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("durable decisions for %s could not be read (fail-closed)", pkg))
+			msg := fmt.Sprintf("durable decisions for %s could not be read (fail-closed)", pkg)
+			s.recordPackumentRefusal(pkg, authScope, &httpStatusError{code: http.StatusInternalServerError, msg: msg}, attemptSeq)
+			writeJSONError(w, http.StatusInternalServerError, msg)
 			return
 		}
 	}
@@ -795,6 +820,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	}
 	rawBody, upMeta, releaseMem, err := s.fetchPackumentBudgeted(r.Context(), pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
 	if err != nil {
+		s.recordPackumentRefusal(pkg, authScope, err, attemptSeq)
 		s.writeUpstreamError(w, err)
 		return
 	}
@@ -807,19 +833,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 			staleEntry.etag = upMeta.etag
 		}
 		s.putPackRespCache(respKey, staleEntry)
-		ct := staleEntry.contentType
-		if ct == "" {
-			ct = "application/json"
-		}
-		if staleEntry.etag != "" {
-			w.Header().Set("ETag", staleEntry.etag)
-		}
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("X-Douse-Packument-Cache", "REVALIDATED")
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(staleEntry.rewritten)
-		}
+		s.writePackumentResponse(w, r, pkg, authScope, staleEntry.contentType, staleEntry.etag, "REVALIDATED", staleEntry.rewritten, attemptSeq)
 		return
 	}
 
@@ -832,6 +846,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	)
 	rawBody = nil
 	if err != nil {
+		s.recordPackumentRefusal(pkg, authScope, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}, attemptSeq)
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -859,46 +874,69 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		approxBytes:    int64(len(rewritten)) + 128,
 	})
 
-	if upMeta.etag != "" {
-		w.Header().Set("ETag", upMeta.etag)
-	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("X-Douse-Packument-Cache", "MISS")
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(rewritten)
-	}
+	s.writePackumentResponse(w, r, pkg, authScope, contentType, upMeta.etag, "MISS", rewritten, attemptSeq)
 }
 
 func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file string) {
+	attemptSeq := s.nextRunAttemptSeq()
+	authScope := authScopeHash(r.Header)
 	meta, err := s.getOrFetchPackument(r.Context(), pkg, r.Header)
 	if err != nil {
+		s.recordRunRefusal(artifactIdentity{
+			registry:    s.upstreamOrigin,
+			authScope:   authScope,
+			pkg:         pkg,
+			tarballFile: file,
+		}, err, attemptSeq)
 		s.writeUpstreamError(w, err)
 		return
 	}
 
 	vm, ok := findVersionByTarballFile(meta, file)
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, fmt.Sprintf("tarball %q not found for %s", file, pkg))
+		nfErr := &httpStatusError{
+			code: http.StatusNotFound,
+			msg:  fmt.Sprintf("tarball %q not found for %s", file, pkg),
+		}
+		s.recordRunRefusal(artifactIdentity{
+			registry:    s.upstreamOrigin,
+			authScope:   authScope,
+			pkg:         pkg,
+			tarballFile: file,
+		}, nfErr, attemptSeq)
+		s.writeUpstreamError(w, nfErr)
 		return
 	}
 
-	authScope := authScopeHash(r.Header)
+	tarballID := artifactIdentity{
+		registry:    s.upstreamOrigin,
+		authScope:   authScope,
+		pkg:         pkg,
+		version:     vm.version,
+		tarballFile: file,
+		integrity:   vm.integrity,
+		shasum:      vm.shasum,
+	}
+
 	authHeaders := cloneAuthHeaders(r.Header)
+	delivered := r.Method != http.MethodHead
 
 	// Fast-path CAS check before singleflight when we can identify the stored SHA-512.
 	if cachedSHA := s.lookupCachedSHA512(pkg, vm); cachedSHA != "" {
 		res, hit, err := s.tryServeFromCAS(r.Context(), pkg, vm, cachedSHA, meta, authHeaders, authScope, true)
 		if err != nil {
-			s.recordRunRefusal(pkg, vm.version, err)
+			s.recordRunRefusal(tarballID, err, attemptSeq)
 			s.writeUpstreamError(w, err)
 			return
 		}
 		if hit {
 			s.metrics.cacheHits.Add(1)
 			s.incrementDecisionMetric(res.decision.Decision)
-			s.recordRunEvent(res)
-			s.writeTarballResponse(w, r, res)
+			if err := s.writeTarballResponse(w, r, res); err != nil {
+				s.recordRunRefusal(tarballID, err, attemptSeq)
+				return
+			}
+			s.recordRunEvent(res, vm, authScope, file, delivered, attemptSeq)
 			return
 		}
 	}
@@ -916,15 +954,18 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		s.metrics.singleflightShared.Add(1)
 	}
 	if err != nil {
-		s.recordRunRefusal(pkg, vm.version, err)
+		s.recordRunRefusal(tarballID, err, attemptSeq)
 		s.writeUpstreamError(w, err)
 		return
 	}
 
 	res := val.(tarballEvalResult)
 	s.incrementDecisionMetric(res.decision.Decision)
-	s.recordRunEvent(res)
-	s.writeTarballResponse(w, r, res)
+	if err := s.writeTarballResponse(w, r, res); err != nil {
+		s.recordRunRefusal(tarballID, err, attemptSeq)
+		return
+	}
+	s.recordRunEvent(res, vm, authScope, file, delivered, attemptSeq)
 }
 
 func wantsPrometheusMetrics(r *http.Request) bool {
