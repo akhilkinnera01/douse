@@ -12,27 +12,29 @@ import (
 
 func TestDetectNPMInvocation(t *testing.T) {
 	cases := []struct {
-		name     string
-		args     []string
-		wantNPM  bool
-		wantTool string
-		wantArgs []string
+		name          string
+		args          []string
+		wantNPM       bool
+		wantTool      string
+		wantArgs      []string
+		wantAmbiguous bool
 	}{
-		{"direct_npm", []string{"npm", "install", "zod"}, true, "npm", []string{"install", "zod"}},
-		{"direct_npm_cmd", []string{`C:\Program Files\nodejs\npm.cmd`, "ci"}, true, "npm", []string{"ci"}},
-		{"direct_npx_unix", []string{"/usr/local/bin/npx", "--yes", "semver"}, true, "npx", []string{"--yes", "semver"}},
-		{"win_cmd_npm", []string{"cmd.exe", "/d", "/c", "npm", "install", "--ignore-scripts"}, true, "npm", []string{"install", "--ignore-scripts"}},
-		{"win_cmd_npx", []string{"CMD", "/D", "/Q", "/C", "npx.cmd", "--yes", "semver"}, true, "npx", []string{"--yes", "semver"}},
-		{"win_cmd_quoted_string", []string{"cmd.exe", "/d", "/c", `npm install --registry=https://evil.test`}, true, "npm", []string{"install", "--registry=https://evil.test"}},
-		{"non_npm_node", []string{"node", "script.js"}, false, "", nil},
-		{"non_npm_cmd_echo", []string{"cmd.exe", "/d", "/c", "echo", "npm"}, false, "", nil},
-		{"empty", nil, false, "", nil},
+		{"direct_npm", []string{"npm", "install", "zod"}, true, "npm", []string{"install", "zod"}, false},
+		{"direct_npm_cmd", []string{`C:\Program Files\nodejs\npm.cmd`, "ci"}, true, "npm", []string{"ci"}, false},
+		{"direct_npx_unix", []string{"/usr/local/bin/npx", "--yes", "semver"}, true, "npx", []string{"--yes", "semver"}, false},
+		{"win_cmd_npm", []string{"cmd.exe", "/d", "/c", "npm", "install", "--ignore-scripts"}, true, "npm", []string{"install", "--ignore-scripts"}, false},
+		{"win_cmd_npx", []string{"CMD", "/D", "/Q", "/C", "npx.cmd", "--yes", "semver"}, true, "npx", []string{"--yes", "semver"}, false},
+		{"win_cmd_quoted_string", []string{"cmd.exe", "/d", "/c", `npm install -reg https://evil.test`}, true, "npm", []string{"install", "-reg", "https://evil.test"}, false},
+		{"win_cmd_chained_ambiguous", []string{"cmd.exe", "/d", "/c", `npm install && echo done`}, true, "npm", nil, true},
+		{"non_npm_node", []string{"node", "script.js"}, false, "", nil, false},
+		{"non_npm_cmd_echo", []string{"cmd.exe", "/d", "/c", "echo", "npm"}, false, "", nil, false},
+		{"empty", nil, false, "", nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := detectNPMInvocation(tc.args)
-			if got.isNPM != tc.wantNPM || got.tool != tc.wantTool {
-				t.Fatalf("detectNPMInvocation(%v) = %+v, want isNPM=%v tool=%q", tc.args, got, tc.wantNPM, tc.wantTool)
+			if got.isNPM != tc.wantNPM || got.tool != tc.wantTool || (got.ambiguousErr != nil) != tc.wantAmbiguous {
+				t.Fatalf("detectNPMInvocation(%v) = %+v, want isNPM=%v tool=%q ambiguous=%v", tc.args, got, tc.wantNPM, tc.wantTool, tc.wantAmbiguous)
 			}
 			if len(got.toolArgs) != len(tc.wantArgs) {
 				t.Fatalf("toolArgs = %v, want %v", got.toolArgs, tc.wantArgs)
@@ -46,74 +48,33 @@ func TestDetectNPMInvocation(t *testing.T) {
 	}
 }
 
-func TestScanNPMCLIArgs(t *testing.T) {
-	rejected := []struct {
+func TestPrepareNPMProbeArgs(t *testing.T) {
+	cases := []struct {
 		name string
-		tool string
-		args []string
-	}{
-		{"npm_registry_eq", "npm", []string{"install", "--registry=https://registry.npmjs.org"}},
-		{"npm_registry_sep", "npm", []string{"install", "--registry", "https://npm.corp.internal"}},
-		{"npm_reg_abbrev_eq", "npm", []string{"install", "lodash", "--reg=https://evil.test"}},
-		{"npm_reg_abbrev_sep", "npm", []string{"ci", "--reg", "https://evil.test"}},
-		{"npm_no_registry", "npm", []string{"install", "--no-registry"}},
-		{"npm_empty_scope_registry", "npm", []string{"install", "--:registry=https://evil.test"}},
-		{"npx_leading_registry", "npx", []string{"--yes", "--registry=https://registry.npmjs.org", "semver"}},
-		{"npx_registry_after_package_flag", "npx", []string{"-p", "semver@7.7.2", "--reg=https://evil.test", "semver"}},
-	}
-	for _, tc := range rejected {
-		t.Run("reject_"+tc.name, func(t *testing.T) {
-			if _, err := scanNPMCLIArgs(tc.tool, tc.args); err == nil {
-				t.Fatalf("expected %s %v to be rejected", tc.tool, tc.args)
-			}
-		})
-	}
-
-	allowed := []struct {
-		name        string
-		tool        string
-		args        []string
-		wantForward []string
+		in   []string
+		want []string
 	}{
 		{
-			name:        "npm_after_double_dash",
-			tool:        "npm",
-			args:        []string{"run", "build", "--", "--registry=https://custom.arg"},
-			wantForward: nil,
+			name: "stops_at_double_dash",
+			in:   []string{"run", "build", "--", "--registry=https://script-arg.test"},
+			want: []string{"run", "build"},
 		},
 		{
-			name:        "npx_after_positional_command",
-			tool:        "npx",
-			args:        []string{"--yes", "semver", "--registry=https://tool-arg.test"},
-			wantForward: nil,
+			name: "preserves_all_registry_and_alias_spellings_before_double_dash",
+			in:   []string{"install", "-reg", "https://a.test", "---registry=https://b.test", "--local", "-C", "./sub"},
+			want: []string{"install", "-reg", "https://a.test", "---registry=https://b.test", "--local", "-C", "./sub"},
 		},
 		{
-			name:        "npx_after_double_dash",
-			tool:        "npx",
-			args:        []string{"--yes", "--package=semver@7.7.2", "--", "semver", "--registry=ignored"},
-			wantForward: nil,
-		},
-		{
-			name:        "npm_scoped_registry_flag_allowed",
-			tool:        "npm",
-			args:        []string{"install", "--@team:registry=https://priv.example.test"},
-			wantForward: nil,
-		},
-		{
-			name:        "npm_config_flags_forwarded",
-			tool:        "npm",
-			args:        []string{"--prefix", "./sub", "-C", "./sub2", "--userconfig=/tmp/u.npmrc", "--globalconfig", "/tmp/g.npmrc", "--location=project", "-g", "install"},
-			wantForward: []string{"--prefix=./sub", "--prefix=./sub2", "--userconfig=/tmp/u.npmrc", "--globalconfig=/tmp/g.npmrc", "--location=project", "--global"},
+			name: "drops_workspace_flag_token_only_without_consuming_following_flag",
+			in:   []string{"install", "-w", "-reg", "https://evil.test", "--workspace=apps/web", "--workspaces", "---workspaces"},
+			want: []string{"install", "-reg", "https://evil.test"},
 		},
 	}
-	for _, tc := range allowed {
-		t.Run("allow_"+tc.name, func(t *testing.T) {
-			got, err := scanNPMCLIArgs(tc.tool, tc.args)
-			if err != nil {
-				t.Fatalf("unexpected error for %s %v: %v", tc.tool, tc.args, err)
-			}
-			if strings.Join(got, "|") != strings.Join(tc.wantForward, "|") {
-				t.Fatalf("forwarded = %v, want %v", got, tc.wantForward)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := prepareNPMProbeArgs(tc.in)
+			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Fatalf("prepareNPMProbeArgs(%v) = %v, want %v", tc.in, got, tc.want)
 			}
 		})
 	}
@@ -125,9 +86,9 @@ func TestValidateEffectiveNPMRunConfigStubbed(t *testing.T) {
 
 	t.Run("non_npm_command_skips_public_upstream_restriction", func(t *testing.T) {
 		called := false
-		npmConfigProbeHook = func(context.Context, string, string, []string, []string) (npmEffectiveConfig, string, error) {
+		npmConfigProbeHook = func(context.Context, string, string, []string, []string, string) (npmProbeResult, error) {
 			called = true
-			return npmEffectiveConfig{}, "", nil
+			return npmProbeResult{}, nil
 		}
 		plan, err := validateEffectiveNPMRunConfig(context.Background(), "http://127.0.0.1:9999", []string{"node", "script.js"}, nil)
 		if err != nil || plan.isNPM || plan.lockRoot != "." || called {
@@ -137,9 +98,9 @@ func TestValidateEffectiveNPMRunConfigStubbed(t *testing.T) {
 
 	t.Run("custom_upstream_rejected_before_probe_with_redaction", func(t *testing.T) {
 		called := false
-		npmConfigProbeHook = func(context.Context, string, string, []string, []string) (npmEffectiveConfig, string, error) {
+		npmConfigProbeHook = func(context.Context, string, string, []string, []string, string) (npmProbeResult, error) {
 			called = true
-			return npmEffectiveConfig{}, "", nil
+			return npmProbeResult{}, nil
 		}
 		_, err := validateEffectiveNPMRunConfig(context.Background(), "https://alice:SUPER_SECRET_PASS@npm.corp.internal/repo", []string{"npm", "install"}, nil)
 		if err == nil {
@@ -156,9 +117,27 @@ func TestValidateEffectiveNPMRunConfigStubbed(t *testing.T) {
 		}
 	})
 
+	t.Run("sentinel_mismatch_rejects_cli_override_even_when_public", func(t *testing.T) {
+		npmConfigProbeHook = func(_ context.Context, _, _ string, _ []string, _ []string, _ string) (npmProbeResult, error) {
+			return npmProbeResult{
+				effective: npmEffectiveConfig{Registry: "https://registry.npmjs.org/"},
+				sentinel:  npmEffectiveConfig{Registry: "https://registry.npmjs.org/"},
+				prefix:    "/tmp/proj",
+			}, nil
+		}
+		_, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{"npm", "install", "-reg", "https://registry.npmjs.org/"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "override NPM_CONFIG_REGISTRY") {
+			t.Fatalf("expected CLI override rejection, got %v", err)
+		}
+	})
+
 	t.Run("custom_effective_registry_rejected_with_redaction", func(t *testing.T) {
-		npmConfigProbeHook = func(context.Context, string, string, []string, []string) (npmEffectiveConfig, string, error) {
-			return npmEffectiveConfig{Registry: "https://bob:TOP_SECRET@artifactory.corp.internal/npm/"}, "/tmp/proj", nil
+		npmConfigProbeHook = func(_ context.Context, _, _ string, _ []string, _ []string, sentinel string) (npmProbeResult, error) {
+			return npmProbeResult{
+				effective: npmEffectiveConfig{Registry: "https://bob:TOP_SECRET@artifactory.corp.internal/npm/"},
+				sentinel:  npmEffectiveConfig{Registry: sentinel},
+				prefix:    "/tmp/proj",
+			}, nil
 		}
 		_, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{"npm", "install"}, nil)
 		if err == nil {
@@ -173,8 +152,8 @@ func TestValidateEffectiveNPMRunConfigStubbed(t *testing.T) {
 	})
 
 	t.Run("probe_failure_fails_closed", func(t *testing.T) {
-		npmConfigProbeHook = func(context.Context, string, string, []string, []string) (npmEffectiveConfig, string, error) {
-			return npmEffectiveConfig{}, "", errors.New("probe exploded")
+		npmConfigProbeHook = func(context.Context, string, string, []string, []string, string) (npmProbeResult, error) {
+			return npmProbeResult{}, errors.New("probe exploded")
 		}
 		if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{"npm", "install"}, nil); err == nil {
 			t.Fatal("expected probe error to fail closed")
@@ -182,8 +161,12 @@ func TestValidateEffectiveNPMRunConfigStubbed(t *testing.T) {
 	})
 
 	t.Run("public_registry_accepted_with_prefix", func(t *testing.T) {
-		npmConfigProbeHook = func(context.Context, string, string, []string, []string) (npmEffectiveConfig, string, error) {
-			return npmEffectiveConfig{Registry: "https://REGISTRY.NPMJS.ORG/"}, "/tmp/subproject", nil
+		npmConfigProbeHook = func(_ context.Context, _, _ string, _ []string, _ []string, sentinel string) (npmProbeResult, error) {
+			return npmProbeResult{
+				effective: npmEffectiveConfig{Registry: "https://REGISTRY.NPMJS.ORG/"},
+				sentinel:  npmEffectiveConfig{Registry: sentinel},
+				prefix:    "/tmp/subproject",
+			}, nil
 		}
 		plan, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org/", []string{"npm", "--prefix", "/tmp/subproject", "install"}, nil)
 		if err != nil {
@@ -200,6 +183,11 @@ func TestValidateEffectiveNPMRunConfigRealNPM(t *testing.T) {
 	if err != nil {
 		t.Skip("requires npm")
 	}
+	npxBin, _ := exec.LookPath("npx")
+	if npxBin == "" {
+		npxBin = "npx"
+	}
+
 	baseEnv := func(userCfg, globalCfg string, extra ...string) []string {
 		var env []string
 		for _, e := range os.Environ() {
@@ -252,8 +240,10 @@ func TestValidateEffectiveNPMRunConfigRealNPM(t *testing.T) {
 			t.Fatal(err)
 		}
 		env := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"))
-		if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "--userconfig", customCfg, "install"}, env); err == nil {
-			t.Fatal("expected --userconfig custom registry to be rejected")
+		for _, flag := range []string{"--userconfig", "-userconfig", "---userconfig"} {
+			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, flag, customCfg, "install"}, env); err == nil {
+				t.Fatalf("expected %s custom registry to be rejected", flag)
+			}
 		}
 	})
 
@@ -276,7 +266,101 @@ func TestValidateEffectiveNPMRunConfigRealNPM(t *testing.T) {
 		}
 	})
 
-	t.Run("public_default_with_scoped_private_registry_allowed", func(t *testing.T) {
+	t.Run("cli_registry_flag_variants_rejected_even_when_public", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		env := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"))
+		variants := [][]string{
+			{npmBin, "install", "--registry=https://registry.npmjs.org/"},
+			{npmBin, "install", "--registry", "https://registry.npmjs.org/"},
+			{npmBin, "install", "--reg=https://registry.npmjs.org/"},
+			{npmBin, "install", "--reg", "https://registry.npmjs.org/"},
+			{npmBin, "install", "-reg", "https://registry.npmjs.org/"},
+			{npmBin, "install", "-reg=https://registry.npmjs.org/"},
+			{npmBin, "install", "-registry", "https://registry.npmjs.org/"},
+			{npmBin, "install", "-registry=https://registry.npmjs.org/"},
+			{npmBin, "install", "---registry=https://registry.npmjs.org/"},
+			{npmBin, "install", "---registry", "https://evil.example.invalid/"},
+			{npmBin, "install", "----registry=https://registry.npmjs.org/"},
+			{npmBin, "install", "-w", "-reg", "https://registry.npmjs.org/"},
+		}
+		for _, args := range variants {
+			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", args, env); err == nil {
+				t.Fatalf("expected CLI registry variant %v to be rejected", args[1:])
+			}
+		}
+	})
+
+	t.Run("npx_arbitrary_value_flags_and_ambiguous_registry_flags_rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		env := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"))
+		rejected := [][]string{
+			{npxBin, "--fetch-timeout", "5000", "-reg", "https://registry.npmjs.org/", "semver"},
+			{npxBin, "--user-agent", "custom-agent", "-registry=https://registry.npmjs.org/", "semver"},
+			{npxBin, "--yes", "--package", "semver@7.7.2", "---registry", "https://registry.npmjs.org/", "semver"},
+			{npxBin, "-y", "-p", "semver@7.7.2", "-reg", "https://evil.example.invalid/", "semver"},
+			// Ambiguous invocation without `--` is conservatively rejected.
+			{npxBin, "--yes", "semver", "--registry=https://evil.example.invalid/"},
+		}
+		for _, args := range rejected {
+			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", args, env); err == nil {
+				t.Fatalf("expected npx invocation %v to be rejected", args[1:])
+			}
+		}
+
+		// Properly separated executed-command args after `--` are allowed.
+		if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org",
+			[]string{npxBin, "--yes", "--package=semver@7.7.2", "--", "semver", "--registry=https://ignored.arg"}, env); err != nil {
+			t.Fatalf("expected npx args after `--` to be allowed, got %v", err)
+		}
+	})
+
+	t.Run("local_shorthand_overrides_global_env_for_registry_and_prefix", func(t *testing.T) {
+		// Case A: NPM_CONFIG_GLOBAL=true + --local / -local must inspect project .npmrc and reject custom registry.
+		dirCustom := t.TempDir()
+		t.Chdir(dirCustom)
+		if err := os.WriteFile("package.json", []byte(`{"name":"local-priv","version":"1.0.0"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(".npmrc", []byte("registry=https://local-private.example.invalid/\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		envGlobal := baseEnv(filepath.Join(dirCustom, "u.npmrc"), filepath.Join(dirCustom, "g.npmrc"), "NPM_CONFIG_GLOBAL=true")
+		for _, flag := range []string{"--local", "-local", "--no-global", "--global=false"} {
+			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "install", flag}, envGlobal); err == nil {
+				t.Fatalf("expected NPM_CONFIG_GLOBAL=true with %s to read project .npmrc and reject custom registry", flag)
+			}
+		}
+
+		// Case B: NPM_CONFIG_GLOBAL=true + --local with public project resolves isGlobal=false and project lockRoot.
+		dirPublic := t.TempDir()
+		t.Chdir(dirPublic)
+		if err := os.WriteFile("package.json", []byte(`{"name":"local-pub","version":"1.0.0"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		envGlobalPub := baseEnv(filepath.Join(dirPublic, "u.npmrc"), filepath.Join(dirPublic, "g.npmrc"), "NPM_CONFIG_GLOBAL=true")
+		plan, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "install", "--local"}, envGlobalPub)
+		if err != nil {
+			t.Fatalf("expected public project with --local to succeed, got %v", err)
+		}
+		if plan.isGlobal {
+			t.Fatal("expected isGlobal=false when --local overrides NPM_CONFIG_GLOBAL=true")
+		}
+		wantRoot, _ := filepath.EvalSymlinks(dirPublic)
+		gotRoot, _ := filepath.EvalSymlinks(plan.lockRoot)
+		if wantRoot == "" {
+			wantRoot = dirPublic
+		}
+		if gotRoot == "" {
+			gotRoot = plan.lockRoot
+		}
+		if !strings.EqualFold(filepath.Clean(gotRoot), filepath.Clean(wantRoot)) {
+			t.Fatalf("lockRoot with --local = %q, want %q", gotRoot, wantRoot)
+		}
+	})
+
+	t.Run("public_default_with_scoped_private_registry_and_workspace_allowed", func(t *testing.T) {
 		dir := t.TempDir()
 		sub := filepath.Join(dir, "sub")
 		if err := os.MkdirAll(sub, 0o755); err != nil {
@@ -288,12 +372,12 @@ func TestValidateEffectiveNPMRunConfigRealNPM(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, ".npmrc"), []byte("@team:registry=https://scoped.example.invalid/\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		// Running from subdir resolves parent project root as lockRoot.
+		// Running from subdir resolves parent project root as lockRoot, even with -w.
 		t.Chdir(sub)
 		env := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"))
-		plan, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "install"}, env)
+		plan, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "install", "-w", "sub"}, env)
 		if err != nil {
-			t.Fatalf("expected public default + scoped registry to be allowed, got %v", err)
+			t.Fatalf("expected public default + scoped registry + workspace to be allowed, got %v", err)
 		}
 		wantRoot, _ := filepath.EvalSymlinks(dir)
 		gotRoot, _ := filepath.EvalSymlinks(plan.lockRoot)

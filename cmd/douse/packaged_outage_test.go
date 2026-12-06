@@ -145,24 +145,47 @@ func TestPackagedOutageAndRecovery(t *testing.T) {
 		})
 
 		t.Run("cli_registry_flag_bypass", func(t *testing.T) {
+			for _, flagArgs := range [][]string{
+				{"install", "--registry=https://registry.npmjs.org/"},
+				{"install", "-reg", "https://registry.npmjs.org/"},
+				{"install", "---registry=https://registry.npmjs.org/"},
+			} {
+				t.Chdir(t.TempDir())
+				t.Setenv("npm_config_cache", t.TempDir())
+				if err := os.WriteFile("package.json", []byte(`{"name":"rej","version":"1.0.0","dependencies":{"semver":"7.7.2"}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args := []string{"run", "--data-dir", t.TempDir(), "--"}
+				if runtime.GOOS == "windows" {
+					// Also verify Windows cmd.exe batch-shim unwrapping against the packaged binary.
+					args = append(args, "cmd.exe", "/d", "/c", "npm")
+				} else {
+					args = append(args, npm)
+				}
+				args = append(args, flagArgs...)
+				_, stderr, code := runExec(t, secret, nil, binary, args...)
+				if code != 2 {
+					t.Fatalf("[%s] CLI registry override %v: got exit %d, want 2\nstderr:\n%s", runtime.GOOS, flagArgs, code, stderr)
+				}
+				if _, statErr := os.Stat("node_modules"); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("[%s] node_modules must not exist after CLI registry rejection %v", runtime.GOOS, flagArgs)
+				}
+			}
+		})
+
+		t.Run("global_env_with_local_shorthand_custom_registry", func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			t.Setenv("npm_config_cache", t.TempDir())
-			if err := os.WriteFile("package.json", []byte(`{"name":"rej","version":"1.0.0","dependencies":{"semver":"7.7.2"}}`), 0o600); err != nil {
+			if err := os.WriteFile("package.json", []byte(`{"name":"rej-local","version":"1.0.0","dependencies":{"semver":"7.7.2"}}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"run", "--data-dir", t.TempDir(), "--"}
-			if runtime.GOOS == "windows" {
-				// Also verify Windows cmd.exe batch-shim unwrapping against the packaged binary.
-				args = append(args, "cmd.exe", "/d", "/c", "npm", "install", "--registry=https://registry.npmjs.org/")
-			} else {
-				args = append(args, npm, "install", "--registry=https://registry.npmjs.org/")
+			if err := os.WriteFile(".npmrc", []byte("registry="+trap.URL+"/\n"), 0o600); err != nil {
+				t.Fatal(err)
 			}
-			_, stderr, code := runExec(t, secret, nil, binary, args...)
-			if code != 2 {
-				t.Fatalf("[%s] CLI --registry override: got exit %d, want 2\nstderr:\n%s", runtime.GOOS, code, stderr)
-			}
-			if _, statErr := os.Stat("node_modules"); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("[%s] node_modules must not exist after CLI --registry rejection", runtime.GOOS)
+			env := cleanEnvWithoutRegistry("NPM_CONFIG_GLOBAL=true")
+			_, stderr, code := runExec(t, secret, env, binary, "run", "--data-dir", t.TempDir(), "--", npm, "install", "--local")
+			if code != 2 || trapHits.Load() != 0 {
+				t.Fatalf("[%s] NPM_CONFIG_GLOBAL=true with --local custom .npmrc: got exit %d hits=%d, want exit 2 hits=0\nstderr:\n%s", runtime.GOOS, code, trapHits.Load(), stderr)
 			}
 		})
 	})
