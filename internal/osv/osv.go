@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -87,6 +88,18 @@ type Client struct {
 
 	mu    sync.RWMutex
 	cache map[string]cacheEntry
+
+	httpRequests atomic.Int64
+	cacheHits    atomic.Int64
+}
+
+// Stats returns the cumulative number of outbound OSV HTTP page requests and
+// in-memory TTL cache hits performed by this client.
+func (c *Client) Stats() (httpRequests, cacheHits int64) {
+	if c == nil {
+		return 0, 0
+	}
+	return c.httpRequests.Load(), c.cacheHits.Load()
 }
 
 type queryRequest struct {
@@ -170,6 +183,7 @@ func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, e
 
 	key := pkg + "@" + version
 	if cached, ok := c.getCached(key); ok {
+		c.cacheHits.Add(1)
 		return cached, nil
 	}
 
@@ -212,6 +226,7 @@ func (c *Client) queryPage(ctx context.Context, query queryRequest) (queryRespon
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
+	c.httpRequests.Add(1)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return queryResponse{}, fmt.Errorf("osv: request failed: %w", err)

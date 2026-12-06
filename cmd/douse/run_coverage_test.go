@@ -1,0 +1,554 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/akhilkinnera01/douse/internal/proxy"
+)
+
+type parsedRunSummaryLog struct {
+	Event     string           `json:"event"`
+	ExitCode  int              `json:"exit_code"`
+	Coverage  RunCoverage      `json:"coverage"`
+	Timing    RunTiming        `json:"timing"`
+	Resources RunResources     `json:"resources"`
+	Summary   proxy.RunSummary `json:"summary"`
+}
+
+func parseRunSummaryJSONLog(t *testing.T, stderr string) parsedRunSummaryLog {
+	t.Helper()
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var rec parsedRunSummaryLog
+		if err := json.Unmarshal([]byte(line), &rec); err == nil && rec.Event == "run_summary" {
+			return rec
+		}
+	}
+	t.Fatalf("missing run_summary JSON event in stderr:\n%s", stderr)
+	return parsedRunSummaryLog{}
+}
+
+// TestHelperCoverageChild is a deterministic child process invoked by
+// `douse run` in coverage and state-change tests to exercise real proxy HTTP
+// calls and installed-tree (`node_modules/.package-lock.json`) reconciliation.
+func TestHelperCoverageChild(t *testing.T) {
+	mode := os.Getenv("DOUSE_TEST_COVERAGE_CHILD")
+	if mode == "" {
+		return
+	}
+	reg := strings.TrimRight(os.Getenv("NPM_CONFIG_REGISTRY"), "/")
+	pkg := os.Getenv("DOUSE_TEST_COVERAGE_PKG")
+	ver := os.Getenv("DOUSE_TEST_COVERAGE_VER")
+	sri := os.Getenv("DOUSE_TEST_COVERAGE_SRI")
+	resolved := os.Getenv("DOUSE_TEST_COVERAGE_RESOLVED")
+	if resolved == "" {
+		resolved = fmt.Sprintf("https://registry.npmjs.org/%s/-/%s-%s.tgz", pkg, filepath.Base(pkg), ver)
+	}
+
+	writeTree := func() {
+		nmDir := "node_modules"
+		if err := os.MkdirAll(nmDir, 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "mkdir node_modules: %v\n", err)
+			os.Exit(2)
+		}
+		entry := map[string]any{
+			"version":   ver,
+			"resolved":  resolved,
+			"integrity": sri,
+		}
+		doc := map[string]any{
+			"name":            "coverage-child",
+			"lockfileVersion": 3,
+			"packages": map[string]any{
+				"node_modules/" + pkg: entry,
+			},
+		}
+		raw, _ := json.MarshalIndent(doc, "", "  ")
+		if err := os.WriteFile(filepath.Join(nmDir, ".package-lock.json"), raw, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "write hidden lock: %v\n", err)
+			os.Exit(2)
+		}
+	}
+
+	switch mode {
+	case "fetch_and_install":
+		tarURL := fmt.Sprintf("%s/%s/-/%s-%s.tgz", reg, pkg, filepath.Base(pkg), ver)
+		resp, err := http.Get(tarURL)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fetch %s: %v\n", tarURL, err)
+			os.Exit(2)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			os.Exit(1)
+		}
+		writeTree()
+		os.Exit(0)
+	case "cache_only_install":
+		// Simulates npm satisfying the install purely from its own cache or
+		// existing node_modules without requesting the tarball from Douse.
+		writeTree()
+		os.Exit(0)
+	default:
+		os.Exit(9)
+	}
+}
+
+func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
+	tmp := t.TempDir()
+	cleanTarPath, _ := writeTempTarball(t, tmp, "clean-cov-1.0.0.tgz", "clean-cov", "1.0.0", nil, map[string]string{
+		"index.js": "exports.v = 1;\n",
+	})
+	cleanBytes, err := os.ReadFile(cleanTarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanSRI := sriFromBytes(cleanBytes)
+
+	scriptTarPath, scriptSHA := writeTempTarball(t, tmp, "script-cov-1.0.0.tgz", "script-cov", "1.0.0",
+		map[string]string{"postinstall": "node -e 'console.log(1)'"},
+		map[string]string{"index.js": "exports.v = 1;\n"},
+	)
+	scriptBytes, err := os.ReadFile(scriptTarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptSRI := sriFromBytes(scriptBytes)
+
+	var osvMalware atomic.Bool
+	osvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if osvMalware.Load() && strings.Contains(string(body), `"clean-cov"`) {
+			_, _ = w.Write([]byte(`{"vulns":[{"id":"MAL-2026-9999"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer osvSrv.Close()
+
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/clean-cov":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"name":"clean-cov","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"clean-cov","version":"1.0.0","dist":{"tarball":"%s/clean-cov/-/clean-cov-1.0.0.tgz","integrity":%q}}}}`, upstream.URL, cleanSRI)
+		case "/clean-cov/-/clean-cov-1.0.0.tgz":
+			_, _ = w.Write(cleanBytes)
+		case "/script-cov":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"name":"script-cov","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"script-cov","version":"1.0.0","dist":{"tarball":"%s/script-cov/-/script-cov-1.0.0.tgz","integrity":%q}}}}`, upstream.URL, scriptSRI)
+		case "/script-cov/-/script-cov-1.0.0.tgz":
+			_, _ = w.Write(scriptBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	dataDir := t.TempDir()
+	runChild := func(t *testing.T, workDir, mode, pkg, ver, sri, resolved string, extraFlags ...string) (parsedRunSummaryLog, error) {
+		t.Helper()
+		t.Chdir(workDir)
+		t.Setenv("DOUSE_TEST_COVERAGE_CHILD", mode)
+		t.Setenv("DOUSE_TEST_COVERAGE_PKG", pkg)
+		t.Setenv("DOUSE_TEST_COVERAGE_VER", ver)
+		t.Setenv("DOUSE_TEST_COVERAGE_SRI", sri)
+		t.Setenv("DOUSE_TEST_COVERAGE_RESOLVED", resolved)
+
+		args := []string{
+			"run",
+			"--upstream", upstream.URL,
+			"--allow-private-upstream",
+			"--data-dir", dataDir,
+			"--osv=true",
+			"--osv-url", osvSrv.URL,
+			"--log-format", "json",
+		}
+		args = append(args, extraFlags...)
+		args = append(args, "--", os.Args[0], "-test.run=^TestHelperCoverageChild$")
+		var out, errBuf bytes.Buffer
+		err := run(args, &out, &errBuf)
+		return parseRunSummaryJSONLog(t, errBuf.String()), err
+	}
+
+	// 1. Cold CAS run: freshly evaluated under current policy.
+	rec, err := runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "")
+	if err != nil {
+		t.Fatalf("cold run failed: %v", err)
+	}
+	if rec.Coverage.InstalledTreeSource != "node_modules/.package-lock.json" ||
+		rec.Coverage.InstalledArtifacts != 1 ||
+		rec.Coverage.InstalledEvaluatedCurrent != 1 ||
+		rec.Coverage.InstalledEvaluatedFresh != 1 ||
+		rec.Coverage.InstalledEvaluatedWarmCAS != 0 ||
+		rec.Coverage.InstalledPriorVerdict != 0 ||
+		rec.Coverage.InstalledUnobserved != 0 {
+		t.Fatalf("unexpected cold coverage: %+v", rec.Coverage)
+	}
+	if rec.Summary.Telemetry.TarballUpstreamFetches != 1 || rec.Summary.Telemetry.OSVHTTPRequests < 1 {
+		t.Fatalf("expected cold telemetry counts, got %+v", rec.Summary.Telemetry)
+	}
+
+	// 2. Warm CAS run (cold npm cache): tarball & fingerprint reused from CAS,
+	//    but re-evaluated under current policy/OSV/approvals (prior_verdict_reused=0).
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "")
+	if err != nil {
+		t.Fatalf("warm CAS run failed: %v", err)
+	}
+	if rec.Coverage.InstalledArtifacts != 1 ||
+		rec.Coverage.InstalledEvaluatedCurrent != 1 ||
+		rec.Coverage.InstalledEvaluatedFresh != 0 ||
+		rec.Coverage.InstalledEvaluatedWarmCAS != 1 ||
+		rec.Coverage.InstalledPriorVerdict != 0 ||
+		rec.Coverage.InstalledUnobserved != 0 {
+		t.Fatalf("unexpected warm CAS coverage: %+v", rec.Coverage)
+	}
+	if rec.Summary.Metrics.CacheHits != 1 || rec.Summary.Telemetry.TarballCacheHits != 1 || rec.Summary.Telemetry.TarballUpstreamFetches != 0 {
+		t.Fatalf("expected warm CAS cache hit telemetry, got metrics=%+v tel=%+v", rec.Summary.Metrics, rec.Summary.Telemetry)
+	}
+
+	// 3. Warm npm cache / existing node_modules (child never fetches from Douse,
+	//    even though Douse CAS holds clean-cov@1.0.0): MUST report unobserved=1.
+	rec, err = runChild(t, t.TempDir(), "cache_only_install", "clean-cov", "1.0.0", cleanSRI, "")
+	if err != nil {
+		t.Fatalf("cache-only run failed: %v", err)
+	}
+	if rec.Coverage.InstalledArtifacts != 1 ||
+		rec.Coverage.InstalledEvaluatedCurrent != 0 ||
+		rec.Coverage.InstalledEvaluatedFresh != 0 ||
+		rec.Coverage.InstalledEvaluatedWarmCAS != 0 ||
+		rec.Coverage.InstalledPriorVerdict != 0 ||
+		rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("warm npm cache hit must be reported as unobserved, got %+v", rec.Coverage)
+	}
+
+	// 4. Tampered integrity in node_modules/.package-lock.json must be unobserved
+	//    even when Douse served clean-cov@1.0.0 with a different digest.
+	tamperedSRI := sriFromBytes([]byte("different-bytes"))
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", tamperedSRI, "")
+	if err != nil {
+		t.Fatalf("tampered-lock run failed: %v", err)
+	}
+	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("mismatched digest in installed tree must be unobserved, got %+v", rec.Coverage)
+	}
+
+	// 5. Scoped/non-public registry resolved URL must be reported as unobserved.
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "https://npm.pkg.github.com/clean-cov/-/clean-cov-1.0.0.tgz")
+	if err != nil {
+		t.Fatalf("scoped-url run failed: %v", err)
+	}
+	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("non-public registry entry must be unobserved, got %+v", rec.Coverage)
+	}
+
+	// 6. OSV advisory state change against warm CAS:
+	//    When OSV later flags clean-cov@1.0.0 as MAL-2026-9999, warm CAS MUST
+	//    quarantine it immediately instead of reusing the prior allow verdict.
+	osvMalware.Store(true)
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "")
+	var ec exitCodeError
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected exit code 1 when OSV flags warm CAS artifact, got err=%v summary=%+v", err, rec.Summary)
+	}
+	if rec.Summary.Metrics.CacheHits != 1 || rec.Summary.UnresolvedQuarantines != 1 || rec.Coverage.ObservedQuarantined != 1 {
+		t.Fatalf("expected warm CAS OSV malware quarantine, got metrics=%+v cov=%+v", rec.Summary.Metrics, rec.Coverage)
+	}
+
+	// Withdraw the OSV advisory -> warm CAS recovers on the next run.
+	osvMalware.Store(false)
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "")
+	if err != nil {
+		t.Fatalf("warm CAS recovery after OSV withdrawal failed: %v", err)
+	}
+	if rec.Summary.Metrics.CacheHits != 1 || rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledUnobserved != 0 {
+		t.Fatalf("unexpected post-withdrawal warm CAS coverage: %+v", rec.Coverage)
+	}
+
+	// 7. Policy change against warm CAS:
+	//    a) Blocklist policy added for previously allowed warm CAS artifact.
+	blockPolicyPath := filepath.Join(t.TempDir(), "block.json")
+	if err := os.WriteFile(blockPolicyPath, []byte(`{"blocked_packages":["clean-cov@1.0.0"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "", "--policy", blockPolicyPath)
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected blocklist policy change to quarantine warm CAS artifact, got err=%v", err)
+	}
+	if rec.Summary.Metrics.CacheHits != 1 || rec.Summary.UnresolvedQuarantines != 1 {
+		t.Fatalf("expected warm CAS blocklist quarantine, got %+v", rec.Summary)
+	}
+
+	//    b) Profile tightening + Approval grant & revoke against warm CAS:
+	//       Admit script-cov@1.0.0 into CAS under audit-only, then enforce strict.
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "script-cov", "1.0.0", scriptSRI, "", "--profile", "audit-only")
+	if err != nil {
+		t.Fatalf("audit-only seed for script-cov failed: %v", err)
+	}
+	if rec.Coverage.InstalledEvaluatedFresh != 1 {
+		t.Fatalf("expected fresh audit-only install, got %+v", rec.Coverage)
+	}
+	// Switching to --profile strict against the same warm CAS must quarantine it.
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "script-cov", "1.0.0", scriptSRI, "", "--profile", "strict")
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected strict profile to quarantine warm CAS script-cov, got err=%v", err)
+	}
+	if rec.Summary.Metrics.CacheHits != 1 || rec.Summary.UnresolvedQuarantines != 1 {
+		t.Fatalf("expected warm CAS strict quarantine, got %+v", rec.Summary)
+	}
+
+	// Grant SHA-512 approval -> same warm CAS under strict becomes ALLOW_APPROVED.
+	var appOut, appErr bytes.Buffer
+	if err := run([]string{"approve", "script-cov@1.0.0", "--sha512", scriptSHA, "--data-dir", dataDir, "--reason", "test approval"}, &appOut, &appErr); err != nil {
+		t.Fatalf("douse approve failed: %v\n%s", err, appErr.String())
+	}
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "script-cov", "1.0.0", scriptSRI, "", "--profile", "strict")
+	if err != nil {
+		t.Fatalf("approved warm CAS install failed: %v", err)
+	}
+	if rec.Summary.Metrics.CacheHits != 1 || rec.Summary.Metrics.Approvals != 1 || rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledUnobserved != 0 {
+		t.Fatalf("expected warm CAS ALLOW_APPROVED coverage, got metrics=%+v cov=%+v", rec.Summary.Metrics, rec.Coverage)
+	}
+
+	// Revoke approval -> same warm CAS under strict immediately quarantines again.
+	appOut.Reset()
+	appErr.Reset()
+	if err := run([]string{"revoke", "script-cov@1.0.0", "--data-dir", dataDir}, &appOut, &appErr); err != nil {
+		t.Fatalf("douse revoke failed: %v\n%s", err, appErr.String())
+	}
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "script-cov", "1.0.0", scriptSRI, "", "--profile", "strict")
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected revoked warm CAS artifact to quarantine again, got err=%v", err)
+	}
+	if rec.Summary.Metrics.CacheHits != 1 || rec.Summary.UnresolvedQuarantines != 1 {
+		t.Fatalf("expected warm CAS post-revoke quarantine, got %+v", rec.Summary)
+	}
+}
+
+func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
+	npm, err := exec.LookPath("npm")
+	if err != nil {
+		t.Skip("requires npm")
+	}
+	t.Setenv("NPM_CONFIG_REGISTRY", "https://registry.npmjs.org/")
+	t.Setenv("npm_config_registry", "https://registry.npmjs.org/")
+	t.Setenv("npm_config_audit", "false")
+	t.Setenv("npm_config_fund", "false")
+	t.Setenv("npm_config_fetch_retries", "0")
+	t.Setenv("npm_config_ignore_scripts", "true")
+	t.Setenv("npm_config_globalconfig", filepath.Join(t.TempDir(), "global.npmrc"))
+
+	pubTar, pubSRI := buildTestTarball(t, "cov-pub", "1.0.0", nil, nil)
+	scopedTar, scopedSRI := buildTestTarball(t, "@priv/cov-scoped", "1.0.0", nil, nil)
+
+	pubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cov-pub":
+			w.Header().Set("Content-Type", "application/json")
+			origin := "http://" + r.Host
+			if r.Header.Get("X-Douse-Test-Public-Registry") == "1" {
+				origin = "https://registry.npmjs.org"
+			}
+			fmt.Fprintf(w, `{"name":"cov-pub","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"cov-pub","version":"1.0.0","dist":{"tarball":"%s/cov-pub/-/cov-pub-1.0.0.tgz","integrity":%q}}}}`, origin, pubSRI)
+		case "/cov-pub/-/cov-pub-1.0.0.tgz":
+			_, _ = w.Write(pubTar)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer pubSrv.Close()
+
+	scopedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@priv/cov-scoped", "/@priv%2fcov-scoped", "/@priv%2Fcov-scoped":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"name":"@priv/cov-scoped","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"@priv/cov-scoped","version":"1.0.0","dist":{"tarball":"%s/@priv/cov-scoped/-/cov-scoped-1.0.0.tgz","integrity":%q}}}}`, "http://"+r.Host, scopedSRI)
+		case "/@priv/cov-scoped/-/cov-scoped-1.0.0.tgz":
+			_, _ = w.Write(scopedTar)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer scopedSrv.Close()
+
+	var osvFlagged atomic.Bool
+	osvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if osvFlagged.Load() && strings.Contains(string(body), `"cov-pub"`) {
+			_, _ = w.Write([]byte(`{"vulns":[{"id":"MAL-2026-8888"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer osvSrv.Close()
+
+	withMockPublicNPMUpstream(t, pubSrv)
+
+	userConfig := filepath.Join(t.TempDir(), "user.npmrc")
+	npmrc := "registry=https://registry.npmjs.org/\n@priv:registry=" + scopedSrv.URL + "/\n"
+	if err := os.WriteFile(userConfig, []byte(npmrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("npm_config_userconfig", userConfig)
+
+	pkgJSON := `{"name":"cov-matrix","version":"1.0.0","private":true,"dependencies":{"cov-pub":"1.0.0","@priv/cov-scoped":"1.0.0"}}`
+
+	// Seed a canonical pinned package-lock.json (with canonical
+	// https://registry.npmjs.org/... resolved URLs, matching standard repos)
+	// plus a primed npm cache and a primed Douse CAS.
+	seedDir := t.TempDir()
+	warmNPMCache := t.TempDir()
+	warmCASDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(seedDir, "package.json"), []byte(pkgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDouseNPM := func(t *testing.T, workDir, npmCache, casDir string, npmArgs ...string) (parsedRunSummaryLog, error) {
+		t.Helper()
+		t.Chdir(workDir)
+		t.Setenv("npm_config_cache", npmCache)
+		args := []string{
+			"run",
+			"--data-dir", casDir,
+			"--osv=true",
+			"--osv-url", osvSrv.URL,
+			"--log-format", "json",
+			"--", npm,
+		}
+		args = append(args, npmArgs...)
+		var out, errBuf bytes.Buffer
+		err := run(args, &out, &errBuf)
+		return parseRunSummaryJSONLog(t, errBuf.String()), err
+	}
+
+	seedRec, err := runDouseNPM(t, seedDir, warmNPMCache, warmCASDir, "install")
+	if err != nil {
+		t.Fatalf("seed install failed: %v", err)
+	}
+	if seedRec.Coverage.InstalledArtifacts != 2 || seedRec.Coverage.InstalledEvaluatedFresh != 1 || seedRec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("seed coverage mismatch (expected 1 public fresh + 1 scoped unobserved): %+v", seedRec.Coverage)
+	}
+	omittedResolvedLock, err := os.ReadFile(filepath.Join(seedDir, "package-lock.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Construct the canonical npm-generated lockfile form (same pinned graph,
+	// with canonical https://registry.npmjs.org/ resolved URL on cov-pub).
+	var lockDoc map[string]any
+	if err := json.Unmarshal(omittedResolvedLock, &lockDoc); err != nil {
+		t.Fatal(err)
+	}
+	pkgsMap := lockDoc["packages"].(map[string]any)
+	covPubEntry := pkgsMap["node_modules/cov-pub"].(map[string]any)
+	covPubEntry["resolved"] = "https://registry.npmjs.org/cov-pub/-/cov-pub-1.0.0.tgz"
+	canonicalLock, err := json.MarshalIndent(lockDoc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newCheckout := func(t *testing.T, lockBytes []byte) string {
+		t.Helper()
+		d := t.TempDir()
+		if err := os.WriteFile(filepath.Join(d, "package.json"), []byte(pkgJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "package-lock.json"), lockBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
+	// Mode 1: cold npm / cold CAS (`npm ci` with canonical lockfile)
+	rec, err := runDouseNPM(t, newCheckout(t, canonicalLock), t.TempDir(), t.TempDir(), "ci")
+	if err != nil {
+		t.Fatalf("cold_npm_cold_cas npm ci failed: %v", err)
+	}
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedFresh != 1 || rec.Coverage.InstalledEvaluatedWarmCAS != 0 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("cold_npm_cold_cas coverage mismatch: %+v", rec.Coverage)
+	}
+
+	// Mode 2: cold npm / warm CAS (`npm ci` with canonical lockfile)
+	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), t.TempDir(), warmCASDir, "ci")
+	if err != nil {
+		t.Fatalf("cold_npm_warm_cas npm ci failed: %v", err)
+	}
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedFresh != 0 || rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("cold_npm_warm_cas coverage mismatch: %+v", rec.Coverage)
+	}
+
+	// Mode 3: warm npm / cold CAS (`npm ci` with canonical lockfile) -> pacote
+	// short-circuits via cacache by digest when resolved + integrity are set!
+	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), warmNPMCache, t.TempDir(), "ci")
+	if err != nil {
+		t.Fatalf("warm_npm_cold_cas npm ci failed: %v", err)
+	}
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 2 {
+		t.Fatalf("warm_npm_cold_cas must report all 2 unobserved: %+v", rec.Coverage)
+	}
+
+	// Mode 4: warm npm / warm CAS (`npm ci` with canonical lockfile) -> npm still
+	// skips Douse; coverage MUST report unobserved=2 (never inferred from cache).
+	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), warmNPMCache, warmCASDir, "ci")
+	if err != nil {
+		t.Fatalf("warm_npm_warm_cas npm ci failed: %v", err)
+	}
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 2 {
+		t.Fatalf("warm_npm_warm_cas must report all 2 unobserved (never inferred from cache): %+v", rec.Coverage)
+	}
+
+	// Mode 4b: warm npm / warm CAS with Douse-omitted `resolved` lockfile ->
+	// pacote cannot short-circuit without `resolved`, so npm still routes the
+	// public tarball through Douse and gets re-evaluated under current policy.
+	rec, err = runDouseNPM(t, newCheckout(t, omittedResolvedLock), warmNPMCache, warmCASDir, "ci")
+	if err != nil {
+		t.Fatalf("warm_npm_warm_cas (omitted resolved) npm ci failed: %v", err)
+	}
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("warm_npm_warm_cas (omitted resolved) coverage mismatch: %+v", rec.Coverage)
+	}
+
+	// Mode 5: repeat install with existing node_modules (`npm install` on seedDir)
+	rec, err = runDouseNPM(t, seedDir, warmNPMCache, warmCASDir, "install")
+	if err != nil {
+		t.Fatalf("repeat_existing_node_modules failed: %v", err)
+	}
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 2 {
+		t.Fatalf("repeat existing node_modules must report all 2 unobserved: %+v", rec.Coverage)
+	}
+
+	// OSV advisory flip: blocks cold_npm_warm_cas, whereas warm_npm_warm_cas
+	// with canonical lockfile bypasses Douse via npm's cache and is truthfully
+	// audited as unobserved=2.
+	osvFlagged.Store(true)
+	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), t.TempDir(), warmCASDir, "ci")
+	if err == nil {
+		t.Fatalf("expected OSV malware advisory to block cold_npm_warm_cas npm ci, got coverage=%+v", rec.Coverage)
+	}
+	if rec.Summary.UnresolvedQuarantines != 1 || rec.Coverage.ObservedQuarantined != 1 {
+		t.Fatalf("expected quarantine recorded for OSV-flagged warm CAS package, got summary=%+v cov=%+v", rec.Summary, rec.Coverage)
+	}
+	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), warmNPMCache, warmCASDir, "ci")
+	if err != nil {
+		t.Fatalf("warm_npm_warm_cas should complete from npm cache and audit unobserved, got %v", err)
+	}
+	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 2 {
+		t.Fatalf("warm_npm_warm_cas after OSV flip must truthfully report unobserved=2, got %+v", rec.Coverage)
+	}
+}
