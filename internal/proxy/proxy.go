@@ -722,6 +722,7 @@ func validatePkgName(raw string) (string, error) {
 }
 
 func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg string) {
+	attemptSeq := s.nextRunAttemptSeq()
 	baseURL, err := s.resolveBaseURL(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -752,6 +753,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 				if r.Method != http.MethodHead {
 					_, _ = w.Write(entry.rewritten)
 				}
+				s.clearPackumentRefusal(pkg, attemptSeq)
 				return
 			}
 			if entry.etag != "" {
@@ -771,7 +773,9 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	if err := s.rebuildRecordedMarks(pkg); err != nil {
 		s.logger.Error("failed to read the malware advisories on record for a packument", "pkg", pkg, "fail_mode", s.cfg.FailMode, "error", err)
 		if s.cfg.FailMode == FailClosed {
-			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("durable decisions for %s could not be read (fail-closed)", pkg))
+			msg := fmt.Sprintf("durable decisions for %s could not be read (fail-closed)", pkg)
+			s.recordPackumentRefusal(pkg, &httpStatusError{code: http.StatusInternalServerError, msg: msg}, attemptSeq)
+			writeJSONError(w, http.StatusInternalServerError, msg)
 			return
 		}
 	}
@@ -795,6 +799,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	}
 	rawBody, upMeta, releaseMem, err := s.fetchPackumentBudgeted(r.Context(), pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
 	if err != nil {
+		s.recordPackumentRefusal(pkg, err, attemptSeq)
 		s.writeUpstreamError(w, err)
 		return
 	}
@@ -820,6 +825,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		if r.Method != http.MethodHead {
 			_, _ = w.Write(staleEntry.rewritten)
 		}
+		s.clearPackumentRefusal(pkg, attemptSeq)
 		return
 	}
 
@@ -832,6 +838,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	)
 	rawBody = nil
 	if err != nil {
+		s.recordPackumentRefusal(pkg, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}, attemptSeq)
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -868,37 +875,67 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(rewritten)
 	}
+	s.clearPackumentRefusal(pkg, attemptSeq)
 }
 
 func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file string) {
+	attemptSeq := s.nextRunAttemptSeq()
 	meta, err := s.getOrFetchPackument(r.Context(), pkg, r.Header)
 	if err != nil {
+		s.recordRunRefusal(artifactIdentity{
+			registry:    s.upstreamOrigin,
+			pkg:         pkg,
+			tarballFile: file,
+		}, err, attemptSeq)
 		s.writeUpstreamError(w, err)
 		return
 	}
+	s.clearPackumentRefusal(pkg, attemptSeq)
 
 	vm, ok := findVersionByTarballFile(meta, file)
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, fmt.Sprintf("tarball %q not found for %s", file, pkg))
+		nfErr := &httpStatusError{
+			code: http.StatusNotFound,
+			msg:  fmt.Sprintf("tarball %q not found for %s", file, pkg),
+		}
+		s.recordRunRefusal(artifactIdentity{
+			registry:    s.upstreamOrigin,
+			pkg:         pkg,
+			tarballFile: file,
+		}, nfErr, attemptSeq)
+		s.writeUpstreamError(w, nfErr)
 		return
+	}
+
+	tarballID := artifactIdentity{
+		registry:    s.upstreamOrigin,
+		pkg:         pkg,
+		version:     vm.version,
+		tarballFile: file,
+		integrity:   vm.integrity,
+		shasum:      vm.shasum,
 	}
 
 	authScope := authScopeHash(r.Header)
 	authHeaders := cloneAuthHeaders(r.Header)
+	delivered := r.Method != http.MethodHead
 
 	// Fast-path CAS check before singleflight when we can identify the stored SHA-512.
 	if cachedSHA := s.lookupCachedSHA512(pkg, vm); cachedSHA != "" {
 		res, hit, err := s.tryServeFromCAS(r.Context(), pkg, vm, cachedSHA, meta, authHeaders, authScope, true)
 		if err != nil {
-			s.recordRunRefusal(pkg, vm.version, err)
+			s.recordRunRefusal(tarballID, err, attemptSeq)
 			s.writeUpstreamError(w, err)
 			return
 		}
 		if hit {
 			s.metrics.cacheHits.Add(1)
 			s.incrementDecisionMetric(res.decision.Decision)
-			s.recordRunEvent(res)
-			s.writeTarballResponse(w, r, res)
+			if err := s.writeTarballResponse(w, r, res); err != nil {
+				s.recordRunRefusal(tarballID, err, attemptSeq)
+				return
+			}
+			s.recordRunEvent(res, vm, file, delivered, attemptSeq)
 			return
 		}
 	}
@@ -916,15 +953,18 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		s.metrics.singleflightShared.Add(1)
 	}
 	if err != nil {
-		s.recordRunRefusal(pkg, vm.version, err)
+		s.recordRunRefusal(tarballID, err, attemptSeq)
 		s.writeUpstreamError(w, err)
 		return
 	}
 
 	res := val.(tarballEvalResult)
 	s.incrementDecisionMetric(res.decision.Decision)
-	s.recordRunEvent(res)
-	s.writeTarballResponse(w, r, res)
+	if err := s.writeTarballResponse(w, r, res); err != nil {
+		s.recordRunRefusal(tarballID, err, attemptSeq)
+		return
+	}
+	s.recordRunEvent(res, vm, file, delivered, attemptSeq)
 }
 
 func wantsPrometheusMetrics(r *http.Request) bool {
