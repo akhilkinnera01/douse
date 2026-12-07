@@ -17,15 +17,17 @@ import (
 )
 
 const (
-	defaultSlowCheckAfter       = 3 * time.Second
-	maxRunSummaryItems          = 256
-	maxTrackedRunHashes         = 4096
-	maxTrackedCoverageArtifacts = 16384
-	maxRunRefusalMsgBytes       = 512
-	maxRunShortFieldBytes       = 256
-	maxRunForensicLines         = 16
-	maxRunFlowFindings          = 16
-	maxRunChangedBinaries       = 32
+	defaultSlowCheckAfter              = 3 * time.Second
+	maxRunSummaryItems                 = 256
+	maxTrackedRunHashes                = 4096
+	maxTrackedCoverageArtifacts        = 16384
+	maxTrackedCoverageAuthScopes       = maxTrackedCoverageArtifacts * 2
+	maxTrackedQuarantinedScopesPerItem = 16
+	maxRunRefusalMsgBytes              = 512
+	maxRunShortFieldBytes              = 256
+	maxRunForensicLines                = 16
+	maxRunFlowFindings                 = 16
+	maxRunChangedBinaries              = 32
 )
 
 // ArtifactCoverageKind classifies how Douse observed a distinct package
@@ -294,37 +296,43 @@ type observedRegistryEntry struct {
 	ambiguous bool // true if >1 distinct authScope delivered the same (registry, pkg, version, digest)
 }
 
+type quarantinedAuthScopes struct {
+	scopes    map[string]struct{}
+	saturated bool // true once per-artifact or global auth-scope cap is hit; conservatively retained in O(1) memory
+}
+
 type runSummaryTracker struct {
 	nextSeq atomic.Uint64
 
-	mu                      sync.Mutex
-	tarballDecisions        int
-	osvAnswered             int
-	osvUnavailable          int
-	osvDisabled             int
-	quarantined             map[[32]byte]trackedRunEvent
-	quarantinedOrder        [][32]byte
-	overflowQuarantined     map[[32]byte]uint64
-	quarantinedOverflow     int
-	warned                  map[[32]byte]trackedRunEvent
-	warnedOrder             [][32]byte
-	overflowWarned          map[[32]byte]struct{}
-	warnedOverflow          int
-	refusals                map[[32]byte]trackedRunRefusal
-	refusalOrder            [][32]byte
-	overflowRefusals        map[[32]byte]uint64
-	refusalOverflow         int
-	recoveredRefusals       int
-	seqByKey                map[[32]byte]uint64
-	seqRing                 [][32]byte
-	seqRingCursor           int
-	evictedSeqWatermark     uint64
-	observedPrimary         map[[32]byte]ArtifactCoverageKind
-	observedByAuth          map[[32]byte]ArtifactCoverageKind
-	observedLookup          map[[32]byte]observedRegistryEntry
-	observedQuarantined     map[[32]byte]struct{}
-	observedQuarantinedAuth map[[32]byte]map[string]struct{}
-	coverageTruncated       bool
+	mu                            sync.Mutex
+	tarballDecisions              int
+	osvAnswered                   int
+	osvUnavailable                int
+	osvDisabled                   int
+	quarantined                   map[[32]byte]trackedRunEvent
+	quarantinedOrder              [][32]byte
+	overflowQuarantined           map[[32]byte]uint64
+	quarantinedOverflow           int
+	warned                        map[[32]byte]trackedRunEvent
+	warnedOrder                   [][32]byte
+	overflowWarned                map[[32]byte]struct{}
+	warnedOverflow                int
+	refusals                      map[[32]byte]trackedRunRefusal
+	refusalOrder                  [][32]byte
+	overflowRefusals              map[[32]byte]uint64
+	refusalOverflow               int
+	recoveredRefusals             int
+	seqByKey                      map[[32]byte]uint64
+	seqRing                       [][32]byte
+	seqRingCursor                 int
+	evictedSeqWatermark           uint64
+	observedPrimary               map[[32]byte]ArtifactCoverageKind
+	observedByAuth                map[[32]byte]ArtifactCoverageKind
+	observedLookup                map[[32]byte]observedRegistryEntry
+	observedQuarantined           map[[32]byte]struct{}
+	observedQuarantinedAuth       map[[32]byte]quarantinedAuthScopes
+	observedQuarantinedAuthScopes int
+	coverageTruncated             bool
 }
 
 func newRunSummaryTracker() *runSummaryTracker {
@@ -340,7 +348,7 @@ func newRunSummaryTracker() *runSummaryTracker {
 		observedByAuth:          make(map[[32]byte]ArtifactCoverageKind),
 		observedLookup:          make(map[[32]byte]observedRegistryEntry),
 		observedQuarantined:     make(map[[32]byte]struct{}),
-		observedQuarantinedAuth: make(map[[32]byte]map[string]struct{}),
+		observedQuarantinedAuth: make(map[[32]byte]quarantinedAuthScopes),
 	}
 }
 
@@ -378,22 +386,60 @@ func (t *runSummaryTracker) recordObservedCoverageLocked(id artifactIdentity, de
 	}
 
 	markRegQuarantine := func(rk [32]byte) {
-		scopes := t.observedQuarantinedAuth[rk]
-		if scopes == nil {
-			if len(t.observedQuarantinedAuth) >= maxTrackedCoverageArtifacts*2 {
+		st, exists := t.observedQuarantinedAuth[rk]
+		if exists {
+			if st.saturated {
+				return
+			}
+			if _, seen := st.scopes[scope]; seen {
+				return
+			}
+			if len(st.scopes) >= maxTrackedQuarantinedScopesPerItem || t.observedQuarantinedAuthScopes >= maxTrackedCoverageAuthScopes {
+				t.observedQuarantinedAuthScopes -= len(st.scopes)
+				st.scopes = nil
+				st.saturated = true
+				t.observedQuarantinedAuth[rk] = st
 				t.coverageTruncated = true
 				return
 			}
-			scopes = make(map[string]struct{}, 1)
-			t.observedQuarantinedAuth[rk] = scopes
+			if st.scopes == nil {
+				st.scopes = make(map[string]struct{}, 1)
+			}
+			st.scopes[scope] = struct{}{}
+			t.observedQuarantinedAuth[rk] = st
+			t.observedQuarantinedAuthScopes++
+			return
 		}
-		scopes[scope] = struct{}{}
+		if len(t.observedQuarantinedAuth) >= maxTrackedCoverageArtifacts*2 {
+			if prev, ok := t.observedLookup[rk]; ok {
+				prev.ambiguous = true
+				t.observedLookup[rk] = prev
+			}
+			t.coverageTruncated = true
+			return
+		}
+		if t.observedQuarantinedAuthScopes >= maxTrackedCoverageAuthScopes {
+			t.observedQuarantinedAuth[rk] = quarantinedAuthScopes{saturated: true}
+			t.coverageTruncated = true
+			return
+		}
+		t.observedQuarantinedAuth[rk] = quarantinedAuthScopes{
+			scopes: map[string]struct{}{scope: {}},
+		}
+		t.observedQuarantinedAuthScopes++
 	}
 	clearRegQuarantine := func(rk [32]byte) {
-		if scopes := t.observedQuarantinedAuth[rk]; scopes != nil {
-			delete(scopes, scope)
-			if len(scopes) == 0 {
+		st, exists := t.observedQuarantinedAuth[rk]
+		if !exists || st.saturated {
+			return
+		}
+		if _, seen := st.scopes[scope]; seen {
+			delete(st.scopes, scope)
+			t.observedQuarantinedAuthScopes--
+			if len(st.scopes) == 0 {
 				delete(t.observedQuarantinedAuth, rk)
+			} else {
+				t.observedQuarantinedAuth[rk] = st
 			}
 		}
 	}
@@ -437,18 +483,10 @@ func (t *runSummaryTracker) recordObservedCoverageLocked(id artifactIdentity, de
 	if cacheHit {
 		kind = CoverageEvaluatedWarmCAS
 	}
-	if prev, exists := t.observedPrimary[primaryKey]; exists {
-		merged := mergeCoverageKind(prev, kind)
-		t.observedPrimary[primaryKey] = merged
-		t.observedByAuth[primaryKey] = merged
-	} else if len(t.observedPrimary) >= maxTrackedCoverageArtifacts {
-		t.coverageTruncated = true
-		return
-	} else {
-		t.observedPrimary[primaryKey] = kind
-		t.observedByAuth[primaryKey] = kind
-	}
 
+	// Always update registry-level lookup entries before enforcing per-auth
+	// map insertion limits so capacity exhaustion can never hide a conflicting
+	// auth context for an already-tracked artifact.
 	updateRegLookup := func(rk [32]byte) {
 		if prev, exists := t.observedLookup[rk]; exists {
 			if prev.authScope != scope {
@@ -467,6 +505,24 @@ func (t *runSummaryTracker) recordObservedCoverageLocked(id artifactIdentity, de
 		}
 	}
 	updateRegLookup(regPrimaryKey)
+	if altTok != "" {
+		updateRegLookup(coverageRegistryDigestKey(reg, id.pkg, id.version, altTok))
+	}
+
+	if prev, exists := t.observedPrimary[primaryKey]; exists {
+		merged := mergeCoverageKind(prev, kind)
+		t.observedPrimary[primaryKey] = merged
+		t.observedByAuth[primaryKey] = merged
+	} else if len(t.observedPrimary) >= maxTrackedCoverageArtifacts {
+		t.coverageTruncated = true
+	} else {
+		t.observedPrimary[primaryKey] = kind
+		if len(t.observedByAuth) < maxTrackedCoverageArtifacts*2 {
+			t.observedByAuth[primaryKey] = kind
+		} else {
+			t.coverageTruncated = true
+		}
+	}
 
 	if altTok != "" {
 		altAuthKey := coverageArtifactKey(reg, scope, id.pkg, id.version, altTok)
@@ -477,7 +533,6 @@ func (t *runSummaryTracker) recordObservedCoverageLocked(id artifactIdentity, de
 		} else {
 			t.coverageTruncated = true
 		}
-		updateRegLookup(coverageRegistryDigestKey(reg, id.pkg, id.version, altTok))
 	}
 }
 
@@ -970,12 +1025,15 @@ func (s *Server) LookupObservedArtifact(registryOrigin, pkg, version, sha512Hex,
 	t := s.runTracker
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.coverageTruncated {
+		return CoverageUnobserved, false
+	}
 	var matched bool
 	var matchedAuth string
 	var matchedKind ArtifactCoverageKind
 	for _, tok := range tokens {
 		rk := coverageRegistryDigestKey(reg, pkg, version, tok)
-		if len(t.observedQuarantinedAuth[rk]) > 0 {
+		if qst, qok := t.observedQuarantinedAuth[rk]; qok && (qst.saturated || len(qst.scopes) > 0) {
 			return CoverageUnobserved, false
 		}
 		entry, ok := t.observedLookup[rk]
@@ -1037,6 +1095,9 @@ func (s *Server) LookupObservedArtifactInAuthScope(registryOrigin, authScope, pk
 	t := s.runTracker
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.coverageTruncated {
+		return CoverageUnobserved, false
+	}
 	var matched bool
 	var matchedKind ArtifactCoverageKind
 	for _, tok := range tokens {

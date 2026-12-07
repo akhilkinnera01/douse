@@ -325,11 +325,10 @@ func printRunCoverageLine(w io.Writer, cov RunCoverage) {
 	case "node_modules/.package-lock.json":
 		fmt.Fprintf(w, "[douse] coverage (post-run node_modules/.package-lock.json audit): unique_artifacts=%d (installed_instances=%d) evaluated_current_policy=%d (fresh=%d, warm_cas=%d) prior_verdict_reused=%d unobserved=%d",
 			cov.InstalledArtifacts, cov.InstalledInstances, cov.InstalledEvaluatedCurrent, cov.InstalledEvaluatedFresh, cov.InstalledEvaluatedWarmCAS, cov.InstalledPriorVerdict, cov.InstalledUnobserved)
-		if cov.InstalledUnobserved > 0 {
-			fmt.Fprint(w, " (not fetched through Douse on this run: e.g. npm cache, existing node_modules, or scoped registry)")
-		}
 		if cov.TrackingTruncated {
-			fmt.Fprint(w, " [coverage tracking limit reached]")
+			fmt.Fprint(w, " [coverage tracking limit reached; installed artifacts conservatively reported unobserved]")
+		} else if cov.InstalledUnobserved > 0 {
+			fmt.Fprint(w, " (not fetched through Douse on this run: e.g. npm cache, existing node_modules, or scoped registry)")
 		}
 		fmt.Fprintln(w)
 	case "unreadable":
