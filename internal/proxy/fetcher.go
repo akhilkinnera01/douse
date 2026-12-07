@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -113,10 +114,11 @@ func (s *Server) tryServeFromCAS(
 
 	// Enforce upstream archive download entitlement before reading or serving
 	// shared CAS bytes whenever the caller sent credentials, the artifact was
-	// originally fetched under authentication, or strict warm-cache auth checks
-	// are configured. This keeps warm-hit authorization identical to cold fetches
+	// originally fetched under authentication, the tarball URL is outside the
+	// canonical public npm origin, or strict warm-cache auth checks are
+	// configured. This keeps warm-hit authorization identical to cold fetches
 	// on registries that separate metadata permissions from download permissions.
-	if authScope != "anon" || fp.AuthGated || s.cfg.VerifyWarmCacheAuth {
+	if s.requiresWarmTarballAuth(pkg, vm, authScope) || fp.AuthGated || s.cfg.VerifyWarmCacheAuth {
 		if err := s.verifyTarballDownloadAuth(ctx, pkg, vm.version, vm.tarballURL, authHeaders); err != nil {
 			return tarballEvalResult{}, false, err
 		}
@@ -577,7 +579,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 	fp.PublishedAt = vm.publishedAt
-	if authScope != "anon" {
+	if s.requiresWarmTarballAuth(pkg, vm, authScope) {
 		fp.AuthGated = true
 	}
 	// Release the inspection budget before fetching the predecessor so primary
@@ -841,20 +843,23 @@ func findVersionByTarballFile(meta *packumentMeta, file string) (versionMeta, bo
 	return versionMeta{}, false
 }
 
-func packCacheKey(pkg string, headers http.Header) string {
-	if headers == nil {
+func packCacheKeyForUpstream(upstreamURL, pkg string, headers http.Header) string {
+	scope := authScopeHashForUpstream(upstreamURL, headers)
+	if scope == "anon" {
 		return pkg
 	}
-	auth := strings.TrimSpace(headers.Get("Authorization"))
-	if auth == "" {
-		return pkg
+	return pkg + "|auth:" + scope
+}
+
+func (s *Server) packCacheKey(pkg string, headers http.Header) string {
+	if s == nil {
+		return packCacheKeyForUpstream("", pkg, headers)
 	}
-	sum := sha256.Sum256([]byte(auth))
-	return pkg + "|auth:" + hex.EncodeToString(sum[:8])
+	return packCacheKeyForUpstream(s.cfg.UpstreamURL, pkg, headers)
 }
 
 func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders http.Header) (*packumentMeta, error) {
-	cacheKey := packCacheKey(pkg, reqHeaders)
+	cacheKey := s.packCacheKey(pkg, reqHeaders)
 	if meta, ok := s.getPackumentCache(cacheKey); ok {
 		return meta, nil
 	}
@@ -871,7 +876,7 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		// douse's own security decisions regardless of what Accept header the
 		// client sent, so abbreviated install-v1+json clients (e.g. pnpm) cannot
 		// strip the `time` map and bypass the 72h continuity anchor.
-		headers := cloneFullPackumentHeaders(reqHeaders)
+		headers := s.cloneFullPackumentHeaders(reqHeaders)
 		meta, err := s.fetchSecurityPackumentStream(sfCtx, pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
 		if err != nil {
 			return nil, err
@@ -1337,7 +1342,7 @@ func (s *Server) fetchPackumentBudgeted(
 	return full.Bytes(), upMeta, combinedRelease, nil
 }
 
-func packRespCacheKey(pkg string, headers http.Header, baseURL, rawQuery string) string {
+func (s *Server) packRespCacheKey(pkg string, headers http.Header, baseURL, rawQuery string) string {
 	acceptKind := "abbr"
 	if headers != nil {
 		acc := strings.ToLower(headers.Get("Accept"))
@@ -1345,7 +1350,7 @@ func packRespCacheKey(pkg string, headers http.Header, baseURL, rawQuery string)
 			acceptKind = "full"
 		}
 	}
-	return packCacheKey(pkg, headers) + "|" + acceptKind + "|" + baseURL + "|" + rawQuery
+	return s.packCacheKey(pkg, headers) + "|" + acceptKind + "|" + baseURL + "|" + rawQuery
 }
 
 func (s *Server) getPackRespCache(key string, curEpoch uint64) (cachedPackResp, bool, bool) {
@@ -1405,33 +1410,135 @@ func (s *Server) putPackRespCache(key string, entry cachedPackResp) {
 	s.packCacheBytes += entry.approxBytes
 }
 
-func authScopeHash(h http.Header) string {
-	auth := strings.TrimSpace(h.Get("Authorization"))
-	authType := strings.TrimSpace(h.Get("Npm-Auth-Type"))
-	if auth == "" && authType == "" {
-		return "anon"
-	}
-	sum := sha256.Sum256([]byte(auth + "|" + authType))
-	return hex.EncodeToString(sum[:16])
-}
-
-func cloneAuthHeaders(h http.Header) http.Header {
+func headerNonEmptyValues(h http.Header, key string) []string {
 	if h == nil {
 		return nil
 	}
-	auth := h.Get("Authorization")
-	authType := h.Get("Npm-Auth-Type")
-	if auth == "" && authType == "" {
+	raw := h.Values(key)
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	for _, v := range raw {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func hasRequestCredentials(h http.Header) bool {
+	if h == nil {
+		return false
+	}
+	return len(headerNonEmptyValues(h, "Authorization")) > 0 ||
+		len(headerNonEmptyValues(h, "Cookie")) > 0 ||
+		len(headerNonEmptyValues(h, "Npm-Otp")) > 0 ||
+		len(headerNonEmptyValues(h, "Proxy-Authorization")) > 0
+}
+
+func (s *Server) isCanonicalPublicNPM() bool {
+	return s != nil && IsCanonicalPublicNPMRegistry(s.cfg.UpstreamURL)
+}
+
+func isCanonicalPublicNPMTarballURL(pkg string, vm versionMeta) bool {
+	return vm.tarballFile != "" &&
+		vm.tarballURL == buildProxyTarballURL(canonicalPublicNPMRegistry, pkg, vm.tarballFile)
+}
+
+func (s *Server) requiresWarmTarballAuth(pkg string, vm versionMeta, authScope string) bool {
+	if authScope != "anon" {
+		return true
+	}
+	// On the canonical public npm registry, only tarballs served from the exact
+	// canonical https://registry.npmjs.org/<pkg>/-/<file> origin qualify for
+	// anonymous warm-CAS serving without download re-verification; off-origin
+	// or custom-host tarball URLs remain auth-gated.
+	if s.isCanonicalPublicNPM() && !isCanonicalPublicNPMTarballURL(pkg, vm) {
+		return true
+	}
+	return false
+}
+
+func authScopeHashForUpstream(upstreamURL string, h http.Header) string {
+	if h == nil {
+		return "anon"
+	}
+	auth := headerNonEmptyValues(h, "Authorization")
+	cookie := headerNonEmptyValues(h, "Cookie")
+	otp := headerNonEmptyValues(h, "Npm-Otp")
+	proxyAuth := headerNonEmptyValues(h, "Proxy-Authorization")
+	authType := headerNonEmptyValues(h, "Npm-Auth-Type")
+	// Only on the canonical public npm registry is Npm-Auth-Type alone
+	// (e.g. "web", emitted by npm on every public read) classified as anonymous.
+	// Custom/private upstreams preserve conservative Npm-Auth-Type auth scoping.
+	if len(auth) == 0 && len(cookie) == 0 && len(otp) == 0 && len(proxyAuth) == 0 {
+		if len(authType) == 0 || IsCanonicalPublicNPMRegistry(upstreamURL) {
+			return "anon"
+		}
+	}
+	hasher := sha256.New()
+	var lenBuf [8]byte
+	writeField := func(vals []string) {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(vals)))
+		_, _ = hasher.Write(lenBuf[:])
+		for _, v := range vals {
+			binary.BigEndian.PutUint64(lenBuf[:], uint64(len(v)))
+			_, _ = hasher.Write(lenBuf[:])
+			_, _ = hasher.Write([]byte(v))
+		}
+	}
+	writeField(auth)
+	writeField(authType)
+	writeField(cookie)
+	writeField(otp)
+	writeField(proxyAuth)
+	var sum [sha256.Size]byte
+	hasher.Sum(sum[:0])
+	return hex.EncodeToString(sum[:16])
+}
+
+// authScopeHash preserves conservative authentication scoping (including
+// Npm-Auth-Type) when no canonical public npm upstream context is established.
+func authScopeHash(h http.Header) string {
+	return authScopeHashForUpstream("", h)
+}
+
+func (s *Server) authScopeForRequest(h http.Header) string {
+	if s == nil {
+		return authScopeHash(h)
+	}
+	return authScopeHashForUpstream(s.cfg.UpstreamURL, h)
+}
+
+func cloneAuthHeadersForUpstream(upstreamURL string, h http.Header) http.Header {
+	if h == nil {
+		return nil
+	}
+	authVals := headerNonEmptyValues(h, "Authorization")
+	authTypeVals := headerNonEmptyValues(h, "Npm-Auth-Type")
+	if IsCanonicalPublicNPMRegistry(upstreamURL) {
+		if len(authVals) == 0 {
+			return nil
+		}
+	} else if len(authVals) == 0 && len(authTypeVals) == 0 {
 		return nil
 	}
 	out := make(http.Header, 2)
-	if auth != "" {
-		out.Set("Authorization", auth)
+	for _, v := range authVals {
+		out.Add("Authorization", v)
 	}
-	if authType != "" {
-		out.Set("Npm-Auth-Type", authType)
+	for _, v := range authTypeVals {
+		out.Add("Npm-Auth-Type", v)
 	}
 	return out
+}
+
+func (s *Server) cloneAuthHeaders(h http.Header) http.Header {
+	if s == nil {
+		return cloneAuthHeadersForUpstream("", h)
+	}
+	return cloneAuthHeadersForUpstream(s.cfg.UpstreamURL, h)
 }
 
 func (s *Server) tarballFlightKey(prefix, pkg, ver, digest, authScope string) string {
@@ -1590,15 +1697,14 @@ func cloneHeadersWithDefaultAccept(in http.Header) http.Header {
 // metadata fetch, forcing Accept: application/json (full packument with `time`)
 // and carrying only authentication headers so client Accept choices never alter
 // security enforcement.
-func cloneFullPackumentHeaders(in http.Header) http.Header {
+func (s *Server) cloneFullPackumentHeaders(in http.Header) http.Header {
 	out := make(http.Header, 3)
 	out.Set("Accept", "application/json")
-	if in != nil {
-		if auth := in.Get("Authorization"); auth != "" {
-			out.Set("Authorization", auth)
-		}
-		if authType := in.Get("Npm-Auth-Type"); authType != "" {
-			out.Set("Npm-Auth-Type", authType)
+	if auth := s.cloneAuthHeaders(in); auth != nil {
+		for k, vals := range auth {
+			for _, v := range vals {
+				out.Add(k, v)
+			}
 		}
 	}
 	return out
