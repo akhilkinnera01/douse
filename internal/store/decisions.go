@@ -124,6 +124,25 @@ func (s *Store) ClearMalwareAdvisories(pkg, version string, event func(rec model
 	return recCopy, nil
 }
 
+type pendingDecisionWrite struct {
+	rec  model.DecisionRecord
+	mode advisoryWrite
+	done chan error
+}
+
+func decisionRecordEquivalent(a, b model.DecisionRecord) bool {
+	return a.Package == b.Package &&
+		a.Version == b.Version &&
+		a.SHA512 == b.SHA512 &&
+		a.State == b.State &&
+		a.BaselineSource == b.BaselineSource &&
+		a.Quarantined == b.Quarantined &&
+		a.Reason == b.Reason &&
+		a.TrustRules == b.TrustRules &&
+		a.MalwareOmitted == b.MalwareOmitted &&
+		slices.Equal(a.MalwareAdvisories, b.MalwareAdvisories)
+}
+
 func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error {
 	if strings.TrimSpace(rec.Package) == "" || strings.TrimSpace(rec.Version) == "" {
 		return errors.New("store: decision package and version are required")
@@ -137,45 +156,137 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 	}
 	rec.MalwareAdvisories = slices.Clone(rec.MalwareAdvisories)
 
+	req := &pendingDecisionWrite{
+		rec:  rec,
+		mode: mode,
+		done: make(chan error, 1),
+	}
+	s.decisionBatchMu.Lock()
+	s.decisionQueue = append(s.decisionQueue, req)
+	if s.decisionFlushing {
+		s.decisionBatchMu.Unlock()
+		return <-req.done
+	}
+	s.decisionFlushing = true
+	s.decisionBatchMu.Unlock()
+
+	for {
+		s.decisionBatchMu.Lock()
+		if len(s.decisionQueue) == 0 {
+			s.decisionFlushing = false
+			s.decisionBatchMu.Unlock()
+			break
+		}
+		hook := s.testBeforeDecisionBatch
+		s.decisionBatchMu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		s.decisionBatchMu.Lock()
+		if len(s.decisionQueue) == 0 {
+			s.decisionFlushing = false
+			s.decisionBatchMu.Unlock()
+			break
+		}
+		batch := s.decisionQueue
+		s.decisionQueue = nil
+		s.decisionBatchMu.Unlock()
+
+		errs := s.putDecisionBatch(batch)
+		for i, item := range batch {
+			item.done <- errs[i]
+		}
+	}
+	return <-req.done
+}
+
+func (s *Store) putDecisionBatch(batch []*pendingDecisionWrite) []error {
+	errs := make([]error, len(batch))
+
 	s.decisionMu.Lock()
 	defer s.decisionMu.Unlock()
 
 	path := filepath.Join(s.baseDir, decisionsFile)
 	unlock, err := acquireFileLock(path)
 	if err != nil {
-		return fmt.Errorf("store: lock decisions: %w", err)
+		lockErr := fmt.Errorf("store: lock decisions: %w", err)
+		for i := range errs {
+			errs[i] = lockErr
+		}
+		return errs
 	}
 	defer unlock()
 
 	decisions, err := s.ensureDecisionsLoadedLocked(path)
 	if err != nil {
-		return err
+		for i := range errs {
+			errs[i] = err
+		}
+		return errs
 	}
-	key := pkgVersionKey(rec.Package, rec.Version)
-	existing, found := decisions[key]
-	switch mode {
-	case keepAdvisories:
-		rec.MalwareAdvisories = slices.Clone(existing.MalwareAdvisories)
-		rec.MalwareOmitted = existing.MalwareOmitted
-	case refuseAdvisories:
-		if existing.HasMalwareAdvisory() {
-			return ErrMalwareOnRecord
+
+	var modifiedKeys []string
+	var modifiedPkgs []string
+	var modifiedIdx []int
+	seenKey := make(map[string]struct{}, len(batch))
+
+	for i, item := range batch {
+		rec := item.rec
+		key := pkgVersionKey(rec.Package, rec.Version)
+		existing, found := decisions[key]
+		switch item.mode {
+		case keepAdvisories:
+			rec.MalwareAdvisories = slices.Clone(existing.MalwareAdvisories)
+			rec.MalwareOmitted = existing.MalwareOmitted
+		case refuseAdvisories:
+			if existing.HasMalwareAdvisory() {
+				errs[i] = ErrMalwareOnRecord
+				continue
+			}
+		}
+		if rec.HasMalwareAdvisory() && rec.State.IsTrustedBaseline() {
+			errs[i] = ErrMalwareOnRecord
+			continue
+		}
+		// Preserve historical Quarantined flag when a quarantined version receives
+		// a temporary approval override so expiry/revocation restores quarantine across restarts.
+		if found && existing.Quarantined && rec.State == model.TrustApproved {
+			rec.Quarantined = true
+		}
+		if rec.State == model.TrustQuarantined || rec.State == model.TrustRevoked {
+			rec.Quarantined = true
+		}
+		_, dirty := seenKey[key]
+		// Skip redundant full-file atomic rewrites on identical warm-hit decisions
+		// ONLY when the key is already durable on disk (not mutated earlier in this
+		// uncommitted batch). If an earlier request in this batch mutated key,
+		// this caller depends on that mutation being persisted and MUST inherit
+		// any persistDecisionsLocked failure.
+		if !dirty && found && !existing.UpdatedAt.IsZero() && decisionRecordEquivalent(existing, rec) {
+			continue
+		}
+		if dirty && found && decisionRecordEquivalent(existing, rec) {
+			modifiedIdx = append(modifiedIdx, i)
+			continue
+		}
+		decisions[key] = rec
+		if !dirty {
+			seenKey[key] = struct{}{}
+			modifiedKeys = append(modifiedKeys, key)
+			modifiedPkgs = append(modifiedPkgs, rec.Package)
+		}
+		modifiedIdx = append(modifiedIdx, i)
+	}
+
+	if len(modifiedKeys) == 0 {
+		return errs
+	}
+	if err := s.persistDecisionsLocked(path, modifiedKeys, modifiedPkgs); err != nil {
+		for _, idx := range modifiedIdx {
+			errs[idx] = err
 		}
 	}
-	if rec.HasMalwareAdvisory() && rec.State.IsTrustedBaseline() {
-		return ErrMalwareOnRecord
-	}
-	// Preserve historical Quarantined flag when a quarantined version receives
-	// a temporary approval override so expiry/revocation restores quarantine across restarts.
-	if found && existing.Quarantined && rec.State == model.TrustApproved {
-		rec.Quarantined = true
-	}
-	if rec.State == model.TrustQuarantined || rec.State == model.TrustRevoked {
-		rec.Quarantined = true
-	}
-	decisions[key] = rec
-
-	return s.persistDecisionsLocked(path, []string{key}, []string{rec.Package})
+	return errs
 }
 
 // RestoreMissingMalwareDecisions inserts the marks reconstructed from the audit
@@ -525,7 +636,11 @@ func (s *Store) persistDecisionsLocked(path string, modifiedKeys, modifiedPkgs [
 		data = append(data, '}')
 	}
 
-	if err := writeFileAtomic(path, data, filePerm); err != nil {
+	writeFn := writeFileAtomic
+	if s.testWriteDecisionsHook != nil {
+		writeFn = s.testWriteDecisionsHook
+	}
+	if err := writeFn(path, data, filePerm); err != nil {
 		s.invalidateDecisionsCacheLocked()
 		return err
 	}
