@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -842,15 +843,11 @@ func findVersionByTarballFile(meta *packumentMeta, file string) (versionMeta, bo
 }
 
 func packCacheKey(pkg string, headers http.Header) string {
-	if headers == nil {
+	scope := authScopeHash(headers)
+	if scope == "anon" {
 		return pkg
 	}
-	auth := strings.TrimSpace(headers.Get("Authorization"))
-	if auth == "" {
-		return pkg
-	}
-	sum := sha256.Sum256([]byte(auth))
-	return pkg + "|auth:" + hex.EncodeToString(sum[:8])
+	return pkg + "|auth:" + scope
 }
 
 func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders http.Header) (*packumentMeta, error) {
@@ -1405,13 +1402,65 @@ func (s *Server) putPackRespCache(key string, entry cachedPackResp) {
 	s.packCacheBytes += entry.approxBytes
 }
 
+func headerNonEmptyValues(h http.Header, key string) []string {
+	if h == nil {
+		return nil
+	}
+	raw := h.Values(key)
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	for _, v := range raw {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func hasRequestCredentials(h http.Header) bool {
+	if h == nil {
+		return false
+	}
+	return len(headerNonEmptyValues(h, "Authorization")) > 0 ||
+		len(headerNonEmptyValues(h, "Cookie")) > 0 ||
+		len(headerNonEmptyValues(h, "Npm-Otp")) > 0 ||
+		len(headerNonEmptyValues(h, "Proxy-Authorization")) > 0
+}
+
 func authScopeHash(h http.Header) string {
-	auth := strings.TrimSpace(h.Get("Authorization"))
-	authType := strings.TrimSpace(h.Get("Npm-Auth-Type"))
-	if auth == "" && authType == "" {
+	if h == nil {
 		return "anon"
 	}
-	sum := sha256.Sum256([]byte(auth + "|" + authType))
+	auth := headerNonEmptyValues(h, "Authorization")
+	cookie := headerNonEmptyValues(h, "Cookie")
+	otp := headerNonEmptyValues(h, "Npm-Otp")
+	proxyAuth := headerNonEmptyValues(h, "Proxy-Authorization")
+	// npm sends Npm-Auth-Type (e.g. "web") even on unauthenticated public reads;
+	// only real credential headers establish an authenticated scope.
+	if len(auth) == 0 && len(cookie) == 0 && len(otp) == 0 && len(proxyAuth) == 0 {
+		return "anon"
+	}
+	authType := headerNonEmptyValues(h, "Npm-Auth-Type")
+	hasher := sha256.New()
+	var lenBuf [8]byte
+	writeField := func(vals []string) {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(vals)))
+		_, _ = hasher.Write(lenBuf[:])
+		for _, v := range vals {
+			binary.BigEndian.PutUint64(lenBuf[:], uint64(len(v)))
+			_, _ = hasher.Write(lenBuf[:])
+			_, _ = hasher.Write([]byte(v))
+		}
+	}
+	writeField(auth)
+	writeField(authType)
+	writeField(cookie)
+	writeField(otp)
+	writeField(proxyAuth)
+	var sum [sha256.Size]byte
+	hasher.Sum(sum[:0])
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -1419,17 +1468,16 @@ func cloneAuthHeaders(h http.Header) http.Header {
 	if h == nil {
 		return nil
 	}
-	auth := h.Get("Authorization")
-	authType := h.Get("Npm-Auth-Type")
-	if auth == "" && authType == "" {
+	authVals := headerNonEmptyValues(h, "Authorization")
+	if len(authVals) == 0 {
 		return nil
 	}
 	out := make(http.Header, 2)
-	if auth != "" {
-		out.Set("Authorization", auth)
+	for _, v := range authVals {
+		out.Add("Authorization", v)
 	}
-	if authType != "" {
-		out.Set("Npm-Auth-Type", authType)
+	for _, v := range headerNonEmptyValues(h, "Npm-Auth-Type") {
+		out.Add("Npm-Auth-Type", v)
 	}
 	return out
 }
@@ -1594,11 +1642,14 @@ func cloneFullPackumentHeaders(in http.Header) http.Header {
 	out := make(http.Header, 3)
 	out.Set("Accept", "application/json")
 	if in != nil {
-		if auth := in.Get("Authorization"); auth != "" {
-			out.Set("Authorization", auth)
-		}
-		if authType := in.Get("Npm-Auth-Type"); authType != "" {
-			out.Set("Npm-Auth-Type", authType)
+		authVals := headerNonEmptyValues(in, "Authorization")
+		if len(authVals) > 0 {
+			for _, v := range authVals {
+				out.Add("Authorization", v)
+			}
+			for _, v := range headerNonEmptyValues(in, "Npm-Auth-Type") {
+				out.Add("Npm-Auth-Type", v)
+			}
 		}
 	}
 	return out

@@ -202,6 +202,166 @@ func TestWarmCacheEnforcesArchiveDownloadAuthParity(t *testing.T) {
 	}
 }
 
+func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
+	tgz := buildTestTarball(t, "pub-npm-hdr", "1.0.0", nil, map[string]string{
+		"index.js": "module.exports = 1;\n",
+	})
+	sha512Hex := store.SHA512Hex(tgz)
+	var headCount atomic.Int64
+	var getCount atomic.Int64
+	var packCount atomic.Int64
+	var headRejectAnon atomic.Bool
+	var reg *httptest.Server
+	reg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pub-npm-hdr":
+			packCount.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      "pub-npm-hdr",
+				"dist-tags": map[string]string{"latest": "1.0.0"},
+				"time":      map[string]string{"1.0.0": time.Now().Add(-10 * 24 * time.Hour).UTC().Format(time.RFC3339)},
+				"versions": map[string]any{
+					"1.0.0": map[string]any{
+						"name":    "pub-npm-hdr",
+						"version": "1.0.0",
+						"dist": map[string]string{
+							"tarball":   reg.URL + "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz",
+							"integrity": sriSHA512(tgz),
+						},
+					},
+				},
+			})
+		case "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz":
+			if r.Method == http.MethodHead {
+				headCount.Add(1)
+				if headRejectAnon.Load() && r.Header.Get("Authorization") == "" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			getCount.Add(1)
+			_, _ = w.Write(tgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer reg.Close()
+
+	dataDir := t.TempDir()
+	newSrv := func(verifyWarm bool) (*Server, *httptest.Server) {
+		t.Helper()
+		st, err := store.New(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL:          reg.URL,
+			Store:                st,
+			FailMode:             FailClosed,
+			AllowPrivateUpstream: true,
+			VerifyWarmCacheAuth:  verifyWarm,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv, httptest.NewServer(srv)
+	}
+
+	srv, ts := newSrv(false)
+	defer ts.Close()
+
+	doReq := func(baseURL string, extraHeaders map[string]string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, baseURL+"/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// npm always sends Npm-Auth-Type even on anonymous public requests.
+		req.Header.Set("Npm-Auth-Type", "web")
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// 1. Cold + warm anonymous requests with Npm-Auth-Type: web must NOT mark
+	//    the artifact AuthGated or trigger upstream HEAD probes on warm CAS hits.
+	if code := doReq(ts.URL, nil); code != http.StatusOK {
+		t.Fatalf("cold public status=%d, want 200", code)
+	}
+	fp, err := srv.cfg.Store.GetFingerprint(sha512Hex)
+	if err != nil {
+		t.Fatalf("GetFingerprint: %v", err)
+	}
+	if fp.AuthGated {
+		t.Fatal("anonymous public artifact with Npm-Auth-Type: web must not be marked AuthGated")
+	}
+	if code := doReq(ts.URL, nil); code != http.StatusOK {
+		t.Fatalf("warm public status=%d, want 200", code)
+	}
+	if getCount.Load() != 1 || headCount.Load() != 0 {
+		t.Fatalf("expected 1 GET and 0 HEAD probes for anonymous Npm-Auth-Type: web, got GET=%d HEAD=%d", getCount.Load(), headCount.Load())
+	}
+
+	// 2. Real credentials (Authorization, Cookie, Npm-Otp, Proxy-Authorization)
+	//    MUST still enforce verifyTarballDownloadAuth (HEAD) AND isolate packument cache.
+	packsBeforeCreds := packCount.Load()
+	for i, tc := range []struct {
+		hdr string
+		val string
+	}{
+		{"Authorization", "Bearer real-token"},
+		{"Cookie", "npm_session=abc"},
+		{"Npm-Otp", "123456"},
+		{"Proxy-Authorization", "Basic dXNlcjpwYXNz"},
+	} {
+		if code := doReq(ts.URL, map[string]string{tc.hdr: tc.val}); code != http.StatusOK {
+			t.Fatalf("warm credentialed (%s) status=%d, want 200", tc.hdr, code)
+		}
+		if got := headCount.Load(); got != int64(i+1) {
+			t.Fatalf("expected HEAD count=%d after %s request, got %d", i+1, tc.hdr, got)
+		}
+		if got := packCount.Load(); got != packsBeforeCreds+int64(i+1) {
+			t.Fatalf("expected isolated packument fetch for %s (count=%d), got %d", tc.hdr, packsBeforeCreds+int64(i+1), got)
+		}
+	}
+
+	// 3. --verify-warm-cache-auth continues to enforce HEAD probes even for
+	//    anonymous Npm-Auth-Type: web requests.
+	headRejectAnon.Store(true)
+	_, strictTS := newSrv(true)
+	defer strictTS.Close()
+	headsBeforeStrict := headCount.Load()
+	if code := doReq(strictTS.URL, nil); code != http.StatusBadGateway {
+		t.Fatalf("VerifyWarmCacheAuth anonymous status=%d, want 502 (upstream 403)", code)
+	}
+	if headCount.Load() != headsBeforeStrict+1 {
+		t.Fatalf("expected VerifyWarmCacheAuth to issue HEAD probe, got delta=%d", headCount.Load()-headsBeforeStrict)
+	}
+
+	// 4. Existing AuthGated=true fingerprint continues to enforce HEAD probes
+	//    even for anonymous Npm-Auth-Type: web requests without VerifyWarmCacheAuth.
+	fp.AuthGated = true
+	if err := srv.cfg.Store.PutFingerprint(*fp); err != nil {
+		t.Fatalf("PutFingerprint(AuthGated=true): %v", err)
+	}
+	headsBeforeGated := headCount.Load()
+	if code := doReq(ts.URL, nil); code != http.StatusBadGateway {
+		t.Fatalf("AuthGated anonymous status=%d, want 502 (upstream 403)", code)
+	}
+	if headCount.Load() != headsBeforeGated+1 {
+		t.Fatalf("expected AuthGated artifact to issue HEAD probe, got delta=%d", headCount.Load()-headsBeforeGated)
+	}
+}
+
 func TestWarmCacheAuthFallbackHead405AndPresignedRedirect(t *testing.T) {
 	tgz := buildTestTarball(t, "fallback-auth", "1.0.0", nil, map[string]string{
 		"index.js": "module.exports = 7;\n",

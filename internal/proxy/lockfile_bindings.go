@@ -42,10 +42,7 @@ func IsCanonicalPublicNPMRegistry(raw string) bool {
 // npm sends Npm-Auth-Type even on anonymous reads (it names the auth method,
 // not a secret), so only actual credential headers disqualify a public binding.
 func isAnonymousPublicRequest(h http.Header) bool {
-	return h.Get("Authorization") == "" &&
-		h.Get("Cookie") == "" &&
-		h.Get("Npm-Otp") == "" &&
-		h.Get("Proxy-Authorization") == ""
+	return !hasRequestCredentials(h)
 }
 
 func (s *Server) publicLockBindingKey(base, pkg, version string, vm versionMeta) ([32]byte, bool) {

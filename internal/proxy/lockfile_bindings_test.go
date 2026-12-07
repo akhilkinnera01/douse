@@ -119,12 +119,59 @@ func TestIsAnonymousPublicRequest(t *testing.T) {
 	if !isAnonymousPublicRequest(h) {
 		t.Fatal("Npm-Auth-Type alone must remain anonymous")
 	}
+	if got := authScopeHash(h); got != "anon" {
+		t.Fatalf("authScopeHash(Npm-Auth-Type: web) = %q, want %q", got, "anon")
+	}
+	if got := packCacheKey("zod", h); got != "zod" {
+		t.Fatalf("packCacheKey(Npm-Auth-Type: web) = %q, want %q", got, "zod")
+	}
+	if got := cloneAuthHeaders(h); got != nil {
+		t.Fatalf("cloneAuthHeaders(Npm-Auth-Type: web) = %v, want nil", got)
+	}
+
+	seenScopes := map[string]string{}
 	for _, hdr := range []string{"Authorization", "Cookie", "Npm-Otp", "Proxy-Authorization"} {
 		ch := h.Clone()
 		ch.Set(hdr, "secret")
 		if isAnonymousPublicRequest(ch) {
 			t.Fatalf("header %s must disqualify anonymous public binding", hdr)
 		}
+		scope := authScopeHash(ch)
+		if scope == "anon" {
+			t.Fatalf("authScopeHash(%s) = anon, want non-anon", hdr)
+		}
+		if prev, dup := seenScopes[scope]; dup {
+			t.Fatalf("header %s collided with %s authScopeHash %q", hdr, prev, scope)
+		}
+		seenScopes[scope] = hdr
+		if got := packCacheKey("zod", ch); got != "zod|auth:"+scope {
+			t.Fatalf("packCacheKey(%s) = %q, want %q", hdr, got, "zod|auth:"+scope)
+		}
+
+		// Empty/whitespace first value followed by real credential value must
+		// NOT bypass authentication detection (guards against multi-value smuggling).
+		multi := make(http.Header)
+		multi.Add(hdr, "   ")
+		multi.Add(hdr, "secret")
+		if isAnonymousPublicRequest(multi) {
+			t.Fatalf("multi-value %s must not be classified anonymous", hdr)
+		}
+		if authScopeHash(multi) == "anon" {
+			t.Fatalf("multi-value %s authScopeHash must not be anon", hdr)
+		}
+		if hdr == "Authorization" {
+			cloned := cloneAuthHeaders(multi)
+			if cloned == nil || cloned.Get("Authorization") != "secret" {
+				t.Fatalf("cloneAuthHeaders(multi-value Authorization) = %v, want Authorization=secret", cloned)
+			}
+		}
+	}
+
+	// Structured hashing must prevent delimiter collisions across header fields.
+	h1 := http.Header{"Authorization": {"a|b"}}
+	h2 := http.Header{"Authorization": {"a"}, "Npm-Auth-Type": {"b"}}
+	if authScopeHash(h1) == authScopeHash(h2) {
+		t.Fatalf("delimiter collision in authScopeHash: %q == %q", authScopeHash(h1), authScopeHash(h2))
 	}
 }
 
