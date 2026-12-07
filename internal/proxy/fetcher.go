@@ -16,6 +16,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/akhilkinnera01/douse/internal/capability"
@@ -858,6 +859,83 @@ func (s *Server) packCacheKey(pkg string, headers http.Header) string {
 	return packCacheKeyForUpstream(s.cfg.UpstreamURL, pkg, headers)
 }
 
+func (s *Server) canUseDiskPackumentCache(h http.Header) bool {
+	return s != nil &&
+		s.cfg.Store != nil &&
+		s.isCanonicalPublicNPM() &&
+		isAnonymousPublicRequest(h) &&
+		s.authScopeForRequest(h) == "anon"
+}
+
+func packumentMetaFromCached(c *store.CachedPackumentMeta) *packumentMeta {
+	if c == nil {
+		return nil
+	}
+	distTags := make(map[string]string, len(c.DistTags))
+	for k, v := range c.DistTags {
+		distTags[k] = v
+	}
+	versions := make(map[string]versionMeta, len(c.Versions))
+	for _, cv := range c.Versions {
+		var pub time.Time
+		if cv.PublishedAt != 0 {
+			pub = time.Unix(0, cv.PublishedAt).UTC()
+		}
+		versions[cv.Version] = versionMeta{
+			version:     cv.Version,
+			tarballURL:  cv.TarballURL,
+			tarballFile: cv.TarballFile,
+			integrity:   cv.Integrity,
+			shasum:      cv.Shasum,
+			publishedAt: pub,
+		}
+	}
+	return &packumentMeta{
+		name:       c.Package,
+		distTags:   distTags,
+		versions:   versions,
+		hasTimeMap: c.HasTimeMap,
+		fetchedAt:  time.Now(),
+	}
+}
+
+func cachedFromPackumentMeta(origin, etag string, upstreamBytes int64, meta *packumentMeta) store.CachedPackumentMeta {
+	versions := make([]store.CachedPackumentVersion, 0, len(meta.versions))
+	for _, vm := range meta.versions {
+		var pub int64
+		if !vm.publishedAt.IsZero() {
+			pub = vm.publishedAt.UTC().UnixNano()
+		}
+		versions = append(versions, store.CachedPackumentVersion{
+			Version:     vm.version,
+			TarballURL:  vm.tarballURL,
+			TarballFile: vm.tarballFile,
+			Integrity:   vm.integrity,
+			Shasum:      vm.shasum,
+			PublishedAt: pub,
+		})
+	}
+	distTags := make(map[string]string, len(meta.distTags))
+	for k, v := range meta.distTags {
+		distTags[k] = v
+	}
+	// Never persist a locally quarantined dist-tags.latest rewrite into the
+	// upstream ETag-bound disk cache; quarantine filtering is always applied
+	// live against the current decision store on every response.
+	if meta.rewroteLatest && meta.upstreamLatest != "" {
+		distTags["latest"] = meta.upstreamLatest
+	}
+	return store.CachedPackumentMeta{
+		UpstreamOrigin: origin,
+		Package:        meta.name,
+		ETag:           etag,
+		UpstreamBytes:  upstreamBytes,
+		HasTimeMap:     meta.hasTimeMap,
+		DistTags:       distTags,
+		Versions:       versions,
+	}
+}
+
 func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders http.Header) (*packumentMeta, error) {
 	cacheKey := s.packCacheKey(pkg, reqHeaders)
 	if meta, ok := s.getPackumentCache(cacheKey); ok {
@@ -877,7 +955,9 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		// client sent, so abbreviated install-v1+json clients (e.g. pnpm) cannot
 		// strip the `time` map and bypass the 72h continuity anchor.
 		headers := s.cloneFullPackumentHeaders(reqHeaders)
-		meta, err := s.fetchSecurityPackumentStream(sfCtx, pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
+		allowDisk := s.canUseDiskPackumentCache(reqHeaders)
+
+		meta, err := s.fetchSecurityPackumentStream(sfCtx, pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes, allowDisk)
 		if err != nil {
 			return nil, err
 		}
@@ -1000,15 +1080,55 @@ func (s *Server) smallPackumentReservation(maxBytes int64) (reserve int64, rawCa
 	return reserve, rawCap
 }
 
+// escalateToLargePackumentBudget releases the caller's small metadataBudget
+// slice before acquiring the single-slot largePackSem and the full
+// packumentBudgetReservation so concurrent small and large packuments (both
+// 200 OK streams and 304 disk-cache revalidations) can never deadlock.
+func (s *Server) escalateToLargePackumentBudget(ctx context.Context, pkg string, releaseSmall func()) (func(), error) {
+	if releaseSmall != nil {
+		releaseSmall()
+	}
+	select {
+	case s.largePackSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy large-packument queue saturated for %s: %v", pkg, ctx.Err()),
+		}
+	}
+	var largeSemOnce sync.Once
+	releaseLargeSem := func() { largeSemOnce.Do(func() { <-s.largePackSem }) }
+
+	releaseFull, err := s.metadataBudget.Acquire(ctx, s.packumentBudgetReservation())
+	if err != nil {
+		releaseLargeSem()
+		return nil, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("proxy memory budget saturated for large packument %s: %v", pkg, err),
+		}
+	}
+	var fullOnce sync.Once
+	return func() {
+		fullOnce.Do(func() {
+			releaseFull()
+			releaseLargeSem()
+		})
+	}, nil
+}
+
 // fetchSecurityPackumentStream streams a full upstream packument through a
 // constant 32 KiB buffer, extracting only dist-tags, time, and
 // versions[*].dist without buffering READMEs/descriptions or requiring the
-// large-packument disk-spill path.
+// large-packument disk-spill path. When allowDisk is true (canonical public
+// anonymous requests only), conditional ETag peeking and 304 disk
+// decompression/decoding run strictly inside metadataBudget admission and
+// enforce the current process's maxBytes ceiling.
 func (s *Server) fetchSecurityPackumentStream(
 	ctx context.Context,
 	pkg, targetURL string,
 	inHeaders http.Header,
 	maxBytes int64,
+	allowDisk bool,
 ) (*packumentMeta, error) {
 	parsedTarget, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil {
@@ -1024,7 +1144,7 @@ func (s *Server) fetchSecurityPackumentStream(
 		}
 	}
 
-	smallReserve, _ := s.smallPackumentReservation(maxBytes)
+	smallReserve, rawCap := s.smallPackumentReservation(maxBytes)
 	releaseSmall, err := s.metadataBudget.Acquire(ctx, smallReserve)
 	if err != nil {
 		return nil, &httpStatusError{
@@ -1032,7 +1152,21 @@ func (s *Server) fetchSecurityPackumentStream(
 			msg:  fmt.Sprintf("proxy memory budget saturated for packument %s: %v", pkg, err),
 		}
 	}
-	defer releaseSmall()
+	heldRelease := releaseSmall
+	defer func() {
+		if heldRelease != nil {
+			heldRelease()
+		}
+	}()
+
+	var diskHdr store.PackumentDiskHeader
+	var hadDiskMeta bool
+	if allowDisk && s.cfg.Store != nil {
+		if hdr, ok := s.cfg.Store.PeekPackumentMetaHeader(s.upstreamOrigin, pkg, maxBytes); ok {
+			diskHdr = hdr
+			hadDiskMeta = true
+		}
+	}
 
 	releaseSlot, err := s.acquireFetchSlot(ctx)
 	if err != nil {
@@ -1063,6 +1197,9 @@ func (s *Server) fetchSecurityPackumentStream(
 			req.Header.Add(k, v)
 		}
 	}
+	if hadDiskMeta {
+		req.Header.Set("If-None-Match", diskHdr.ETag)
+	}
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
@@ -1080,6 +1217,52 @@ func (s *Server) fetchSecurityPackumentStream(
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		releaseSlot()
+		if !hadDiskMeta {
+			return nil, &httpStatusError{
+				code: http.StatusBadGateway,
+				msg:  fmt.Sprintf("upstream returned unexpected HTTP 304 for %s", pkg),
+			}
+		}
+		readCap := rawCap
+		if diskHdr.PayloadSize > rawCap {
+			rs := heldRelease
+			heldRelease = nil
+			combinedRelease, escErr := s.escalateToLargePackumentBudget(ctx, pkg, rs)
+			if escErr != nil {
+				return nil, escErr
+			}
+			heldRelease = combinedRelease
+			if maxBytes > 0 {
+				readCap = max(maxBytes*2, int64(4096))
+			} else {
+				readCap = 0
+			}
+		}
+		diskEntry, diskErr := s.cfg.Store.GetPackumentMeta(s.upstreamOrigin, pkg, maxBytes, readCap)
+		if diskErr != nil {
+			// File was evicted or invalidated between header peek and 304:
+			// release all reservations cleanly and fall back once to an
+			// unconditional 200 OK upstream fetch.
+			if heldRelease != nil {
+				heldRelease()
+				heldRelease = nil
+			}
+			return s.fetchSecurityPackumentStream(ctx, pkg, targetURL, inHeaders, maxBytes, false)
+		}
+		s.telemetry.packumentRevalidated.Add(1)
+		meta := packumentMetaFromCached(diskEntry)
+		if respETag := strings.TrimSpace(resp.Header.Get("ETag")); allowDisk && respETag != "" && respETag != diskEntry.ETag {
+			updated := *diskEntry
+			updated.ETag = respETag
+			updated.FetchedAt = time.Now().UTC()
+			_ = s.cfg.Store.PutPackumentMeta(updated)
+		}
+		return meta, nil
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, &httpStatusError{
@@ -1095,7 +1278,12 @@ func (s *Server) fetchSecurityPackumentStream(
 		}
 	}
 
-	doc, err := DecodePackumentSecurityMeta(&countingReader{r: resp.Body, counter: &s.telemetry.securityPackumentBytes}, maxBytes)
+	var secBytes atomic.Int64
+	doc, err := DecodePackumentSecurityMeta(&countingReader{r: resp.Body, counter: &secBytes}, maxBytes)
+	upstreamBytes := secBytes.Load()
+	if upstreamBytes > 0 {
+		s.telemetry.securityPackumentBytes.Add(upstreamBytes)
+	}
 	if err != nil {
 		if errors.Is(err, ErrPackumentTooLarge) {
 			return nil, &httpStatusError{
@@ -1108,7 +1296,13 @@ func (s *Server) fetchSecurityPackumentStream(
 			msg:  fmt.Sprintf("proxy: decode security packument for %s: %v", pkg, err),
 		}
 	}
-	return buildPackumentMetaFromSecurityDoc(pkg, doc), nil
+	releaseSlot()
+	meta := buildPackumentMetaFromSecurityDoc(pkg, doc)
+	etag := strings.TrimSpace(resp.Header.Get("ETag"))
+	if allowDisk && s.cfg.Store != nil && etag != "" && meta != nil && meta.name == pkg && upstreamBytes > 0 {
+		_ = s.cfg.Store.PutPackumentMeta(cachedFromPackumentMeta(s.upstreamOrigin, etag, upstreamBytes, meta))
+	}
+	return meta, nil
 }
 
 // fetchPackumentBudgeted fetches a packument using deadlock-free two-tier
@@ -1120,6 +1314,11 @@ func (s *Server) fetchSecurityPackumentStream(
 //     acquire the single-slot largePackSem and full packument reservation, and
 //     finish reading up to maxBytes.
 //
+// When allowDiskAbbrev is true (anonymous canonical public GET without query),
+// conditional ETag peeking and HTTP 304 disk decompression run inside the same
+// two-tier admission protocol (keeping the reservation held across caller
+// parsing and rewriting) and enforce maxBytes.
+//
 // The caller MUST invoke the returned release function once parsing/rewriting
 // of the returned bytes completes.
 func (s *Server) fetchPackumentBudgeted(
@@ -1127,6 +1326,7 @@ func (s *Server) fetchPackumentBudgeted(
 	pkg, targetURL string,
 	inHeaders http.Header,
 	maxBytes int64,
+	allowDiskAbbrev bool,
 ) ([]byte, upstreamFetchMeta, func(), error) {
 	parsedTarget, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil {
@@ -1158,6 +1358,15 @@ func (s *Server) fetchPackumentBudgeted(
 		}
 	}()
 
+	var diskHdr store.PackumentDiskHeader
+	var hadDiskAbbrev bool
+	if allowDiskAbbrev && s.cfg.Store != nil {
+		if hdr, ok := s.cfg.Store.PeekPackumentAbbrevHeader(s.upstreamOrigin, pkg, maxBytes); ok {
+			diskHdr = hdr
+			hadDiskAbbrev = true
+		}
+	}
+
 	releaseSlot, err := s.acquireFetchSlot(ctx)
 	if err != nil {
 		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
@@ -1187,6 +1396,9 @@ func (s *Server) fetchPackumentBudgeted(
 			req.Header.Add(k, v)
 		}
 	}
+	if hadDiskAbbrev {
+		req.Header.Set("If-None-Match", diskHdr.ETag)
+	}
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
@@ -1202,15 +1414,54 @@ func (s *Server) fetchPackumentBudgeted(
 
 	if resp.StatusCode == http.StatusNotModified {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
 		releaseSlot()
-		releaseSmall()
-		heldRelease = nil
+		respCT := resp.Header.Get("Content-Type")
+		respETag := resp.Header.Get("ETag")
+		if !hadDiskAbbrev {
+			releaseSmall()
+			heldRelease = nil
+			success = true
+			return nil, upstreamFetchMeta{
+				contentType: respCT,
+				etag:        respETag,
+				notModified: true,
+			}, func() {}, nil
+		}
+		readCap := rawCap
+		if maxBytes > 0 && (readCap <= 0 || maxBytes < readCap) {
+			readCap = maxBytes
+		}
+		if diskHdr.PayloadSize > rawCap {
+			rs := heldRelease
+			heldRelease = nil
+			combinedRelease, escErr := s.escalateToLargePackumentBudget(ctx, pkg, rs)
+			if escErr != nil {
+				return nil, upstreamFetchMeta{}, nil, escErr
+			}
+			heldRelease = combinedRelease
+			readCap = maxBytes
+		}
+		et, ct, body, ok := s.cfg.Store.GetPackumentAbbrev(s.upstreamOrigin, pkg, readCap)
+		if !ok {
+			// File was evicted or invalidated between header peek and 304:
+			// release reservations cleanly and fall back once to an
+			// unconditional 200 OK upstream fetch.
+			if heldRelease != nil {
+				heldRelease()
+				heldRelease = nil
+			}
+			return s.fetchPackumentBudgeted(ctx, pkg, targetURL, inHeaders, maxBytes, false)
+		}
 		success = true
-		return nil, upstreamFetchMeta{
-			contentType: resp.Header.Get("Content-Type"),
-			etag:        resp.Header.Get("ETag"),
-			notModified: true,
-		}, func() {}, nil
+		return body, upstreamFetchMeta{
+			contentType:     respCT,
+			etag:            respETag,
+			notModified:     true,
+			fromDiskAbbrev:  true,
+			diskETag:        et,
+			diskContentType: ct,
+		}, heldRelease, nil
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -1274,34 +1525,11 @@ func (s *Server) fetchPackumentBudgeted(
 		}
 	}
 	head = nil
-	releaseSmall()
+	rs := heldRelease
 	heldRelease = nil
-
-	select {
-	case s.largePackSem <- struct{}{}:
-	case <-ctx.Done():
-		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
-			code: http.StatusServiceUnavailable,
-			msg:  fmt.Sprintf("proxy large-packument queue saturated for %s: %v", pkg, ctx.Err()),
-		}
-	}
-	var largeSemOnce sync.Once
-	releaseLargeSem := func() { largeSemOnce.Do(func() { <-s.largePackSem }) }
-	heldRelease = releaseLargeSem
-
-	releaseFull, err := s.metadataBudget.Acquire(ctx, s.packumentBudgetReservation())
-	if err != nil {
-		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
-			code: http.StatusServiceUnavailable,
-			msg:  fmt.Sprintf("proxy memory budget saturated for large packument %s: %v", pkg, err),
-		}
-	}
-	var fullOnce sync.Once
-	combinedRelease := func() {
-		fullOnce.Do(func() {
-			releaseFull()
-			releaseLargeSem()
-		})
+	combinedRelease, escErr := s.escalateToLargePackumentBudget(ctx, pkg, rs)
+	if escErr != nil {
+		return nil, upstreamFetchMeta{}, nil, escErr
 	}
 	heldRelease = combinedRelease
 

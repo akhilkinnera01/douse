@@ -4,11 +4,17 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -583,6 +589,1228 @@ func TestWarmCacheCustomUpstreamRevocationNotBypassed(t *testing.T) {
 	if getCount.Load() != 1 || headCount.Load() != 2 {
 		t.Fatalf("expected 1 cold GET and 2 warm HEAD revocation checks, got GET=%d HEAD=%d", getCount.Load(), headCount.Load())
 	}
+}
+
+func TestDiskConditionalPackumentCacheCanonicalPublicOnlyAndIntegrity(t *testing.T) {
+	tgzV1 := buildTestTarball(t, "cond-pack", "1.0.0", nil, map[string]string{"index.js": "exports.v=1;\n"})
+	tgzV2 := buildTestTarball(t, "cond-pack", "2.0.0", nil, map[string]string{"index.js": "exports.v=2;\n"})
+	sriV1 := sriSHA512(tgzV1)
+	sriV2 := sriSHA512(tgzV2)
+	pubTimeV1 := time.Now().Add(-10 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	pubTimeV2 := time.Now().Add(-5 * 24 * time.Hour).UTC().Format(time.RFC3339)
+
+	var curVersion atomic.Int32
+	curVersion.Store(1)
+	var unsolicited304 atomic.Bool
+	var full200s, full304s, abbr200s, abbr304s atomic.Int64
+	var authIfNoneMatchSeen atomic.Int64
+
+	npmHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cond-pack":
+			if r.Header.Get("Authorization") != "" && r.Header.Get("If-None-Match") != "" {
+				authIfNoneMatchSeen.Add(1)
+			}
+			if unsolicited304.Load() {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			isAbbr := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1")
+			ver := curVersion.Load()
+			etag := `W/"full-v1"`
+			if isAbbr {
+				etag = `W/"abbr-v1"`
+			}
+			if ver == 2 {
+				etag = `W/"full-v2"`
+				if isAbbr {
+					etag = `W/"abbr-v2"`
+				}
+			}
+			if r.Header.Get("If-None-Match") == etag {
+				if isAbbr {
+					abbr304s.Add(1)
+				} else {
+					full304s.Add(1)
+				}
+				w.Header().Set("ETag", etag)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if isAbbr {
+				abbr200s.Add(1)
+				w.Header().Set("Content-Type", "application/vnd.npm.install-v1+json")
+			} else {
+				full200s.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+			}
+			w.Header().Set("ETag", etag)
+			versions := map[string]any{
+				"1.0.0": map[string]any{
+					"name":    "cond-pack",
+					"version": "1.0.0",
+					"dist": map[string]string{
+						"tarball":   "https://registry.npmjs.org/cond-pack/-/cond-pack-1.0.0.tgz",
+						"integrity": sriV1,
+					},
+				},
+			}
+			latest := "1.0.0"
+			times := map[string]string{"1.0.0": pubTimeV1}
+			if ver == 2 {
+				latest = "2.0.0"
+				times["2.0.0"] = pubTimeV2
+				versions["2.0.0"] = map[string]any{
+					"name":    "cond-pack",
+					"version": "2.0.0",
+					"dist": map[string]string{
+						"tarball":   "https://registry.npmjs.org/cond-pack/-/cond-pack-2.0.0.tgz",
+						"integrity": sriV2,
+					},
+				}
+			}
+			doc := map[string]any{
+				"name":      "cond-pack",
+				"dist-tags": map[string]string{"latest": latest},
+				"versions":  versions,
+			}
+			if !isAbbr {
+				doc["time"] = times
+			}
+			_ = json.NewEncoder(w).Encode(doc)
+		case "/cond-pack/-/cond-pack-1.0.0.tgz":
+			_, _ = w.Write(tgzV1)
+		case "/cond-pack/-/cond-pack-2.0.0.tgz":
+			_, _ = w.Write(tgzV2)
+		case "/bad-json-pack":
+			w.Header().Set("ETag", `W/"bad-json-v1"`)
+			w.Header().Set("Content-Type", "application/vnd.npm.install-v1+json")
+			_, _ = w.Write([]byte(`{"name":"bad-json-pack","broken":`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	mockClient := &http.Client{
+		Transport: mockHostRoundTripper{
+			hosts: map[string]http.Handler{"registry.npmjs.org": npmHandler},
+		},
+	}
+
+	dataDir := t.TempDir()
+	newPublicSrv := func() (*Server, *httptest.Server) {
+		t.Helper()
+		st, err := store.New(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL: "https://registry.npmjs.org",
+			HTTPClient:  mockClient,
+			Store:       st,
+			FailMode:    FailClosed,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv, httptest.NewServer(srv)
+	}
+
+	// 1. Cold process populates canonical public disk packument cache (both abbr and full meta).
+	_, ts1 := newPublicSrv()
+	reqAbbr, _ := http.NewRequest(http.MethodGet, ts1.URL+"/cond-pack", nil)
+	reqAbbr.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	reqAbbr.Header.Set("Npm-Auth-Type", "web")
+	resp, err := http.DefaultClient.Do(reqAbbr)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("cold abbrev packument failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	reqTgz, _ := http.NewRequest(http.MethodGet, ts1.URL+"/cond-pack/-/cond-pack-1.0.0.tgz", nil)
+	reqTgz.Header.Set("Npm-Auth-Type", "web")
+	resp, err = http.DefaultClient.Do(reqTgz)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("cold tarball failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts1.Close()
+
+	if full200s.Load() != 1 || abbr200s.Load() != 1 || full304s.Load() != 0 || abbr304s.Load() != 0 {
+		t.Fatalf("unexpected cold counts: full200=%d abbr200=%d full304=%d abbr304=%d", full200s.Load(), abbr200s.Load(), full304s.Load(), abbr304s.Load())
+	}
+
+	// 2. Fresh process (empty in-memory caches) revalidates via If-None-Match -> 304 Not Modified!
+	//    Verify X-Douse-Packument-Cache=REVALIDATED and live baseURL rewriting on abbreviated 304.
+	_, ts2 := newPublicSrv()
+
+	reqAbbr2, _ := http.NewRequest(http.MethodGet, ts2.URL+"/cond-pack", nil)
+	reqAbbr2.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	reqAbbr2.Header.Set("Npm-Auth-Type", "web")
+	resp, err = http.DefaultClient.Do(reqAbbr2)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("warm abbrev packument failed: err=%v resp=%v", err, resp)
+	}
+	bodyAbbr2, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.Header.Get("X-Douse-Packument-Cache") != "REVALIDATED" {
+		t.Fatalf("expected X-Douse-Packument-Cache=REVALIDATED on disk 304, got %q", resp.Header.Get("X-Douse-Packument-Cache"))
+	}
+	if !strings.Contains(string(bodyAbbr2), ts2.URL+"/cond-pack/-/cond-pack-1.0.0.tgz") {
+		t.Fatalf("revalidated abbrev response must rewrite tarball URL to live baseURL %s, got: %s", ts2.URL, string(bodyAbbr2))
+	}
+
+	reqTgz2, _ := http.NewRequest(http.MethodGet, ts2.URL+"/cond-pack/-/cond-pack-1.0.0.tgz", nil)
+	reqTgz2.Header.Set("Npm-Auth-Type", "web")
+	resp, err = http.DefaultClient.Do(reqTgz2)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("warm tarball failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts2.Close()
+
+	if full304s.Load() != 1 || abbr304s.Load() != 1 || full200s.Load() != 1 || abbr200s.Load() != 1 {
+		t.Fatalf("expected 304 revalidation on fresh process: full200=%d full304=%d abbr200=%d abbr304=%d",
+			full200s.Load(), full304s.Load(), abbr200s.Load(), abbr304s.Load())
+	}
+
+	// 3. Upstream publishes v2.0.0 with new ETag -> fresh process gets 200 OK,
+	//    updates disk cache (both full & abbrev), and serves v2.0.0 immediately.
+	//    Then a subsequent fresh process with v2.0.0 quarantined revalidates
+	//    via 304 and MUST actively rewrite dist-tags.latest from 2.0.0 -> 1.0.0.
+	curVersion.Store(2)
+	_, ts3 := newPublicSrv()
+	reqAbbr3, _ := http.NewRequest(http.MethodGet, ts3.URL+"/cond-pack", nil)
+	reqAbbr3.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqAbbr3)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("v2.0.0 abbrev fetch after ETag change failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	reqTgz3, _ := http.NewRequest(http.MethodGet, ts3.URL+"/cond-pack/-/cond-pack-2.0.0.tgz", nil)
+	reqTgz3.Header.Set("Npm-Auth-Type", "web")
+	resp, err = http.DefaultClient.Do(reqTgz3)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("v2.0.0 fetch after ETag change failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts3.Close()
+	if full200s.Load() != 2 || abbr200s.Load() != 2 {
+		t.Fatalf("expected full200s=2 abbr200s=2 after upstream ETag change, got full=%d abbr=%d", full200s.Load(), abbr200s.Load())
+	}
+
+	srvQuar, tsQuar := newPublicSrv()
+	srvQuar.markQuarantined("cond-pack", "2.0.0", store.SHA512Hex(tgzV2))
+	reqAbbrQuar, _ := http.NewRequest(http.MethodGet, tsQuar.URL+"/cond-pack", nil)
+	reqAbbrQuar.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqAbbrQuar)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("quarantined 304 abbrev packument failed: err=%v resp=%v", err, resp)
+	}
+	bodyQuar, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	tsQuar.Close()
+	if resp.Header.Get("X-Douse-Packument-Cache") != "REVALIDATED" || abbr304s.Load() != 2 {
+		t.Fatalf("expected 304 REVALIDATED with live quarantine rewrite, header=%q abbr304s=%d", resp.Header.Get("X-Douse-Packument-Cache"), abbr304s.Load())
+	}
+	var decodedQuar map[string]any
+	if err := json.Unmarshal(bodyQuar, &decodedQuar); err != nil {
+		t.Fatalf("decode quarantined 304 response: %v", err)
+	}
+	dtQuar, _ := decodedQuar["dist-tags"].(map[string]any)
+	if dtQuar == nil || dtQuar["latest"] != "1.0.0" {
+		t.Fatalf("live quarantine mark on 2.0.0 must rewrite dist-tags.latest to 1.0.0 even on 304, got dist-tags=%v", dtQuar)
+	}
+
+	// 3b. Full packument request while 2.0.0 is quarantined must rewrite the
+	//     response dist-tags.latest to 1.0.0 WITHOUT poisoning the upstream
+	//     dist-tags.latest ("2.0.0") persisted in the disk meta cache.
+	quarFullDir := t.TempDir()
+	stQF, err := store.New(quarFullDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvQF, err := NewServer(Config{
+		UpstreamURL: "https://registry.npmjs.org",
+		HTTPClient:  mockClient,
+		Store:       stQF,
+		FailMode:    FailClosed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvQF.markQuarantined("cond-pack", "2.0.0", store.SHA512Hex(tgzV2))
+	tsQF := httptest.NewServer(srvQF)
+	reqFullQ, _ := http.NewRequest(http.MethodGet, tsQF.URL+"/cond-pack", nil)
+	reqFullQ.Header.Set("Accept", "application/json")
+	resp, err = http.DefaultClient.Do(reqFullQ)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("quarantined full packument failed: err=%v resp=%v", err, resp)
+	}
+	bodyFullQ, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	tsQF.Close()
+	var decodedFullQ map[string]any
+	if err := json.Unmarshal(bodyFullQ, &decodedFullQ); err != nil {
+		t.Fatalf("decode quarantined full response: %v", err)
+	}
+	dtFullQ, _ := decodedFullQ["dist-tags"].(map[string]any)
+	if dtFullQ == nil || dtFullQ["latest"] != "1.0.0" {
+		t.Fatalf("expected rewritten dist-tags.latest=1.0.0 on full response, got %v", dtFullQ)
+	}
+	cachedFullQ, err := stQF.GetPackumentMeta("https://registry.npmjs.org", "cond-pack", 0, 0)
+	if err != nil {
+		t.Fatalf("GetPackumentMeta after full fetch: %v", err)
+	}
+	if cachedFullQ.DistTags["latest"] != "2.0.0" {
+		t.Fatalf("disk meta cache must retain authentic upstream dist-tags.latest=2.0.0, got %q", cachedFullQ.DistTags["latest"])
+	}
+
+	// 3c. Malformed upstream 200 OK JSON with ETag must fail closed (502) and
+	//     NEVER be written to the disk abbrev packument cache.
+	_, tsBad := newPublicSrv()
+	reqBad, _ := http.NewRequest(http.MethodGet, tsBad.URL+"/bad-json-pack", nil)
+	reqBad.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqBad)
+	if err != nil {
+		t.Fatalf("malformed packument request err: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	tsBad.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("malformed upstream packument status=%d, want 502", resp.StatusCode)
+	}
+	stCheck, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok := stCheck.GetPackumentAbbrev("https://registry.npmjs.org", "bad-json-pack", 0); ok {
+		t.Fatal("malformed upstream packument must never be persisted to disk cache")
+	}
+
+	// 4. Authenticated request to canonical public npm MUST NOT read or write disk cache.
+	_, ts4 := newPublicSrv()
+	reqAuth, _ := http.NewRequest(http.MethodGet, ts4.URL+"/cond-pack/-/cond-pack-2.0.0.tgz", nil)
+	reqAuth.Header.Set("Authorization", "Bearer private-token")
+	resp, err = http.DefaultClient.Do(reqAuth)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("auth request failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts4.Close()
+	if authIfNoneMatchSeen.Load() != 0 {
+		t.Fatalf("authenticated request must never send disk-cached If-None-Match, got %d", authIfNoneMatchSeen.Load())
+	}
+
+	// 5. Corrupt disk meta file -> fresh process falls back cleanly to 200 OK.
+	packRoot := filepath.Join(dataDir, "packuments", "meta")
+	corrupted := 0
+	_ = filepath.WalkDir(packRoot, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".json.gz") {
+			if wErr := os.WriteFile(p, []byte("corrupt-gzip"), 0o600); wErr == nil {
+				corrupted++
+			}
+		}
+		return nil
+	})
+	if corrupted == 0 {
+		t.Fatal("expected at least one cached meta file on disk to corrupt")
+	}
+	full200BeforeCorrupt := full200s.Load()
+	_, ts5 := newPublicSrv()
+	reqCorrupt, _ := http.NewRequest(http.MethodGet, ts5.URL+"/cond-pack/-/cond-pack-2.0.0.tgz", nil)
+	resp, err = http.DefaultClient.Do(reqCorrupt)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("corrupt disk cache fallback failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts5.Close()
+	if full200s.Load() != full200BeforeCorrupt+1 {
+		t.Fatalf("expected clean 200 fallback after disk cache corruption, got delta=%d", full200s.Load()-full200BeforeCorrupt)
+	}
+
+	// 6. Unsolicited 304 without disk entry fails closed (502).
+	unsolicitedDir := t.TempDir()
+	stU, err := store.New(unsolicitedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvU, err := NewServer(Config{
+		UpstreamURL: "https://registry.npmjs.org",
+		HTTPClient:  mockClient,
+		Store:       stU,
+		FailMode:    FailClosed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsU := httptest.NewServer(srvU)
+	defer tsU.Close()
+	unsolicited304.Store(true)
+	resp, err = http.Get(tsU.URL + "/cond-pack/-/cond-pack-2.0.0.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("unsolicited 304 status=%d, want 502", resp.StatusCode)
+	}
+	unsolicited304.Store(false)
+
+	// 7. Custom/private upstream MUST NEVER write or read disk packument cache
+	//    even for anonymous requests returning an ETag.
+	privTgz := buildTestTarball(t, "priv-pack", "1.0.0", nil, map[string]string{"index.js": "exports.p=1;\n"})
+	privSRI := sriSHA512(privTgz)
+	var customIfNoneMatch atomic.Int64
+	var customReg *httptest.Server
+	customReg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" {
+			customIfNoneMatch.Add(1)
+		}
+		switch r.URL.Path {
+		case "/priv-pack":
+			w.Header().Set("ETag", `W/"custom-v1"`)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      "priv-pack",
+				"dist-tags": map[string]string{"latest": "1.0.0"},
+				"time":      map[string]string{"1.0.0": pubTimeV1},
+				"versions": map[string]any{
+					"1.0.0": map[string]any{
+						"name":    "priv-pack",
+						"version": "1.0.0",
+						"dist": map[string]string{
+							"tarball":   customReg.URL + "/priv-pack/-/priv-pack-1.0.0.tgz",
+							"integrity": privSRI,
+						},
+					},
+				},
+			})
+		case "/priv-pack/-/priv-pack-1.0.0.tgz":
+			_, _ = w.Write(privTgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer customReg.Close()
+
+	customDir := t.TempDir()
+	for attempt := range 2 {
+		stC, err := store.New(customDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srvC, err := NewServer(Config{
+			UpstreamURL:          customReg.URL,
+			Store:                stC,
+			FailMode:             FailClosed,
+			AllowPrivateUpstream: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tsC := httptest.NewServer(srvC)
+		reqC, _ := http.NewRequest(http.MethodGet, tsC.URL+"/priv-pack", nil)
+		reqC.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+		resp, err := http.DefaultClient.Do(reqC)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("custom attempt %d packument failed: err=%v resp=%v", attempt, err, resp)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		resp, err = http.Get(tsC.URL + "/priv-pack/-/priv-pack-1.0.0.tgz")
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("custom attempt %d tarball failed: err=%v resp=%v", attempt, err, resp)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		tsC.Close()
+	}
+	if customIfNoneMatch.Load() != 0 {
+		t.Fatalf("custom upstream must never send disk-cached If-None-Match, got %d", customIfNoneMatch.Load())
+	}
+	if _, err := os.Stat(filepath.Join(customDir, "packuments")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("custom upstream must never create disk packuments cache dir, stat err=%v", err)
+	}
+}
+
+func TestDiskConditionalPackumentCacheMaxPackumentBytesEnforcement(t *testing.T) {
+	tgz := buildTestTarball(t, "sized-pkg", "1.0.0", nil, map[string]string{
+		"index.js": "module.exports = 'ok';\n",
+	})
+	sri := sriSHA512(tgz)
+	pubTime := time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+
+	largePad := strings.Repeat("x", 120*1024)
+	var useSmall atomic.Bool
+	var ifNoneMatchSeen atomic.Int64
+	var abbr304s atomic.Int64
+	var full304s atomic.Int64
+
+	npmHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sized-pkg":
+			isAbbr := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1")
+			small := useSmall.Load()
+			etag := `W/"sized-large-full"`
+			if isAbbr {
+				etag = `W/"sized-large-abbr"`
+			}
+			if small {
+				etag = `W/"sized-small-full"`
+				if isAbbr {
+					etag = `W/"sized-small-abbr"`
+				}
+			}
+			if inm := r.Header.Get("If-None-Match"); inm != "" {
+				ifNoneMatchSeen.Add(1)
+				if inm == etag {
+					if isAbbr {
+						abbr304s.Add(1)
+					} else {
+						full304s.Add(1)
+					}
+					w.Header().Set("ETag", etag)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+			w.Header().Set("ETag", etag)
+			if isAbbr {
+				w.Header().Set("Content-Type", "application/vnd.npm.install-v1+json")
+			} else {
+				w.Header().Set("Content-Type", "application/json")
+			}
+			verObj := map[string]any{
+				"name":    "sized-pkg",
+				"version": "1.0.0",
+				"dist": map[string]string{
+					"tarball":   "https://registry.npmjs.org/sized-pkg/-/sized-pkg-1.0.0.tgz",
+					"integrity": sri,
+				},
+			}
+			if !small {
+				verObj["description"] = largePad
+			}
+			doc := map[string]any{
+				"name":      "sized-pkg",
+				"dist-tags": map[string]string{"latest": "1.0.0"},
+				"versions":  map[string]any{"1.0.0": verObj},
+			}
+			if !isAbbr {
+				doc["time"] = map[string]string{"1.0.0": pubTime}
+				if !small {
+					doc["readme"] = largePad
+				}
+			}
+			_ = json.NewEncoder(w).Encode(doc)
+		case "/sized-pkg/-/sized-pkg-1.0.0.tgz":
+			_, _ = w.Write(tgz)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	mockClient := &http.Client{
+		Transport: mockHostRoundTripper{
+			hosts: map[string]http.Handler{"registry.npmjs.org": npmHandler},
+		},
+	}
+
+	dataDir := t.TempDir()
+	newSrv := func(maxPackBytes int64) (*Server, *httptest.Server) {
+		t.Helper()
+		st, err := store.New(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL:       "https://registry.npmjs.org",
+			HTTPClient:        mockClient,
+			Store:             st,
+			FailMode:          FailClosed,
+			MaxPackumentBytes: maxPackBytes,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv, httptest.NewServer(srv)
+	}
+
+	// 1. Populate both abbr (~120 KiB) and full meta (~240 KiB) under 512 KiB limit.
+	_, ts1 := newSrv(512 << 10)
+	reqAbbr, _ := http.NewRequest(http.MethodGet, ts1.URL+"/sized-pkg", nil)
+	reqAbbr.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err := http.DefaultClient.Do(reqAbbr)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("seed abbr failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	resp, err = http.Get(ts1.URL + "/sized-pkg/-/sized-pkg-1.0.0.tgz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("seed tarball failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts1.Close()
+
+	// Sanity: a fresh server with the same 512 KiB limit revalidates both via 304.
+	_, ts1b := newSrv(512 << 10)
+	reqAbbr1b, _ := http.NewRequest(http.MethodGet, ts1b.URL+"/sized-pkg", nil)
+	reqAbbr1b.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqAbbr1b)
+	if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("X-Douse-Packument-Cache") != "REVALIDATED" {
+		t.Fatalf("same-limit abbr revalidation failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	resp, err = http.Get(ts1b.URL + "/sized-pkg/-/sized-pkg-1.0.0.tgz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("same-limit tarball revalidation failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts1b.Close()
+	if abbr304s.Load() != 1 || full304s.Load() != 1 {
+		t.Fatalf("expected 1 abbr 304 and 1 full 304 under 512 KiB limit, got abbr=%d full=%d", abbr304s.Load(), full304s.Load())
+	}
+
+	// 2. Reopen the SAME cache directory under a smaller MaxPackumentBytes (32 KiB).
+	//    Neither cached entry may be sent via If-None-Match or served; both requests
+	//    must fetch unconditionally and reject the oversized upstream payload (502).
+	ifNoneMatchBefore := ifNoneMatchSeen.Load()
+	_, tsSmall := newSrv(32 << 10)
+	reqSmallAbbr, _ := http.NewRequest(http.MethodGet, tsSmall.URL+"/sized-pkg", nil)
+	reqSmallAbbr.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqSmallAbbr)
+	if err != nil {
+		t.Fatalf("small-limit abbr request err: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("smaller MaxPackumentBytes must reject oversized abbr packument with 502, got %d", resp.StatusCode)
+	}
+
+	resp, err = http.Get(tsSmall.URL + "/sized-pkg/-/sized-pkg-1.0.0.tgz")
+	if err != nil {
+		t.Fatalf("small-limit tarball request err: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("smaller MaxPackumentBytes must reject oversized full packument with 502, got %d", resp.StatusCode)
+	}
+	if delta := ifNoneMatchSeen.Load() - ifNoneMatchBefore; delta != 0 {
+		t.Fatalf("smaller MaxPackumentBytes must not send If-None-Match for oversized disk entries, saw %d", delta)
+	}
+
+	// 3. When upstream shrinks below 32 KiB, the smaller-limit server fetches 200,
+	//    replaces the cache entries, and a subsequent 32 KiB server revalidates via 304.
+	useSmall.Store(true)
+	reqShrinkAbbr, _ := http.NewRequest(http.MethodGet, tsSmall.URL+"/sized-pkg", nil)
+	reqShrinkAbbr.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqShrinkAbbr)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("shrunk abbr fetch failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	resp, err = http.Get(tsSmall.URL + "/sized-pkg/-/sized-pkg-1.0.0.tgz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("shrunk tarball fetch failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	tsSmall.Close()
+
+	_, tsSmall2 := newSrv(32 << 10)
+	defer tsSmall2.Close()
+	reqShrinkReval, _ := http.NewRequest(http.MethodGet, tsSmall2.URL+"/sized-pkg", nil)
+	reqShrinkReval.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqShrinkReval)
+	if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("X-Douse-Packument-Cache") != "REVALIDATED" {
+		t.Fatalf("shrunk abbr revalidation failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	resp, err = http.Get(tsSmall2.URL + "/sized-pkg/-/sized-pkg-1.0.0.tgz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("shrunk tarball revalidation failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if abbr304s.Load() != 2 || full304s.Load() != 2 {
+		t.Fatalf("expected shrunken entries to revalidate via 304 (abbr=2 full=2), got abbr=%d full=%d", abbr304s.Load(), full304s.Load())
+	}
+}
+
+func TestDiskConditionalPackumentCacheBudgetStressAndCancellation(t *testing.T) {
+	pubTime := time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+
+	type pkgFixture struct {
+		name      string
+		tgz       []byte
+		abbrJSON  []byte
+		fullJSON  []byte
+		abbrETag  string
+		fullETag  string
+		largeFlag bool
+	}
+
+	fixtures := make(map[string]*pkgFixture)
+	var smallNames, largeNames []string
+
+	// Build 6 small packages (well below rawCap = 256 KiB) and 4 large packages
+	// whose BOTH abbreviated body AND compact security meta PayloadSize exceed
+	// rawCap (256 KiB), forcing two-tier escalation through largePackSem under
+	// tight MaxInFlightBytes = 2 MiB (metadataBudget = 512 KiB).
+	largeAbbrPad := strings.Repeat("a", 300*1024)
+	for i := range 10 {
+		isLarge := i >= 6
+		name := fmt.Sprintf("small-pkg-%d", i)
+		if isLarge {
+			name = fmt.Sprintf("large-pkg-%d", i-6)
+			largeNames = append(largeNames, name)
+		} else {
+			smallNames = append(smallNames, name)
+		}
+		tgz := buildTestTarball(t, name, "1.0.0", nil, map[string]string{
+			"index.js": fmt.Sprintf("exports.id = %d;\n", i),
+		})
+		sri := sriSHA512(tgz)
+
+		abbrVer := map[string]any{
+			"name":    name,
+			"version": "1.0.0",
+			"dist": map[string]string{
+				"tarball":   fmt.Sprintf("https://registry.npmjs.org/%s/-/%s-1.0.0.tgz", name, name),
+				"integrity": sri,
+			},
+		}
+		if isLarge {
+			abbrVer["description"] = largeAbbrPad
+		}
+		abbrDoc := map[string]any{
+			"name":      name,
+			"dist-tags": map[string]string{"latest": "1.0.0"},
+			"versions":  map[string]any{"1.0.0": abbrVer},
+		}
+		abbrBytes, err := json.Marshal(abbrDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fullVersions := map[string]any{
+			"1.0.0": map[string]any{
+				"name":    name,
+				"version": "1.0.0",
+				"dist": map[string]string{
+					"tarball":   fmt.Sprintf("https://registry.npmjs.org/%s/-/%s-1.0.0.tgz", name, name),
+					"integrity": sri,
+				},
+			},
+		}
+		fullTimes := map[string]string{"1.0.0": pubTime}
+		if isLarge {
+			// 1,600 newer versions produces ~330 KiB compact CachedPackumentMeta JSON
+			// (> rawCap = 256 KiB) while staying <= 2 MiB raw upstream size and
+			// keeping 1.0.0 as the oldest version (no predecessor tarball needed).
+			for v := 1; v <= 1600; v++ {
+				ver := fmt.Sprintf("2.0.%d", v)
+				fullVersions[ver] = map[string]any{
+					"name":    name,
+					"version": ver,
+					"dist": map[string]string{
+						"tarball":   fmt.Sprintf("https://registry.npmjs.org/%s/-/%s-%s.tgz", name, name, ver),
+						"integrity": sri,
+					},
+				}
+				fullTimes[ver] = pubTime
+			}
+		}
+		fullDoc := map[string]any{
+			"name":      name,
+			"dist-tags": map[string]string{"latest": "1.0.0"},
+			"time":      fullTimes,
+			"versions":  fullVersions,
+		}
+		fullBytes, err := json.Marshal(fullDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixtures[name] = &pkgFixture{
+			name:      name,
+			tgz:       tgz,
+			abbrJSON:  abbrBytes,
+			fullJSON:  fullBytes,
+			abbrETag:  fmt.Sprintf(`W/"%s-abbr-v1"`, name),
+			fullETag:  fmt.Sprintf(`W/"%s-full-v1"`, name),
+			largeFlag: isLarge,
+		}
+	}
+
+	var upstreamReqs atomic.Int64
+	var upstream200PackBytes atomic.Int64
+	var on304Hook atomic.Pointer[func(pkg string, isAbbr bool)]
+
+	npmHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamReqs.Add(1)
+		p := strings.TrimPrefix(r.URL.Path, "/")
+		if pkg, _, isTgz := strings.Cut(p, "/-/"); isTgz {
+			fx, ok := fixtures[pkg]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(fx.tgz)
+			return
+		}
+		fx, ok := fixtures[p]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		isAbbr := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1")
+		etag := fx.fullETag
+		body := fx.fullJSON
+		ct := "application/json"
+		if isAbbr {
+			etag = fx.abbrETag
+			body = fx.abbrJSON
+			ct = "application/vnd.npm.install-v1+json"
+		}
+		if r.Header.Get("If-None-Match") == etag {
+			if fn := on304Hook.Load(); fn != nil {
+				(*fn)(p, isAbbr)
+			}
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		upstream200PackBytes.Add(int64(len(body)))
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", ct)
+		_, _ = w.Write(body)
+	})
+
+	mockClient := &http.Client{
+		Transport: mockHostRoundTripper{
+			hosts: map[string]http.Handler{"registry.npmjs.org": npmHandler},
+		},
+	}
+
+	dataDir := t.TempDir()
+	newSrvWithInFlight := func(maxInFlight int64) (*Server, *httptest.Server) {
+		t.Helper()
+		st, err := store.New(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL:       "https://registry.npmjs.org",
+			HTTPClient:        mockClient,
+			Store:             st,
+			FailMode:          FailClosed,
+			MaxInFlightBytes:  maxInFlight,
+			MaxPackumentBytes: 2 << 20,
+			UpstreamTimeout:   5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv, httptest.NewServer(srv)
+	}
+	// Tight server: metadataBudget = 512 KiB, smallReserve = 256 KiB, rawCap = 256 KiB.
+	newTightSrv := func() (*Server, *httptest.Server) {
+		return newSrvWithInFlight(2 << 20)
+	}
+
+	// Seed all 10 packages (both abbr and full meta + warm CAS tarballs).
+	_, seedTS := newSrvWithInFlight(0)
+	for _, name := range append(append([]string(nil), smallNames...), largeNames...) {
+		reqA, _ := http.NewRequest(http.MethodGet, seedTS.URL+"/"+name, nil)
+		reqA.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+		resp, err := http.DefaultClient.Do(reqA)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("seed abbr %s failed: err=%v resp=%v", name, err, resp)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		resp, err = http.Get(fmt.Sprintf("%s/%s/-/%s-1.0.0.tgz", seedTS.URL, name, name))
+		if err != nil {
+			t.Fatalf("seed tarball %s failed: err=%v", name, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("seed tarball %s failed: status=%d body=%s", name, resp.StatusCode, string(b))
+		}
+	}
+	seedTS.Close()
+
+	// Verify our large fixtures truly exceed rawCap (256 KiB) for both abbr and compact meta.
+	stVerify, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range largeNames {
+		ah, ok := stVerify.PeekPackumentAbbrevHeader("https://registry.npmjs.org", name, 2<<20)
+		if !ok || ah.PayloadSize <= 256<<10 {
+			t.Fatalf("large fixture %s abbr PayloadSize=%d (ok=%v), want > 256 KiB", name, ah.PayloadSize, ok)
+		}
+		mh, ok := stVerify.PeekPackumentMetaHeader("https://registry.npmjs.org", name, 2<<20)
+		if !ok || mh.PayloadSize <= 256<<10 {
+			t.Fatalf("large fixture %s meta PayloadSize=%d (ok=%v), want > 256 KiB", name, mh.PayloadSize, ok)
+		}
+	}
+
+	// 1. Concurrent mixed small+large cached-304 stress under tight metadataBudget (512 KiB).
+	t.Run("concurrent_mixed_small_and_large_304_stress", func(t *testing.T) {
+		srv, ts := newTightSrv()
+		defer ts.Close()
+
+		bytesBefore := upstream200PackBytes.Load()
+		limit := srv.metadataBudget.Limit()
+		var peakInUse atomic.Int64
+		var overLimit atomic.Bool
+		stopSample := make(chan struct{})
+		sampleDone := make(chan struct{})
+		go func() {
+			defer close(sampleDone)
+			for {
+				cur := srv.metadataBudget.InUse()
+				if cur > limit {
+					overLimit.Store(true)
+				}
+				for {
+					prev := peakInUse.Load()
+					if cur <= prev || peakInUse.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				select {
+				case <-stopSample:
+					return
+				default:
+					time.Sleep(time.Millisecond)
+				}
+			}
+		}()
+
+		allNames := append(append([]string(nil), largeNames...), smallNames...)
+		var wg sync.WaitGroup
+		errCh := make(chan error, len(allNames)*4)
+		for round := range 2 {
+			for _, name := range allNames {
+				pkg := name
+				rIdx := round
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					req, _ := http.NewRequest(http.MethodGet, ts.URL+"/"+pkg, nil)
+					req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+					resp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						errCh <- fmt.Errorf("abbr %s r%d: %w", pkg, rIdx, err)
+						return
+					}
+					body, _ := io.ReadAll(resp.Body)
+					_ = resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						errCh <- fmt.Errorf("abbr %s r%d status=%d body=%s", pkg, rIdx, resp.StatusCode, string(body))
+						return
+					}
+					if !strings.Contains(string(body), ts.URL+"/"+pkg+"/-/"+pkg+"-1.0.0.tgz") {
+						errCh <- fmt.Errorf("abbr %s r%d missing rewritten live baseURL", pkg, rIdx)
+					}
+				}()
+				go func() {
+					defer wg.Done()
+					resp, err := http.Get(fmt.Sprintf("%s/%s/-/%s-1.0.0.tgz", ts.URL, pkg, pkg))
+					if err != nil {
+						errCh <- fmt.Errorf("tgz %s r%d: %w", pkg, rIdx, err)
+						return
+					}
+					_, _ = io.ReadAll(resp.Body)
+					_ = resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						errCh <- fmt.Errorf("tgz %s r%d status=%d", pkg, rIdx, resp.StatusCode)
+					}
+				}()
+			}
+		}
+
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			close(stopSample)
+			<-sampleDone
+			t.Fatal("deadlock or timeout during concurrent mixed small+large cached-304 stress")
+		}
+		close(stopSample)
+		<-sampleDone
+		close(errCh)
+		for err := range errCh {
+			t.Fatal(err)
+		}
+		if overLimit.Load() {
+			t.Fatalf("metadataBudget InUse exceeded limit %d (peak=%d)", limit, peakInUse.Load())
+		}
+		if deltaBytes := upstream200PackBytes.Load() - bytesBefore; deltaBytes != 0 {
+			t.Fatalf("expected 0 upstream packument body bytes on cached 304 stress, got %d", deltaBytes)
+		}
+		if inUse := srv.metadataBudget.InUse(); inUse != 0 {
+			t.Fatalf("leaked metadataBudget after stress: %d", inUse)
+		}
+		if len(srv.largePackSem) != 0 || len(srv.fetchSem) != 0 {
+			t.Fatalf("leaked semaphores after stress: largePackSem=%d fetchSem=%d", len(srv.largePackSem), len(srv.fetchSem))
+		}
+	})
+
+	// 2. Budget saturation and largePackSem cancellation release all reservations cleanly.
+	t.Run("budget_and_large_sem_cancellation_no_leaks", func(t *testing.T) {
+		srv, ts := newTightSrv()
+		defer ts.Close()
+
+		// 2a. Hold 100% of metadataBudget -> both abbr handlePackument and
+		//     fetchSecurityPackumentStream must fail with 503 on context cancel
+		//     WITHOUT making any upstream HTTP request or decompressing disk cache.
+		releaseAll, err := srv.metadataBudget.Acquire(context.Background(), srv.metadataBudget.Limit())
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqsBefore := upstreamReqs.Load()
+
+		ctxAbbr, cancelAbbr := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer cancelAbbr()
+		reqA, _ := http.NewRequestWithContext(ctxAbbr, http.MethodGet, ts.URL+"/"+largeNames[0], nil)
+		reqA.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+		resp, err := http.DefaultClient.Do(reqA)
+		if err == nil {
+			_, _ = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("expected 503 when metadataBudget saturated, got %d", resp.StatusCode)
+			}
+		}
+
+		ctxMeta, cancelMeta := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer cancelMeta()
+		_, secErr := srv.fetchSecurityPackumentStream(ctxMeta, largeNames[0], "https://registry.npmjs.org/"+largeNames[0], http.Header{"Accept": {"application/json"}}, srv.cfg.MaxPackumentBytes, true)
+		var httpErr *httpStatusError
+		if !errors.As(secErr, &httpErr) || httpErr.code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 from fetchSecurityPackumentStream when metadataBudget saturated, got %v", secErr)
+		}
+		if upstreamReqs.Load() != reqsBefore {
+			t.Fatalf("saturated metadataBudget must block before upstream request, saw %d requests", upstreamReqs.Load()-reqsBefore)
+		}
+		releaseAll()
+		if srv.metadataBudget.InUse() != 0 {
+			t.Fatalf("expected 0 metadataBudget InUse after release, got %d", srv.metadataBudget.InUse())
+		}
+
+		// 2b. Hold largePackSem -> large cached-304 handlePackument and large
+		//     cached-304 fetchSecurityPackumentStream must release smallReserve
+		//     AND fetchSlot before waiting on largePackSem, and abort with 503 on cancel.
+		srv.largePackSem <- struct{}{}
+		defer func() { <-srv.largePackSem }()
+
+		hit304 := make(chan struct{}, 4)
+		hook := func(pkg string, isAbbr bool) {
+			select {
+			case hit304 <- struct{}{}:
+			default:
+			}
+		}
+		on304Hook.Store(&hook)
+		defer on304Hook.Store(nil)
+
+		ctxLargeAbbr, cancelLargeAbbr := context.WithCancel(context.Background())
+		abbrDone := make(chan error, 1)
+		go func() {
+			req, _ := http.NewRequestWithContext(ctxLargeAbbr, http.MethodGet, ts.URL+"/"+largeNames[0], nil)
+			req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				abbrDone <- err
+				return
+			}
+			_, _ = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				abbrDone <- fmt.Errorf("unexpected status %d", resp.StatusCode)
+				return
+			}
+			abbrDone <- nil
+		}()
+		select {
+		case <-hit304:
+		case <-time.After(3 * time.Second):
+			cancelLargeAbbr()
+			t.Fatal("timed out waiting for large abbrev 304 before largePackSem")
+		}
+		// Give handler a moment to release smallReserve & block on largePackSem.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && (srv.metadataBudget.InUse() != 0 || len(srv.fetchSem) != 0) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if srv.metadataBudget.InUse() != 0 || len(srv.fetchSem) != 0 {
+			cancelLargeAbbr()
+			t.Fatalf("large 304 abbrev must release smallReserve and fetchSlot before waiting on largePackSem (inUse=%d fetchSem=%d)",
+				srv.metadataBudget.InUse(), len(srv.fetchSem))
+		}
+		cancelLargeAbbr()
+		<-abbrDone
+
+		ctxLargeMeta, cancelLargeMeta := context.WithCancel(context.Background())
+		metaDone := make(chan error, 1)
+		go func() {
+			_, err := srv.fetchSecurityPackumentStream(ctxLargeMeta, largeNames[1], "https://registry.npmjs.org/"+largeNames[1], http.Header{"Accept": {"application/json"}}, srv.cfg.MaxPackumentBytes, true)
+			metaDone <- err
+		}()
+		select {
+		case <-hit304:
+		case <-time.After(3 * time.Second):
+			cancelLargeMeta()
+			t.Fatal("timed out waiting for large meta 304 before largePackSem")
+		}
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && (srv.metadataBudget.InUse() != 0 || len(srv.fetchSem) != 0) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if srv.metadataBudget.InUse() != 0 || len(srv.fetchSem) != 0 {
+			cancelLargeMeta()
+			t.Fatalf("large 304 meta must release smallReserve and fetchSlot before waiting on largePackSem (inUse=%d fetchSem=%d)",
+				srv.metadataBudget.InUse(), len(srv.fetchSem))
+		}
+		cancelLargeMeta()
+		metaErr := <-metaDone
+		if !errors.As(metaErr, &httpErr) || httpErr.code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 on cancelled large meta 304 escalation, got %v", metaErr)
+		}
+		if srv.metadataBudget.InUse() != 0 || len(srv.fetchSem) != 0 {
+			t.Fatalf("leaked budget/fetchSlot after cancellation: inUse=%d fetchSem=%d", srv.metadataBudget.InUse(), len(srv.fetchSem))
+		}
+	})
+
+	// 3. Eviction race between header peek and 304 falls back cleanly to 200 OK.
+	t.Run("eviction_between_peek_and_304_falls_back_cleanly", func(t *testing.T) {
+		srv, ts := newTightSrv()
+		defer ts.Close()
+
+		var evictedOnce atomic.Bool
+		evictHook := func(pkg string, isAbbr bool) {
+			if evictedOnce.CompareAndSwap(false, true) {
+				sub := "meta"
+				if isAbbr {
+					sub = "abbr"
+				}
+				_ = os.RemoveAll(filepath.Join(dataDir, "packuments", sub))
+			}
+		}
+		on304Hook.Store(&evictHook)
+		defer on304Hook.Store(nil)
+
+		reqA, _ := http.NewRequest(http.MethodGet, ts.URL+"/"+smallNames[0], nil)
+		reqA.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+		resp, err := http.DefaultClient.Do(reqA)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("abbr eviction fallback failed: err=%v resp=%v", err, resp)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		evictedOnce.Store(false)
+		resp, err = http.Get(fmt.Sprintf("%s/%s/-/%s-1.0.0.tgz", ts.URL, smallNames[0], smallNames[0]))
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("meta eviction fallback failed: err=%v resp=%v", err, resp)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		if srv.metadataBudget.InUse() != 0 || len(srv.largePackSem) != 0 || len(srv.fetchSem) != 0 {
+			t.Fatalf("leaked resources after eviction fallback: inUse=%d large=%d fetch=%d",
+				srv.metadataBudget.InUse(), len(srv.largePackSem), len(srv.fetchSem))
+		}
+	})
+
+	// 4. Deterministic proof that fetchPackumentBudgeted keeps metadataBudget
+	//    (and largePackSem for >rawCap entries) held after HTTP 304 until the
+	//    caller finishes parsing/rewriting and invokes releaseMem().
+	t.Run("reservation_held_until_caller_releases_after_304", func(t *testing.T) {
+		srv, ts := newTightSrv()
+		defer ts.Close()
+
+		// Re-seed smallNames[0] and largeNames[0] in case subtest 3 cleared packuments/.
+		for _, pkg := range []string{smallNames[0], largeNames[0]} {
+			req, _ := http.NewRequest(http.MethodGet, ts.URL+"/"+pkg, nil)
+			req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("re-seed %s failed: err=%v resp=%v", pkg, err, resp)
+			}
+			_, _ = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+		}
+
+		// Small cached-304 keeps smallReserve held until releaseSmall() is called.
+		hdrs := http.Header{"Accept": {"application/vnd.npm.install-v1+json"}}
+		bodyS, metaS, relS, err := srv.fetchPackumentBudgeted(context.Background(), smallNames[0], "https://registry.npmjs.org/"+smallNames[0], hdrs, srv.cfg.MaxPackumentBytes, true)
+		if err != nil || !metaS.notModified || !metaS.fromDiskAbbrev || len(bodyS) == 0 {
+			t.Fatalf("small cached 304 failed: err=%v meta=%+v len=%d", err, metaS, len(bodyS))
+		}
+		if srv.metadataBudget.InUse() == 0 {
+			relS()
+			t.Fatal("small cached 304 released metadataBudget before caller parsed/rewrote")
+		}
+		if len(srv.fetchSem) != 0 || len(srv.largePackSem) != 0 {
+			relS()
+			t.Fatalf("small cached 304 must not hold fetchSem (%d) or largePackSem (%d)", len(srv.fetchSem), len(srv.largePackSem))
+		}
+		relS()
+		if srv.metadataBudget.InUse() != 0 {
+			t.Fatalf("small cached 304 leaked metadataBudget after release: %d", srv.metadataBudget.InUse())
+		}
+
+		// Large (>rawCap) cached-304 escalates and keeps fullReserve + largePackSem
+		// held until caller invokes releaseMem().
+		bodyL, metaL, relL, err := srv.fetchPackumentBudgeted(context.Background(), largeNames[0], "https://registry.npmjs.org/"+largeNames[0], hdrs, srv.cfg.MaxPackumentBytes, true)
+		if err != nil || !metaL.notModified || !metaL.fromDiskAbbrev || len(bodyL) == 0 {
+			t.Fatalf("large cached 304 failed: err=%v meta=%+v len=%d", err, metaL, len(bodyL))
+		}
+		if srv.metadataBudget.InUse() != srv.metadataBudget.Limit() {
+			relL()
+			t.Fatalf("large cached 304 InUse=%d, want full limit %d held across parse/rewrite", srv.metadataBudget.InUse(), srv.metadataBudget.Limit())
+		}
+		if len(srv.largePackSem) != 1 || len(srv.fetchSem) != 0 {
+			relL()
+			t.Fatalf("large cached 304 expected largePackSem=1 fetchSem=0, got large=%d fetch=%d", len(srv.largePackSem), len(srv.fetchSem))
+		}
+		relL()
+		if srv.metadataBudget.InUse() != 0 || len(srv.largePackSem) != 0 {
+			t.Fatalf("large cached 304 leaked resources after release: inUse=%d large=%d", srv.metadataBudget.InUse(), len(srv.largePackSem))
+		}
+	})
 }
 
 func TestWarmCacheAuthFallbackHead405AndPresignedRedirect(t *testing.T) {

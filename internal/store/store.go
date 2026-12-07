@@ -62,6 +62,7 @@ const (
 type Options struct {
 	MaxTarballCacheBytes     int64
 	MaxFingerprintCacheBytes int64
+	MaxPackumentCacheBytes   int64
 	MaxIndexEntries          int
 	MaxAuditBytes            int64
 	MaxAuditBackups          int
@@ -74,6 +75,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxFingerprintCacheBytes == 0 {
 		o.MaxFingerprintCacheBytes = DefaultMaxFingerprintCacheBytes
+	}
+	if o.MaxPackumentCacheBytes == 0 {
+		o.MaxPackumentCacheBytes = DefaultMaxPackumentCacheBytes
 	}
 	if o.MaxIndexEntries == 0 {
 		o.MaxIndexEntries = DefaultMaxIndexEntries
@@ -130,6 +134,7 @@ type Store struct {
 	approvalMu sync.RWMutex
 	decisionMu sync.RWMutex
 	auditMu    sync.RWMutex
+	packDiskMu sync.RWMutex
 
 	cacheSizeKnown bool
 	cacheBytes     int64
@@ -137,6 +142,7 @@ type Store struct {
 	auditHeadHash  string
 	auditHeadStamp fileStatStamp
 	fpEvictScans   atomic.Int64
+	packEvictScans atomic.Int64
 
 	auditBatchMu  sync.Mutex
 	auditQueue    []*pendingAuditAppend
