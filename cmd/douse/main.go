@@ -315,11 +315,17 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
-		return <-errCh
+		ret := <-errCh
+		logger.Info("douse proxy shutdown summary", "event", "proxy_shutdown", "metrics", srv.Metrics(), "telemetry", srv.Telemetry())
+		return ret
 	}
 }
 
 func runRun(args []string, stdout, stderr io.Writer) error {
+	runStart := time.Now()
+	stopProfile := startOptionalProfile()
+	defer stopProfile()
+
 	defaultDataDir, err := store.DefaultDir()
 	if err != nil {
 		defaultDataDir = ".douse"
@@ -399,7 +405,9 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	defer stop()
 
 	callerEnv := os.Environ()
+	probeStart := time.Now()
 	runPlan, err := validateEffectiveNPMRunConfig(sigCtx, *upstream, cmdArgs, callerEnv)
+	probeDur := time.Since(probeStart)
 	if err != nil {
 		if jsonLogs {
 			logger.Error("douse run rejected configuration", "event", "run_config_rejected", "exit_code", 2, "error", err.Error())
@@ -413,6 +421,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		effectiveUpstream = "https://registry.npmjs.org"
 	}
 
+	startupStart := time.Now()
 	auditSink, err := buildAuditSink(*auditWebhook, *auditWebhookSecretEnv, *auditWebhookTokenEnv, *auditWebhookAllowPrivate, logger)
 	if err != nil {
 		return err
@@ -489,6 +498,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	go func() {
 		srvErrCh <- srv.StartListener(ln)
 	}()
+	startupDur := time.Since(startupStart)
 
 	cmd := exec.CommandContext(sigCtx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Stdin = os.Stdin
@@ -507,23 +517,50 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	cmd.Env = env
 
 	var beforeLocks map[string]bool
+	var lockNormDur time.Duration
 	if !runPlan.isGlobal {
+		snapStart := time.Now()
 		beforeLocks = snapshotRunLockfiles(runPlan.lockRoot, proxyURL)
+		lockNormDur += time.Since(snapStart)
 	}
+	childStart := time.Now()
 	cmdErr := cmd.Run()
+	childDur := time.Since(childStart)
 
+	shutdownStart := time.Now()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	shutdownErr := srv.Shutdown(shutdownCtx)
 	serveErr := <-srvErrCh
 	proxyErr := errors.Join(shutdownErr, serveErr)
+	shutdownDur := time.Since(shutdownStart)
+
+	// Audit post-run coverage BEFORE normalizing lockfiles so raw proxy-listener
+	// resolved URLs written by npm into node_modules/.package-lock.json retain
+	// explicit registry provenance during reconciliation.
+	summary := srv.RunSummary()
+	covStart := time.Now()
+	coverage := auditRunCoverage(runPlan, proxyURL, srv, summary)
+	covDur := time.Since(covStart)
 
 	var lockErr error
-	if !runPlan.isGlobal && srv.RunSummary().Metrics.RequestsTotal > 0 {
+	if !runPlan.isGlobal && summary.Metrics.RequestsTotal > 0 {
+		normStart := time.Now()
 		lockErr = normalizeRunLockfiles(runPlan.lockRoot, beforeLocks, proxyURL, srv.PublicLockfileBinding)
+		lockNormDur += time.Since(normStart)
 	}
 
-	summary := srv.RunSummary()
+	timing := RunTiming{
+		TotalMs:             roundDurationMs(time.Since(runStart)),
+		ConfigProbeMs:       roundDurationMs(probeDur),
+		ProxyStartupMs:      roundDurationMs(startupDur),
+		ChildCommandMs:      roundDurationMs(childDur),
+		ProxyShutdownMs:     roundDurationMs(shutdownDur),
+		LockfileNormalizeMs: roundDurationMs(lockNormDur),
+		CoverageAuditMs:     roundDurationMs(covDur),
+	}
+	resources := captureRunResources(cmd)
+
 	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, *failOnQuarantine)
 	summaryCtx := runSummaryContext{
 		Profile:          strings.ToLower(strings.TrimSpace(*profile)),
@@ -537,6 +574,9 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		ProxyErr:         proxyErr,
 		LockfileErr:      lockErr,
 		LockRoot:         runPlan.lockRoot,
+		Coverage:         coverage,
+		Timing:           timing,
+		Resources:        resources,
 	}
 	if jsonLogs {
 		logRunSummaryJSON(logger, summary, summaryCtx, cmdErr)
@@ -582,6 +622,9 @@ type runSummaryContext struct {
 	ProxyErr         error
 	LockfileErr      error
 	LockRoot         string
+	Coverage         RunCoverage
+	Timing           RunTiming
+	Resources        RunResources
 }
 
 func formatRunRefusalTarget(ref proxy.RunRefusal) string {
@@ -620,6 +663,9 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 		slog.Int("unresolved_quarantines", summary.UnresolvedQuarantines),
 		slog.Int("quarantine_overflow_events", summary.QuarantineOverflowEvents),
 		slog.Int("recovered_refusals", summary.RecoveredRefusals),
+		slog.Any("coverage", ctx.Coverage),
+		slog.Any("timing", ctx.Timing),
+		slog.Any("resources", ctx.Resources),
 		slog.Any("summary", summary),
 	}
 	if cmdErr != nil {
@@ -653,6 +699,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	}
 	fmt.Fprintf(w, "[douse] %s | profile=%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
 		version, ctx.Profile, ctx.FlowDiff, osvState, ctx.FailMode)
+	printRunCoverageLine(w, ctx.Coverage)
 
 	if summary.TarballDecisions == 0 && !hasRefusals && !hasQuarantines && ctx.ProxyErr == nil && ctx.LockfileErr == nil {
 		if m.RequestsTotal == 0 {

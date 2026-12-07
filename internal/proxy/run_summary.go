@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,14 +17,29 @@ import (
 )
 
 const (
-	defaultSlowCheckAfter = 3 * time.Second
-	maxRunSummaryItems    = 256
-	maxTrackedRunHashes   = 4096
-	maxRunRefusalMsgBytes = 512
-	maxRunShortFieldBytes = 256
-	maxRunForensicLines   = 16
-	maxRunFlowFindings    = 16
-	maxRunChangedBinaries = 32
+	defaultSlowCheckAfter              = 3 * time.Second
+	maxRunSummaryItems                 = 256
+	maxTrackedRunHashes                = 4096
+	maxTrackedCoverageArtifacts        = 16384
+	maxTrackedCoverageAuthScopes       = maxTrackedCoverageArtifacts * 2
+	maxTrackedQuarantinedScopesPerItem = 16
+	maxRunRefusalMsgBytes              = 512
+	maxRunShortFieldBytes              = 256
+	maxRunForensicLines                = 16
+	maxRunFlowFindings                 = 16
+	maxRunChangedBinaries              = 32
+)
+
+// ArtifactCoverageKind classifies how Douse observed a distinct package
+// artifact during a wrapped run. Douse never infers inspection from an npm
+// cache hit alone.
+type ArtifactCoverageKind string
+
+const (
+	CoverageUnobserved         ArtifactCoverageKind = "unobserved"
+	CoverageEvaluatedFresh     ArtifactCoverageKind = "evaluated_fresh"
+	CoverageEvaluatedWarmCAS   ArtifactCoverageKind = "evaluated_warm_cas"
+	CoveragePriorVerdictReused ArtifactCoverageKind = "prior_verdict_reused"
 )
 
 // RunEvent captures the outcome of a single evaluated tarball request for
@@ -74,23 +91,29 @@ type RunRefusal struct {
 // counts observed after the hash-tracking ceiling was saturated; these may
 // include repeated attempts for the same artifact and still fail closed.
 type RunSummary struct {
-	Metrics                  MetricsSnapshot `json:"metrics"`
-	TarballDecisions         int             `json:"tarball_decisions"`
-	OSVAnswered              int             `json:"osv_answered"`
-	OSVUnavailable           int             `json:"osv_unavailable"`
-	OSVDisabled              int             `json:"osv_disabled"`
-	Quarantined              []RunEvent      `json:"quarantined,omitempty"`
-	QuarantinedOmitted       int             `json:"quarantined_omitted,omitempty"`
-	QuarantineOverflowEvents int             `json:"quarantine_overflow_events,omitempty"`
-	Warned                   []RunEvent      `json:"warned,omitempty"`
-	WarnedOmitted            int             `json:"warned_omitted,omitempty"`
-	WarnedOverflowEvents     int             `json:"warned_overflow_events,omitempty"`
-	Refusals                 []RunRefusal    `json:"refusals,omitempty"`
-	RefusalsOmitted          int             `json:"refusals_omitted,omitempty"`
-	RefusalOverflowEvents    int             `json:"refusal_overflow_events,omitempty"`
-	UnresolvedQuarantines    int             `json:"unresolved_quarantines,omitempty"`
-	UnresolvedRefusals       int             `json:"unresolved_refusals,omitempty"`
-	RecoveredRefusals        int             `json:"recovered_refusals,omitempty"`
+	Metrics                    MetricsSnapshot `json:"metrics"`
+	Telemetry                  RunTelemetry    `json:"telemetry"`
+	TarballDecisions           int             `json:"tarball_decisions"`
+	ObservedEvaluatedFresh     int             `json:"observed_evaluated_fresh"`
+	ObservedEvaluatedWarmCAS   int             `json:"observed_evaluated_warm_cas"`
+	ObservedPriorVerdictReused int             `json:"observed_prior_verdict_reused"`
+	ObservedQuarantined        int             `json:"observed_quarantined,omitempty"`
+	CoverageTrackingTruncated  bool            `json:"coverage_tracking_truncated,omitempty"`
+	OSVAnswered                int             `json:"osv_answered"`
+	OSVUnavailable             int             `json:"osv_unavailable"`
+	OSVDisabled                int             `json:"osv_disabled"`
+	Quarantined                []RunEvent      `json:"quarantined,omitempty"`
+	QuarantinedOmitted         int             `json:"quarantined_omitted,omitempty"`
+	QuarantineOverflowEvents   int             `json:"quarantine_overflow_events,omitempty"`
+	Warned                     []RunEvent      `json:"warned,omitempty"`
+	WarnedOmitted              int             `json:"warned_omitted,omitempty"`
+	WarnedOverflowEvents       int             `json:"warned_overflow_events,omitempty"`
+	Refusals                   []RunRefusal    `json:"refusals,omitempty"`
+	RefusalsOmitted            int             `json:"refusals_omitted,omitempty"`
+	RefusalOverflowEvents      int             `json:"refusal_overflow_events,omitempty"`
+	UnresolvedQuarantines      int             `json:"unresolved_quarantines,omitempty"`
+	UnresolvedRefusals         int             `json:"unresolved_refusals,omitempty"`
+	RecoveredRefusals          int             `json:"recovered_refusals,omitempty"`
 }
 
 // HasUnresolvedRefusals reports whether any artifact refusal remains unresolved
@@ -146,8 +169,61 @@ func (id artifactIdentity) digestToken() string {
 	return ""
 }
 
+// NormalizeRegistryOrigin returns a canonical lowercase "scheme://host[:port]"
+// origin for an HTTP/HTTPS registry or tarball URL (stripping default ports
+// :80/:443, path, query, and fragment), or "" if raw is not a valid
+// credential-free HTTP/HTTPS URL.
+func NormalizeRegistryOrigin(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return ""
+	}
+	port := strings.TrimSpace(u.Port())
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]"
+	}
+	return scheme + "://" + host
+}
+
+// UpstreamOrigin returns the canonical normalized origin of this server's
+// configured upstream registry (e.g. "https://registry.npmjs.org").
+func (s *Server) UpstreamOrigin() string {
+	if s == nil {
+		return ""
+	}
+	return NormalizeRegistryOrigin(s.upstreamOrigin)
+}
+
 func hashArtifactTuple(registry, authScope, kind, pkg, version, file, digest string) [32]byte {
 	raw, _ := json.Marshal([7]string{registry, authScope, kind, pkg, version, file, digest})
+	return sha256.Sum256(raw)
+}
+
+func coverageArtifactKey(registry, authScope, pkg, version, digestTok string) [32]byte {
+	raw, _ := json.Marshal([5]string{registry, authScope, pkg, version, digestTok})
+	return sha256.Sum256(raw)
+}
+
+func coverageRegistryDigestKey(registry, pkg, version, digestTok string) [32]byte {
+	raw, _ := json.Marshal([4]string{registry, pkg, version, digestTok})
 	return sha256.Sum256(raw)
 }
 
@@ -214,42 +290,249 @@ type trackedRunRefusal struct {
 	seq uint64
 }
 
+type observedRegistryEntry struct {
+	kind      ArtifactCoverageKind
+	authScope string
+	ambiguous bool // true if >1 distinct authScope delivered the same (registry, pkg, version, digest)
+}
+
+type quarantinedAuthScopes struct {
+	scopes    map[string]struct{}
+	saturated bool // true once per-artifact or global auth-scope cap is hit; conservatively retained in O(1) memory
+}
+
 type runSummaryTracker struct {
 	nextSeq atomic.Uint64
 
-	mu                  sync.Mutex
-	tarballDecisions    int
-	osvAnswered         int
-	osvUnavailable      int
-	osvDisabled         int
-	quarantined         map[[32]byte]trackedRunEvent
-	quarantinedOrder    [][32]byte
-	overflowQuarantined map[[32]byte]uint64
-	quarantinedOverflow int
-	warned              map[[32]byte]trackedRunEvent
-	warnedOrder         [][32]byte
-	overflowWarned      map[[32]byte]struct{}
-	warnedOverflow      int
-	refusals            map[[32]byte]trackedRunRefusal
-	refusalOrder        [][32]byte
-	overflowRefusals    map[[32]byte]uint64
-	refusalOverflow     int
-	recoveredRefusals   int
-	seqByKey            map[[32]byte]uint64
-	seqRing             [][32]byte
-	seqRingCursor       int
-	evictedSeqWatermark uint64
+	mu                            sync.Mutex
+	tarballDecisions              int
+	osvAnswered                   int
+	osvUnavailable                int
+	osvDisabled                   int
+	quarantined                   map[[32]byte]trackedRunEvent
+	quarantinedOrder              [][32]byte
+	overflowQuarantined           map[[32]byte]uint64
+	quarantinedOverflow           int
+	warned                        map[[32]byte]trackedRunEvent
+	warnedOrder                   [][32]byte
+	overflowWarned                map[[32]byte]struct{}
+	warnedOverflow                int
+	refusals                      map[[32]byte]trackedRunRefusal
+	refusalOrder                  [][32]byte
+	overflowRefusals              map[[32]byte]uint64
+	refusalOverflow               int
+	recoveredRefusals             int
+	seqByKey                      map[[32]byte]uint64
+	seqRing                       [][32]byte
+	seqRingCursor                 int
+	evictedSeqWatermark           uint64
+	observedPrimary               map[[32]byte]ArtifactCoverageKind
+	observedByAuth                map[[32]byte]ArtifactCoverageKind
+	observedLookup                map[[32]byte]observedRegistryEntry
+	observedQuarantined           map[[32]byte]struct{}
+	observedQuarantinedAuth       map[[32]byte]quarantinedAuthScopes
+	observedQuarantinedAuthScopes int
+	coverageTruncated             bool
 }
 
 func newRunSummaryTracker() *runSummaryTracker {
 	return &runSummaryTracker{
-		quarantined:         make(map[[32]byte]trackedRunEvent),
-		overflowQuarantined: make(map[[32]byte]uint64),
-		warned:              make(map[[32]byte]trackedRunEvent),
-		overflowWarned:      make(map[[32]byte]struct{}),
-		refusals:            make(map[[32]byte]trackedRunRefusal),
-		overflowRefusals:    make(map[[32]byte]uint64),
-		seqByKey:            make(map[[32]byte]uint64),
+		quarantined:             make(map[[32]byte]trackedRunEvent),
+		overflowQuarantined:     make(map[[32]byte]uint64),
+		warned:                  make(map[[32]byte]trackedRunEvent),
+		overflowWarned:          make(map[[32]byte]struct{}),
+		refusals:                make(map[[32]byte]trackedRunRefusal),
+		overflowRefusals:        make(map[[32]byte]uint64),
+		seqByKey:                make(map[[32]byte]uint64),
+		observedPrimary:         make(map[[32]byte]ArtifactCoverageKind),
+		observedByAuth:          make(map[[32]byte]ArtifactCoverageKind),
+		observedLookup:          make(map[[32]byte]observedRegistryEntry),
+		observedQuarantined:     make(map[[32]byte]struct{}),
+		observedQuarantinedAuth: make(map[[32]byte]quarantinedAuthScopes),
+	}
+}
+
+func mergeCoverageKind(prev, next ArtifactCoverageKind) ArtifactCoverageKind {
+	if prev == CoverageEvaluatedFresh || next == CoverageEvaluatedFresh {
+		return CoverageEvaluatedFresh
+	}
+	if prev == CoverageEvaluatedWarmCAS || next == CoverageEvaluatedWarmCAS {
+		return CoverageEvaluatedWarmCAS
+	}
+	if next != "" {
+		return next
+	}
+	return prev
+}
+
+func (t *runSummaryTracker) recordObservedCoverageLocked(id artifactIdentity, decision model.DecisionKind, cacheHit, delivered bool) {
+	if id.pkg == "" || id.version == "" {
+		return
+	}
+	reg := NormalizeRegistryOrigin(id.registry)
+	if reg == "" {
+		return
+	}
+	primaryTok := id.digestToken()
+	if primaryTok == "" {
+		return
+	}
+	scope := id.normalizedAuthScope()
+	primaryKey := coverageArtifactKey(reg, scope, id.pkg, id.version, primaryTok)
+	regPrimaryKey := coverageRegistryDigestKey(reg, id.pkg, id.version, primaryTok)
+	altTok := ""
+	if sriTok := store.CanonicalSRIToken(id.integrity); sriTok != "" && sriTok != primaryTok {
+		altTok = sriTok
+	}
+
+	markRegQuarantine := func(rk [32]byte) {
+		st, exists := t.observedQuarantinedAuth[rk]
+		if exists {
+			if st.saturated {
+				return
+			}
+			if _, seen := st.scopes[scope]; seen {
+				return
+			}
+			if len(st.scopes) >= maxTrackedQuarantinedScopesPerItem || t.observedQuarantinedAuthScopes >= maxTrackedCoverageAuthScopes {
+				t.observedQuarantinedAuthScopes -= len(st.scopes)
+				st.scopes = nil
+				st.saturated = true
+				t.observedQuarantinedAuth[rk] = st
+				t.coverageTruncated = true
+				return
+			}
+			if st.scopes == nil {
+				st.scopes = make(map[string]struct{}, 1)
+			}
+			st.scopes[scope] = struct{}{}
+			t.observedQuarantinedAuth[rk] = st
+			t.observedQuarantinedAuthScopes++
+			return
+		}
+		if len(t.observedQuarantinedAuth) >= maxTrackedCoverageArtifacts*2 {
+			if prev, ok := t.observedLookup[rk]; ok {
+				prev.ambiguous = true
+				t.observedLookup[rk] = prev
+			}
+			t.coverageTruncated = true
+			return
+		}
+		if t.observedQuarantinedAuthScopes >= maxTrackedCoverageAuthScopes {
+			t.observedQuarantinedAuth[rk] = quarantinedAuthScopes{saturated: true}
+			t.coverageTruncated = true
+			return
+		}
+		t.observedQuarantinedAuth[rk] = quarantinedAuthScopes{
+			scopes: map[string]struct{}{scope: {}},
+		}
+		t.observedQuarantinedAuthScopes++
+	}
+	clearRegQuarantine := func(rk [32]byte) {
+		st, exists := t.observedQuarantinedAuth[rk]
+		if !exists || st.saturated {
+			return
+		}
+		if _, seen := st.scopes[scope]; seen {
+			delete(st.scopes, scope)
+			t.observedQuarantinedAuthScopes--
+			if len(st.scopes) == 0 {
+				delete(t.observedQuarantinedAuth, rk)
+			} else {
+				t.observedQuarantinedAuth[rk] = st
+			}
+		}
+	}
+
+	if decision == model.DecisionQuarantine {
+		delete(t.observedPrimary, primaryKey)
+		delete(t.observedByAuth, primaryKey)
+		if _, exists := t.observedQuarantined[primaryKey]; !exists {
+			if len(t.observedQuarantined) >= maxTrackedCoverageArtifacts*2 {
+				t.coverageTruncated = true
+			} else {
+				t.observedQuarantined[primaryKey] = struct{}{}
+			}
+		}
+		markRegQuarantine(regPrimaryKey)
+		if altTok != "" {
+			altAuthKey := coverageArtifactKey(reg, scope, id.pkg, id.version, altTok)
+			delete(t.observedByAuth, altAuthKey)
+			if _, exists := t.observedQuarantined[altAuthKey]; !exists {
+				if len(t.observedQuarantined) >= maxTrackedCoverageArtifacts*2 {
+					t.coverageTruncated = true
+				} else {
+					t.observedQuarantined[altAuthKey] = struct{}{}
+				}
+			}
+			markRegQuarantine(coverageRegistryDigestKey(reg, id.pkg, id.version, altTok))
+		}
+		return
+	}
+	if !delivered {
+		return
+	}
+	delete(t.observedQuarantined, primaryKey)
+	clearRegQuarantine(regPrimaryKey)
+	if altTok != "" {
+		delete(t.observedQuarantined, coverageArtifactKey(reg, scope, id.pkg, id.version, altTok))
+		clearRegQuarantine(coverageRegistryDigestKey(reg, id.pkg, id.version, altTok))
+	}
+
+	kind := CoverageEvaluatedFresh
+	if cacheHit {
+		kind = CoverageEvaluatedWarmCAS
+	}
+
+	// Always update registry-level lookup entries before enforcing per-auth
+	// map insertion limits so capacity exhaustion can never hide a conflicting
+	// auth context for an already-tracked artifact.
+	updateRegLookup := func(rk [32]byte) {
+		if prev, exists := t.observedLookup[rk]; exists {
+			if prev.authScope != scope {
+				prev.ambiguous = true
+			} else {
+				prev.kind = mergeCoverageKind(prev.kind, kind)
+			}
+			t.observedLookup[rk] = prev
+		} else if len(t.observedLookup) < maxTrackedCoverageArtifacts*2 {
+			t.observedLookup[rk] = observedRegistryEntry{
+				kind:      kind,
+				authScope: scope,
+			}
+		} else {
+			t.coverageTruncated = true
+		}
+	}
+	updateRegLookup(regPrimaryKey)
+	if altTok != "" {
+		updateRegLookup(coverageRegistryDigestKey(reg, id.pkg, id.version, altTok))
+	}
+
+	if prev, exists := t.observedPrimary[primaryKey]; exists {
+		merged := mergeCoverageKind(prev, kind)
+		t.observedPrimary[primaryKey] = merged
+		t.observedByAuth[primaryKey] = merged
+	} else if len(t.observedPrimary) >= maxTrackedCoverageArtifacts {
+		t.coverageTruncated = true
+	} else {
+		t.observedPrimary[primaryKey] = kind
+		if len(t.observedByAuth) < maxTrackedCoverageArtifacts*2 {
+			t.observedByAuth[primaryKey] = kind
+		} else {
+			t.coverageTruncated = true
+		}
+	}
+
+	if altTok != "" {
+		altAuthKey := coverageArtifactKey(reg, scope, id.pkg, id.version, altTok)
+		if prev, exists := t.observedByAuth[altAuthKey]; exists {
+			t.observedByAuth[altAuthKey] = mergeCoverageKind(prev, kind)
+		} else if len(t.observedByAuth) < maxTrackedCoverageArtifacts*2 {
+			t.observedByAuth[altAuthKey] = kind
+		} else {
+			t.coverageTruncated = true
+		}
 	}
 }
 
@@ -560,6 +843,7 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, authScope
 
 	switch ev.Decision {
 	case model.DecisionQuarantine:
+		t.recordObservedCoverageLocked(id, ev.Decision, ev.CacheHit, delivered)
 		// Inspection completed with a definitive policy quarantine, so any
 		// earlier transient transport/outage refusal for this artifact is superseded.
 		t.clearRefusalKeysLocked(seq, false, clearKeys...)
@@ -583,6 +867,7 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, authScope
 		t.clearWarnedKeyLocked(key, seq)
 	case model.DecisionAllowWarn:
 		if delivered {
+			t.recordObservedCoverageLocked(id, ev.Decision, ev.CacheHit, delivered)
 			t.clearRefusalKeysLocked(seq, true, clearKeys...)
 			t.clearQuarantineKeyLocked(key, seq)
 		}
@@ -601,6 +886,7 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, authScope
 		}
 	default:
 		if delivered {
+			t.recordObservedCoverageLocked(id, ev.Decision, ev.CacheHit, delivered)
 			t.clearRefusalKeysLocked(seq, true, clearKeys...)
 			t.clearQuarantineKeyLocked(key, seq)
 			t.clearWarnedKeyLocked(key, seq)
@@ -705,11 +991,142 @@ func (s *Server) clearPackumentRefusal(pkg, authScope string, seq uint64) {
 	t.mu.Unlock()
 }
 
+// LookupObservedArtifact reports whether Douse evaluated and delivered the
+// exact registry-bound and digest-bound (registryOrigin, pkg, version,
+// sha512/integrity) artifact during this run with unambiguous authentication
+// provenance. Matching requires both a canonical registry origin and a
+// cryptographic digest; artifacts observed across conflicting authentication
+// contexts or with an unresolved quarantine under any auth context are
+// conservatively reported as unobserved.
+func (s *Server) LookupObservedArtifact(registryOrigin, pkg, version, sha512Hex, integrity string) (ArtifactCoverageKind, bool) {
+	if s == nil || s.runTracker == nil {
+		return CoverageUnobserved, false
+	}
+	reg := NormalizeRegistryOrigin(registryOrigin)
+	pkg = strings.TrimSpace(pkg)
+	version = strings.TrimSpace(version)
+	if reg == "" || pkg == "" || version == "" {
+		return CoverageUnobserved, false
+	}
+	normSHA := strings.ToLower(strings.TrimSpace(sha512Hex))
+	if normSHA == "" {
+		normSHA = parseSHA512FromSRI(integrity)
+	}
+	tokens := make([]string, 0, 2)
+	if normSHA != "" {
+		tokens = append(tokens, "sha512:"+normSHA)
+	}
+	if sriTok := store.CanonicalSRIToken(integrity); sriTok != "" && (len(tokens) == 0 || tokens[0] != sriTok) {
+		tokens = append(tokens, sriTok)
+	}
+	if len(tokens) == 0 {
+		return CoverageUnobserved, false
+	}
+	t := s.runTracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.coverageTruncated {
+		return CoverageUnobserved, false
+	}
+	var matched bool
+	var matchedAuth string
+	var matchedKind ArtifactCoverageKind
+	for _, tok := range tokens {
+		rk := coverageRegistryDigestKey(reg, pkg, version, tok)
+		if qst, qok := t.observedQuarantinedAuth[rk]; qok && (qst.saturated || len(qst.scopes) > 0) {
+			return CoverageUnobserved, false
+		}
+		entry, ok := t.observedLookup[rk]
+		if !ok {
+			continue
+		}
+		if entry.ambiguous {
+			return CoverageUnobserved, false
+		}
+		if matched {
+			if entry.authScope != matchedAuth {
+				return CoverageUnobserved, false
+			}
+			matchedKind = mergeCoverageKind(matchedKind, entry.kind)
+		} else {
+			matched = true
+			matchedAuth = entry.authScope
+			matchedKind = entry.kind
+		}
+	}
+	if !matched {
+		return CoverageUnobserved, false
+	}
+	return matchedKind, true
+}
+
+// LookupObservedArtifactInAuthScope reports whether Douse evaluated and
+// delivered the exact (registryOrigin, authScope, pkg, version,
+// sha512/integrity) artifact within a specific authentication context without
+// conflating distinct registries or authentication scopes.
+func (s *Server) LookupObservedArtifactInAuthScope(registryOrigin, authScope, pkg, version, sha512Hex, integrity string) (ArtifactCoverageKind, bool) {
+	if s == nil || s.runTracker == nil {
+		return CoverageUnobserved, false
+	}
+	reg := NormalizeRegistryOrigin(registryOrigin)
+	scope := strings.TrimSpace(authScope)
+	if scope == "" {
+		scope = "anon"
+	}
+	pkg = strings.TrimSpace(pkg)
+	version = strings.TrimSpace(version)
+	if reg == "" || pkg == "" || version == "" {
+		return CoverageUnobserved, false
+	}
+	normSHA := strings.ToLower(strings.TrimSpace(sha512Hex))
+	if normSHA == "" {
+		normSHA = parseSHA512FromSRI(integrity)
+	}
+	tokens := make([]string, 0, 2)
+	if normSHA != "" {
+		tokens = append(tokens, "sha512:"+normSHA)
+	}
+	if sriTok := store.CanonicalSRIToken(integrity); sriTok != "" && (len(tokens) == 0 || tokens[0] != sriTok) {
+		tokens = append(tokens, sriTok)
+	}
+	if len(tokens) == 0 {
+		return CoverageUnobserved, false
+	}
+	t := s.runTracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.coverageTruncated {
+		return CoverageUnobserved, false
+	}
+	var matched bool
+	var matchedKind ArtifactCoverageKind
+	for _, tok := range tokens {
+		k := coverageArtifactKey(reg, scope, pkg, version, tok)
+		if _, quar := t.observedQuarantined[k]; quar {
+			return CoverageUnobserved, false
+		}
+		if kind, ok := t.observedByAuth[k]; ok {
+			if matched {
+				matchedKind = mergeCoverageKind(matchedKind, kind)
+			} else {
+				matched = true
+				matchedKind = kind
+			}
+		}
+	}
+	if !matched {
+		return CoverageUnobserved, false
+	}
+	return matchedKind, true
+}
+
 // RunSummary returns a snapshot of server metrics and tracked final per-artifact
-// outcomes. When Config.TrackRunSummary is false, only Metrics is populated.
+// outcomes. When Config.TrackRunSummary is false, only Metrics and Telemetry
+// are populated.
 func (s *Server) RunSummary() RunSummary {
 	out := RunSummary{
-		Metrics: s.Metrics(),
+		Metrics:   s.Metrics(),
+		Telemetry: s.Telemetry(),
 	}
 	if s.runTracker == nil {
 		return out
@@ -718,6 +1135,18 @@ func (s *Server) RunSummary() RunSummary {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out.TarballDecisions = t.tarballDecisions
+	for _, kind := range t.observedPrimary {
+		switch kind {
+		case CoverageEvaluatedFresh:
+			out.ObservedEvaluatedFresh++
+		case CoverageEvaluatedWarmCAS:
+			out.ObservedEvaluatedWarmCAS++
+		case CoveragePriorVerdictReused:
+			out.ObservedPriorVerdictReused++
+		}
+	}
+	out.ObservedQuarantined = len(t.observedQuarantined)
+	out.CoverageTrackingTruncated = t.coverageTruncated
 	out.OSVAnswered = t.osvAnswered
 	out.OSVUnavailable = t.osvUnavailable
 	out.OSVDisabled = t.osvDisabled
