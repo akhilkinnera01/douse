@@ -252,7 +252,9 @@ type commitHooks struct {
 // it.
 func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval *model.ApprovalRecord, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) (model.PolicyDecision, error) {
 	pkg, version := next.Package, next.Version
+	evalStart := time.Now()
 	decision, kept := s.evaluateTarget(ctx, delta, next, prev, approval)
+	addElapsedNs(&s.telemetry.policyEvalNs, evalStart)
 	if s.hooks.beforeCommit != nil {
 		s.hooks.beforeCommit(pkg, version)
 	}
@@ -294,7 +296,10 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 			msg:  fmt.Sprintf("baseline %s@%s got a malware mark while %s@%s was evaluated against it; retry the request", pkg, prev.Version, pkg, version),
 		}
 	}
-	if err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit); err != nil {
+	auditStart := time.Now()
+	err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit)
+	addElapsedNs(&s.telemetry.storeAuditWriteNs, auditStart)
+	if err != nil {
 		s.logger.Error("failed to append audit record", "pkg", pkg, "version", version, "error", err)
 		if s.cfg.FailMode == FailClosed {
 			return model.PolicyDecision{}, &httpStatusError{
@@ -306,11 +311,17 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	if kept {
 		return decision, nil
 	}
-	if err := s.recordDurableDecision(pkg, version, next.SHA512, decision, baselineSource); errors.Is(err, store.ErrMalwareOnRecord) {
+	decStart := time.Now()
+	err = s.recordDurableDecision(pkg, version, next.SHA512, decision, baselineSource)
+	addElapsedNs(&s.telemetry.storeDecisionWriteNs, decStart)
+	if errors.Is(err, store.ErrMalwareOnRecord) {
 		s.logger.Warn("a malware advisory was recorded for the version while its verdict was committed; refusing the verdict", "pkg", pkg, "version", version, "decision", decision.Decision)
 		s.markMalwareQuarantined(pkg, version, next.SHA512)
 		decision = s.keptMalwareQuarantine(delta, next)
-		if err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit); err != nil {
+		auditRetryStart := time.Now()
+		err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit)
+		addElapsedNs(&s.telemetry.storeAuditWriteNs, auditRetryStart)
+		if err != nil {
 			s.logger.Error("failed to append audit record", "pkg", pkg, "version", version, "error", err)
 			if s.cfg.FailMode == FailClosed {
 				return model.PolicyDecision{}, &httpStatusError{
@@ -628,6 +639,9 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 		return nil
 	}
 
+	deliverStart := time.Now()
+	defer func() { addElapsedNs(&s.telemetry.tarballDeliverNs, deliverStart) }()
+
 	f := res.file
 	size := res.tarballSize
 	if f == nil {
@@ -655,6 +669,9 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 		bufPtr := tarballStreamBufPool.Get().(*[]byte)
 		written, err := io.CopyBuffer(w, f, *bufPtr)
 		tarballStreamBufPool.Put(bufPtr)
+		if written > 0 {
+			s.telemetry.tarballResponseBytes.Add(written)
+		}
 		if err != nil || (size > 0 && written != size) {
 			msg := fmt.Sprintf("tarball delivery incomplete (%d/%d bytes)", written, size)
 			if err != nil {

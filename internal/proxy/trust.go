@@ -648,12 +648,14 @@ func (s *Server) fetchPredecessorFingerprint(
 		defer releasePrev()
 
 		s.metrics.upstreamFetches.Add(1)
+		s.telemetry.predecessorTarballFetches.Add(1)
 		archive, err := s.fetchUpstreamTarballStaged(sfCtx, pkg, prevMeta, authHeaders, maxComp)
 		releasePrev()
 		if err != nil {
 			return (*model.Fingerprint)(nil), err
 		}
 		defer archive.Close()
+		s.telemetry.tarballUpstreamBytes.Add(archive.Size())
 		sha512Hex := archive.SHA512Hex()
 		releaseInspect, err := s.reserveInspectionStaged(sfCtx, pkg, prevMeta.version, sha512Hex, archive)
 		if err != nil {
