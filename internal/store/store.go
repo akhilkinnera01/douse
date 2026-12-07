@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
@@ -30,13 +31,15 @@ import (
 var ErrNotFound = errors.New("store: not found")
 
 const (
-	tarballsDirName     = "tarballs"
-	fingerprintsDirName = "fingerprints"
-	sha512DirName       = "sha512"
-	latestIndexFile     = "latest_index.json"
-	approvalsFile       = "approvals.json"
-	decisionsFile       = "decisions.json"
-	auditFile           = "audit.jsonl"
+	tarballsDirName          = "tarballs"
+	fingerprintsDirName      = "fingerprints"
+	fpCacheUsageFile         = ".cache_usage"
+	fpCacheReconcileInterval = 256
+	sha512DirName            = "sha512"
+	latestIndexFile          = "latest_index.json"
+	approvalsFile            = "approvals.json"
+	decisionsFile            = "decisions.json"
+	auditFile                = "audit.jsonl"
 
 	// Strict owner-only permissions protect approvals, audit logs, and CAS artifacts on shared hosts.
 	dirPerm  = 0o700
@@ -132,6 +135,23 @@ type Store struct {
 	cacheBytes     int64
 	auditHeadKnown bool
 	auditHeadHash  string
+	auditHeadStamp fileStatStamp
+	fpEvictScans   atomic.Int64
+
+	auditBatchMu  sync.Mutex
+	auditQueue    []*pendingAuditAppend
+	auditFlushing bool
+
+	decisionBatchMu  sync.Mutex
+	decisionQueue    []*pendingDecisionWrite
+	decisionFlushing bool
+
+	// Test-only hooks for deterministic persistence-failure and batching tests
+	// (always nil in production).
+	testWriteDecisionsHook  func(path string, data []byte, perm os.FileMode) error
+	testBeforeDecisionBatch func()
+	testAuditSyncHook       func(f *os.File) error
+	testBeforeAuditBatch    func()
 
 	// Stat-validated in-memory cache for latest_index.json (guarded by indexMu).
 	latestStamp fileStatStamp
@@ -560,12 +580,28 @@ func (s *Store) PutFingerprint(fp model.Fingerprint) error {
 	s.indexMu.Lock()
 	defer s.indexMu.Unlock()
 
-	if err := writeFileAtomic(path, encoded, filePerm); err != nil {
-		return fmt.Errorf("store: write fingerprint: %w", err)
-	}
 	if s.opts.MaxFingerprintCacheBytes > 0 {
-		if err := s.evictFingerprintsLocked(path); err != nil {
-			return fmt.Errorf("store: evict fingerprints: %w", err)
+		usagePath := filepath.Join(s.baseDir, fingerprintsDirName, fpCacheUsageFile)
+		unlockFP, lockErr := acquireFileLock(usagePath)
+		if lockErr != nil {
+			return fmt.Errorf("store: lock fingerprint cache: %w", lockErr)
+		}
+		var prevSize int64
+		if fi, statErr := os.Stat(path); statErr == nil {
+			prevSize = fi.Size()
+		}
+		if err := writeFileAtomic(path, encoded, filePerm); err != nil {
+			unlockFP()
+			return fmt.Errorf("store: write fingerprint: %w", err)
+		}
+		evictErr := s.accountAndEvictFingerprintsLocked(usagePath, path, int64(len(encoded))-prevSize)
+		unlockFP()
+		if evictErr != nil {
+			return fmt.Errorf("store: evict fingerprints: %w", evictErr)
+		}
+	} else {
+		if err := writeFileAtomic(path, encoded, filePerm); err != nil {
+			return fmt.Errorf("store: write fingerprint: %w", err)
 		}
 	}
 
@@ -577,7 +613,66 @@ func (s *Store) PutFingerprint(fp model.Fingerprint) error {
 	return nil
 }
 
-func (s *Store) evictFingerprintsLocked(keepPath string) error {
+func readFingerprintUsageFile(path string) (int64, int, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0, false
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) != 2 {
+		return 0, 0, false
+	}
+	total, err1 := strconv.ParseInt(fields[0], 10, 64)
+	ops, err2 := strconv.Atoi(fields[1])
+	if err1 != nil || err2 != nil || total < 0 || ops < 0 {
+		return 0, 0, false
+	}
+	return total, ops, true
+}
+
+func writeFingerprintUsageFile(path string, total int64, ops int) {
+	if total < 0 {
+		total = 0
+	}
+	if ops < 0 {
+		ops = 0
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, filePerm)
+	if err != nil {
+		_ = os.Remove(path)
+		return
+	}
+	_, writeErr := fmt.Fprintf(f, "%d %d\n", total, ops)
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		_ = os.Remove(path)
+	}
+}
+
+func (s *Store) accountAndEvictFingerprintsLocked(usagePath, keepPath string, delta int64) error {
+	total, ops, ok := readFingerprintUsageFile(usagePath)
+	if ok {
+		total += delta
+		if total < 0 {
+			total = 0
+		}
+		ops++
+	}
+	if !ok || ops >= fpCacheReconcileInterval || total > s.opts.MaxFingerprintCacheBytes {
+		scanned, err := s.evictFingerprintsLocked(keepPath)
+		if err != nil {
+			_ = os.Remove(usagePath)
+			return err
+		}
+		writeFingerprintUsageFile(usagePath, scanned, 0)
+		return nil
+	}
+	writeFingerprintUsageFile(usagePath, total, ops)
+	return nil
+}
+
+func (s *Store) evictFingerprintsLocked(keepPath string) (int64, error) {
+	s.fpEvictScans.Add(1)
 	root := filepath.Join(s.baseDir, fingerprintsDirName, sha512DirName)
 	type entry struct {
 		path    string
@@ -604,11 +699,17 @@ func (s *Store) evictFingerprintsLocked(keepPath string) error {
 		entries = append(entries, entry{path: p, size: info.Size(), modTime: info.ModTime()})
 		return nil
 	})
-	if err != nil || total <= s.opts.MaxFingerprintCacheBytes {
-		return err
+	if err != nil {
+		return 0, err
+	}
+	if total <= s.opts.MaxFingerprintCacheBytes {
+		return total, nil
 	}
 	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].modTime.Before(entries[j].modTime)
+		if !entries[i].modTime.Equal(entries[j].modTime) {
+			return entries[i].modTime.Before(entries[j].modTime)
+		}
+		return entries[i].path < entries[j].path
 	})
 	for _, e := range entries {
 		if total <= s.opts.MaxFingerprintCacheBytes {
@@ -621,7 +722,7 @@ func (s *Store) evictFingerprintsLocked(keepPath string) error {
 			total -= e.size
 		}
 	}
-	return nil
+	return total, nil
 }
 
 // GetFingerprint loads the stored Fingerprint for sha512Hex.
@@ -1194,12 +1295,66 @@ func (s *Store) AuditSinkStats() AuditSinkStats {
 	return s.opts.AuditSink.Stats()
 }
 
+type pendingAuditAppend struct {
+	ev   model.AuditEvent
+	done chan error
+}
+
 // AppendAudit appends a single AuditEvent as a hash-chained JSON line to
 // audit.jsonl, rotating the log file when MaxAuditBytes would be exceeded.
+// Concurrent callers within the same Store coalesce into a single leader-driven
+// cross-process-locked batch write + fsync; no caller returns until its own
+// hash-chained record is durably synced to disk.
 func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
+
+	req := &pendingAuditAppend{
+		ev:   ev,
+		done: make(chan error, 1),
+	}
+	s.auditBatchMu.Lock()
+	s.auditQueue = append(s.auditQueue, req)
+	if s.auditFlushing {
+		s.auditBatchMu.Unlock()
+		return <-req.done
+	}
+	s.auditFlushing = true
+	s.auditBatchMu.Unlock()
+
+	for {
+		s.auditBatchMu.Lock()
+		if len(s.auditQueue) == 0 {
+			s.auditFlushing = false
+			s.auditBatchMu.Unlock()
+			break
+		}
+		hook := s.testBeforeAuditBatch
+		s.auditBatchMu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		s.auditBatchMu.Lock()
+		if len(s.auditQueue) == 0 {
+			s.auditFlushing = false
+			s.auditBatchMu.Unlock()
+			break
+		}
+		batch := s.auditQueue
+		s.auditQueue = nil
+		s.auditBatchMu.Unlock()
+
+		errs := s.appendAuditBatch(batch)
+		for i, item := range batch {
+			item.done <- errs[i]
+		}
+	}
+	return <-req.done
+}
+
+func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
+	errs := make([]error, len(batch))
 
 	s.auditMu.Lock()
 	defer s.auditMu.Unlock()
@@ -1207,62 +1362,166 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 	path := filepath.Join(s.baseDir, auditFile)
 	unlock, err := acquireFileLock(path)
 	if err != nil {
-		return fmt.Errorf("store: lock audit log: %w", err)
+		lockErr := fmt.Errorf("store: lock audit log: %w", err)
+		for i := range errs {
+			errs[i] = lockErr
+		}
+		return errs
 	}
 	defer unlock()
 
-	// Always read the current chain head under the cross-process lock so
-	// multiple douse processes sharing baseDir never fork audit.jsonl.
-	// CG-05: Fail closed on any audit log read/parse error instead of silently
-	// resetting to genesisAuditHash.
-	headHash, err := s.loadAuditHeadHashLocked()
-	if err != nil {
-		return fmt.Errorf("store: load audit head hash: %w", err)
+	// Validate the cached chain head against on-disk metadata under the
+	// cross-process lock so another douse sharing baseDir always invalidates
+	// our head hash, while single-process bursts avoid repeated tail parses.
+	fi, statErr := os.Stat(path)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		s.auditHeadKnown = false
+		s.auditHeadStamp = fileStatStamp{}
+		wrapped := fmt.Errorf("store: stat audit log: %w", statErr)
+		for i := range errs {
+			errs[i] = wrapped
+		}
+		return errs
 	}
-
-	ev.PrevHash = headHash
-	entryHash, err := computeAuditEntryHash(ev)
-	if err != nil {
-		return fmt.Errorf("store: hash audit event: %w", err)
-	}
-	ev.EntryHash = entryHash
-
-	line, err := json.Marshal(ev)
-	if err != nil {
-		return fmt.Errorf("store: marshal audit event: %w", err)
-	}
-	line = append(line, '\n')
-
-	if s.opts.MaxAuditBytes > 0 {
-		if info, err := os.Stat(path); err == nil && info.Size()+int64(len(line)) > s.opts.MaxAuditBytes {
-			if err := s.rotateAuditLocked(path); err != nil {
-				return fmt.Errorf("store: rotate audit log: %w", err)
+	var headHash string
+	var curSize int64
+	if s.auditHeadKnown && s.auditHeadStamp.matches(fi, statErr) {
+		headHash = s.auditHeadHash
+		if statErr == nil && fi != nil {
+			curSize = fi.Size()
+		}
+	} else {
+		// CG-05: Fail closed on any audit log read/parse error instead of silently
+		// resetting to genesisAuditHash.
+		headHash, err = s.loadAuditHeadHashLocked()
+		if err != nil {
+			s.auditHeadKnown = false
+			s.auditHeadStamp = fileStatStamp{}
+			loadErr := fmt.Errorf("store: load audit head hash: %w", err)
+			for i := range errs {
+				errs[i] = loadErr
 			}
+			return errs
+		}
+		if statErr == nil && fi != nil {
+			curSize = fi.Size()
 		}
 	}
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
-	if err != nil {
-		return fmt.Errorf("store: open audit log: %w", err)
-	}
-	defer f.Close()
+	var buf bytes.Buffer
+	var pendingEvents []model.AuditEvent
+	var pendingIdx []int
 
-	if _, err := f.Write(line); err != nil {
-		return fmt.Errorf("store: write audit event: %w", err)
+	flushSegment := func() error {
+		if buf.Len() == 0 {
+			return nil
+		}
+		f, openErr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
+		if openErr != nil {
+			s.auditHeadKnown = false
+			s.auditHeadStamp = fileStatStamp{}
+			return fmt.Errorf("store: open audit log: %w", openErr)
+		}
+		_, writeErr := f.Write(buf.Bytes())
+		var syncErr error
+		if writeErr == nil {
+			if hook := s.testAuditSyncHook; hook != nil {
+				syncErr = hook(f)
+			} else {
+				syncErr = f.Sync()
+			}
+		}
+		statAfter, statAfterErr := f.Stat()
+		closeErr := f.Close()
+		if writeErr != nil {
+			s.auditHeadKnown = false
+			s.auditHeadStamp = fileStatStamp{}
+			return fmt.Errorf("store: write audit event: %w", writeErr)
+		}
+		if syncErr != nil {
+			s.auditHeadKnown = false
+			s.auditHeadStamp = fileStatStamp{}
+			return fmt.Errorf("store: sync audit log: %w", syncErr)
+		}
+		if closeErr != nil {
+			s.auditHeadKnown = false
+			s.auditHeadStamp = fileStatStamp{}
+			return fmt.Errorf("store: close audit log: %w", closeErr)
+		}
+		curSize += int64(buf.Len())
+		s.auditHeadHash = headHash
+		s.auditHeadKnown = true
+		if statAfterErr == nil {
+			s.auditHeadStamp = fileStatStamp{valid: true, exists: true, info: statAfter}
+			curSize = statAfter.Size()
+		} else {
+			s.auditHeadStamp = fileStatStamp{}
+		}
+		// Enqueue while auditMu is still held so concurrent in-process writers
+		// preserve exact prev_hash -> entry_hash FIFO order. AuditSink.Enqueue is
+		// strictly non-blocking (bounded channel drop-on-full), so lock hold time
+		// is unaffected by remote collector latency.
+		if s.opts.AuditSink != nil {
+			for _, ev := range pendingEvents {
+				s.opts.AuditSink.Enqueue(ev)
+			}
+		}
+		buf.Reset()
+		pendingEvents = pendingEvents[:0]
+		pendingIdx = pendingIdx[:0]
+		return nil
 	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("store: sync audit log: %w", err)
+
+	for i, item := range batch {
+		ev := item.ev
+		ev.PrevHash = headHash
+		entryHash, hashErr := computeAuditEntryHash(ev)
+		if hashErr != nil {
+			errs[i] = fmt.Errorf("store: hash audit event: %w", hashErr)
+			continue
+		}
+		ev.EntryHash = entryHash
+		line, marshErr := json.Marshal(ev)
+		if marshErr != nil {
+			errs[i] = fmt.Errorf("store: marshal audit event: %w", marshErr)
+			continue
+		}
+		line = append(line, '\n')
+
+		if s.opts.MaxAuditBytes > 0 && curSize+int64(buf.Len())+int64(len(line)) > s.opts.MaxAuditBytes && (curSize > 0 || buf.Len() > 0) {
+			if flushErr := flushSegment(); flushErr != nil {
+				for _, idx := range pendingIdx {
+					errs[idx] = flushErr
+				}
+				for j := i; j < len(batch); j++ {
+					errs[j] = flushErr
+				}
+				return errs
+			}
+			if rotErr := s.rotateAuditLocked(path); rotErr != nil {
+				s.auditHeadKnown = false
+				s.auditHeadStamp = fileStatStamp{}
+				wrapped := fmt.Errorf("store: rotate audit log: %w", rotErr)
+				for j := i; j < len(batch); j++ {
+					errs[j] = wrapped
+				}
+				return errs
+			}
+			curSize = 0
+		}
+
+		buf.Write(line)
+		headHash = entryHash
+		pendingEvents = append(pendingEvents, ev)
+		pendingIdx = append(pendingIdx, i)
 	}
-	s.auditHeadHash = entryHash
-	s.auditHeadKnown = true
-	// Enqueue while auditMu is still held so concurrent in-process writers
-	// preserve exact prev_hash -> entry_hash FIFO order. AuditSink.Enqueue is
-	// strictly non-blocking (bounded channel drop-on-full), so lock hold time
-	// is unaffected by remote collector latency.
-	if s.opts.AuditSink != nil {
-		s.opts.AuditSink.Enqueue(ev)
+
+	if flushErr := flushSegment(); flushErr != nil {
+		for _, idx := range pendingIdx {
+			errs[idx] = flushErr
+		}
 	}
-	return nil
+	return errs
 }
 
 // loadAuditHeadHashLocked reads only the last non-empty JSON line from the
