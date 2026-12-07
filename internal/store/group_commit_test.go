@@ -529,15 +529,44 @@ func TestAppendAuditBatchDurabilityRotationAndSyncFailure(t *testing.T) {
 	})
 }
 
+func diskFingerprintBytes(t *testing.T, baseDir string) int64 {
+	t.Helper()
+	var total int64
+	root := filepath.Join(baseDir, fingerprintsDirName, sha512DirName)
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		total += info.Size()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk fingerprints: %v", err)
+	}
+	return total
+}
+
 func TestPutFingerprintIncrementalAccountingAndEviction(t *testing.T) {
 	dir := t.TempDir()
-	// Small budget that fits ~2 fingerprints and triggers eviction on the 3rd.
+	// Budget large enough for 2 fingerprints (~650-700 B each) and exceeded on the 3rd.
+	const budget int64 = 1600
 	s, err := NewWithOptions(dir, Options{
-		MaxFingerprintCacheBytes: 1200,
+		MaxFingerprintCacheBytes: budget,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	usagePath := filepath.Join(dir, fingerprintsDirName, fpCacheUsageFile)
 
 	makeFP := func(id string, pad int) model.Fingerprint {
 		return model.Fingerprint{
@@ -549,34 +578,40 @@ func TestPutFingerprintIncrementalAccountingAndEviction(t *testing.T) {
 		}
 	}
 
+	// First write initializes .cache_usage via 1 reconciliation walk.
 	fp1 := makeFP("1", 250)
 	if err := s.PutFingerprint(fp1); err != nil {
 		t.Fatalf("PutFingerprint 1: %v", err)
 	}
-	s.indexMu.RLock()
-	known1, bytes1 := s.fpCacheSizeKnown, s.fpCacheBytes
-	s.indexMu.RUnlock()
-	if !known1 || bytes1 <= 0 {
-		t.Fatalf("expected fpCacheSizeKnown=true and bytes>0 after first write, got (%v, %d)", known1, bytes1)
+	bytes1, _, ok1 := readFingerprintUsageFile(usagePath)
+	if !ok1 || bytes1 != diskFingerprintBytes(t, dir) {
+		t.Fatalf("usage file after write 1 = (%d, ok=%v), disk=%d", bytes1, ok1, diskFingerprintBytes(t, dir))
+	}
+	if got := s.fpEvictScans.Load(); got != 1 {
+		t.Fatalf("expected 1 initial reconciliation walk, got %d", got)
 	}
 
-	// Overwrite fp1 with a larger payload and ensure byte accounting tracks the delta.
+	// Overwrite fp1 with a larger payload: must update accounting WITHOUT a full walk.
 	fp1Bigger := makeFP("1", 350)
 	if err := s.PutFingerprint(fp1Bigger); err != nil {
 		t.Fatalf("PutFingerprint 1 overwrite: %v", err)
 	}
-	s.indexMu.RLock()
-	bytes1Bigger := s.fpCacheBytes
-	s.indexMu.RUnlock()
-	if bytes1Bigger <= bytes1 {
-		t.Fatalf("expected fpCacheBytes to grow on larger overwrite: %d -> %d", bytes1, bytes1Bigger)
+	bytes1Bigger, _, okBigger := readFingerprintUsageFile(usagePath)
+	if !okBigger || bytes1Bigger <= bytes1 || bytes1Bigger != diskFingerprintBytes(t, dir) {
+		t.Fatalf("usage file after overwrite = (%d, ok=%v), prev=%d disk=%d", bytes1Bigger, okBigger, bytes1, diskFingerprintBytes(t, dir))
+	}
+	if got := s.fpEvictScans.Load(); got != 1 {
+		t.Fatalf("expected 0 extra directory walks on under-budget overwrite, got total=%d", got)
 	}
 
-	// Write fp2 and fp3 exceeding MaxFingerprintCacheBytes -> oldest (fp1) evicted, newest (fp3) kept.
+	// Write fp2 (still under budget -> 0 extra walks) and fp3 (exceeds budget -> evicts fp1).
 	time.Sleep(15 * time.Millisecond)
 	fp2 := makeFP("2", 350)
 	if err := s.PutFingerprint(fp2); err != nil {
 		t.Fatalf("PutFingerprint 2: %v", err)
+	}
+	if got := s.fpEvictScans.Load(); got != 1 {
+		t.Fatalf("expected 0 extra directory walks on under-budget write 2, got total=%d", got)
 	}
 	time.Sleep(15 * time.Millisecond)
 	fp3 := makeFP("3", 350)
@@ -588,10 +623,104 @@ func TestPutFingerprintIncrementalAccountingAndEviction(t *testing.T) {
 	if err != nil || !has3 {
 		t.Fatalf("newest fingerprint fp3 must be retained after eviction, got (%v, %v)", has3, err)
 	}
-	s.indexMu.RLock()
-	finalBytes := s.fpCacheBytes
-	s.indexMu.RUnlock()
-	if finalBytes > s.opts.MaxFingerprintCacheBytes {
-		t.Fatalf("fpCacheBytes = %d exceeds budget %d after eviction", finalBytes, s.opts.MaxFingerprintCacheBytes)
+	finalDisk := diskFingerprintBytes(t, dir)
+	finalUsage, _, okFinal := readFingerprintUsageFile(usagePath)
+	if finalDisk > budget {
+		t.Fatalf("actual disk fingerprint bytes = %d exceeds budget %d", finalDisk, budget)
+	}
+	if !okFinal || finalUsage != finalDisk {
+		t.Fatalf("usage file after eviction = (%d, ok=%v), want exact disk total %d", finalUsage, okFinal, finalDisk)
+	}
+}
+
+// TestPutFingerprintCrossProcessQuotaEnforcement reproduces the two-Store
+// shared-directory scenario: Process A and Process B share baseDir with the
+// same MaxFingerprintCacheBytes quota. Each process individually writes less
+// than the remaining quota from the initial snapshot, but combined disk usage
+// exceeds the quota. Process B MUST observe Process A's writes via the shared
+// usage counter, trigger eviction, and bring combined on-disk fingerprint bytes
+// back within quota without performing per-write directory walks while under budget.
+func TestPutFingerprintCrossProcessQuotaEnforcement(t *testing.T) {
+	dir := t.TempDir()
+	// Each fingerprint with pad=350 is ~600 B. Budget=1600 B fits 2 fingerprints
+	// (~1200 B) and is exceeded on the 3rd (~1800 B).
+	const budget int64 = 1600
+	opts := Options{MaxFingerprintCacheBytes: budget}
+
+	storeA, err := NewWithOptions(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeB, err := NewWithOptions(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeFP := func(id string) model.Fingerprint {
+		return model.Fingerprint{
+			Package:              "shared-fp-" + id,
+			Version:              "1.0.0",
+			SHA512:               SHA512Hex([]byte("shared-fp-" + id)),
+			AnalyzerVersion:      21,
+			RegistryDependencies: map[string]string{"pad": strings.Repeat("x", 350)},
+		}
+	}
+
+	// 1. Seed initial shared baseline (~600 B, well under 1600 B budget).
+	fp0 := makeFP("0")
+	if err := storeA.PutFingerprint(fp0); err != nil {
+		t.Fatalf("storeA seed fp0: %v", err)
+	}
+	initialDisk := diskFingerprintBytes(t, dir)
+	if initialDisk <= 0 || initialDisk >= budget/2 {
+		t.Fatalf("unexpected seed fingerprint size %d for budget %d", initialDisk, budget)
+	}
+
+	// 2. Process A writes fp1 (~600 B -> combined ~1200 B <= 1600 B).
+	//    Must stay under budget with 0 extra directory walks.
+	time.Sleep(15 * time.Millisecond)
+	fp1 := makeFP("1")
+	if err := storeA.PutFingerprint(fp1); err != nil {
+		t.Fatalf("storeA PutFingerprint fp1: %v", err)
+	}
+	if got := storeA.fpEvictScans.Load(); got != 1 {
+		t.Fatalf("storeA expected 1 total scan (initial only), got %d", got)
+	}
+
+	// 3. Process B writes fp2 (~600 B -> individually B would think ~1200 B if
+	//    process-local, but combined disk usage is ~1800 B > 1600 B!).
+	//    Shared cross-process accounting MUST trigger eviction in storeB.
+	time.Sleep(15 * time.Millisecond)
+	fp2 := makeFP("2")
+	if err := storeB.PutFingerprint(fp2); err != nil {
+		t.Fatalf("storeB PutFingerprint fp2: %v", err)
+	}
+	combinedDisk := diskFingerprintBytes(t, dir)
+	if combinedDisk > budget {
+		t.Fatalf("cross-process combined fingerprint usage = %d exceeds quota %d", combinedDisk, budget)
+	}
+	if got := storeB.fpEvictScans.Load(); got != 1 {
+		t.Fatalf("expected storeB to run 1 eviction scan upon crossing shared quota, got %d", got)
+	}
+	if has2, err := storeB.HasFingerprint(fp2.SHA512); err != nil || !has2 {
+		t.Fatalf("storeB's newly written fp2 must be retained, got (%v, %v)", has2, err)
+	}
+
+	// 4. Corrupting the shared usage hint file must fail safe into a single
+	//    reconciliation scan on the next write and keep disk usage within budget.
+	usagePath := filepath.Join(dir, fingerprintsDirName, fpCacheUsageFile)
+	if err := os.WriteFile(usagePath, []byte("corrupt-usage-hint\n"), filePerm); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	fp3 := makeFP("3")
+	if err := storeA.PutFingerprint(fp3); err != nil {
+		t.Fatalf("storeA PutFingerprint fp3 after corrupt usage hint: %v", err)
+	}
+	if got := diskFingerprintBytes(t, dir); got > budget {
+		t.Fatalf("disk fingerprint usage after corrupt-hint reconciliation = %d exceeds quota %d", got, budget)
+	}
+	if reconciled, _, ok := readFingerprintUsageFile(usagePath); !ok || reconciled != diskFingerprintBytes(t, dir) {
+		t.Fatalf("reconciled usage file = (%d, ok=%v), want exact disk bytes %d", reconciled, ok, diskFingerprintBytes(t, dir))
 	}
 }

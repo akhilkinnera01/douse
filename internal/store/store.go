@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
@@ -30,13 +31,15 @@ import (
 var ErrNotFound = errors.New("store: not found")
 
 const (
-	tarballsDirName     = "tarballs"
-	fingerprintsDirName = "fingerprints"
-	sha512DirName       = "sha512"
-	latestIndexFile     = "latest_index.json"
-	approvalsFile       = "approvals.json"
-	decisionsFile       = "decisions.json"
-	auditFile           = "audit.jsonl"
+	tarballsDirName          = "tarballs"
+	fingerprintsDirName      = "fingerprints"
+	fpCacheUsageFile         = ".cache_usage"
+	fpCacheReconcileInterval = 256
+	sha512DirName            = "sha512"
+	latestIndexFile          = "latest_index.json"
+	approvalsFile            = "approvals.json"
+	decisionsFile            = "decisions.json"
+	auditFile                = "audit.jsonl"
 
 	// Strict owner-only permissions protect approvals, audit logs, and CAS artifacts on shared hosts.
 	dirPerm  = 0o700
@@ -128,13 +131,12 @@ type Store struct {
 	decisionMu sync.RWMutex
 	auditMu    sync.RWMutex
 
-	cacheSizeKnown   bool
-	cacheBytes       int64
-	fpCacheSizeKnown bool
-	fpCacheBytes     int64
-	auditHeadKnown   bool
-	auditHeadHash    string
-	auditHeadStamp   fileStatStamp
+	cacheSizeKnown bool
+	cacheBytes     int64
+	auditHeadKnown bool
+	auditHeadHash  string
+	auditHeadStamp fileStatStamp
+	fpEvictScans   atomic.Int64
 
 	auditBatchMu  sync.Mutex
 	auditQueue    []*pendingAuditAppend
@@ -578,25 +580,28 @@ func (s *Store) PutFingerprint(fp model.Fingerprint) error {
 	s.indexMu.Lock()
 	defer s.indexMu.Unlock()
 
-	var prevSize int64
-	if fi, statErr := os.Stat(path); statErr == nil {
-		prevSize = fi.Size()
-	}
-	if err := writeFileAtomic(path, encoded, filePerm); err != nil {
-		return fmt.Errorf("store: write fingerprint: %w", err)
-	}
 	if s.opts.MaxFingerprintCacheBytes > 0 {
-		if s.fpCacheSizeKnown {
-			s.fpCacheBytes += int64(len(encoded)) - prevSize
-			if s.fpCacheBytes < 0 {
-				s.fpCacheBytes = 0
-			}
+		usagePath := filepath.Join(s.baseDir, fingerprintsDirName, fpCacheUsageFile)
+		unlockFP, lockErr := acquireFileLock(usagePath)
+		if lockErr != nil {
+			return fmt.Errorf("store: lock fingerprint cache: %w", lockErr)
 		}
-		if !s.fpCacheSizeKnown || s.fpCacheBytes > s.opts.MaxFingerprintCacheBytes {
-			if err := s.evictFingerprintsLocked(path); err != nil {
-				s.fpCacheSizeKnown = false
-				return fmt.Errorf("store: evict fingerprints: %w", err)
-			}
+		var prevSize int64
+		if fi, statErr := os.Stat(path); statErr == nil {
+			prevSize = fi.Size()
+		}
+		if err := writeFileAtomic(path, encoded, filePerm); err != nil {
+			unlockFP()
+			return fmt.Errorf("store: write fingerprint: %w", err)
+		}
+		evictErr := s.accountAndEvictFingerprintsLocked(usagePath, path, int64(len(encoded))-prevSize)
+		unlockFP()
+		if evictErr != nil {
+			return fmt.Errorf("store: evict fingerprints: %w", evictErr)
+		}
+	} else {
+		if err := writeFileAtomic(path, encoded, filePerm); err != nil {
+			return fmt.Errorf("store: write fingerprint: %w", err)
 		}
 	}
 
@@ -608,7 +613,66 @@ func (s *Store) PutFingerprint(fp model.Fingerprint) error {
 	return nil
 }
 
-func (s *Store) evictFingerprintsLocked(keepPath string) error {
+func readFingerprintUsageFile(path string) (int64, int, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0, false
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) != 2 {
+		return 0, 0, false
+	}
+	total, err1 := strconv.ParseInt(fields[0], 10, 64)
+	ops, err2 := strconv.Atoi(fields[1])
+	if err1 != nil || err2 != nil || total < 0 || ops < 0 {
+		return 0, 0, false
+	}
+	return total, ops, true
+}
+
+func writeFingerprintUsageFile(path string, total int64, ops int) {
+	if total < 0 {
+		total = 0
+	}
+	if ops < 0 {
+		ops = 0
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, filePerm)
+	if err != nil {
+		_ = os.Remove(path)
+		return
+	}
+	_, writeErr := fmt.Fprintf(f, "%d %d\n", total, ops)
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		_ = os.Remove(path)
+	}
+}
+
+func (s *Store) accountAndEvictFingerprintsLocked(usagePath, keepPath string, delta int64) error {
+	total, ops, ok := readFingerprintUsageFile(usagePath)
+	if ok {
+		total += delta
+		if total < 0 {
+			total = 0
+		}
+		ops++
+	}
+	if !ok || ops >= fpCacheReconcileInterval || total > s.opts.MaxFingerprintCacheBytes {
+		scanned, err := s.evictFingerprintsLocked(keepPath)
+		if err != nil {
+			_ = os.Remove(usagePath)
+			return err
+		}
+		writeFingerprintUsageFile(usagePath, scanned, 0)
+		return nil
+	}
+	writeFingerprintUsageFile(usagePath, total, ops)
+	return nil
+}
+
+func (s *Store) evictFingerprintsLocked(keepPath string) (int64, error) {
+	s.fpEvictScans.Add(1)
 	root := filepath.Join(s.baseDir, fingerprintsDirName, sha512DirName)
 	type entry struct {
 		path    string
@@ -636,15 +700,16 @@ func (s *Store) evictFingerprintsLocked(keepPath string) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if total <= s.opts.MaxFingerprintCacheBytes {
-		s.fpCacheBytes = total
-		s.fpCacheSizeKnown = true
-		return nil
+		return total, nil
 	}
 	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].modTime.Before(entries[j].modTime)
+		if !entries[i].modTime.Equal(entries[j].modTime) {
+			return entries[i].modTime.Before(entries[j].modTime)
+		}
+		return entries[i].path < entries[j].path
 	})
 	for _, e := range entries {
 		if total <= s.opts.MaxFingerprintCacheBytes {
@@ -657,9 +722,7 @@ func (s *Store) evictFingerprintsLocked(keepPath string) error {
 			total -= e.size
 		}
 	}
-	s.fpCacheBytes = total
-	s.fpCacheSizeKnown = true
-	return nil
+	return total, nil
 }
 
 // GetFingerprint loads the stored Fingerprint for sha512Hex.
