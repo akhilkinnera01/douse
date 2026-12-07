@@ -677,7 +677,7 @@ func (s *Server) fetchPredecessorFingerprint(
 			return (*model.Fingerprint)(nil), err
 		}
 		fp.PublishedAt = prevMeta.publishedAt
-		if authScope != "anon" {
+		if s.requiresWarmTarballAuth(pkg, prevMeta, authScope) {
 			fp.AuthGated = true
 		}
 		_ = s.cfg.Store.PutFingerprint(fp)

@@ -114,19 +114,37 @@ func TestPublicLockfileBindingsCapAndServedPriority(t *testing.T) {
 }
 
 func TestIsAnonymousPublicRequest(t *testing.T) {
+	const publicUpstream = "https://registry.npmjs.org"
+	const customUpstream = "https://corp.registry.example"
+
 	h := make(http.Header)
 	h.Set("Npm-Auth-Type", "web")
 	if !isAnonymousPublicRequest(h) {
-		t.Fatal("Npm-Auth-Type alone must remain anonymous")
+		t.Fatal("Npm-Auth-Type alone must remain anonymous for public lockfile bindings")
 	}
-	if got := authScopeHash(h); got != "anon" {
-		t.Fatalf("authScopeHash(Npm-Auth-Type: web) = %q, want %q", got, "anon")
+	if got := authScopeHashForUpstream(publicUpstream, h); got != "anon" {
+		t.Fatalf("authScopeHashForUpstream(public, Npm-Auth-Type: web) = %q, want %q", got, "anon")
 	}
-	if got := packCacheKey("zod", h); got != "zod" {
-		t.Fatalf("packCacheKey(Npm-Auth-Type: web) = %q, want %q", got, "zod")
+	if got := packCacheKeyForUpstream(publicUpstream, "zod", h); got != "zod" {
+		t.Fatalf("packCacheKeyForUpstream(public, Npm-Auth-Type: web) = %q, want %q", got, "zod")
 	}
-	if got := cloneAuthHeaders(h); got != nil {
-		t.Fatalf("cloneAuthHeaders(Npm-Auth-Type: web) = %v, want nil", got)
+	if got := cloneAuthHeadersForUpstream(publicUpstream, h); got != nil {
+		t.Fatalf("cloneAuthHeadersForUpstream(public, Npm-Auth-Type: web) = %v, want nil", got)
+	}
+
+	// Conservative behavior MUST be preserved for custom/private upstreams and
+	// when no canonical public upstream context is provided.
+	if got := authScopeHash(h); got == "anon" {
+		t.Fatal("default authScopeHash(Npm-Auth-Type: web) must remain non-anon")
+	}
+	if got := authScopeHashForUpstream(customUpstream, h); got == "anon" {
+		t.Fatal("custom upstream authScopeHashForUpstream(Npm-Auth-Type: web) must remain non-anon")
+	}
+	if got := packCacheKeyForUpstream(customUpstream, "zod", h); got == "zod" {
+		t.Fatalf("custom upstream packCacheKeyForUpstream(Npm-Auth-Type: web) = %q, want auth-scoped key", got)
+	}
+	if cloned := cloneAuthHeadersForUpstream(customUpstream, h); cloned == nil || cloned.Get("Npm-Auth-Type") != "web" {
+		t.Fatalf("custom upstream cloneAuthHeadersForUpstream(Npm-Auth-Type: web) = %v, want Npm-Auth-Type=web", cloned)
 	}
 
 	seenScopes := map[string]string{}
@@ -136,16 +154,16 @@ func TestIsAnonymousPublicRequest(t *testing.T) {
 		if isAnonymousPublicRequest(ch) {
 			t.Fatalf("header %s must disqualify anonymous public binding", hdr)
 		}
-		scope := authScopeHash(ch)
+		scope := authScopeHashForUpstream(publicUpstream, ch)
 		if scope == "anon" {
-			t.Fatalf("authScopeHash(%s) = anon, want non-anon", hdr)
+			t.Fatalf("authScopeHashForUpstream(public, %s) = anon, want non-anon", hdr)
 		}
 		if prev, dup := seenScopes[scope]; dup {
 			t.Fatalf("header %s collided with %s authScopeHash %q", hdr, prev, scope)
 		}
 		seenScopes[scope] = hdr
-		if got := packCacheKey("zod", ch); got != "zod|auth:"+scope {
-			t.Fatalf("packCacheKey(%s) = %q, want %q", hdr, got, "zod|auth:"+scope)
+		if got := packCacheKeyForUpstream(publicUpstream, "zod", ch); got != "zod|auth:"+scope {
+			t.Fatalf("packCacheKeyForUpstream(public, %s) = %q, want %q", hdr, got, "zod|auth:"+scope)
 		}
 
 		// Empty/whitespace first value followed by real credential value must
@@ -156,13 +174,13 @@ func TestIsAnonymousPublicRequest(t *testing.T) {
 		if isAnonymousPublicRequest(multi) {
 			t.Fatalf("multi-value %s must not be classified anonymous", hdr)
 		}
-		if authScopeHash(multi) == "anon" {
+		if authScopeHashForUpstream(publicUpstream, multi) == "anon" {
 			t.Fatalf("multi-value %s authScopeHash must not be anon", hdr)
 		}
 		if hdr == "Authorization" {
-			cloned := cloneAuthHeaders(multi)
+			cloned := cloneAuthHeadersForUpstream(publicUpstream, multi)
 			if cloned == nil || cloned.Get("Authorization") != "secret" {
-				t.Fatalf("cloneAuthHeaders(multi-value Authorization) = %v, want Authorization=secret", cloned)
+				t.Fatalf("cloneAuthHeadersForUpstream(public, multi-value Authorization) = %v, want Authorization=secret", cloned)
 			}
 		}
 	}
@@ -170,8 +188,8 @@ func TestIsAnonymousPublicRequest(t *testing.T) {
 	// Structured hashing must prevent delimiter collisions across header fields.
 	h1 := http.Header{"Authorization": {"a|b"}}
 	h2 := http.Header{"Authorization": {"a"}, "Npm-Auth-Type": {"b"}}
-	if authScopeHash(h1) == authScopeHash(h2) {
-		t.Fatalf("delimiter collision in authScopeHash: %q == %q", authScopeHash(h1), authScopeHash(h2))
+	if authScopeHashForUpstream(publicUpstream, h1) == authScopeHashForUpstream(publicUpstream, h2) {
+		t.Fatalf("delimiter collision in authScopeHash: %q == %q", authScopeHashForUpstream(publicUpstream, h1), authScopeHashForUpstream(publicUpstream, h2))
 	}
 }
 

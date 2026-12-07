@@ -777,14 +777,14 @@ func (s *Server) writePackumentResponse(
 func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg string) {
 	s.telemetry.packumentRequests.Add(1)
 	attemptSeq := s.nextRunAttemptSeq()
-	authScope := authScopeHash(r.Header)
+	authScope := s.authScopeForRequest(r.Header)
 	baseURL, err := s.resolveBaseURL(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	curEpoch := s.decisionEpoch.Load()
-	respKey := packRespCacheKey(pkg, r.Header, baseURL, r.URL.RawQuery)
+	respKey := s.packRespCacheKey(pkg, r.Header, baseURL, r.URL.RawQuery)
 
 	// 1. Fresh rewritten response cache hit (valid TTL + matching decisionEpoch +
 	// matching live approval/quarantine status for upstream dist-tags.latest).
@@ -797,7 +797,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 			if fresh {
 				s.telemetry.packumentCacheHits.Add(1)
 				if s.cfg.TrackRunSummary && r.Method == http.MethodGet && isAnonymousPublicRequest(r.Header) {
-					if cachedMeta, ok := s.getPackumentCache(packCacheKey(pkg, r.Header)); ok {
+					if cachedMeta, ok := s.getPackumentCache(s.packCacheKey(pkg, r.Header)); ok {
 						s.rememberPublicLockfileBindings(baseURL, cachedMeta)
 					}
 				}
@@ -868,7 +868,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		}
 		s.putPackRespCache(respKey, staleEntry)
 		if s.cfg.TrackRunSummary && r.Method == http.MethodGet && isAnonymousPublicRequest(r.Header) {
-			if cachedMeta, ok := s.getPackumentCache(packCacheKey(pkg, r.Header)); ok {
+			if cachedMeta, ok := s.getPackumentCache(s.packCacheKey(pkg, r.Header)); ok {
 				s.rememberPublicLockfileBindings(baseURL, cachedMeta)
 			}
 		}
@@ -900,7 +900,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		s.rememberPublicLockfileBindings(baseURL, meta)
 	}
 	if meta.hasTimeMap || !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
-		s.putPackumentCache(packCacheKey(pkg, r.Header), meta)
+		s.putPackumentCache(s.packCacheKey(pkg, r.Header), meta)
 	}
 
 	contentType := upMeta.contentType
@@ -926,7 +926,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file string) {
 	s.telemetry.tarballRequests.Add(1)
 	attemptSeq := s.nextRunAttemptSeq()
-	authScope := authScopeHash(r.Header)
+	authScope := s.authScopeForRequest(r.Header)
 	meta, err := s.getOrFetchPackument(r.Context(), pkg, r.Header)
 	if err != nil {
 		s.recordRunRefusal(artifactIdentity{
@@ -965,7 +965,7 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		shasum:      vm.shasum,
 	}
 
-	authHeaders := cloneAuthHeaders(r.Header)
+	authHeaders := s.cloneAuthHeaders(r.Header)
 	delivered := r.Method != http.MethodHead
 
 	// Fast-path CAS check before singleflight when we can identify the stored SHA-512.

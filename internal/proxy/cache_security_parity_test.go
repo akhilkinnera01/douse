@@ -202,17 +202,43 @@ func TestWarmCacheEnforcesArchiveDownloadAuthParity(t *testing.T) {
 	}
 }
 
+type mockHostRoundTripper struct {
+	hosts map[string]http.Handler
+}
+
+func (m mockHostRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	h, ok := m.hosts[strings.ToLower(r.URL.Hostname())]
+	if !ok {
+		return nil, io.EOF
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	resp := rec.Result()
+	resp.Request = r
+	return resp, nil
+}
+
 func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
-	tgz := buildTestTarball(t, "pub-npm-hdr", "1.0.0", nil, map[string]string{
+	pubTgz := buildTestTarball(t, "pub-npm-hdr", "1.0.0", nil, map[string]string{
 		"index.js": "module.exports = 1;\n",
 	})
-	sha512Hex := store.SHA512Hex(tgz)
+	pubSHA := store.SHA512Hex(pubTgz)
+
+	offOriginTgz := buildTestTarball(t, "off-origin-pkg", "1.0.0", nil, map[string]string{
+		"index.js": "module.exports = 2;\n",
+	})
+	offOriginSHA := store.SHA512Hex(offOriginTgz)
+
 	var headCount atomic.Int64
 	var getCount atomic.Int64
 	var packCount atomic.Int64
 	var headRejectAnon atomic.Bool
-	var reg *httptest.Server
-	reg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+
+	var offHeadCount atomic.Int64
+	var offGetCount atomic.Int64
+	var offRevoked atomic.Bool
+
+	npmHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/pub-npm-hdr":
 			packCount.Add(1)
@@ -225,8 +251,8 @@ func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
 						"name":    "pub-npm-hdr",
 						"version": "1.0.0",
 						"dist": map[string]string{
-							"tarball":   reg.URL + "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz",
-							"integrity": sriSHA512(tgz),
+							"tarball":   "https://registry.npmjs.org/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz",
+							"integrity": sriSHA512(pubTgz),
 						},
 					},
 				},
@@ -242,12 +268,58 @@ func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
 				return
 			}
 			getCount.Add(1)
-			_, _ = w.Write(tgz)
+			_, _ = w.Write(pubTgz)
+		case "/off-origin-pkg":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      "off-origin-pkg",
+				"dist-tags": map[string]string{"latest": "1.0.0"},
+				"time":      map[string]string{"1.0.0": time.Now().Add(-10 * 24 * time.Hour).UTC().Format(time.RFC3339)},
+				"versions": map[string]any{
+					"1.0.0": map[string]any{
+						"name":    "off-origin-pkg",
+						"version": "1.0.0",
+						"dist": map[string]string{
+							"tarball":   "https://cdn.custom-tarballs.example/off-origin-pkg/-/off-origin-pkg-1.0.0.tgz",
+							"integrity": sriSHA512(offOriginTgz),
+						},
+					},
+				},
+			})
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	defer reg.Close()
+	})
+
+	cdnHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/off-origin-pkg/-/off-origin-pkg-1.0.0.tgz" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodHead {
+			offHeadCount.Add(1)
+			if offRevoked.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if offRevoked.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		offGetCount.Add(1)
+		_, _ = w.Write(offOriginTgz)
+	})
+
+	mockClient := &http.Client{
+		Transport: mockHostRoundTripper{
+			hosts: map[string]http.Handler{
+				"registry.npmjs.org":          npmHandler,
+				"cdn.custom-tarballs.example": cdnHandler,
+			},
+		},
+	}
 
 	dataDir := t.TempDir()
 	newSrv := func(verifyWarm bool) (*Server, *httptest.Server) {
@@ -257,11 +329,12 @@ func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
 			t.Fatal(err)
 		}
 		srv, err := NewServer(Config{
-			UpstreamURL:          reg.URL,
-			Store:                st,
-			FailMode:             FailClosed,
-			AllowPrivateUpstream: true,
-			VerifyWarmCacheAuth:  verifyWarm,
+			UpstreamURL:         "https://registry.npmjs.org",
+			AllowedTarballHosts: []string{"cdn.custom-tarballs.example"},
+			HTTPClient:          mockClient,
+			Store:               st,
+			FailMode:            FailClosed,
+			VerifyWarmCacheAuth: verifyWarm,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -272,9 +345,9 @@ func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
 	srv, ts := newSrv(false)
 	defer ts.Close()
 
-	doReq := func(baseURL string, extraHeaders map[string]string) int {
+	doReq := func(baseURL, reqPath string, extraHeaders map[string]string) int {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodGet, baseURL+"/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz", nil)
+		req, err := http.NewRequest(http.MethodGet, baseURL+reqPath, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -292,26 +365,48 @@ func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	// 1. Cold + warm anonymous requests with Npm-Auth-Type: web must NOT mark
-	//    the artifact AuthGated or trigger upstream HEAD probes on warm CAS hits.
-	if code := doReq(ts.URL, nil); code != http.StatusOK {
+	// 1. Canonical public npm + canonical public tarball URL: cold + warm
+	//    anonymous requests with Npm-Auth-Type: web must NOT mark the artifact
+	//    AuthGated or trigger upstream HEAD probes on warm CAS hits.
+	if code := doReq(ts.URL, "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz", nil); code != http.StatusOK {
 		t.Fatalf("cold public status=%d, want 200", code)
 	}
-	fp, err := srv.cfg.Store.GetFingerprint(sha512Hex)
+	fp, err := srv.cfg.Store.GetFingerprint(pubSHA)
 	if err != nil {
 		t.Fatalf("GetFingerprint: %v", err)
 	}
 	if fp.AuthGated {
-		t.Fatal("anonymous public artifact with Npm-Auth-Type: web must not be marked AuthGated")
+		t.Fatal("canonical public npm artifact with Npm-Auth-Type: web must not be marked AuthGated")
 	}
-	if code := doReq(ts.URL, nil); code != http.StatusOK {
+	if code := doReq(ts.URL, "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz", nil); code != http.StatusOK {
 		t.Fatalf("warm public status=%d, want 200", code)
 	}
 	if getCount.Load() != 1 || headCount.Load() != 0 {
-		t.Fatalf("expected 1 GET and 0 HEAD probes for anonymous Npm-Auth-Type: web, got GET=%d HEAD=%d", getCount.Load(), headCount.Load())
+		t.Fatalf("expected 1 GET and 0 HEAD probes for canonical public Npm-Auth-Type: web, got GET=%d HEAD=%d", getCount.Load(), headCount.Load())
 	}
 
-	// 2. Real credentials (Authorization, Cookie, Npm-Otp, Proxy-Authorization)
+	// 2. Non-canonical / off-origin tarball host referenced from canonical npm
+	//    packument MUST remain AuthGated and enforce HEAD re-verification on
+	//    warm hits even for anonymous Npm-Auth-Type: web requests.
+	if code := doReq(ts.URL, "/off-origin-pkg/-/off-origin-pkg-1.0.0.tgz", nil); code != http.StatusOK {
+		t.Fatalf("cold off-origin tarball status=%d, want 200", code)
+	}
+	offFP, err := srv.cfg.Store.GetFingerprint(offOriginSHA)
+	if err != nil {
+		t.Fatalf("GetFingerprint(off-origin): %v", err)
+	}
+	if !offFP.AuthGated {
+		t.Fatal("off-origin tarball URL must remain AuthGated even on canonical public npm upstream")
+	}
+	offRevoked.Store(true)
+	if code := doReq(ts.URL, "/off-origin-pkg/-/off-origin-pkg-1.0.0.tgz", nil); code != http.StatusBadGateway {
+		t.Fatalf("revoked off-origin warm hit status=%d, want 502 (upstream 403)", code)
+	}
+	if offGetCount.Load() != 1 || offHeadCount.Load() != 1 {
+		t.Fatalf("expected 1 cold GET and 1 warm HEAD verification on off-origin tarball, got GET=%d HEAD=%d", offGetCount.Load(), offHeadCount.Load())
+	}
+
+	// 3. Real credentials (Authorization, Cookie, Npm-Otp, Proxy-Authorization)
 	//    MUST still enforce verifyTarballDownloadAuth (HEAD) AND isolate packument cache.
 	packsBeforeCreds := packCount.Load()
 	for i, tc := range []struct {
@@ -323,7 +418,7 @@ func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
 		{"Npm-Otp", "123456"},
 		{"Proxy-Authorization", "Basic dXNlcjpwYXNz"},
 	} {
-		if code := doReq(ts.URL, map[string]string{tc.hdr: tc.val}); code != http.StatusOK {
+		if code := doReq(ts.URL, "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz", map[string]string{tc.hdr: tc.val}); code != http.StatusOK {
 			t.Fatalf("warm credentialed (%s) status=%d, want 200", tc.hdr, code)
 		}
 		if got := headCount.Load(); got != int64(i+1) {
@@ -334,31 +429,159 @@ func TestWarmCachePublicNPMAuthTypeNoBogusHeadProbe(t *testing.T) {
 		}
 	}
 
-	// 3. --verify-warm-cache-auth continues to enforce HEAD probes even for
+	// 4. --verify-warm-cache-auth continues to enforce HEAD probes even for
 	//    anonymous Npm-Auth-Type: web requests.
 	headRejectAnon.Store(true)
 	_, strictTS := newSrv(true)
 	defer strictTS.Close()
 	headsBeforeStrict := headCount.Load()
-	if code := doReq(strictTS.URL, nil); code != http.StatusBadGateway {
+	if code := doReq(strictTS.URL, "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz", nil); code != http.StatusBadGateway {
 		t.Fatalf("VerifyWarmCacheAuth anonymous status=%d, want 502 (upstream 403)", code)
 	}
 	if headCount.Load() != headsBeforeStrict+1 {
 		t.Fatalf("expected VerifyWarmCacheAuth to issue HEAD probe, got delta=%d", headCount.Load()-headsBeforeStrict)
 	}
 
-	// 4. Existing AuthGated=true fingerprint continues to enforce HEAD probes
+	// 5. Existing AuthGated=true fingerprint continues to enforce HEAD probes
 	//    even for anonymous Npm-Auth-Type: web requests without VerifyWarmCacheAuth.
 	fp.AuthGated = true
 	if err := srv.cfg.Store.PutFingerprint(*fp); err != nil {
 		t.Fatalf("PutFingerprint(AuthGated=true): %v", err)
 	}
 	headsBeforeGated := headCount.Load()
-	if code := doReq(ts.URL, nil); code != http.StatusBadGateway {
+	if code := doReq(ts.URL, "/pub-npm-hdr/-/pub-npm-hdr-1.0.0.tgz", nil); code != http.StatusBadGateway {
 		t.Fatalf("AuthGated anonymous status=%d, want 502 (upstream 403)", code)
 	}
 	if headCount.Load() != headsBeforeGated+1 {
 		t.Fatalf("expected AuthGated artifact to issue HEAD probe, got delta=%d", headCount.Load()-headsBeforeGated)
+	}
+}
+
+// TestWarmCacheCustomUpstreamRevocationNotBypassed verifies that custom/private
+// upstreams do NOT receive the canonical public npm Npm-Auth-Type relaxation:
+// if a custom registry exposes public metadata but revokes tarball download
+// permission after a cold fill (e.g. from npm sending Npm-Auth-Type: web),
+// subsequent warm cache hits MUST still verify download authorization and fail
+// closed with 502 (upstream 403) rather than serving cached bytes.
+func TestWarmCacheCustomUpstreamRevocationNotBypassed(t *testing.T) {
+	tgz := buildTestTarball(t, "custom-revoked", "1.0.0", nil, map[string]string{
+		"index.js": "module.exports = 'custom-secret';\n",
+	})
+	sha512Hex := store.SHA512Hex(tgz)
+
+	var tarballRevoked atomic.Bool
+	var headCount atomic.Int64
+	var getCount atomic.Int64
+	var reg *httptest.Server
+	reg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/custom-revoked":
+			// Metadata remains publicly readable even after tarball download is revoked.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      "custom-revoked",
+				"dist-tags": map[string]string{"latest": "1.0.0"},
+				"time":      map[string]string{"1.0.0": time.Now().Add(-10 * 24 * time.Hour).UTC().Format(time.RFC3339)},
+				"versions": map[string]any{
+					"1.0.0": map[string]any{
+						"name":    "custom-revoked",
+						"version": "1.0.0",
+						"dist": map[string]string{
+							"tarball":   reg.URL + "/custom-revoked/-/custom-revoked-1.0.0.tgz",
+							"integrity": sriSHA512(tgz),
+						},
+					},
+				},
+			})
+		case "/custom-revoked/-/custom-revoked-1.0.0.tgz":
+			if r.Method == http.MethodHead {
+				headCount.Add(1)
+				if tarballRevoked.Load() {
+					http.Error(w, "tarball download revoked", http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if tarballRevoked.Load() {
+				http.Error(w, "tarball download revoked", http.StatusForbidden)
+				return
+			}
+			getCount.Add(1)
+			_, _ = w.Write(tgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer reg.Close()
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{
+		UpstreamURL:          reg.URL,
+		Store:                st,
+		FailMode:             FailClosed,
+		AllowPrivateUpstream: true,
+		VerifyWarmCacheAuth:  false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	doGet := func(sendAuthType bool) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, ts.URL+"/custom-revoked/-/custom-revoked-1.0.0.tgz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sendAuthType {
+			req.Header.Set("Npm-Auth-Type", "web")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode, body
+	}
+
+	// Cold fill via custom upstream with npm's Npm-Auth-Type: web header succeeds
+	// and MUST mark the cached fingerprint AuthGated=true.
+	if code, _ := doGet(true); code != http.StatusOK {
+		t.Fatalf("cold custom upstream download status=%d, want 200", code)
+	}
+	fp, err := st.GetFingerprint(sha512Hex)
+	if err != nil {
+		t.Fatalf("GetFingerprint: %v", err)
+	}
+	if !fp.AuthGated {
+		t.Fatal("custom upstream artifact fetched with Npm-Auth-Type: web must be marked AuthGated=true")
+	}
+
+	// Custom registry revokes tarball downloads while keeping metadata public.
+	tarballRevoked.Store(true)
+
+	// Warm request with Npm-Auth-Type: web MUST be denied via HEAD check.
+	code, body := doGet(true)
+	if code != http.StatusBadGateway || !strings.Contains(string(body), "403") {
+		t.Fatalf("revoked custom upstream warm hit (with Npm-Auth-Type): status=%d body=%s, want 502 (upstream 403)", code, string(body))
+	}
+	if bytes.Contains(body, []byte("custom-secret")) {
+		t.Fatal("revoked custom upstream response leaked cached tarball bytes")
+	}
+
+	// Even a completely headerless anonymous warm request MUST be denied because
+	// the cached fingerprint is AuthGated=true.
+	codeAnon, bodyAnon := doGet(false)
+	if codeAnon != http.StatusBadGateway || !strings.Contains(string(bodyAnon), "403") {
+		t.Fatalf("revoked custom upstream warm hit (headerless): status=%d body=%s, want 502 (upstream 403)", codeAnon, string(bodyAnon))
+	}
+	if getCount.Load() != 1 || headCount.Load() != 2 {
+		t.Fatalf("expected 1 cold GET and 2 warm HEAD revocation checks, got GET=%d HEAD=%d", getCount.Load(), headCount.Load())
 	}
 }
 
