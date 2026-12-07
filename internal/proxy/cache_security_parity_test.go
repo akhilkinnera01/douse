@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -582,6 +585,460 @@ func TestWarmCacheCustomUpstreamRevocationNotBypassed(t *testing.T) {
 	}
 	if getCount.Load() != 1 || headCount.Load() != 2 {
 		t.Fatalf("expected 1 cold GET and 2 warm HEAD revocation checks, got GET=%d HEAD=%d", getCount.Load(), headCount.Load())
+	}
+}
+
+func TestDiskConditionalPackumentCacheCanonicalPublicOnlyAndIntegrity(t *testing.T) {
+	tgzV1 := buildTestTarball(t, "cond-pack", "1.0.0", nil, map[string]string{"index.js": "exports.v=1;\n"})
+	tgzV2 := buildTestTarball(t, "cond-pack", "2.0.0", nil, map[string]string{"index.js": "exports.v=2;\n"})
+	sriV1 := sriSHA512(tgzV1)
+	sriV2 := sriSHA512(tgzV2)
+	pubTimeV1 := time.Now().Add(-10 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	pubTimeV2 := time.Now().Add(-5 * 24 * time.Hour).UTC().Format(time.RFC3339)
+
+	var curVersion atomic.Int32
+	curVersion.Store(1)
+	var unsolicited304 atomic.Bool
+	var full200s, full304s, abbr200s, abbr304s atomic.Int64
+	var authIfNoneMatchSeen atomic.Int64
+
+	npmHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cond-pack":
+			if r.Header.Get("Authorization") != "" && r.Header.Get("If-None-Match") != "" {
+				authIfNoneMatchSeen.Add(1)
+			}
+			if unsolicited304.Load() {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			isAbbr := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1")
+			ver := curVersion.Load()
+			etag := `W/"full-v1"`
+			if isAbbr {
+				etag = `W/"abbr-v1"`
+			}
+			if ver == 2 {
+				etag = `W/"full-v2"`
+				if isAbbr {
+					etag = `W/"abbr-v2"`
+				}
+			}
+			if r.Header.Get("If-None-Match") == etag {
+				if isAbbr {
+					abbr304s.Add(1)
+				} else {
+					full304s.Add(1)
+				}
+				w.Header().Set("ETag", etag)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if isAbbr {
+				abbr200s.Add(1)
+				w.Header().Set("Content-Type", "application/vnd.npm.install-v1+json")
+			} else {
+				full200s.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+			}
+			w.Header().Set("ETag", etag)
+			versions := map[string]any{
+				"1.0.0": map[string]any{
+					"name":    "cond-pack",
+					"version": "1.0.0",
+					"dist": map[string]string{
+						"tarball":   "https://registry.npmjs.org/cond-pack/-/cond-pack-1.0.0.tgz",
+						"integrity": sriV1,
+					},
+				},
+			}
+			latest := "1.0.0"
+			times := map[string]string{"1.0.0": pubTimeV1}
+			if ver == 2 {
+				latest = "2.0.0"
+				times["2.0.0"] = pubTimeV2
+				versions["2.0.0"] = map[string]any{
+					"name":    "cond-pack",
+					"version": "2.0.0",
+					"dist": map[string]string{
+						"tarball":   "https://registry.npmjs.org/cond-pack/-/cond-pack-2.0.0.tgz",
+						"integrity": sriV2,
+					},
+				}
+			}
+			doc := map[string]any{
+				"name":      "cond-pack",
+				"dist-tags": map[string]string{"latest": latest},
+				"versions":  versions,
+			}
+			if !isAbbr {
+				doc["time"] = times
+			}
+			_ = json.NewEncoder(w).Encode(doc)
+		case "/cond-pack/-/cond-pack-1.0.0.tgz":
+			_, _ = w.Write(tgzV1)
+		case "/cond-pack/-/cond-pack-2.0.0.tgz":
+			_, _ = w.Write(tgzV2)
+		case "/bad-json-pack":
+			w.Header().Set("ETag", `W/"bad-json-v1"`)
+			w.Header().Set("Content-Type", "application/vnd.npm.install-v1+json")
+			_, _ = w.Write([]byte(`{"name":"bad-json-pack","broken":`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	mockClient := &http.Client{
+		Transport: mockHostRoundTripper{
+			hosts: map[string]http.Handler{"registry.npmjs.org": npmHandler},
+		},
+	}
+
+	dataDir := t.TempDir()
+	newPublicSrv := func() (*Server, *httptest.Server) {
+		t.Helper()
+		st, err := store.New(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL: "https://registry.npmjs.org",
+			HTTPClient:  mockClient,
+			Store:       st,
+			FailMode:    FailClosed,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv, httptest.NewServer(srv)
+	}
+
+	// 1. Cold process populates canonical public disk packument cache (both abbr and full meta).
+	_, ts1 := newPublicSrv()
+	reqAbbr, _ := http.NewRequest(http.MethodGet, ts1.URL+"/cond-pack", nil)
+	reqAbbr.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	reqAbbr.Header.Set("Npm-Auth-Type", "web")
+	resp, err := http.DefaultClient.Do(reqAbbr)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("cold abbrev packument failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	reqTgz, _ := http.NewRequest(http.MethodGet, ts1.URL+"/cond-pack/-/cond-pack-1.0.0.tgz", nil)
+	reqTgz.Header.Set("Npm-Auth-Type", "web")
+	resp, err = http.DefaultClient.Do(reqTgz)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("cold tarball failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts1.Close()
+
+	if full200s.Load() != 1 || abbr200s.Load() != 1 || full304s.Load() != 0 || abbr304s.Load() != 0 {
+		t.Fatalf("unexpected cold counts: full200=%d abbr200=%d full304=%d abbr304=%d", full200s.Load(), abbr200s.Load(), full304s.Load(), abbr304s.Load())
+	}
+
+	// 2. Fresh process (empty in-memory caches) revalidates via If-None-Match -> 304 Not Modified!
+	//    Verify X-Douse-Packument-Cache=REVALIDATED and live baseURL rewriting on abbreviated 304.
+	_, ts2 := newPublicSrv()
+
+	reqAbbr2, _ := http.NewRequest(http.MethodGet, ts2.URL+"/cond-pack", nil)
+	reqAbbr2.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	reqAbbr2.Header.Set("Npm-Auth-Type", "web")
+	resp, err = http.DefaultClient.Do(reqAbbr2)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("warm abbrev packument failed: err=%v resp=%v", err, resp)
+	}
+	bodyAbbr2, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.Header.Get("X-Douse-Packument-Cache") != "REVALIDATED" {
+		t.Fatalf("expected X-Douse-Packument-Cache=REVALIDATED on disk 304, got %q", resp.Header.Get("X-Douse-Packument-Cache"))
+	}
+	if !strings.Contains(string(bodyAbbr2), ts2.URL+"/cond-pack/-/cond-pack-1.0.0.tgz") {
+		t.Fatalf("revalidated abbrev response must rewrite tarball URL to live baseURL %s, got: %s", ts2.URL, string(bodyAbbr2))
+	}
+
+	reqTgz2, _ := http.NewRequest(http.MethodGet, ts2.URL+"/cond-pack/-/cond-pack-1.0.0.tgz", nil)
+	reqTgz2.Header.Set("Npm-Auth-Type", "web")
+	resp, err = http.DefaultClient.Do(reqTgz2)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("warm tarball failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts2.Close()
+
+	if full304s.Load() != 1 || abbr304s.Load() != 1 || full200s.Load() != 1 || abbr200s.Load() != 1 {
+		t.Fatalf("expected 304 revalidation on fresh process: full200=%d full304=%d abbr200=%d abbr304=%d",
+			full200s.Load(), full304s.Load(), abbr200s.Load(), abbr304s.Load())
+	}
+
+	// 3. Upstream publishes v2.0.0 with new ETag -> fresh process gets 200 OK,
+	//    updates disk cache (both full & abbrev), and serves v2.0.0 immediately.
+	//    Then a subsequent fresh process with v2.0.0 quarantined revalidates
+	//    via 304 and MUST actively rewrite dist-tags.latest from 2.0.0 -> 1.0.0.
+	curVersion.Store(2)
+	_, ts3 := newPublicSrv()
+	reqAbbr3, _ := http.NewRequest(http.MethodGet, ts3.URL+"/cond-pack", nil)
+	reqAbbr3.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqAbbr3)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("v2.0.0 abbrev fetch after ETag change failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	reqTgz3, _ := http.NewRequest(http.MethodGet, ts3.URL+"/cond-pack/-/cond-pack-2.0.0.tgz", nil)
+	reqTgz3.Header.Set("Npm-Auth-Type", "web")
+	resp, err = http.DefaultClient.Do(reqTgz3)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("v2.0.0 fetch after ETag change failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts3.Close()
+	if full200s.Load() != 2 || abbr200s.Load() != 2 {
+		t.Fatalf("expected full200s=2 abbr200s=2 after upstream ETag change, got full=%d abbr=%d", full200s.Load(), abbr200s.Load())
+	}
+
+	srvQuar, tsQuar := newPublicSrv()
+	srvQuar.markQuarantined("cond-pack", "2.0.0", store.SHA512Hex(tgzV2))
+	reqAbbrQuar, _ := http.NewRequest(http.MethodGet, tsQuar.URL+"/cond-pack", nil)
+	reqAbbrQuar.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqAbbrQuar)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("quarantined 304 abbrev packument failed: err=%v resp=%v", err, resp)
+	}
+	bodyQuar, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	tsQuar.Close()
+	if resp.Header.Get("X-Douse-Packument-Cache") != "REVALIDATED" || abbr304s.Load() != 2 {
+		t.Fatalf("expected 304 REVALIDATED with live quarantine rewrite, header=%q abbr304s=%d", resp.Header.Get("X-Douse-Packument-Cache"), abbr304s.Load())
+	}
+	var decodedQuar map[string]any
+	if err := json.Unmarshal(bodyQuar, &decodedQuar); err != nil {
+		t.Fatalf("decode quarantined 304 response: %v", err)
+	}
+	dtQuar, _ := decodedQuar["dist-tags"].(map[string]any)
+	if dtQuar == nil || dtQuar["latest"] != "1.0.0" {
+		t.Fatalf("live quarantine mark on 2.0.0 must rewrite dist-tags.latest to 1.0.0 even on 304, got dist-tags=%v", dtQuar)
+	}
+
+	// 3b. Full packument request while 2.0.0 is quarantined must rewrite the
+	//     response dist-tags.latest to 1.0.0 WITHOUT poisoning the upstream
+	//     dist-tags.latest ("2.0.0") persisted in the disk meta cache.
+	quarFullDir := t.TempDir()
+	stQF, err := store.New(quarFullDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvQF, err := NewServer(Config{
+		UpstreamURL: "https://registry.npmjs.org",
+		HTTPClient:  mockClient,
+		Store:       stQF,
+		FailMode:    FailClosed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvQF.markQuarantined("cond-pack", "2.0.0", store.SHA512Hex(tgzV2))
+	tsQF := httptest.NewServer(srvQF)
+	reqFullQ, _ := http.NewRequest(http.MethodGet, tsQF.URL+"/cond-pack", nil)
+	reqFullQ.Header.Set("Accept", "application/json")
+	resp, err = http.DefaultClient.Do(reqFullQ)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("quarantined full packument failed: err=%v resp=%v", err, resp)
+	}
+	bodyFullQ, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	tsQF.Close()
+	var decodedFullQ map[string]any
+	if err := json.Unmarshal(bodyFullQ, &decodedFullQ); err != nil {
+		t.Fatalf("decode quarantined full response: %v", err)
+	}
+	dtFullQ, _ := decodedFullQ["dist-tags"].(map[string]any)
+	if dtFullQ == nil || dtFullQ["latest"] != "1.0.0" {
+		t.Fatalf("expected rewritten dist-tags.latest=1.0.0 on full response, got %v", dtFullQ)
+	}
+	cachedFullQ, err := stQF.GetPackumentMeta("https://registry.npmjs.org", "cond-pack")
+	if err != nil {
+		t.Fatalf("GetPackumentMeta after full fetch: %v", err)
+	}
+	if cachedFullQ.DistTags["latest"] != "2.0.0" {
+		t.Fatalf("disk meta cache must retain authentic upstream dist-tags.latest=2.0.0, got %q", cachedFullQ.DistTags["latest"])
+	}
+
+	// 3c. Malformed upstream 200 OK JSON with ETag must fail closed (502) and
+	//     NEVER be written to the disk abbrev packument cache.
+	_, tsBad := newPublicSrv()
+	reqBad, _ := http.NewRequest(http.MethodGet, tsBad.URL+"/bad-json-pack", nil)
+	reqBad.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err = http.DefaultClient.Do(reqBad)
+	if err != nil {
+		t.Fatalf("malformed packument request err: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	tsBad.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("malformed upstream packument status=%d, want 502", resp.StatusCode)
+	}
+	stCheck, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok := stCheck.GetPackumentAbbrev("https://registry.npmjs.org", "bad-json-pack"); ok {
+		t.Fatal("malformed upstream packument must never be persisted to disk cache")
+	}
+
+	// 4. Authenticated request to canonical public npm MUST NOT read or write disk cache.
+	_, ts4 := newPublicSrv()
+	reqAuth, _ := http.NewRequest(http.MethodGet, ts4.URL+"/cond-pack/-/cond-pack-2.0.0.tgz", nil)
+	reqAuth.Header.Set("Authorization", "Bearer private-token")
+	resp, err = http.DefaultClient.Do(reqAuth)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("auth request failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts4.Close()
+	if authIfNoneMatchSeen.Load() != 0 {
+		t.Fatalf("authenticated request must never send disk-cached If-None-Match, got %d", authIfNoneMatchSeen.Load())
+	}
+
+	// 5. Corrupt disk meta file -> fresh process falls back cleanly to 200 OK.
+	packRoot := filepath.Join(dataDir, "packuments", "meta")
+	corrupted := 0
+	_ = filepath.WalkDir(packRoot, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".json.gz") {
+			if wErr := os.WriteFile(p, []byte("corrupt-gzip"), 0o600); wErr == nil {
+				corrupted++
+			}
+		}
+		return nil
+	})
+	if corrupted == 0 {
+		t.Fatal("expected at least one cached meta file on disk to corrupt")
+	}
+	full200BeforeCorrupt := full200s.Load()
+	_, ts5 := newPublicSrv()
+	reqCorrupt, _ := http.NewRequest(http.MethodGet, ts5.URL+"/cond-pack/-/cond-pack-2.0.0.tgz", nil)
+	resp, err = http.DefaultClient.Do(reqCorrupt)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("corrupt disk cache fallback failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	ts5.Close()
+	if full200s.Load() != full200BeforeCorrupt+1 {
+		t.Fatalf("expected clean 200 fallback after disk cache corruption, got delta=%d", full200s.Load()-full200BeforeCorrupt)
+	}
+
+	// 6. Unsolicited 304 without disk entry fails closed (502).
+	unsolicitedDir := t.TempDir()
+	stU, err := store.New(unsolicitedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvU, err := NewServer(Config{
+		UpstreamURL: "https://registry.npmjs.org",
+		HTTPClient:  mockClient,
+		Store:       stU,
+		FailMode:    FailClosed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsU := httptest.NewServer(srvU)
+	defer tsU.Close()
+	unsolicited304.Store(true)
+	resp, err = http.Get(tsU.URL + "/cond-pack/-/cond-pack-2.0.0.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("unsolicited 304 status=%d, want 502", resp.StatusCode)
+	}
+	unsolicited304.Store(false)
+
+	// 7. Custom/private upstream MUST NEVER write or read disk packument cache
+	//    even for anonymous requests returning an ETag.
+	privTgz := buildTestTarball(t, "priv-pack", "1.0.0", nil, map[string]string{"index.js": "exports.p=1;\n"})
+	privSRI := sriSHA512(privTgz)
+	var customIfNoneMatch atomic.Int64
+	var customReg *httptest.Server
+	customReg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" {
+			customIfNoneMatch.Add(1)
+		}
+		switch r.URL.Path {
+		case "/priv-pack":
+			w.Header().Set("ETag", `W/"custom-v1"`)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":      "priv-pack",
+				"dist-tags": map[string]string{"latest": "1.0.0"},
+				"time":      map[string]string{"1.0.0": pubTimeV1},
+				"versions": map[string]any{
+					"1.0.0": map[string]any{
+						"name":    "priv-pack",
+						"version": "1.0.0",
+						"dist": map[string]string{
+							"tarball":   customReg.URL + "/priv-pack/-/priv-pack-1.0.0.tgz",
+							"integrity": privSRI,
+						},
+					},
+				},
+			})
+		case "/priv-pack/-/priv-pack-1.0.0.tgz":
+			_, _ = w.Write(privTgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer customReg.Close()
+
+	customDir := t.TempDir()
+	for attempt := range 2 {
+		stC, err := store.New(customDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srvC, err := NewServer(Config{
+			UpstreamURL:          customReg.URL,
+			Store:                stC,
+			FailMode:             FailClosed,
+			AllowPrivateUpstream: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tsC := httptest.NewServer(srvC)
+		reqC, _ := http.NewRequest(http.MethodGet, tsC.URL+"/priv-pack", nil)
+		reqC.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+		resp, err := http.DefaultClient.Do(reqC)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("custom attempt %d packument failed: err=%v resp=%v", attempt, err, resp)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		resp, err = http.Get(tsC.URL + "/priv-pack/-/priv-pack-1.0.0.tgz")
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("custom attempt %d tarball failed: err=%v resp=%v", attempt, err, resp)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		tsC.Close()
+	}
+	if customIfNoneMatch.Load() != 0 {
+		t.Fatalf("custom upstream must never send disk-cached If-None-Match, got %d", customIfNoneMatch.Load())
+	}
+	if _, err := os.Stat(filepath.Join(customDir, "packuments")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("custom upstream must never create disk packuments cache dir, stat err=%v", err)
 	}
 }
 

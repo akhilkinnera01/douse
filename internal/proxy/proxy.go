@@ -842,8 +842,17 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	// revalidation against its own rewritten cache entry.
 	headers.Del("If-None-Match")
 	headers.Del("If-Modified-Since")
+	allowDisk := s.canUseDiskPackumentCache(r.Header) && r.Method == http.MethodGet && r.URL.RawQuery == ""
+	isAnonPublicAbbrev := allowDisk && strings.Contains(strings.ToLower(headers.Get("Accept")), "install-v1")
+	var diskAbbrevETag, diskAbbrevCT string
+	var diskAbbrevBody []byte
 	if staleETag != "" {
 		headers.Set("If-None-Match", staleETag)
+	} else if isAnonPublicAbbrev {
+		if et, ct, body, ok := s.cfg.Store.GetPackumentAbbrev(s.upstreamOrigin, pkg); ok {
+			diskAbbrevETag, diskAbbrevCT, diskAbbrevBody = et, ct, body
+			headers.Set("If-None-Match", et)
+		}
 	}
 	s.telemetry.packumentUpstreamFetches.Add(1)
 	packFetchStart := time.Now()
@@ -875,6 +884,30 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		s.writePackumentResponse(w, r, pkg, authScope, staleEntry.contentType, staleEntry.etag, "REVALIDATED", staleEntry.rewritten, attemptSeq)
 		return
 	}
+	upMeta.etag = strings.TrimSpace(upMeta.etag)
+	cacheStatus := "MISS"
+	var persistAbbrevETag string
+	if upMeta.notModified {
+		if len(diskAbbrevBody) == 0 {
+			err := &httpStatusError{code: http.StatusBadGateway, msg: fmt.Sprintf("upstream returned unexpected HTTP 304 for %s", pkg)}
+			s.recordPackumentRefusal(pkg, authScope, err, attemptSeq)
+			s.writeUpstreamError(w, err)
+			return
+		}
+		s.telemetry.packumentRevalidated.Add(1)
+		rawBody = diskAbbrevBody
+		cacheStatus = "REVALIDATED"
+		if upMeta.contentType == "" {
+			upMeta.contentType = diskAbbrevCT
+		}
+		if upMeta.etag == "" {
+			upMeta.etag = diskAbbrevETag
+		} else if isAnonPublicAbbrev && upMeta.etag != diskAbbrevETag {
+			persistAbbrevETag = upMeta.etag
+		}
+	} else if isAnonPublicAbbrev && upMeta.etag != "" && len(rawBody) > 0 {
+		persistAbbrevETag = upMeta.etag
+	}
 
 	rewriteStart := time.Now()
 	rewritten, meta, err := parseAndRewritePackumentWithLimit(
@@ -885,12 +918,18 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		s.isVersionQuarantined,
 	)
 	addElapsedNs(&s.telemetry.packumentRewriteNs, rewriteStart)
-	rawBody = nil
 	if err != nil {
+		rawBody = nil
 		s.recordPackumentRefusal(pkg, authScope, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}, attemptSeq)
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	// Persist abbreviated packument bodies only after JSON validation and rewrite
+	// succeed so malformed upstream responses never poison the disk cache.
+	if persistAbbrevETag != "" && meta.name == pkg {
+		_ = s.cfg.Store.PutPackumentAbbrev(s.upstreamOrigin, pkg, persistAbbrevETag, upMeta.contentType, rawBody)
+	}
+	rawBody = nil
 
 	// Only cache packument security metadata when it carries publish timestamps OR
 	// the client did not request an abbreviated install-v1+json view. Abbreviated
@@ -901,6 +940,9 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	}
 	if meta.hasTimeMap || !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
 		s.putPackumentCache(s.packCacheKey(pkg, r.Header), meta)
+		if allowDisk && !isAnonPublicAbbrev && meta.hasTimeMap && upMeta.etag != "" && meta.name == pkg {
+			_ = s.cfg.Store.PutPackumentMeta(cachedFromPackumentMeta(s.upstreamOrigin, upMeta.etag, meta))
+		}
 	}
 
 	contentType := upMeta.contentType
@@ -920,7 +962,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		})
 	}
 
-	s.writePackumentResponse(w, r, pkg, authScope, contentType, upMeta.etag, "MISS", rewritten, attemptSeq)
+	s.writePackumentResponse(w, r, pkg, authScope, contentType, upMeta.etag, cacheStatus, rewritten, attemptSeq)
 }
 
 func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file string) {
