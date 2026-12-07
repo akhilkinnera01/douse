@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,6 +30,7 @@ const (
 	DefaultMaxPackumentCacheBytes int64 = 64 << 20
 	maxAbbrevDiskPackumentBytes   int64 = 8 << 20
 	maxMetaDiskPackumentBytes     int64 = 32 << 20
+	maxPackHeaderPeekBytes        int64 = 8 << 10
 	packumentCacheSchemaVersion         = 1
 )
 
@@ -44,18 +46,46 @@ type CachedPackumentVersion struct {
 }
 
 // CachedPackumentMeta persists stripped security metadata for an anonymous
-// canonical public packument alongside its upstream ETag so subsequent
-// ephemeral runs can revalidate with conditional `If-None-Match` (`304 Not
-// Modified`) without re-downloading multi-megabyte full packuments.
+// canonical public packument alongside its upstream ETag and raw upstream size
+// so subsequent ephemeral runs can revalidate with conditional `If-None-Match`
+// (`304 Not Modified`) while still enforcing the current process's
+// MaxPackumentBytes ceiling.
 type CachedPackumentMeta struct {
 	SchemaVersion  int                      `json:"schema_version"`
 	UpstreamOrigin string                   `json:"upstream_origin"`
 	Package        string                   `json:"package"`
 	ETag           string                   `json:"etag"`
+	UpstreamBytes  int64                    `json:"upstream_bytes"`
 	FetchedAt      time.Time                `json:"fetched_at"`
 	HasTimeMap     bool                     `json:"has_time_map"`
 	DistTags       map[string]string        `json:"dist_tags,omitempty"`
 	Versions       []CachedPackumentVersion `json:"versions"`
+}
+
+// PackumentDiskHeader holds lightweight envelope metadata peeked from the front
+// of a gzipped disk packument entry without decompressing its payload body.
+type PackumentDiskHeader struct {
+	SchemaVersion  int
+	UpstreamOrigin string
+	Package        string
+	ETag           string
+	ContentType    string
+	UpstreamBytes  int64
+	PayloadSize    int64
+}
+
+// Field order in both envelopes is intentional: all scalar header fields appear
+// before the large payload field (`meta` / `body`) so PeekPackument*Header can
+// validate origin, package, ETag, and size ceilings from <= 8 KiB of the gzip
+// stream without decompressing the body.
+type cachedMetaEnvelope struct {
+	SchemaVersion  int             `json:"schema_version"`
+	UpstreamOrigin string          `json:"upstream_origin"`
+	Package        string          `json:"package"`
+	ETag           string          `json:"etag"`
+	UpstreamBytes  int64           `json:"upstream_bytes"`
+	PayloadSize    int64           `json:"payload_size"`
+	Meta           json.RawMessage `json:"meta"`
 }
 
 type cachedAbbrevEnvelope struct {
@@ -64,6 +94,7 @@ type cachedAbbrevEnvelope struct {
 	Package        string    `json:"package"`
 	ETag           string    `json:"etag"`
 	ContentType    string    `json:"content_type,omitempty"`
+	PayloadSize    int64     `json:"payload_size"`
 	FetchedAt      time.Time `json:"fetched_at"`
 	Body           []byte    `json:"body"`
 }
@@ -78,54 +109,127 @@ func (s *Store) packCachePath(subdir, origin, pkg string) string {
 	return filepath.Join(s.baseDir, packumentsDirName, subdir, h[:2], h+".json.gz")
 }
 
+// PeekPackumentMetaHeader reads only the small leading envelope header of a
+// cached compact security packument without decompressing the version list.
+// Returns ok=false if absent, corrupt, mismatched, or if the cached entry's
+// original upstream packument size exceeds maxUpstreamBytes (> 0).
+func (s *Store) PeekPackumentMetaHeader(origin, pkg string, maxUpstreamBytes int64) (PackumentDiskHeader, bool) {
+	origin = strings.ToLower(strings.TrimSpace(origin))
+	pkg = strings.TrimSpace(pkg)
+	if origin == "" || pkg == "" {
+		return PackumentDiskHeader{}, false
+	}
+	path := s.packCachePath(packMetaSubdir, origin, pkg)
+	s.packDiskMu.RLock()
+	hdr, ok := peekPackumentEnvelopeHeader(path, "meta")
+	s.packDiskMu.RUnlock()
+	if !ok {
+		return PackumentDiskHeader{}, false
+	}
+	if hdr.SchemaVersion != packumentCacheSchemaVersion ||
+		!strings.EqualFold(hdr.UpstreamOrigin, origin) ||
+		hdr.Package != pkg ||
+		strings.TrimSpace(hdr.ETag) == "" ||
+		hdr.UpstreamBytes <= 0 ||
+		hdr.PayloadSize <= 0 ||
+		hdr.PayloadSize > maxMetaDiskPackumentBytes {
+		return PackumentDiskHeader{}, false
+	}
+	if maxUpstreamBytes > 0 && hdr.UpstreamBytes > maxUpstreamBytes {
+		return PackumentDiskHeader{}, false
+	}
+	return hdr, true
+}
+
 // GetPackumentMeta loads a previously stored anonymous public security
-// packument entry for (origin, pkg). Returns ErrNotFound if absent or corrupt.
-func (s *Store) GetPackumentMeta(origin, pkg string) (*CachedPackumentMeta, error) {
+// packument entry for (origin, pkg), strictly enforcing both maxUpstreamBytes
+// (the current process's MaxPackumentBytes ceiling) and maxDecompressedBytes
+// (the caller's admitted memory budget slice) during gzip decompression.
+// Returns ErrNotFound if absent, corrupt, or exceeding either ceiling.
+func (s *Store) GetPackumentMeta(origin, pkg string, maxUpstreamBytes, maxDecompressedBytes int64) (*CachedPackumentMeta, error) {
 	origin = strings.ToLower(strings.TrimSpace(origin))
 	pkg = strings.TrimSpace(pkg)
 	if origin == "" || pkg == "" {
 		return nil, ErrNotFound
 	}
+	limit := maxMetaDiskPackumentBytes
+	if maxDecompressedBytes > 0 && maxDecompressedBytes < limit {
+		limit = maxDecompressedBytes
+	}
 	path := s.packCachePath(packMetaSubdir, origin, pkg)
 	s.packDiskMu.RLock()
-	raw, err := readGzipFileBounded(path, maxMetaDiskPackumentBytes)
+	raw, err := readGzipFileBounded(path, limit+maxPackHeaderPeekBytes)
 	s.packDiskMu.RUnlock()
 	if err != nil {
 		return nil, ErrNotFound
 	}
+	var env cachedMetaEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, ErrNotFound
+	}
+	if env.SchemaVersion != packumentCacheSchemaVersion ||
+		!strings.EqualFold(env.UpstreamOrigin, origin) ||
+		env.Package != pkg ||
+		strings.TrimSpace(env.ETag) == "" ||
+		env.UpstreamBytes <= 0 ||
+		len(env.Meta) == 0 ||
+		env.PayloadSize != int64(len(env.Meta)) {
+		return nil, ErrNotFound
+	}
+	if maxUpstreamBytes > 0 && env.UpstreamBytes > maxUpstreamBytes {
+		return nil, ErrNotFound
+	}
+	if maxDecompressedBytes > 0 && int64(len(env.Meta)) > maxDecompressedBytes {
+		return nil, ErrNotFound
+	}
 	var entry CachedPackumentMeta
-	if err := json.Unmarshal(raw, &entry); err != nil {
+	if err := json.Unmarshal(env.Meta, &entry); err != nil {
 		return nil, ErrNotFound
 	}
 	if entry.SchemaVersion != packumentCacheSchemaVersion ||
 		!strings.EqualFold(entry.UpstreamOrigin, origin) ||
 		entry.Package != pkg ||
-		strings.TrimSpace(entry.ETag) == "" {
+		strings.TrimSpace(entry.ETag) != strings.TrimSpace(env.ETag) ||
+		entry.UpstreamBytes != env.UpstreamBytes {
 		return nil, ErrNotFound
 	}
 	return &entry, nil
 }
 
 // PutPackumentMeta atomically stores compact security packument metadata with
-// its upstream ETag for conditional revalidation across processes. Only entries
-// with non-empty origin, package, and ETag are persisted.
+// its upstream ETag and original upstream packument byte length for conditional
+// revalidation across processes. Only entries with non-empty origin, package,
+// ETag, and positive UpstreamBytes are persisted.
 func (s *Store) PutPackumentMeta(entry CachedPackumentMeta) error {
 	entry.UpstreamOrigin = strings.ToLower(strings.TrimSpace(entry.UpstreamOrigin))
 	entry.Package = strings.TrimSpace(entry.Package)
 	entry.ETag = strings.TrimSpace(entry.ETag)
-	if entry.UpstreamOrigin == "" || entry.Package == "" || entry.ETag == "" {
+	if entry.UpstreamOrigin == "" || entry.Package == "" || entry.ETag == "" || entry.UpstreamBytes <= 0 {
 		return nil
 	}
 	entry.SchemaVersion = packumentCacheSchemaVersion
 	if entry.FetchedAt.IsZero() {
 		entry.FetchedAt = time.Now().UTC()
 	}
-	raw, err := json.Marshal(entry)
+	metaJSON, err := json.Marshal(entry)
 	if err != nil {
 		return err
 	}
-	if int64(len(raw)) > maxMetaDiskPackumentBytes {
+	if int64(len(metaJSON)) > maxMetaDiskPackumentBytes {
 		return nil
+	}
+	env := cachedMetaEnvelope{
+		SchemaVersion:  packumentCacheSchemaVersion,
+		UpstreamOrigin: entry.UpstreamOrigin,
+		Package:        entry.Package,
+		ETag:           entry.ETag,
+		UpstreamBytes:  entry.UpstreamBytes,
+		PayloadSize:    int64(len(metaJSON)),
+		Meta:           json.RawMessage(metaJSON),
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return err
 	}
 	gz, err := compressGzipFast(raw)
 	if err != nil {
@@ -135,18 +239,53 @@ func (s *Store) PutPackumentMeta(entry CachedPackumentMeta) error {
 	return s.writePackCacheFile(path, gz)
 }
 
+// PeekPackumentAbbrevHeader reads only the small leading envelope header of a
+// cached abbreviated packument without decompressing its body. Returns ok=false
+// if absent, corrupt, mismatched, or if the cached body exceeds maxBodyBytes (> 0).
+func (s *Store) PeekPackumentAbbrevHeader(origin, pkg string, maxBodyBytes int64) (PackumentDiskHeader, bool) {
+	origin = strings.ToLower(strings.TrimSpace(origin))
+	pkg = strings.TrimSpace(pkg)
+	if origin == "" || pkg == "" {
+		return PackumentDiskHeader{}, false
+	}
+	path := s.packCachePath(packAbbrSubdir, origin, pkg)
+	s.packDiskMu.RLock()
+	hdr, ok := peekPackumentEnvelopeHeader(path, "body")
+	s.packDiskMu.RUnlock()
+	if !ok {
+		return PackumentDiskHeader{}, false
+	}
+	if hdr.SchemaVersion != packumentCacheSchemaVersion ||
+		!strings.EqualFold(hdr.UpstreamOrigin, origin) ||
+		hdr.Package != pkg ||
+		strings.TrimSpace(hdr.ETag) == "" ||
+		hdr.PayloadSize <= 0 ||
+		hdr.PayloadSize > maxAbbrevDiskPackumentBytes {
+		return PackumentDiskHeader{}, false
+	}
+	if maxBodyBytes > 0 && hdr.PayloadSize > maxBodyBytes {
+		return PackumentDiskHeader{}, false
+	}
+	return hdr, true
+}
+
 // GetPackumentAbbrev loads a previously stored anonymous public abbreviated
-// packument body and ETag for conditional `If-None-Match` revalidation.
-func (s *Store) GetPackumentAbbrev(origin, pkg string) (etag, contentType string, body []byte, ok bool) {
+// packument body and ETag for conditional `If-None-Match` revalidation,
+// strictly bounding gzip decompression and body size to maxBodyBytes (> 0).
+func (s *Store) GetPackumentAbbrev(origin, pkg string, maxBodyBytes int64) (etag, contentType string, body []byte, ok bool) {
 	origin = strings.ToLower(strings.TrimSpace(origin))
 	pkg = strings.TrimSpace(pkg)
 	if origin == "" || pkg == "" {
 		return "", "", nil, false
 	}
+	limit := maxAbbrevDiskPackumentBytes
+	if maxBodyBytes > 0 && maxBodyBytes < limit {
+		limit = maxBodyBytes
+	}
 	path := s.packCachePath(packAbbrSubdir, origin, pkg)
 	s.packDiskMu.RLock()
 	// Body is base64-encoded inside the JSON envelope (~4/3x expansion).
-	raw, err := readGzipFileBounded(path, maxAbbrevDiskPackumentBytes*4/3+8192)
+	raw, err := readGzipFileBounded(path, limit*4/3+maxPackHeaderPeekBytes)
 	s.packDiskMu.RUnlock()
 	if err != nil {
 		return "", "", nil, false
@@ -159,7 +298,11 @@ func (s *Store) GetPackumentAbbrev(origin, pkg string) (etag, contentType string
 		!strings.EqualFold(env.UpstreamOrigin, origin) ||
 		env.Package != pkg ||
 		strings.TrimSpace(env.ETag) == "" ||
-		len(env.Body) == 0 {
+		len(env.Body) == 0 ||
+		env.PayloadSize != int64(len(env.Body)) {
+		return "", "", nil, false
+	}
+	if maxBodyBytes > 0 && int64(len(env.Body)) > maxBodyBytes {
 		return "", "", nil, false
 	}
 	return env.ETag, env.ContentType, env.Body, true
@@ -180,6 +323,7 @@ func (s *Store) PutPackumentAbbrev(origin, pkg, etag, contentType string, body [
 		Package:        pkg,
 		ETag:           etag,
 		ContentType:    contentType,
+		PayloadSize:    int64(len(body)),
 		FetchedAt:      time.Now().UTC(),
 		Body:           body,
 	}
@@ -193,6 +337,111 @@ func (s *Store) PutPackumentAbbrev(origin, pkg, etag, contentType string, body [
 	}
 	path := s.packCachePath(packAbbrSubdir, origin, pkg)
 	return s.writePackCacheFile(path, gz)
+}
+
+func peekPackumentEnvelopeHeader(path, stopKey string) (PackumentDiskHeader, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return PackumentDiskHeader{}, false
+	}
+	defer f.Close()
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		return PackumentDiskHeader{}, false
+	}
+	defer gr.Close()
+
+	dec := json.NewDecoder(io.LimitReader(gr, maxPackHeaderPeekBytes))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return PackumentDiskHeader{}, false
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return PackumentDiskHeader{}, false
+	}
+
+	var hdr PackumentDiskHeader
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return PackumentDiskHeader{}, false
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return PackumentDiskHeader{}, false
+		}
+		if key == stopKey {
+			return hdr, true
+		}
+		valTok, err := dec.Token()
+		if err != nil {
+			return PackumentDiskHeader{}, false
+		}
+		switch key {
+		case "schema_version":
+			if n, ok := tokenInt64(valTok); ok {
+				hdr.SchemaVersion = int(n)
+			} else {
+				return PackumentDiskHeader{}, false
+			}
+		case "upstream_origin":
+			if s, ok := valTok.(string); ok {
+				hdr.UpstreamOrigin = s
+			} else {
+				return PackumentDiskHeader{}, false
+			}
+		case "package":
+			if s, ok := valTok.(string); ok {
+				hdr.Package = s
+			} else {
+				return PackumentDiskHeader{}, false
+			}
+		case "etag":
+			if s, ok := valTok.(string); ok {
+				hdr.ETag = s
+			} else {
+				return PackumentDiskHeader{}, false
+			}
+		case "content_type":
+			if s, ok := valTok.(string); ok {
+				hdr.ContentType = s
+			} else {
+				return PackumentDiskHeader{}, false
+			}
+		case "upstream_bytes":
+			if n, ok := tokenInt64(valTok); ok {
+				hdr.UpstreamBytes = n
+			} else {
+				return PackumentDiskHeader{}, false
+			}
+		case "payload_size":
+			if n, ok := tokenInt64(valTok); ok {
+				hdr.PayloadSize = n
+			} else {
+				return PackumentDiskHeader{}, false
+			}
+		default:
+			// Scalar optional fields (e.g., fetched_at) are already consumed by
+			// dec.Token(); reject unexpected nested containers before stopKey.
+			if _, isDelim := valTok.(json.Delim); isDelim {
+				return PackumentDiskHeader{}, false
+			}
+		}
+	}
+	return PackumentDiskHeader{}, false
+}
+
+func tokenInt64(tok json.Token) (int64, bool) {
+	num, ok := tok.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(num.String(), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 func (s *Store) writePackCacheFile(path string, gzBytes []byte) error {

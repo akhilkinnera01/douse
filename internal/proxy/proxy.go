@@ -187,9 +187,12 @@ type cachedPackResp struct {
 }
 
 type upstreamFetchMeta struct {
-	contentType string
-	etag        string
-	notModified bool
+	contentType     string
+	etag            string
+	notModified     bool
+	fromDiskAbbrev  bool
+	diskETag        string
+	diskContentType string
 }
 
 type tarballEvalResult struct {
@@ -844,19 +847,15 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	headers.Del("If-Modified-Since")
 	allowDisk := s.canUseDiskPackumentCache(r.Header) && r.Method == http.MethodGet && r.URL.RawQuery == ""
 	isAnonPublicAbbrev := allowDisk && strings.Contains(strings.ToLower(headers.Get("Accept")), "install-v1")
-	var diskAbbrevETag, diskAbbrevCT string
-	var diskAbbrevBody []byte
+	allowDiskAbbrev := false
 	if staleETag != "" {
 		headers.Set("If-None-Match", staleETag)
 	} else if isAnonPublicAbbrev {
-		if et, ct, body, ok := s.cfg.Store.GetPackumentAbbrev(s.upstreamOrigin, pkg); ok {
-			diskAbbrevETag, diskAbbrevCT, diskAbbrevBody = et, ct, body
-			headers.Set("If-None-Match", et)
-		}
+		allowDiskAbbrev = true
 	}
 	s.telemetry.packumentUpstreamFetches.Add(1)
 	packFetchStart := time.Now()
-	rawBody, upMeta, releaseMem, err := s.fetchPackumentBudgeted(r.Context(), pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes)
+	rawBody, upMeta, releaseMem, err := s.fetchPackumentBudgeted(r.Context(), pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes, allowDiskAbbrev)
 	addElapsedNs(&s.telemetry.packumentFetchNs, packFetchStart)
 	if err != nil {
 		s.recordPackumentRefusal(pkg, authScope, err, attemptSeq)
@@ -864,12 +863,12 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		return
 	}
 	defer releaseMem()
-	if len(rawBody) > 0 {
+	if !upMeta.notModified && len(rawBody) > 0 {
 		s.telemetry.packumentUpstreamBytes.Add(int64(len(rawBody)))
 	}
 
 	// 2. Upstream returned 304 Not Modified -> refresh TTL and serve cached rewritten bytes.
-	if upMeta.notModified && len(staleEntry.rewritten) > 0 {
+	if upMeta.notModified && !upMeta.fromDiskAbbrev && len(staleEntry.rewritten) > 0 {
 		s.telemetry.packumentRevalidated.Add(1)
 		staleEntry.expiresAt = time.Now().Add(s.cfg.PackumentTTL)
 		if upMeta.etag != "" {
@@ -888,21 +887,20 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	cacheStatus := "MISS"
 	var persistAbbrevETag string
 	if upMeta.notModified {
-		if len(diskAbbrevBody) == 0 {
+		if !upMeta.fromDiskAbbrev || len(rawBody) == 0 {
 			err := &httpStatusError{code: http.StatusBadGateway, msg: fmt.Sprintf("upstream returned unexpected HTTP 304 for %s", pkg)}
 			s.recordPackumentRefusal(pkg, authScope, err, attemptSeq)
 			s.writeUpstreamError(w, err)
 			return
 		}
 		s.telemetry.packumentRevalidated.Add(1)
-		rawBody = diskAbbrevBody
 		cacheStatus = "REVALIDATED"
 		if upMeta.contentType == "" {
-			upMeta.contentType = diskAbbrevCT
+			upMeta.contentType = upMeta.diskContentType
 		}
 		if upMeta.etag == "" {
-			upMeta.etag = diskAbbrevETag
-		} else if isAnonPublicAbbrev && upMeta.etag != diskAbbrevETag {
+			upMeta.etag = upMeta.diskETag
+		} else if isAnonPublicAbbrev && upMeta.etag != upMeta.diskETag {
 			persistAbbrevETag = upMeta.etag
 		}
 	} else if isAnonPublicAbbrev && upMeta.etag != "" && len(rawBody) > 0 {
@@ -924,6 +922,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	rawBodyLen := int64(len(rawBody))
 	// Persist abbreviated packument bodies only after JSON validation and rewrite
 	// succeed so malformed upstream responses never poison the disk cache.
 	if persistAbbrevETag != "" && meta.name == pkg {
@@ -940,8 +939,8 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	}
 	if meta.hasTimeMap || !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
 		s.putPackumentCache(s.packCacheKey(pkg, r.Header), meta)
-		if allowDisk && !isAnonPublicAbbrev && meta.hasTimeMap && upMeta.etag != "" && meta.name == pkg {
-			_ = s.cfg.Store.PutPackumentMeta(cachedFromPackumentMeta(s.upstreamOrigin, upMeta.etag, meta))
+		if !upMeta.notModified && allowDisk && !isAnonPublicAbbrev && meta.hasTimeMap && upMeta.etag != "" && meta.name == pkg && rawBodyLen > 0 {
+			_ = s.cfg.Store.PutPackumentMeta(cachedFromPackumentMeta(s.upstreamOrigin, upMeta.etag, rawBodyLen, meta))
 		}
 	}
 

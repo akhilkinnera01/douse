@@ -51,6 +51,7 @@ func TestPackumentCacheRoundTripAndValidation(t *testing.T) {
 		UpstreamOrigin: origin,
 		Package:        "@scope/demo",
 		ETag:           `W/"etag-v1"`,
+		UpstreamBytes:  4096,
 		HasTimeMap:     true,
 		DistTags:       map[string]string{"latest": "1.2.3"},
 		Versions: []CachedPackumentVersion{
@@ -68,11 +69,19 @@ func TestPackumentCacheRoundTripAndValidation(t *testing.T) {
 		t.Fatalf("PutPackumentMeta: %v", err)
 	}
 
-	got, err := s.GetPackumentMeta(origin, "@scope/demo")
+	hdr, ok := s.PeekPackumentMetaHeader(origin, "@scope/demo", 8192)
+	if !ok || hdr.ETag != in.ETag || hdr.UpstreamBytes != 4096 || hdr.PayloadSize <= 0 {
+		t.Fatalf("PeekPackumentMetaHeader mismatch: ok=%v hdr=%+v", ok, hdr)
+	}
+	if _, ok := s.PeekPackumentMetaHeader(origin, "@scope/demo", 2048); ok {
+		t.Fatal("PeekPackumentMetaHeader must reject entry whose UpstreamBytes exceeds caller maxUpstreamBytes")
+	}
+
+	got, err := s.GetPackumentMeta(origin, "@scope/demo", 8192, 0)
 	if err != nil {
 		t.Fatalf("GetPackumentMeta: %v", err)
 	}
-	if got.ETag != in.ETag || !got.HasTimeMap || got.DistTags["latest"] != "1.2.3" || len(got.Versions) != 1 {
+	if got.ETag != in.ETag || got.UpstreamBytes != 4096 || !got.HasTimeMap || got.DistTags["latest"] != "1.2.3" || len(got.Versions) != 1 {
 		t.Fatalf("meta round-trip mismatch: %+v", got)
 	}
 	v := got.Versions[0]
@@ -80,36 +89,63 @@ func TestPackumentCacheRoundTripAndValidation(t *testing.T) {
 		t.Fatalf("version round-trip mismatch: %+v", v)
 	}
 
+	// Smaller maxUpstreamBytes or maxDecompressedBytes must reject the cached entry.
+	if _, err := s.GetPackumentMeta(origin, "@scope/demo", 2048, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for smaller maxUpstreamBytes, got %v", err)
+	}
+	if _, err := s.GetPackumentMeta(origin, "@scope/demo", 8192, 64); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for smaller maxDecompressedBytes, got %v", err)
+	}
+
 	// Wrong origin or wrong package must NOT match.
-	if _, err := s.GetPackumentMeta("https://other.example", "@scope/demo"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetPackumentMeta("https://other.example", "@scope/demo", 0, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for wrong origin, got %v", err)
 	}
-	if _, err := s.GetPackumentMeta(origin, "@scope/other"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetPackumentMeta(origin, "@scope/other", 0, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for wrong package, got %v", err)
 	}
 
-	// Empty ETag entries must not be persisted.
+	// Empty ETag or non-positive UpstreamBytes entries must not be persisted.
 	noETag := in
 	noETag.Package = "no-etag"
 	noETag.ETag = ""
 	if err := s.PutPackumentMeta(noETag); err != nil {
 		t.Fatalf("PutPackumentMeta(empty etag): %v", err)
 	}
-	if _, err := s.GetPackumentMeta(origin, "no-etag"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetPackumentMeta(origin, "no-etag", 0, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected empty-ETag entry not to be stored, got %v", err)
 	}
+	noBytes := in
+	noBytes.Package = "no-bytes"
+	noBytes.UpstreamBytes = 0
+	if err := s.PutPackumentMeta(noBytes); err != nil {
+		t.Fatalf("PutPackumentMeta(zero bytes): %v", err)
+	}
+	if _, err := s.GetPackumentMeta(origin, "no-bytes", 0, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected zero-UpstreamBytes entry not to be stored, got %v", err)
+	}
 
-	// Abbreviated body round-trip + corrupt gzip fail-safe.
+	// Abbreviated body round-trip + header peek + limit enforcement + corrupt gzip fail-safe.
 	rawAbbr := []byte(`{"name":"@scope/demo","dist-tags":{"latest":"1.2.3"}}`)
 	if err := s.PutPackumentAbbrev(origin, "@scope/demo", `W/"abbr-1"`, "application/vnd.npm.install-v1+json", rawAbbr); err != nil {
 		t.Fatalf("PutPackumentAbbrev: %v", err)
 	}
-	et, ct, body, ok := s.GetPackumentAbbrev(origin, "@scope/demo")
+	abbrHdr, ok := s.PeekPackumentAbbrevHeader(origin, "@scope/demo", int64(len(rawAbbr)))
+	if !ok || abbrHdr.ETag != `W/"abbr-1"` || abbrHdr.PayloadSize != int64(len(rawAbbr)) {
+		t.Fatalf("PeekPackumentAbbrevHeader mismatch: ok=%v hdr=%+v", ok, abbrHdr)
+	}
+	if _, ok := s.PeekPackumentAbbrevHeader(origin, "@scope/demo", int64(len(rawAbbr))-1); ok {
+		t.Fatal("PeekPackumentAbbrevHeader must reject entry exceeding maxBodyBytes")
+	}
+	if _, _, _, ok := s.GetPackumentAbbrev(origin, "@scope/demo", int64(len(rawAbbr))-1); ok {
+		t.Fatal("GetPackumentAbbrev must reject entry exceeding maxBodyBytes")
+	}
+	et, ct, body, ok := s.GetPackumentAbbrev(origin, "@scope/demo", int64(len(rawAbbr)))
 	if !ok || et != `W/"abbr-1"` || ct != "application/vnd.npm.install-v1+json" || !bytes.Equal(body, rawAbbr) {
 		t.Fatalf("GetPackumentAbbrev mismatch: ok=%v et=%q ct=%q body=%q", ok, et, ct, string(body))
 	}
 
-	// Corrupt both files on disk -> reads must safely report ErrNotFound / ok=false.
+	// Corrupt both files on disk -> peek and reads must safely report not found.
 	metaPath := s.packCachePath(packMetaSubdir, origin, "@scope/demo")
 	abbrPath := s.packCachePath(packAbbrSubdir, origin, "@scope/demo")
 	if err := os.WriteFile(metaPath, []byte("not-gzip-data"), filePerm); err != nil {
@@ -118,10 +154,16 @@ func TestPackumentCacheRoundTripAndValidation(t *testing.T) {
 	if err := os.WriteFile(abbrPath, []byte("not-gzip-data"), filePerm); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.GetPackumentMeta(origin, "@scope/demo"); !errors.Is(err, ErrNotFound) {
+	if _, ok := s.PeekPackumentMetaHeader(origin, "@scope/demo", 0); ok {
+		t.Fatal("expected corrupt meta file peek to return ok=false")
+	}
+	if _, err := s.GetPackumentMeta(origin, "@scope/demo", 0, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected corrupt meta file to return ErrNotFound, got %v", err)
 	}
-	if _, _, _, ok := s.GetPackumentAbbrev(origin, "@scope/demo"); ok {
+	if _, ok := s.PeekPackumentAbbrevHeader(origin, "@scope/demo", 0); ok {
+		t.Fatal("expected corrupt abbrev file peek to return ok=false")
+	}
+	if _, _, _, ok := s.GetPackumentAbbrev(origin, "@scope/demo", 0); ok {
 		t.Fatal("expected corrupt abbrev file to return ok=false")
 	}
 }
@@ -186,7 +228,7 @@ func TestPackumentCacheCrossProcessQuotaEnforcement(t *testing.T) {
 	if got := storeB.packEvictScans.Load(); got != 1 {
 		t.Fatalf("expected storeB to run 1 eviction scan upon crossing shared quota, got %d", got)
 	}
-	if _, _, _, ok := storeB.GetPackumentAbbrev(origin, "pkg-2"); !ok {
+	if _, _, _, ok := storeB.GetPackumentAbbrev(origin, "pkg-2", 0); !ok {
 		t.Fatal("newly written pkg-2 must be retained after eviction")
 	}
 
@@ -218,7 +260,7 @@ func TestPackumentCacheCrossProcessQuotaEnforcement(t *testing.T) {
 	if err := storeA.PutPackumentAbbrev(origin, "oversized-pkg", `W/"big"`, "application/json", huge); err != nil {
 		t.Fatalf("PutPackumentAbbrev(oversized): %v", err)
 	}
-	if _, _, _, ok := storeA.GetPackumentAbbrev(origin, "oversized-pkg"); ok {
+	if _, _, _, ok := storeA.GetPackumentAbbrev(origin, "oversized-pkg", 0); ok {
 		t.Fatal("oversized entry exceeding MaxPackumentCacheBytes must not be persisted")
 	}
 	if afterHuge := diskPackumentCacheBytes(t, dir); afterHuge > budget {
