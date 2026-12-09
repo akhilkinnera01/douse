@@ -441,9 +441,9 @@ func sameCanonicalRegistryOrigin(got, want string) bool {
 }
 
 // validateEffectiveNPMRunConfig validates that a wrapped npm/npx command uses
-// the supported v1.2.0 public npm registry (https://registry.npmjs.org) and
-// does not override NPM_CONFIG_REGISTRY via CLI arguments before Douse binds
-// its proxy or starts npm.
+// the public npm registry (https://registry.npmjs.org), the only default
+// registry douse run supports, and does not override NPM_CONFIG_REGISTRY via
+// CLI arguments before Douse binds its proxy or starts npm.
 func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs []string, env []string) (npmRunPlan, error) {
 	inv := detectNPMInvocation(cmdArgs)
 	if !inv.isNPM {
@@ -454,7 +454,7 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 	}
 	if !proxy.IsCanonicalPublicNPMRegistry(upstream) {
 		return npmRunPlan{}, fmt.Errorf(
-			"unsupported --upstream %q for npm/npx: douse run supports only the public npm registry (https://registry.npmjs.org) in v1.2.0; use 'douse start --upstream ... --public-base-url ...' for custom or private default registries",
+			"unsupported --upstream %q for npm/npx: douse run supports only the public npm registry (https://registry.npmjs.org); use 'douse start --upstream ... --public-base-url ...' for custom or private default registries",
 			redactURLForDiagnostic(upstream),
 		)
 	}
@@ -475,7 +475,7 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 
 	if !proxy.IsCanonicalPublicNPMRegistry(res.effective.Registry) {
 		return npmRunPlan{}, fmt.Errorf(
-			"unsupported effective npm default registry %q: douse run supports only the public npm registry (https://registry.npmjs.org) in v1.2.0; remove custom default registry overrides (.npmrc, NPM_CONFIG_REGISTRY, or config files) or use 'douse start --upstream ... --public-base-url ...' for custom default registries",
+			"unsupported effective npm default registry %q: douse run supports only the public npm registry (https://registry.npmjs.org); remove custom default registry overrides (.npmrc, NPM_CONFIG_REGISTRY, or config files) or use 'douse start --upstream ... --public-base-url ...' for custom default registries",
 			redactURLForDiagnostic(res.effective.Registry),
 		)
 	}
@@ -486,7 +486,7 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 			gotVal = "(empty)"
 		}
 		return npmRunPlan{}, fmt.Errorf(
-			"unsupported effective npm replace-registry-host %q: douse run requires exact replace-registry-host=npmjs in v1.2.0 ('always' can route private locked tarballs to the public registry, while 'never', case variants, or custom hostnames can bypass Douse on canonical public lockfiles); remove replace-registry-host overrides (.npmrc, NPM_CONFIG_REPLACE_REGISTRY_HOST, or CLI flags)",
+			"unsupported effective npm replace-registry-host %q: douse run requires exact replace-registry-host=npmjs ('always' can route private locked tarballs to the public registry, while 'never', case variants, or custom hostnames can bypass Douse on canonical public lockfiles); remove replace-registry-host overrides (.npmrc, NPM_CONFIG_REPLACE_REGISTRY_HOST, or CLI flags)",
 			gotVal,
 		)
 	}
