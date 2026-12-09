@@ -1451,9 +1451,10 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 		}
 		if (writeErr != nil || syncErr != nil) && statBeforeErr == nil {
 			// Take back what this batch wrote: its callers get an error, and
-			// a line cut short would otherwise stop every later append. A
-			// handle opened to append cannot truncate on Windows, so
-			// truncate by path.
+			// a line cut short would otherwise stop every later append until
+			// the log is repaired. If this fails too, RepairAuditTail can
+			// still remove an incomplete line. A handle opened to append
+			// cannot truncate on Windows, so truncate by path.
 			if os.Truncate(path, statBefore.Size()) == nil {
 				_ = f.Sync()
 			}
@@ -1678,11 +1679,20 @@ func (s *Store) WalkAudit(visit func(model.AuditEvent)) error {
 	return s.walkAuditLocked(visit)
 }
 
+// walkAuditLocked visits the complete events, cut to the audit bounds. An
+// incomplete last line of the active log, as a crash or a full disk during a
+// write leaves it, holds no event and is skipped; VerifyAuditChain reports it
+// (ErrAuditTornTail).
 func (s *Store) walkAuditLocked(visit func(model.AuditEvent)) error {
-	return s.walkAuditRawLocked(func(ev model.AuditEvent, _ []byte) error {
+	err := s.walkAuditRawLocked(func(ev model.AuditEvent, _ []byte) error {
 		visit(boundAuditEvent(ev, auditBoundsFirst))
 		return nil
 	})
+	var torn *tornAuditTailError
+	if errors.As(err, &torn) && torn.path == filepath.Join(s.baseDir, auditFile) {
+		return nil
+	}
+	return err
 }
 
 // walkAuditRawLocked visits every retained event with its line as it is on
@@ -1712,7 +1722,10 @@ func (s *Store) walkAuditRawLocked(visit func(model.AuditEvent, []byte) error) e
 const maxLegacyAuditLineBytes = 256 << 20
 
 // walkAuditFileRaw visits each non-empty line of one audit file. The line
-// passed to visit is only valid during the call.
+// passed to visit is only valid during the call. A last line that has no line
+// break and does not decode, as a write cut short leaves it, is reported as a
+// tornAuditTailError; a complete line that does not decode is an error of its
+// own.
 func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte) error) error {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -1725,6 +1738,9 @@ func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte) error) e
 
 	r := bufio.NewReaderSize(f, 64*1024)
 	var long []byte
+	// Track where each line starts, so a last line that a write cut short
+	// can be located and told apart from a corrupt one.
+	var offset int64
 	for {
 		chunk, readErr := r.ReadSlice('\n')
 		if errors.Is(readErr, bufio.ErrBufferFull) {
@@ -1745,11 +1761,19 @@ func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte) error) e
 			long = append(long, chunk...)
 			line = long
 		}
+		lineStart := offset
+		offset += int64(len(line))
+		// ReadSlice returns no error exactly when the line ends in a line
+		// break; only the last line of the file can lack one.
+		terminated := readErr == nil
 		line = bytes.TrimSuffix(line, []byte{'\n'})
 		line = bytes.TrimSuffix(line, []byte{'\r'})
 		if len(line) > 0 {
 			var ev model.AuditEvent
 			if err := json.Unmarshal(line, &ev); err != nil {
+				if !terminated {
+					return &tornAuditTailError{path: path, offset: lineStart, length: offset - lineStart}
+				}
 				return fmt.Errorf("store: decode audit line: %w", err)
 			}
 			if err := visit(ev, line); err != nil {

@@ -338,9 +338,12 @@ Displays recent events from `audit.jsonl` or cryptographically verifies the full
 
 ```bash
 douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
+douse audit repair [--json] [--data-dir ~/.douse]
 ```
 
-With `--verify`, it also reports what the retained log no longer holds: where the retained history starts and how many events rotation deleted and recorded (`AUDIT_HISTORY_DROPPED` events), a warning when older events were deleted without such a record, and how many events have text or lists cut to the line limit (`"truncated": true`). It exits with an error only when the chain of the retained events fails to verify. `--json` gives the same report as `history_dropped`, `dropped_events`, `unrecorded_drop`, `oldest_event` and `truncated_events`.
+With `--verify`, it also reports what the retained log no longer holds: where the retained history starts and how many events rotation deleted and recorded (`AUDIT_HISTORY_DROPPED` events), a warning when older events were deleted without such a record, and how many events have text or lists cut to the line limit (`"truncated": true`). It exits with an error only when the chain of the retained events fails to verify, or when the log ends in an incomplete line (below). `--json` gives the same report as `history_dropped`, `dropped_events`, `unrecorded_drop`, `oldest_event` and `truncated_events`.
+
+A crash or a full disk during a write can leave `audit.jsonl` ending in an incomplete line. `--verify` then fails with "audit log ends in an incomplete line" (not "integrity check failed"), and appends fail until the line is gone. `douse audit repair` moves that line to `audit.jsonl.torn-<time>-<random>` next to the log and records the repair, with the line's length and SHA-256, as an `AUDIT_TAIL_REPAIRED` event. It only does so when every complete line verifies, and refuses otherwise, so it never removes more than the incomplete line and cannot hide a changed event. `douse start` and `douse run` make the same repair when they start and log it at error level. A write that fails while the proxy runs is taken back right away, so the log only ends in an incomplete line after a crash or when taking it back fails.
 
 ---
 

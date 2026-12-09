@@ -388,6 +388,16 @@ func NewServer(cfg Config) (*Server, error) {
 		s.runTracker = newRunSummaryTracker()
 	}
 
+	// A crash or a full disk during a write can leave audit.jsonl ending in an
+	// incomplete line, which would fail every later append. Move it aside,
+	// next to the log, before anything else reads the log.
+	if repair, err := cfg.Store.RepairAuditTail(); err != nil {
+		s.logger.Error("failed to repair the audit log", "error", err)
+	} else if repair.Repaired {
+		s.logger.Error("the audit log ended in an incomplete line, as a crash or a full disk leaves it; moved the line aside and recorded the repair in the log",
+			"bytes", repair.Bytes, "sha256", repair.SHA256, "saved_to", repair.SavedTo)
+	}
+
 	// CG-05 / CG-15: Verify existing audit chain integrity on fail-closed startup
 	// and load durable quarantine state from decisions.json (not lossy audit replay).
 	if cfg.FailMode == FailClosed {

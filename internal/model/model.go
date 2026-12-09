@@ -245,6 +245,11 @@ const (
 	// the oldest retained file, so the deletion is on record (see
 	// AuditDrop).
 	DecisionAuditHistoryDropped DecisionKind = "AUDIT_HISTORY_DROPPED"
+	// DecisionAuditTailRepaired is not a verdict either: an audit event
+	// with it records that an incomplete last line, as a crash or a full
+	// disk during a write leaves it, was moved out of the log (douse audit
+	// repair, or a proxy starting on the data directory).
+	DecisionAuditTailRepaired DecisionKind = "AUDIT_TAIL_REPAIRED"
 )
 
 // PolicyDecision is the final verdict and forensic explanation produced by the policy engine.

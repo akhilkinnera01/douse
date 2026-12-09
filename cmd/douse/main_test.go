@@ -297,6 +297,53 @@ func TestCLIAuditVerifyReportsDeletedHistory(t *testing.T) {
 	}
 }
 
+func TestCLIAuditRepair(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendAudit(model.AuditEvent{Package: "pkg", NewVersion: "1.0.0", Decision: model.DecisionAllowFastLane}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dataDir, "audit.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"timestamp":"2026-12`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"audit", "--verify", "--data-dir", dataDir}, &out, &errBuf); !errors.Is(err, store.ErrAuditTornTail) {
+		t.Fatalf("audit --verify on a torn log = %v, want ErrAuditTornTail", err)
+	}
+	if err := run([]string{"audit", "repair", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit repair: %v (stderr=%s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Moved an incomplete last line of 21 bytes") {
+		t.Fatalf("unexpected audit repair output: %s", out.String())
+	}
+	out.Reset()
+	if err := run([]string{"audit", "--verify", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit --verify after repair: %v", err)
+	}
+	out.Reset()
+	if err := run([]string{"audit", "repair", "--json", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit repair --json: %v", err)
+	}
+	var res store.AuditTailRepair
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || res.Repaired {
+		t.Fatalf("audit repair --json on a complete log = %s (%v), want nothing repaired", out.String(), err)
+	}
+	if err := run([]string{"audit", "repiar", "--data-dir", dataDir}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "usage: douse audit") {
+		t.Fatalf("audit with an unknown argument = %v, want the usage", err)
+	}
+}
+
 func TestCLIBench(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if err := run([]string{"bench", "--concurrency", "10"}, &out, &errBuf); err != nil {

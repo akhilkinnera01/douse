@@ -141,10 +141,15 @@ func validateStrippedAuditObject(stripped []byte) bool {
 // AuditVerifyResult).
 // It reads one line at a time, so its memory does not grow with the log. When
 // it fails, the counts cover the events read before the failure.
+// A log whose complete lines all verify but that ends in an incomplete line
+// fails with ErrAuditTornTail rather than ErrAuditTampered.
 func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 	s.auditMu.RLock()
 	defer s.auditMu.RUnlock()
+	return s.verifyAuditChainLocked()
+}
 
+func (s *Store) verifyAuditChainLocked() (AuditVerifyResult, error) {
 	hasRotatedBackups := s.hasRotatedAuditBackupsLocked()
 
 	res := AuditVerifyResult{Valid: true}
@@ -209,7 +214,8 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 		res.Valid = false
 		return res, err
 	}
-	if err != nil {
+	var torn *tornAuditTailError
+	if err != nil && !errors.As(err, &torn) {
 		return AuditVerifyResult{}, err
 	}
 	if lastDrop != nil {
@@ -224,6 +230,12 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 		if lastDrop == nil || (lastDrop.LastHash != "" && lastDrop.LastHash != anchor) {
 			res.UnrecordedDrop = true
 		}
+	}
+	if torn != nil {
+		// Every complete line verifies; only the incomplete one after them
+		// is wrong.
+		res.Valid = false
+		return res, err
 	}
 	return res, nil
 }
@@ -292,7 +304,7 @@ func readLastAuditEventFromFile(path string) (model.AuditEvent, bool, error) {
 				line := bytes.TrimSpace(trimmed[lastNL+1:])
 				var ev model.AuditEvent
 				if err := json.Unmarshal(line, &ev); err != nil {
-					return model.AuditEvent{}, false, fmt.Errorf("%w: corrupt audit tail in %s: %v", ErrAuditTampered, path, err)
+					return model.AuditEvent{}, false, corruptAuditTail(path, buf, offset, err)
 				}
 				return ev, true, nil
 			}

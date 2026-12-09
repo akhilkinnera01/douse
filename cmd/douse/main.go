@@ -170,6 +170,7 @@ Usage:
   douse clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.douse]   # after checking an OSV malware advisory; restart douse afterwards
   douse allowlist [--json] [--data-dir ~/.douse]
   douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
+  douse audit repair [--json] [--data-dir ~/.douse]   # move an incomplete last line, as a crash leaves it, out of audit.jsonl
   douse bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
   douse replay [--profile balanced|strict] [--flow-diff off|shadow|warn|enforce] [--json]   # end-to-end real-proxy incident & benign replay suite
   douse calibrate [--packages "lodash,axios,..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
@@ -1491,13 +1492,36 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 	jsonOut := fs.Bool("json", false, "output JSON")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 
-	if _, err := parseInterspersedFlags(fs, args); err != nil {
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
 		return err
+	}
+	repair := len(pos) == 1 && pos[0] == "repair"
+	if len(pos) > 0 && !repair {
+		return errors.New("usage: douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse] | douse audit repair [--json] [--data-dir ~/.douse]")
 	}
 
 	st, err := store.New(*dataDir)
 	if err != nil {
 		return err
+	}
+
+	if repair {
+		res, err := st.RepairAuditTail()
+		if *jsonOut {
+			_ = writePrettyJSON(stdout, res)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if !res.Repaired {
+			fmt.Fprintln(stdout, "The audit log ends in a complete line; nothing to repair.")
+			return nil
+		}
+		fmt.Fprintf(stdout, "Moved an incomplete last line of %d bytes (sha256 %s) from audit.jsonl to %s, and recorded the repair in the log.\n",
+			res.Bytes, res.SHA256, res.SavedTo)
+		return nil
 	}
 
 	if *verify {
