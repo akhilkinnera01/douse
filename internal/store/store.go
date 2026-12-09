@@ -1597,7 +1597,10 @@ func (s *Store) rotateAuditLocked(activePath string) error {
 
 // QueryAudit reads audit.jsonl (and rotated backups) and returns up to limit
 // most recent AuditEvent records in chronological order. If limit <= 0, all
-// records across retained files are returned.
+// records across retained files are returned. Events written before records
+// were bounded come back cut to the bounds AppendAudit applies, so a reader
+// never holds a reason of megabytes; VerifyAuditChain checks the lines as
+// they are on disk.
 func (s *Store) QueryAudit(limit int) ([]model.AuditEvent, error) {
 	s.auditMu.RLock()
 	defer s.auditMu.RUnlock()
@@ -1618,7 +1621,8 @@ func (s *Store) queryAuditLocked(limit int) ([]model.AuditEvent, error) {
 }
 
 // WalkAudit visits retained events in chronological order without retaining
-// their payloads in memory. The visitor must not write to the audit log.
+// their payloads in memory, cut to the audit bounds as QueryAudit returns
+// them. The visitor must not write to the audit log.
 func (s *Store) WalkAudit(visit func(model.AuditEvent)) error {
 	s.auditMu.RLock()
 	defer s.auditMu.RUnlock()
@@ -1626,12 +1630,15 @@ func (s *Store) WalkAudit(visit func(model.AuditEvent)) error {
 }
 
 func (s *Store) walkAuditLocked(visit func(model.AuditEvent)) error {
-	return s.walkAuditRawLocked(func(ev model.AuditEvent, _ []byte) {
-		visit(ev)
+	return s.walkAuditRawLocked(func(ev model.AuditEvent, _ []byte) error {
+		visit(boundAuditEvent(ev, auditBoundsFirst))
+		return nil
 	})
 }
 
-func (s *Store) walkAuditRawLocked(visit func(model.AuditEvent, []byte)) error {
+// walkAuditRawLocked visits every retained event with its line as it is on
+// disk, oldest first, and stops at the first error the visitor returns.
+func (s *Store) walkAuditRawLocked(visit func(model.AuditEvent, []byte) error) error {
 	activePath := filepath.Join(s.baseDir, auditFile)
 	var files []string
 	if s.opts.MaxAuditBackups > 0 {
@@ -1649,7 +1656,15 @@ func (s *Store) walkAuditRawLocked(visit func(model.AuditEvent, []byte)) error {
 	return nil
 }
 
-func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte)) error {
+// maxLegacyAuditLineBytes is the longest audit line the readers accept.
+// AppendAudit writes no line longer than MaxAuditLineBytes, but versions
+// before it wrote lines of any length; this cap only keeps a file with no
+// line breaks from being read into memory whole.
+const maxLegacyAuditLineBytes = 256 << 20
+
+// walkAuditFileRaw visits each non-empty line of one audit file. The line
+// passed to visit is only valid during the call.
+func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte) error) error {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -1659,24 +1674,44 @@ func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte)) error {
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-
-	for scanner.Scan() {
-		raw := scanner.Bytes()
-		if len(raw) == 0 {
+	r := bufio.NewReaderSize(f, 64*1024)
+	var long []byte
+	for {
+		chunk, readErr := r.ReadSlice('\n')
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			if len(long)+len(chunk) > maxLegacyAuditLineBytes {
+				return fmt.Errorf("store: audit line in %s exceeds %d bytes", path, maxLegacyAuditLineBytes)
+			}
+			long = append(long, chunk...)
 			continue
 		}
-		var ev model.AuditEvent
-		if err := json.Unmarshal(raw, &ev); err != nil {
-			return fmt.Errorf("store: decode audit line: %w", err)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return fmt.Errorf("store: read audit log %s: %w", path, readErr)
 		}
-		visit(ev, raw)
+		line := chunk
+		if len(long) > 0 {
+			if len(long)+len(chunk) > maxLegacyAuditLineBytes {
+				return fmt.Errorf("store: audit line in %s exceeds %d bytes", path, maxLegacyAuditLineBytes)
+			}
+			long = append(long, chunk...)
+			line = long
+		}
+		line = bytes.TrimSuffix(line, []byte{'\n'})
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if len(line) > 0 {
+			var ev model.AuditEvent
+			if err := json.Unmarshal(line, &ev); err != nil {
+				return fmt.Errorf("store: decode audit line: %w", err)
+			}
+			if err := visit(ev, line); err != nil {
+				return err
+			}
+		}
+		long = long[:0]
+		if readErr != nil {
+			return nil
+		}
 	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("store: scan audit log %s: %w", path, err)
-	}
-	return nil
 }
 
 func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {

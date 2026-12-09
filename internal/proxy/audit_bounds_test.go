@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/store"
@@ -121,5 +122,72 @@ func TestOversizedQuarantineReasonDoesNotBreakTheNextRun(t *testing.T) {
 	res, err := st2.VerifyAuditChain()
 	if err != nil || !res.Valid || res.ChainedEvents != 2 {
 		t.Fatalf("VerifyAuditChain = %+v, %v; want 2 valid chained events", res, err)
+	}
+}
+
+// writeUnboundedAuditLine writes ev as the first line of the data directory's
+// audit log the way douse wrote it before records were bounded: chained to
+// genesis and whole, however long.
+func writeUnboundedAuditLine(t *testing.T, dir string, ev model.AuditEvent) {
+	t.Helper()
+	ev.PrevHash = strings.Repeat("0", 64)
+	canonical, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(append([]byte(ev.PrevHash+"|"), canonical...))
+	ev.EntryHash = hex.EncodeToString(sum[:])
+	line, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "audit.jsonl"), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDataDirectoryWithAnUnboundedAuditLineKeepsServing(t *testing.T) {
+	reg := newMockRegistry()
+	defer reg.close()
+	benign := buildTestTarball(t, "after-bomb", "1.0.0", nil, map[string]string{"index.js": "module.exports = 1;\n"})
+	reg.addPackage(&mockPackage{name: "after-bomb", latest: "1.0.0", versions: map[string]mockVersion{
+		"1.0.0": {tarballPath: "/after-bomb/-/after-bomb-1.0.0.tgz", tgzBytes: benign},
+	}})
+
+	// The last line an older douse left after quarantining a package that
+	// ships 1200 native binaries: 1.2 MB, over the tail reader's old limit.
+	dir := t.TempDir()
+	writeUnboundedAuditLine(t, dir, model.AuditEvent{
+		Timestamp:  time.Now().UTC(),
+		Package:    "binary-bomb",
+		NewVersion: "1.0.0",
+		SHA512:     strings.Repeat("ab", 64),
+		Decision:   model.DecisionQuarantine,
+		Reason:     "native or WebAssembly binary introduced or modified (" + strings.Repeat("bin/x.node, ", 100000) + ")",
+	})
+
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{UpstreamURL: reg.srv.URL, Store: st, FailMode: FailClosed})
+	if err != nil {
+		t.Fatalf("fail-closed startup = %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	for i := range 2 {
+		resp, err := http.Get(ts.URL + "/after-bomb/-/after-bomb-1.0.0.tgz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("request %d: status %d: %.300s", i+1, resp.StatusCode, body)
+		}
+	}
+	if res, err := st.VerifyAuditChain(); err != nil || res.ChainedEvents != 3 {
+		t.Fatalf("VerifyAuditChain = %+v, %v", res, err)
 	}
 }

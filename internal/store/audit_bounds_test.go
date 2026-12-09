@@ -346,3 +346,109 @@ func TestPurgeBootstrapQuarantinesKeepsCutReasons(t *testing.T) {
 		t.Fatalf("purge downgraded a rejection whose reason was cut: purged=%d state=%s", purged, rec.State)
 	}
 }
+
+// writeUnboundedAuditLines writes events chained from genesis the way
+// AppendAudit did before records were bounded: whole, however long.
+func writeUnboundedAuditLines(t *testing.T, path string, events ...model.AuditEvent) {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := genesisAuditHash
+	for _, ev := range events {
+		ev.PrevHash = prev
+		hash, err := computeAuditEntryHash(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev.EntryHash = hash
+		line, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+		prev = hash
+	}
+	if err := os.WriteFile(path, buf.Bytes(), filePerm); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadersAcceptLinesWrittenBeforeTheBound(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		size     int
+		position string
+	}{
+		// Over the old tail limit: the next AppendAudit failed.
+		{"last line of 1.2 MB", 1200 << 10, "last"},
+		// Over the old scanner limit: verification and every reader failed.
+		{"last line of 4.6 MB", 4600 << 10, "last"},
+		{"line of 4.6 MB in the middle", 4600 << 10, "middle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			big := model.AuditEvent{Package: "bomb", NewVersion: "1.0.0", Decision: model.DecisionQuarantine, Reason: strings.Repeat("b", tc.size)}
+			events := []model.AuditEvent{{Package: "first", NewVersion: "1.0.0", Decision: model.DecisionAllowFastLane}, big}
+			if tc.position == "middle" {
+				events = append(events, model.AuditEvent{Package: "later", NewVersion: "1.0.0", Decision: model.DecisionAllowFastLane})
+			}
+			writeUnboundedAuditLines(t, filepath.Join(dir, auditFile), events...)
+
+			st, err := New(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res, err := st.VerifyAuditChain(); err != nil || !res.Valid || res.ChainedEvents != len(events) {
+				t.Fatalf("VerifyAuditChain = %+v, %v", res, err)
+			}
+			if err := st.AppendAudit(model.AuditEvent{Package: "next", NewVersion: "1.0.0", Decision: model.DecisionAllowFastLane}); err != nil {
+				t.Fatalf("AppendAudit after an unbounded line = %v", err)
+			}
+			if res, err := st.VerifyAuditChain(); err != nil || res.ChainedEvents != len(events)+1 {
+				t.Fatalf("VerifyAuditChain after appending = %+v, %v", res, err)
+			}
+			got, err := st.QueryAudit(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(events)+1 {
+				t.Fatalf("QueryAudit returned %d events, want %d", len(got), len(events)+1)
+			}
+			read := got[1]
+			if !read.Truncated || len(read.Reason) > MaxReasonBytes || !isTruncatedText(read.Reason) {
+				t.Fatalf("an unbounded event is read back with a %d-byte reason (truncated=%v)", len(read.Reason), read.Truncated)
+			}
+		})
+	}
+}
+
+func TestAuditReaderHandlesLineEndingsLikeTheScannerDid(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, auditFile)
+	writeUnboundedAuditLines(t, path,
+		model.AuditEvent{Package: "a", NewVersion: "1.0.0"},
+		model.AuditEvent{Package: "b", NewVersion: "1.0.0"},
+		model.AuditEvent{Package: "c", NewVersion: "1.0.0"},
+	)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// CRLF line endings, a blank line, and no line break after the last line.
+	data = bytes.Replace(data, []byte("\n"), []byte("\r\n\n"), 1)
+	data = bytes.TrimSuffix(data, []byte("\n"))
+	if err := os.WriteFile(path, data, filePerm); err != nil {
+		t.Fatal(err)
+	}
+	st, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := st.VerifyAuditChain(); err != nil || res.ChainedEvents != 3 {
+		t.Fatalf("VerifyAuditChain = %+v, %v", res, err)
+	}
+	events, err := st.QueryAudit(0)
+	if err != nil || len(events) != 3 || events[2].Package != "c" {
+		t.Fatalf("QueryAudit = %d events, %v", len(events), err)
+	}
+}
