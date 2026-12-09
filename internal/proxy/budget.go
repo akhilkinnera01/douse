@@ -247,6 +247,8 @@ func cleanupStaleTempFiles(dir string, maxAge time.Duration, logger *slog.Logger
 		isStaged := (strings.HasPrefix(name, ".inspection-") && strings.HasSuffix(name, ".tgz")) ||
 			(strings.HasPrefix(name, ".packument-") && strings.HasSuffix(name, ".json")) ||
 			strings.HasPrefix(name, "douse-modules-") ||
+			// Scratch files from before the rename. Matching them will be
+			// removed in v2.0.0.
 			strings.HasPrefix(name, "capgate-modules-")
 		if !isStaged {
 			continue

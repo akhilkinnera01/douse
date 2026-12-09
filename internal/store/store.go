@@ -183,6 +183,7 @@ type Store struct {
 // DefaultDir returns the default ~/.douse directory path. If ~/.douse does not
 // exist yet while a legacy ~/.capgate directory exists, it returns ~/.capgate
 // so upgraded installations keep their trust ledger, approvals, and malware marks.
+// The ~/.capgate fallback will be removed in v2.0.0.
 func DefaultDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {

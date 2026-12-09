@@ -21,7 +21,8 @@ func ReviewID(pkg, version, sha512Hex string) string {
 }
 
 // IsReviewID reports whether s has the canonical `ds-<12 lowercase hex>` format
-// (or the legacy `cg-<12 lowercase hex>` prefix for backward compatibility).
+// (or the legacy `cg-<12 lowercase hex>` prefix for backward compatibility,
+// which will be removed in v2.0.0).
 func IsReviewID(s string) bool {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if len(s) != 15 || (!strings.HasPrefix(s, "ds-") && !strings.HasPrefix(s, "cg-")) {
