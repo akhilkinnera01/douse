@@ -16,6 +16,7 @@ import (
 	"hash"
 	"io"
 	"path"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -1067,58 +1068,48 @@ var manifestKeys = map[string]bool{
 	"os": true, "cpu": true,
 }
 
+// manifestFields gives the index of each PackageJSON field by the key in its
+// json tag. decodeManifest fills every one of them, so a field added to
+// PackageJSON is read by its exact key with no other change, as json.Unmarshal
+// read every field before.
+var manifestFields = func() map[string]int {
+	typ := reflect.TypeFor[PackageJSON]()
+	fields := make(map[string]int, typ.NumField())
+	for i := range typ.NumField() {
+		if key, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ","); key != "" && key != "-" {
+			fields[key] = i
+		}
+	}
+	return fields
+}()
+
+// moduleRootKeys are the members Scan decodes: the ones that select module
+// roots. Large dependency maps belong to the separately budgeted inspection
+// step.
+var moduleRootKeys = map[string]bool{"main": true, "module": true, "exports": true, "browser": true, "bin": true}
+
 // decodeManifest reads package.json as npm and Node.js do, with JSON.parse's
 // exact keys. Struct decoding with encoding/json would not do: it matches
 // keys case-insensitively, so a later "Scripts": null erased the "scripts"
-// npm runs and a "Main" key replaced the "main" Node.js loads.
-//
-// Scan retains only the fields that select module roots. Large dependency maps
-// belong to the separately budgeted inspection step.
+// npm runs and a "Main" key replaced the "main" Node.js loads. A repeat of a
+// key it decodes, or of one manifestKeys lists, is an error.
 func decodeManifest(data []byte, keep bool) (PackageJSON, error) {
 	var pj PackageJSON
+	fields := reflect.ValueOf(&pj).Elem()
 	seen := make(map[string]bool, len(manifestKeys))
 	err := jsonobj.Members(data, func(key string, value []byte) error {
-		if !manifestKeys[key] {
+		i, decoded := manifestFields[key]
+		if !decoded && !manifestKeys[key] {
 			return nil
 		}
 		if seen[key] {
 			return fmt.Errorf("%w: key %q appears more than once", ErrAmbiguousManifest, key)
 		}
 		seen[key] = true
-		switch key {
-		case "main":
-			return json.Unmarshal(value, &pj.Main)
-		case "module":
-			return json.Unmarshal(value, &pj.Module)
-		case "exports":
-			pj.Exports = bytes.Clone(value)
-		case "browser":
-			pj.Browser = bytes.Clone(value)
-		case "bin":
-			pj.Bin = bytes.Clone(value)
-		}
-		if !keep {
+		if !decoded || (!keep && !moduleRootKeys[key]) {
 			return nil
 		}
-		switch key {
-		case "name":
-			return json.Unmarshal(value, &pj.Name)
-		case "version":
-			return json.Unmarshal(value, &pj.Version)
-		case "os":
-			return json.Unmarshal(value, &pj.OS)
-		case "cpu":
-			return json.Unmarshal(value, &pj.CPU)
-		case "scripts":
-			return json.Unmarshal(value, &pj.Scripts)
-		case "dependencies":
-			return json.Unmarshal(value, &pj.Dependencies)
-		case "optionalDependencies":
-			return json.Unmarshal(value, &pj.OptionalDependencies)
-		case "gypfile":
-			return json.Unmarshal(value, &pj.Gypfile)
-		}
-		return nil
+		return json.Unmarshal(value, fields.Field(i).Addr().Interface())
 	})
 	return pj, err
 }

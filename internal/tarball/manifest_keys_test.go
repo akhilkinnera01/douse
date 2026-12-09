@@ -1,7 +1,10 @@
 package tarball
 
 import (
+	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -116,4 +119,63 @@ func TestManifestRepeatingAnotherKeyIsAccepted(t *testing.T) {
 	if res.PackageJSON.Name != "p" {
 		t.Fatalf("name %q", res.PackageJSON.Name)
 	}
+}
+
+// TestManifestFieldsDecodeByExactKey covers every PackageJSON field, so one
+// added later is also read by its exact key, left alone by a case variant of
+// its key, and rejected when its key repeats.
+func TestManifestFieldsDecodeByExactKey(t *testing.T) {
+	typ := reflect.TypeFor[PackageJSON]()
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		t.Run(field.Name, func(t *testing.T) {
+			value := sampleManifestValue(t, field.Type)
+			upper := strings.ToUpper(key)
+			exact := decodeManifestField(t, i, true, `{"`+key+`":`+value+`}`)
+			if exact.IsZero() {
+				t.Fatalf("%q did not fill %s", key, field.Name)
+			}
+			if moduleRootKeys[key] && decodeManifestField(t, i, false, `{"`+key+`":`+value+`}`).IsZero() {
+				t.Fatalf("Scan: %q did not fill %s", key, field.Name)
+			}
+			if got := decodeManifestField(t, i, true, `{"`+upper+`":`+value+`}`); !got.IsZero() {
+				t.Fatalf("%q filled %s", upper, field.Name)
+			}
+			if got := decodeManifestField(t, i, true, `{"`+key+`":`+value+`,"`+upper+`":null}`); !reflect.DeepEqual(got.Interface(), exact.Interface()) {
+				t.Fatalf("a null %q changed %s", upper, field.Name)
+			}
+			if _, err := decodeManifest([]byte(`{"`+key+`":`+value+`,"`+key+`":`+value+`}`), true); !errors.Is(err, ErrAmbiguousManifest) {
+				t.Fatalf("a repeated %q: got %v, want ErrAmbiguousManifest", key, err)
+			}
+		})
+	}
+}
+
+func decodeManifestField(t *testing.T, i int, keep bool, manifest string) reflect.Value {
+	t.Helper()
+	pj, err := decodeManifest([]byte(manifest), keep)
+	if err != nil {
+		t.Fatalf("%s: %v", manifest, err)
+	}
+	return reflect.ValueOf(pj).Field(i)
+}
+
+// sampleManifestValue returns JSON that fills a field of type typ.
+func sampleManifestValue(t *testing.T, typ reflect.Type) string {
+	t.Helper()
+	switch {
+	case typ == reflect.TypeFor[json.RawMessage]():
+		return `{"k":"v"}`
+	case typ.Kind() == reflect.String:
+		return `"x"`
+	case typ.Kind() == reflect.Bool:
+		return "true"
+	case typ.Kind() == reflect.Slice && typ.Elem().Kind() == reflect.String:
+		return `["x"]`
+	case typ.Kind() == reflect.Map && typ.Elem().Kind() == reflect.String:
+		return `{"k":"v"}`
+	}
+	t.Fatalf("no sample value for a %s field; add one here", typ)
+	return ""
 }
