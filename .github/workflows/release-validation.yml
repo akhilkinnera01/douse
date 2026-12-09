@@ -20,6 +20,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26.x'
+          check-latest: true
           cache: false
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -119,6 +120,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26.x'
+          check-latest: true
           cache: false
       - name: Verify mixed registry routing, config validation, and outage recovery
         shell: pwsh
