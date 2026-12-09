@@ -8,6 +8,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 // registryManifest is what a packument's entry for one version tells npm to
@@ -594,6 +597,38 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// installManifestFromPackageJSON keeps what a tarball's package.json
+// declares for install, with bin normalized as npm links it, so that a
+// decision can compare it with the registry's manifest for the version.
+func installManifestFromPackageJSON(pj tarball.PackageJSON) *model.InstallManifest {
+	return &model.InstallManifest{
+		Dependencies:         pj.Dependencies,
+		OptionalDependencies: pj.OptionalDependencies,
+		PeerDependencies:     pj.PeerDependencies,
+		OptionalPeers:        readOptionalPeers(pj.PeerDependenciesMeta, pj.PeerDependencies),
+		Bin:                  normalizeBin(pj.Name, pj.Bin),
+		BinDir:               binDirectory(pj.Directories),
+	}
+}
+
+// binDirectory returns a directories value's bin as a clean package-relative
+// path, "." for the package root, or "" when it names none.
+func binDirectory(directories json.RawMessage) string {
+	members, err := jsonObjectMembers(directories)
+	if err != nil {
+		return ""
+	}
+	var dir string
+	if raw := members["bin"]; len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &dir) != nil || dir == "" {
+		return ""
+	}
+	cleaned := path.Join("/", strings.ReplaceAll(dir, `\`, "/"))
+	if cleaned == "/" {
+		return "."
+	}
+	return cleaned[1:]
 }
 
 // manifestInterner shares one string among the versions of a packument whose

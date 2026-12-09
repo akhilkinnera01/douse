@@ -390,6 +390,40 @@ func TestInspectExtractsExtensionlessShebangModernExtsNativeAndAgentFiles(t *tes
 	}
 }
 
+func TestInspectReadsPeerDependenciesLeniently(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		peers string
+		want  PeerDependencyMap
+	}{
+		{"object", `{"react":"^18.0.0","bad":1,"none":null,"react-dom":"^18.0.0"}`, PeerDependencyMap{"react": "^18.0.0", "react-dom": "^18.0.0"}},
+		{"string", `"react"`, nil},
+		{"array", `["react",1]`, PeerDependencyMap{"0": "react"}},
+		{"null", `null`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pkgJSON := `{"name":"peers","version":"1.0.0","peerDependencies":` + tc.peers +
+				`,"peerDependenciesMeta":{"react":{"optional":true}},"directories":{"bin":"./bin"}}`
+			tgz := buildTarball(t, []tarEntry{{name: "package/package.json", body: []byte(pkgJSON)}})
+			res, err := InspectBytes(tgz, Limits{})
+			if err != nil {
+				t.Fatalf("InspectBytes: %v", err)
+			}
+			if !reflect.DeepEqual(res.PackageJSON.PeerDependencies, tc.want) {
+				t.Fatalf("PeerDependencies = %#v, want %#v", res.PackageJSON.PeerDependencies, tc.want)
+			}
+			if got := string(res.PackageJSON.Directories); got != `{"bin":"./bin"}` {
+				t.Fatalf("Directories = %s", got)
+			}
+			if got := string(res.PackageJSON.PeerDependenciesMeta); got != `{"react":{"optional":true}}` {
+				t.Fatalf("PeerDependenciesMeta = %s", got)
+			}
+		})
+	}
+}
+
 func TestInspectSkipsDeclarationFilesFromMemoryBuffer(t *testing.T) {
 	t.Parallel()
 	tgz := buildTarball(t, []tarEntry{

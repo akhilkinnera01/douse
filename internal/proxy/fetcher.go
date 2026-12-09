@@ -443,7 +443,7 @@ func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Resul
 }
 
 func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.Result, skipFlow bool) (model.Fingerprint, error) {
-	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
+	fp, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{
 		Package:              pkg,
 		Version:              ver,
 		SHA512:               sha512Hex,
@@ -464,6 +464,11 @@ func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.R
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
 		SkipFlow:             skipFlow,
 	})
+	if err != nil {
+		return fp, err
+	}
+	fp.InstallManifest = installManifestFromPackageJSON(res.PackageJSON)
+	return fp, nil
 }
 
 func (s *Server) fetchAndEvaluateTarball(

@@ -18,6 +18,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -231,6 +232,50 @@ func (p *PlatformList) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// PeerDependencyMap decodes package.json's peerDependencies as arborist
+// reads it: the entries of Object.entries(value) for an object or an array,
+// whose elements are named by their indexes ("0", "1" and so on), keeping
+// those whose spec is a string. Arborist ignores any other value and throws
+// on a spec that is not a string, so none of them installs anything, and
+// none makes the whole manifest unreadable here.
+type PeerDependencyMap map[string]string
+
+func (m *PeerDependencyMap) UnmarshalJSON(raw []byte) error {
+	*m = nil
+	trimmed := bytes.TrimSpace(raw)
+	var entries map[string]json.RawMessage
+	switch {
+	case len(trimmed) == 0:
+		return nil
+	case trimmed[0] == '{':
+		if json.Unmarshal(trimmed, &entries) != nil {
+			return nil
+		}
+	case trimmed[0] == '[':
+		var elems []json.RawMessage
+		if json.Unmarshal(trimmed, &elems) != nil {
+			return nil
+		}
+		entries = make(map[string]json.RawMessage, len(elems))
+		for i, elem := range elems {
+			entries[strconv.Itoa(i)] = elem
+		}
+	default:
+		return nil
+	}
+	for name, spec := range entries {
+		var s string
+		if len(spec) == 0 || spec[0] != '"' || json.Unmarshal(spec, &s) != nil {
+			continue
+		}
+		if *m == nil {
+			*m = make(PeerDependencyMap, len(entries))
+		}
+		(*m)[name] = s
+	}
+	return nil
+}
+
 // PackageJSON holds the security-relevant fields extracted from package/package.json.
 type PackageJSON struct {
 	Name                 string            `json:"name"`
@@ -242,9 +287,12 @@ type PackageJSON struct {
 	Exports              json.RawMessage   `json:"exports,omitempty"`
 	Browser              json.RawMessage   `json:"browser,omitempty"`
 	Bin                  json.RawMessage   `json:"bin,omitempty"`
+	Directories          json.RawMessage   `json:"directories,omitempty"`
 	Scripts              map[string]string `json:"scripts,omitempty"`
 	Dependencies         map[string]string `json:"dependencies,omitempty"`
 	OptionalDependencies map[string]string `json:"optionalDependencies,omitempty"`
+	PeerDependencies     PeerDependencyMap `json:"peerDependencies,omitempty"`
+	PeerDependenciesMeta json.RawMessage   `json:"peerDependenciesMeta,omitempty"`
 	Gypfile              bool              `json:"gypfile,omitempty"`
 }
 

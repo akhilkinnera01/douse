@@ -110,6 +110,22 @@ type MCPArtifact struct {
 	Annotations  map[string]string `json:"annotations,omitempty"`
 }
 
+// InstallManifest is what a package.json declares that npm acts on when it
+// installs the package from a registry, apart from its lifecycle scripts
+// (Fingerprint.Scripts): the dependencies it resolves and the executables it
+// links. OptionalPeers lists the peers peerDependenciesMeta marks optional,
+// which npm does not install on their own. Bin maps each command to the
+// package-relative path npm links it to; BinDir is the directories.bin that
+// npm publish expands into bin entries when the package declares none.
+type InstallManifest struct {
+	Dependencies         map[string]string `json:"dependencies,omitempty"`
+	OptionalDependencies map[string]string `json:"optional_dependencies,omitempty"`
+	PeerDependencies     map[string]string `json:"peer_dependencies,omitempty"`
+	OptionalPeers        []string          `json:"optional_peers,omitempty"`
+	Bin                  map[string]string `json:"bin,omitempty"`
+	BinDir               string            `json:"bin_dir,omitempty"`
+}
+
 // Fingerprint summarizes the static security footprint of a single package version.
 type Fingerprint struct {
 	RegistryDependencies  map[string]string     `json:"registry_dependencies,omitempty"`
@@ -140,6 +156,11 @@ type Fingerprint struct {
 	AnalyzedAt            time.Time             `json:"analyzed_at"`
 	Flow                  *FlowSummary          `json:"flow,omitempty"`
 	FlowSkipped           bool                  `json:"flow_skipped,omitempty"`
+	// InstallManifest is what the tarball's package.json declares for
+	// install, kept so that every decision on the version, cached or not,
+	// can compare it with the registry's manifest for that version. Nil in
+	// a fingerprint built outside the proxy.
+	InstallManifest *InstallManifest `json:"install_manifest,omitempty"`
 }
 
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or

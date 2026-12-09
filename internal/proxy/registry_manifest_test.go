@@ -9,7 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/store"
+	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
 // versionManifests parses a packument with both packument parsers, checks
@@ -379,5 +381,57 @@ func TestDecodePackumentSecurityMetaSkipsManifestsUnlessAsked(t *testing.T) {
 	}
 	if got := doc.Versions["1.0.0"].manifest; got != `{"dependencies":{"a":"1"}}` {
 		t.Fatalf("manifest = %q", got)
+	}
+}
+
+func TestFingerprintKeepsTarballInstallManifest(t *testing.T) {
+	tgz := buildManifestTarball(t, map[string]any{
+		"name":                 "@scope/tool",
+		"version":              "1.0.0",
+		"dependencies":         map[string]string{"a": "^1.0.0"},
+		"optionalDependencies": map[string]string{"b": "2"},
+		"peerDependencies":     map[string]any{"react": "^18.0.0", "vue": "^3.0.0", "bad": 1},
+		"peerDependenciesMeta": map[string]any{"vue": map[string]any{"optional": true}, "react": map[string]any{"optional": 0}},
+		"bin":                  "./bin/cli.js",
+		"directories":          map[string]string{"bin": "./bin/"},
+	}, map[string]string{"bin/cli.js": "#!/usr/bin/env node\nconsole.log(1);\n"})
+	res, err := tarball.InspectBytes(tgz, tarball.Limits{})
+	if err != nil {
+		t.Fatalf("InspectBytes: %v", err)
+	}
+	fp, err := fingerprintFromTarballResult("@scope/tool", "1.0.0", strings.Repeat("0", 128), res)
+	if err != nil {
+		t.Fatalf("fingerprintFromTarballResult: %v", err)
+	}
+	want := &model.InstallManifest{
+		Dependencies:         map[string]string{"a": "^1.0.0"},
+		OptionalDependencies: map[string]string{"b": "2"},
+		PeerDependencies:     map[string]string{"react": "^18.0.0", "vue": "^3.0.0"},
+		OptionalPeers:        []string{"vue"},
+		Bin:                  map[string]string{"tool": "bin/cli.js"},
+		BinDir:               "bin",
+	}
+	if !reflect.DeepEqual(fp.InstallManifest, want) {
+		t.Fatalf("InstallManifest = %+v, want %+v", fp.InstallManifest, want)
+	}
+}
+
+func TestBinDirectory(t *testing.T) {
+	for raw, want := range map[string]string{
+		``:                          "",
+		`null`:                      "",
+		`{"bin":["bin"]}`:           "",
+		`{"bin":""}`:                "",
+		`{"lib":"lib"}`:             "",
+		`{"bin":"./bin"}`:           "bin",
+		`{"bin":"bin/"}`:            "bin",
+		`{"bin":"."}`:               ".",
+		`{"bin":"/"}`:               ".",
+		`{"bin":"../../tools/bin"}`: "tools/bin",
+		`{"bin":"scripts\\bin"}`:    "scripts/bin",
+	} {
+		if got := binDirectory([]byte(raw)); got != want {
+			t.Errorf("binDirectory(%s) = %q, want %q", raw, got, want)
+		}
 	}
 }
