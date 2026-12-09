@@ -217,7 +217,7 @@ The v0.8.0 run measured balanced and strict standalone malware recall at 87/100 
 
 ### 5.3 Author-Authored Red-Team Evasion Regression Suite (`N = 22`)
 
-> **Authorship Disclaimer:** These 22 vectors were authored by the `capgate` maintainers inside [`bench/datadog/fetch_corpus.py`](../bench/datadog/fetch_corpus.py) to regression-test specific evasion classes (including external audit bypasses like Review `#2`'s 10-line sparse `fromCharCode` + `globalThis[...]` exploit). They measure regression coverage against known mechanisms—not independent third-party red-teaming.
+> **Authorship Disclaimer:** These 22 vectors were authored by the `capgate` maintainers inside [`bench/datadog/fetch_corpus.py`](../bench/datadog/fetch_corpus.py) to regression-test specific evasion classes (including bypasses found in internal review, such as Review `#2`'s 10-line sparse `fromCharCode` + `globalThis[...]` exploit). They measure regression coverage against known mechanisms, not independent third-party red-teaming.
 
 | # | Evasion Regression Vector | `capgate balanced` | `capgate strict` | GuardDog 3.2.0 |
 | :-: | :--- | :---: | :---: | :---: |

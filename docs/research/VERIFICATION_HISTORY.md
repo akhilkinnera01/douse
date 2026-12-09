@@ -31,7 +31,7 @@ The following milestones describe analyzer 6 and earlier releases (originally pu
 
 ### Completed & Verified Milestones (`v0.4.0` → `v0.8.0`)
 
-All four phases of the independent principal-engineering security & systems audit remediation (`CG-01`–`CG-17` + Review `#2`) are complete, race-tested, fuzz-tested, and verified inside hardened Docker containers:
+All four phases of the internal security and systems review remediation (`CG-01`–`CG-17` + Review `#2`) are complete, race-tested, fuzz-tested, and verified inside hardened Docker containers:
 
 - **`v0.4.0` (PR `#9`, closed `#1`–`#8`) — Core $\Delta\text{Cap}^+$, SSRF Hardening & SARIF 2.1.0:**
   - `net.Dialer.Control` SSRF IP guard, unconditional cloud metadata lock, redirect host allowlist, warm-cache SRI, Unicode identifier escape decoding, array-join & `const` folding, static `base64`/`hex` decoding, OASIS SARIF 2.1.0, Prometheus `/metrics`, 200-worker thundering herd (`1` upstream fetch), and 3.09M+ native Go fuzz executions (`0` crashes).
