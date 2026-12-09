@@ -234,27 +234,54 @@ func hasFatalJSSyntaxPrefix(head []byte) bool {
 	if head[0] == '%' {
 		return true
 	}
+	lineStart := true
 	for i := 0; i < len(head); i++ {
-		b := head[i]
-		if (b < 0x20 && b != '\t' && b != '\n' && b != '\v' && b != '\f' && b != '\r') || b == 0x7f {
+		if rejectedOutsideLiterals(head[i:]) {
 			return true
 		}
-		if b >= 0x80 {
-			r, size := utf8.DecodeRune(head[i:])
-			if r == utf8.RuneError && size == 1 {
-				return true
-			}
-			// Valid non-ASCII UTF-8 (could be Unicode identifier or line separator U+2028/U+2029).
+		b := head[i]
+		if b >= utf8.RuneSelf {
+			// Valid non-ASCII UTF-8 (could be Unicode identifier or line
+			// separator U+2028/U+2029), or a sequence cut off by the end of
+			// head that later bytes could complete as either.
 			return false
 		}
 		switch b {
 		case '/', '<', '#', '\\', '\'', '"', '`', '\n', '\r':
 			// Any of these could open a comment, string, template, regex, shebang,
 			// HTML comment, escape, or end the first line before a fatal byte.
+			// '<' covers the Annex B `<!--` comment, valid anywhere in a script.
 			return false
+		case '-':
+			// Annex B `-->` is a comment when only whitespace precedes it on its
+			// line, and V8 treats the start of the source as a line start.
+			if lineStart {
+				return false
+			}
+		case ' ', '\t', '\v', '\f':
+			continue
 		}
+		lineStart = false
 	}
 	return false
+}
+
+// rejectedOutsideLiterals reports whether the character at the start of b is
+// one V8 rejects anywhere outside a comment, string, template or regular
+// expression: an ASCII control other than whitespace and line terminators,
+// DEL, or an invalid UTF-8 sequence (which Node.js decodes to U+FFFD). A
+// multi-byte sequence cut off by the end of b is undecided and reports false,
+// since the bytes after it could complete U+2028 or U+2029, which end a line.
+func rejectedOutsideLiterals(b []byte) bool {
+	c := b[0]
+	if c < utf8.RuneSelf {
+		return (c < 0x20 && c != '\t' && c != '\n' && c != '\v' && c != '\f' && c != '\r') || c == 0x7f
+	}
+	if !utf8.FullRune(b) {
+		return false
+	}
+	r, size := utf8.DecodeRune(b)
+	return r == utf8.RuneError && size == 1
 }
 
 func newModuleGraph(limits Limits) *moduleGraph {

@@ -294,6 +294,14 @@ func TestOversizedTextAndSpoofedAssetsFailClosed(t *testing.T) {
 		{"oversized_js_webp_polyglot_fails_closed", "package/poly.webp", pad([]byte("RIFF=0/*WEBP*/; module.exports = 42;\n")), true},
 		{"oversized_js_bmp_polyglot_fails_closed", "package/poly.bmp", pad([]byte("BM:/*\x00\x00\x00\x00\x00\x00*/; module.exports = 42;\n")), true},
 		{"oversized_js_mz_dat_polyglot_fails_closed", "package/poly.dat", pad([]byte("MZ: module.exports = 42;\n")), true},
+		// Annex B `-->` opens a comment at the start of a line, so Node.js skips
+		// the box header and runs the next line.
+		{"oversized_html_close_comment_mp4_polyglot_fails_closed", "package/poly2.mp4", pad([]byte("--> ftypisom\x00\x00\x02\x00\nmodule.exports = 42;\n")), true},
+		{"oversized_html_close_comment_avif_polyglot_fails_closed", "package/poly.avif", pad([]byte("--> ftypavif\x00\x00\x00\x00\nmodule.exports = 42;\n")), true},
+		// The first 512 bytes end inside U+2028, which ends the line once the
+		// bytes after the head complete it.
+		{"oversized_cut_off_line_separator_gif_polyglot_fails_closed", "package/poly3.gif", pad(cutOffLineSeparator("GIF89a:", "module.exports = 42;\n")), true},
+		{"oversized_cut_off_line_separator_otf_polyglot_fails_closed", "package/poly2.otf", pad(cutOffLineSeparator("OTTO:", "module.exports = 42;\n")), true},
 		// Genuine provably V8-unparseable oversized assets must still stream cleanly.
 		{"oversized_real_png_allowed", "package/real.png", append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, bytes.Repeat([]byte{0x00}, 8<<10)...), false},
 		{"oversized_real_json_map_allowed", "package/real.js.map", append([]byte(`{"version":3,"mappings":"`), append(bytes.Repeat([]byte("A"), 8<<10), []byte(`"}`)...)...), false},
