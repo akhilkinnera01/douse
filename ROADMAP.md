@@ -4,7 +4,7 @@ This document tracks Douse's active engineering and product roadmap. Historical 
 
 ---
 
-## Shipped Foundation (`v1.2.0`, `AnalyzerVersion = 21`)
+## Foundation (`v1.2.0`, `AnalyzerVersion = 21`)
 
 - **Core differential engine:** Local zero-dependency Go registry proxy (`douse run`, `douse start`), 11-bit capability lattice (`ΔCap`), behavioral source-sink coupling, `DOWNLOAD_EXEC`, `DYNAMIC_REFLECTION`, `PHANTOM_GYP`, binary magic + per-path SHA-256 `BinaryDigests`, and semantic MCP/agent instruction diffing.
 - **Streaming & constant-memory pipeline:** 1 MiB hybrid spill-to-disk `StagedTarball` with streaming SHA-512 verification, open-fd inspection, zero-leak pooled gzip readers, 32 KiB RFC 8259 streaming packument metadata decoding (`FuzzDecodePackumentSecurityMeta` fuzzed in CI), streaming binary SHA-256 hashing (`> 64 KiB`), and soft heap ceilings (`--max-memory-mb` / `GOMEMLIMIT`).
@@ -15,9 +15,9 @@ This document tracks Douse's active engineering and product roadmap. Historical 
 
 ## Next Up (Public Launch & v1.2 Release)
 
-- [x] **Fresh `AnalyzerVersion = 21` benchmark suite & charts ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)):** Completed detection recall, 8-category real-world compatibility, cold/warm install latency (`p50`/`p95`/`p99`), concurrent throughput + budget saturation, and before/after streaming peak RSS with raw artifacts in [`bench/results/`](bench/results/) and 5 SVG charts in [`assets/charts/`](assets/charts/).
+- [x] **Fresh `AnalyzerVersion = 21` benchmark suite & charts ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)):** Completed detection recall, 8-category real-world compatibility, cold/warm install latency (median and observed range over 7 runs per mode), concurrent throughput + budget saturation, and before/after streaming peak RSS with raw artifacts in [`bench/results/`](bench/results/) and 5 SVG charts in [`assets/charts/`](assets/charts/).
 - [x] **Product demonstration GIF & video production kit:** Added real-output animated [`assets/demo.gif`](assets/demo.gif), reproducible VHS tape [`assets/demo/douse-demo.tape`](assets/demo/douse-demo.tape), and 60–90s video storyboard [`assets/demo/VIDEO_STORYBOARD.md`](assets/demo/VIDEO_STORYBOARD.md).
-- [x] **Pre-public repository & Git history audit:** Verified 0 exposed secrets, 0 committed key/archive/env files across all 1,476 historical Git blobs, tightened `.gitignore`, and verified license/fixture redistribution hygiene.
+- [x] **Pre-public repository & Git history audit (2026-12-02):** Found no exposed secrets and no committed key, archive or env files in the Git history as of that date, tightened `.gitignore`, and verified license/fixture redistribution hygiene. Later commits are covered only once the scan is repeated before the switch to public.
 - [ ] **Final public release cutover:** Merge PR #86 and PR #87, record narrated YouTube video from storyboard, upload `assets/social-preview.png` and repository description/topics in GitHub Settings, tag the first Douse-branded `v1.2.0` release, and switch repository visibility to Public.
 
 ---
