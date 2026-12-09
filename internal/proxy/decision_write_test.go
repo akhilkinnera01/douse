@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -133,5 +134,43 @@ func TestMalwareQuarantineThatDecisionsJSONDidNotTakeHoldsInProcess(t *testing.T
 	}
 	if got := packumentLatest(t, ts, pkg); got == "1.0.1" {
 		t.Fatal("latest = 1.0.1 while it holds a malware mark")
+	}
+}
+
+// A version admitted before OSV flagged it kept its admission in
+// decisions.json when that file did not take the malware quarantine, and a
+// restart took the record over the audit log, so it forgot the mark: while
+// OSV gave no answer, the version was served, advertised as latest and
+// trusted as a baseline again. The restart now rebuilds a mark that the audit
+// log recorded after the record was written, and writes it to decisions.json.
+func TestRestartRebuildsMalwareMarkThatDecisionsJSONDidNotTake(t *testing.T) {
+	for i, tc := range osvDownCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := fmt.Sprintf("decision-write-restart%d", i)
+			reg, _ := sameCodeRegistry(t, pkg)
+			fake := newFakeOSV(t)
+			srv, st, ts := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, fake.newClient(), nil)
+			if out := getTarball(t, ts, pkg, "1.0.1"); out.decision != string(model.DecisionAllowFastLane) {
+				t.Fatalf("precondition: 1.0.1 got %d %q, want the fast lane", out.status, out.decision)
+			}
+
+			fake.flag(pkg, "1.0.1")
+			broken := breakDecisionsWriteOf(t, srv, st, pkg, "1.0.1")
+			out := getTarball(t, ts, pkg, "1.0.1")
+			waitForBrokenWrite(t, broken)()
+			if out.status != http.StatusInternalServerError {
+				t.Fatalf("1.0.1 got %d %q (%s), want a 500 saying that the decision was not written", out.status, out.decision, out.body)
+			}
+			if rec, err := st.GetDecision(pkg, "1.0.1"); err != nil || rec.State != model.TrustAdmitted || rec.HasMalwareAdvisory() {
+				t.Fatalf("precondition: decisions.json must still hold the admission of 1.0.1, got %+v, %v", rec, err)
+			}
+
+			restarted, err := store.New(st.BaseDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, down := newOSVTestProxy(t, reg.URL, policy.ProfileBalanced, tc.down(fake), func(cfg *Config) { cfg.Store = restarted })
+			expectMarkHolds(t, restarted, down, pkg, tc.status)
+		})
 	}
 }
