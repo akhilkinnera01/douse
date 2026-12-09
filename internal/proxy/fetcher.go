@@ -109,8 +109,9 @@ func (s *Server) tryServeFromCAS(
 		return tarballEvalResult{}, false, err
 	}
 	// Re-analyze if cached fingerprint was produced by an older analyzer revision
-	// or built with flow_diff off while flow_diff is now active.
-	if !s.fingerprintUsable(fp) {
+	// or built with flow_diff off while flow_diff is now active, or if it lacks
+	// the tarball's install manifest that the registry's is reconciled with.
+	if !s.fingerprintUsable(fp) || fp.InstallManifest == nil {
 		return tarballEvalResult{}, false, nil
 	}
 
@@ -203,6 +204,7 @@ func (s *Server) tryServeFromCAS(
 	fpCopy.Version = vm.version
 	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
+	reconcileRegistryManifest(&delta, vm.manifest, &fpCopy)
 	s.enrichWarnedFlowBaseline(&delta, fpCopy, prevFP, meta)
 	setStage("checking dependency history")
 	depHistStart := time.Now()
@@ -613,6 +615,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		baselineOSV = ""
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
+	reconcileRegistryManifest(&delta, vm.manifest, &fp)
 	s.enrichWarnedFlowBaseline(&delta, fp, prevFP, meta)
 	setStage("checking dependency history")
 	depHistStart := time.Now()

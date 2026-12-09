@@ -163,6 +163,17 @@ type Fingerprint struct {
 	InstallManifest *InstallManifest `json:"install_manifest,omitempty"`
 }
 
+// ManifestDiff is one field where a registry's manifest for a version and
+// the package.json in its tarball disagree. Field names the field the way
+// package.json nests it (dependencies.left-pad, scripts.postinstall, bin.cli,
+// hasInstallScript); Registry and Tarball hold each side's value, empty where
+// that side declares none.
+type ManifestDiff struct {
+	Field    string `json:"field"`
+	Registry string `json:"registry,omitempty"`
+	Tarball  string `json:"tarball,omitempty"`
+}
+
 // MCPDiffEntry describes a suspicious change in an MCP tool definition or
 // bundled agent skill/rules markdown file between two versions.
 type MCPDiffEntry struct {
@@ -178,6 +189,13 @@ type MCPDiffEntry struct {
 // MalwareOnRecord and OnRecordOmitted are the malware advisories on record for
 // NewVersion, from an earlier answer from OSV, when they keep it quarantined
 // because OSV gave no answer this time; they are empty otherwise.
+// ManifestConflicts are the fields where the registry's manifest for
+// NewVersion has npm install, run or link something the tarball's
+// package.json does not declare, or reads in a way douse cannot compare; the
+// version is quarantined for them. ManifestDrift are the fields where the
+// two differ otherwise, such as a dependency only the tarball declares or a
+// command linked under another name; they only warn. Each omitted count
+// gives the differences of its kind the list leaves out.
 type DeltaReport struct {
 	AddedRegistryDependencies []string `json:"added_registry_dependencies,omitempty"`
 	YoungDependencies         []string `json:"young_dependencies,omitempty"`
@@ -222,6 +240,11 @@ type DeltaReport struct {
 	LatencyMs    float64       `json:"latency_ms"`
 	FlowBaseline string        `json:"flow_baseline,omitempty"`
 	FlowFindings []FlowFinding `json:"flow_findings,omitempty"`
+
+	ManifestConflicts        []ManifestDiff `json:"manifest_conflicts,omitempty"`
+	ManifestConflictsOmitted int            `json:"manifest_conflicts_omitted,omitempty"`
+	ManifestDrift            []ManifestDiff `json:"manifest_drift,omitempty"`
+	ManifestDriftOmitted     int            `json:"manifest_drift_omitted,omitempty"`
 }
 
 // CVEStatus classifies the two-sided OSV vulnerability relationship between v_prev and v_new.

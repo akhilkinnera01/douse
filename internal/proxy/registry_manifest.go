@@ -525,8 +525,7 @@ func normalizeBin(pkgName string, raw []byte) map[string]string {
 	}
 	out := make(map[string]string, len(entries))
 	for _, e := range entries {
-		cmd := strings.NewReplacer(`\`, "/", ":", "/").Replace(e.cmd)
-		cmd = path.Join("/", jsBasename(cmd))[1:]
+		cmd := binCommandName(e.cmd)
 		var target string
 		if len(e.target) == 0 || e.target[0] != '"' || json.Unmarshal(e.target, &target) != nil || cmd == "" {
 			continue
@@ -541,6 +540,13 @@ func normalizeBin(pkgName string, raw []byte) map[string]string {
 		return nil
 	}
 	return out
+}
+
+// binCommandName reduces a bin command as npm-normalize-package-bin does:
+// backslashes and colons become slashes, and the base name is kept.
+func binCommandName(cmd string) string {
+	cmd = strings.NewReplacer(`\`, "/", ":", "/").Replace(cmd)
+	return path.Join("/", jsBasename(cmd))[1:]
 }
 
 // jsBasename is Node.js path.posix.basename.
