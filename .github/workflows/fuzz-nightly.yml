@@ -15,20 +15,32 @@ concurrency:
 
 jobs:
   nightly-fuzz:
+    name: nightly-fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      # One target finding a crash must not stop the others.
+      fail-fast: false
+      matrix:
+        # Execution-bounded budgets (a fixed input count per target) work
+        # around golang/go#75804 and #82362. Each takes a few minutes.
+        include:
+          - { target: FuzzExtractTokens, package: ./internal/lexer, execs: 2000000x }
+          - { target: FuzzInspectBytes, package: ./internal/tarball, execs: 2000000x }
+          - { target: FuzzSummarize, package: ./internal/flowdiff, execs: 1000000x }
+          - { target: FuzzDiffArtifacts, package: ./internal/mcpdiff, execs: 2000000x }
+          - { target: FuzzCapabilityExtraction, package: ./internal/capability, execs: 1000000x }
+          - { target: FuzzPackumentRewrite, package: ./internal/proxy, execs: 1000000x }
+          - { target: FuzzDecodePackumentSecurityMeta, package: ./internal/proxy, execs: 1000000x }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.x"
           cache: false
-      - name: Extended execution-bounded fuzzing (all 7 targets)
-        run: |
-          go test -run=^$ -fuzz=FuzzExtractTokens -fuzztime=500000x -fuzzminimizetime=500x ./internal/lexer
-          go test -run=^$ -fuzz=FuzzInspectBytes -fuzztime=500000x -fuzzminimizetime=500x ./internal/tarball
-          go test -run=^$ -fuzz=FuzzSummarize -fuzztime=250000x -fuzzminimizetime=500x ./internal/flowdiff
-          go test -run=^$ -fuzz=FuzzDiffArtifacts -fuzztime=500000x -fuzzminimizetime=500x ./internal/mcpdiff
-          go test -run=^$ -fuzz=FuzzCapabilityExtraction -fuzztime=250000x -fuzzminimizetime=500x ./internal/capability
-          go test -run=^$ -fuzz=FuzzPackumentRewrite -fuzztime=250000x -fuzzminimizetime=500x ./internal/proxy
-          go test -run=^$ -fuzz=FuzzDecodePackumentSecurityMeta -fuzztime=250000x -fuzzminimizetime=500x ./internal/proxy
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+          PACKAGE: ${{ matrix.package }}
+          EXECS: ${{ matrix.execs }}
+        run: go test -run='^$' -fuzz="^${TARGET}\$" -fuzztime="$EXECS" -fuzzminimizetime=500x "$PACKAGE"
