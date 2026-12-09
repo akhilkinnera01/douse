@@ -779,22 +779,6 @@ func (s *Store) readFingerprintLocked(path string) (*model.Fingerprint, error) {
 	return &fp, nil
 }
 
-// SetLatest records pkg@version -> sha512Hex in latest_index.json.
-func (s *Store) SetLatest(pkg, version, sha512Hex string) error {
-	if strings.TrimSpace(pkg) == "" || strings.TrimSpace(version) == "" {
-		return errors.New("store: package and version are required")
-	}
-	norm, err := normalizeSHA512Hex(sha512Hex)
-	if err != nil {
-		return err
-	}
-
-	s.indexMu.Lock()
-	defer s.indexMu.Unlock()
-
-	return s.setLatestLocked(pkg, version, norm)
-}
-
 func (s *Store) setLatestLocked(pkg, version, sha512Hex string) error {
 	targetPath := filepath.Join(s.baseDir, latestIndexFile)
 	unlock, err := acquireFileLock(targetPath)
