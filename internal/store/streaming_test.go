@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -101,5 +103,87 @@ func TestPutTarballFromReaderAndOpenTarball(t *testing.T) {
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("OpenTarball bytes mismatch: got %d bytes", len(got))
+	}
+}
+
+// A file at a CAS path that does not hold the archive it is named after, after
+// disk damage or because something other than the store wrote it, must not
+// survive a put of the verified archive. Keeping it let the cold path serve
+// bytes that were never verified.
+func TestPutTarballReplacesAFileThatDoesNotMatchItsName(t *testing.T) {
+	payload := bytes.Repeat([]byte("tgz-cas-damage-"), 4096)
+	sha := SHA512Hex(payload)
+
+	puts := map[string]func(*Store) error{
+		"PutTarballFromReader": func(st *Store) error {
+			_, _, err := st.PutTarballFromReader(sha, bytes.NewReader(payload))
+			return err
+		},
+		"PutTarball": func(st *Store) error {
+			_, err := st.PutTarball(sha, payload)
+			return err
+		},
+	}
+	for name, put := range puts {
+		t.Run(name, func(t *testing.T) {
+			st, err := NewWithOptions(t.TempDir(), Options{MaxTarballCacheBytes: 1 << 30})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := st.TarballPath(sha)
+			if err != nil {
+				t.Fatal(err)
+			}
+			holdsPayload := func() bool {
+				got, err := st.GetTarball(sha)
+				return err == nil && bytes.Equal(got, payload)
+			}
+
+			// A same-size file that something else put at the path.
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, bytes.Repeat([]byte("X"), len(payload)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := put(st); err != nil {
+				t.Fatalf("put over a planted file: %v", err)
+			}
+			if !holdsPayload() {
+				t.Fatal("put kept a planted file that does not hash to its name")
+			}
+
+			// The store's own file, damaged in place.
+			damaged := bytes.Clone(payload)
+			damaged[len(damaged)/2] ^= 0xff
+			if err := os.WriteFile(path, damaged, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := put(st); err != nil {
+				t.Fatalf("put over a damaged file: %v", err)
+			}
+			if !holdsPayload() {
+				t.Fatal("put kept a damaged file")
+			}
+			if st.cacheBytes != int64(len(payload)) {
+				t.Fatalf("cacheBytes after replacing a damaged file = %d, want %d", st.cacheBytes, len(payload))
+			}
+
+			// An intact file is kept as it is.
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := put(st); err != nil {
+				t.Fatalf("put over an intact file: %v", err)
+			}
+			after, err := os.Stat(path)
+			if err != nil || !os.SameFile(before, after) {
+				t.Fatalf("an intact CAS file was replaced (err %v)", err)
+			}
+			if st.cacheBytes != int64(len(payload)) {
+				t.Fatalf("cacheBytes after keeping an intact file = %d, want %d", st.cacheBytes, len(payload))
+			}
+		})
 	}
 }
