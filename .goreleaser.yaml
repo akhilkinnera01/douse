@@ -27,6 +27,9 @@ builds:
     ignore:
       - goos: windows
         goarch: arm64
+    hooks:
+      post:
+        - cmd: sh scripts/release/check-binary.sh "{{ .Path }}" "{{ .Os }}" "{{ .Arch }}" "{{ .Tag }}" "{{ .IsGitDirty }}"
 
 archives:
   - id: default
