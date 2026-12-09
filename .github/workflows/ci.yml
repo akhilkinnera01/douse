@@ -148,6 +148,17 @@ jobs:
           docker build -t douse:ci .
       - name: Verify read-only cap-drop=ALL strict policy enforcement (including 403 block)
         run: |
+          # Wait up to 30 seconds for the proxy to answer its health check.
+          wait_for_proxy() {
+            for _ in $(seq 30); do
+              if curl -fs -o /dev/null http://127.0.0.1:4873/healthz; then
+                return 0
+              fi
+              sleep 1
+            done
+            docker logs douse-ci
+            return 1
+          }
           docker volume create douse-ci-data
           docker run -d --name douse-ci \
             --read-only \
@@ -160,7 +171,7 @@ jobs:
             -v douse-ci-data:/var/lib/douse \
             -v "${PWD}/policy/douse.strict.json:/etc/douse/policy.json:ro" \
             douse:ci start --addr 0.0.0.0:4873 --data-dir /var/lib/douse --policy /etc/douse/policy.json --fail-mode closed --max-concurrent-fetches 8 --log-format json
-          sleep 2
+          wait_for_proxy
           curl -fsS http://127.0.0.1:4873/healthz
           curl -fsS http://127.0.0.1:4873/-/ping
           curl -fsS "http://127.0.0.1:4873/metrics?format=prometheus"
@@ -179,7 +190,7 @@ jobs:
             -v douse-ci-data:/var/lib/douse \
             -v /tmp/ci-block.policy.json:/etc/douse/policy.json:ro \
             douse:ci start --addr 0.0.0.0:4873 --data-dir /var/lib/douse --policy /etc/douse/policy.json --fail-mode closed --max-concurrent-fetches 8 --log-format json
-          sleep 2
+          wait_for_proxy
           code=$(curl -sS -o /tmp/block-resp.json -w "%{http_code}" http://127.0.0.1:4873/is-odd/-/is-odd-0.1.2.tgz)
           cat /tmp/block-resp.json
           test "$code" -eq 403
