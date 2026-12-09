@@ -259,31 +259,6 @@ func hasPositiveSelector(list PlatformList) bool {
 	return false
 }
 
-// BinTargets returns normalized archive-relative paths declared in package.json "bin".
-func (p PackageJSON) BinTargets() []string {
-	if len(bytes.TrimSpace(p.Bin)) == 0 {
-		return nil
-	}
-	var single string
-	if err := json.Unmarshal(p.Bin, &single); err == nil {
-		if norm := normalizeBinTarget(single); norm != "" {
-			return []string{norm}
-		}
-		return nil
-	}
-	var multi map[string]string
-	if err := json.Unmarshal(p.Bin, &multi); err == nil {
-		var out []string
-		for _, v := range multi {
-			if norm := normalizeBinTarget(v); norm != "" {
-				out = append(out, norm)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
 func normalizeBinTarget(raw string) string {
 	cleaned := path.Clean(strings.TrimSpace(raw))
 	cleaned = strings.TrimPrefix(cleaned, "./")
