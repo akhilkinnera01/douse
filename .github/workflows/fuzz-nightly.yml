@@ -44,3 +44,13 @@ jobs:
           PACKAGE: ${{ matrix.package }}
           EXECS: ${{ matrix.execs }}
         run: go test -run='^$' -fuzz="^${TARGET}\$" -fuzztime="$EXECS" -fuzzminimizetime=500x "$PACKAGE"
+      # A failing fuzz run writes the input that broke it to the package's
+      # testdata/fuzz directory. Keep it so the failure can be reproduced.
+      - name: Upload the inputs from a failed fuzz run
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-failure-${{ matrix.target }}
+          path: ${{ matrix.package }}/testdata/fuzz/
+          if-no-files-found: ignore
+          retention-days: 30

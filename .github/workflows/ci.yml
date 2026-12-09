@@ -42,6 +42,7 @@ jobs:
           staticcheck ./...
           govulncheck ./...
       - name: Native fuzz smoke tests (execution-bounded workaround for golang/go#75804 / #82362)
+        id: fuzz
         run: |
           go test -run=^$ -fuzz=FuzzExtractTokens -fuzztime=20000x -fuzzminimizetime=100x ./internal/lexer
           go test -run=^$ -fuzz=FuzzInspectBytes -fuzztime=20000x -fuzzminimizetime=100x ./internal/tarball
@@ -50,6 +51,16 @@ jobs:
           go test -run=^$ -fuzz=FuzzCapabilityExtraction -fuzztime=10000x -fuzzminimizetime=100x ./internal/capability
           go test -run=^$ -fuzz=FuzzPackumentRewrite -fuzztime=20000x -fuzzminimizetime=100x ./internal/proxy
           go test -run=^$ -fuzz=FuzzDecodePackumentSecurityMeta -fuzztime=20000x -fuzzminimizetime=100x ./internal/proxy
+      # A failing fuzz run writes the input that broke it to the package's
+      # testdata/fuzz directory. Keep it so the failure can be reproduced.
+      - name: Upload the inputs from a failed fuzz run
+        if: failure() && steps.fuzz.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-failure-inputs
+          path: internal/*/testdata/fuzz/
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Build, offline benchmark, and real-proxy incident replay
         run: |
           make build
