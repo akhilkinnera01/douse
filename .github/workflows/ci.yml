@@ -38,7 +38,7 @@ jobs:
           go tool cover -func=coverage.out | tail -n 1
       - name: Staticcheck and govulncheck
         run: |
-          go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
           staticcheck ./...
           govulncheck ./...
