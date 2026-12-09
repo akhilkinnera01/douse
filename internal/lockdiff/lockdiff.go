@@ -1605,6 +1605,7 @@ func fetchAndFingerprint(
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		PeerDependencies:     res.PackageJSON.PeerDependencies,
 		SkipFlow:             skipFlow,
 	})
 }

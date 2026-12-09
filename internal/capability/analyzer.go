@@ -717,6 +717,7 @@ type PackageExtras struct {
 	WasmModules          []string
 	Dependencies         map[string]string
 	OptionalDependencies map[string]string
+	PeerDependencies     map[string]string
 	HasManifest          bool
 	ManifestName         string
 	ManifestVersion      string
@@ -744,6 +745,7 @@ type FingerprintInput struct {
 	WasmModules          []string
 	Dependencies         map[string]string
 	OptionalDependencies map[string]string
+	PeerDependencies     map[string]string
 	SkipFlow             bool
 }
 
@@ -776,6 +778,7 @@ func BuildFingerprintFromInput(in FingerprintInput) (model.Fingerprint, error) {
 			WasmModules:          in.WasmModules,
 			Dependencies:         in.Dependencies,
 			OptionalDependencies: in.OptionalDependencies,
+			PeerDependencies:     in.PeerDependencies,
 			HasManifest:          in.HasManifest,
 			ManifestName:         in.ManifestName,
 			ManifestVersion:      in.ManifestVersion,
@@ -923,7 +926,13 @@ func buildFingerprint(
 		}
 	}
 
-	// Remote URL or git dependency smuggling detection in package.json.
+	// Remote URL or git dependency smuggling detection in package.json. npm 7
+	// and later install peer dependencies too, so they are inspected like the
+	// others, optional peers included: npm installs one to satisfy its spec
+	// when the tree already holds a copy that does not. They go first because
+	// npm reads them first: for a name listed twice, the spec in
+	// dependencies or optionalDependencies is the one it installs.
+	inspectRemoteDeps(&fp, "peerDependencies", extras.PeerDependencies)
 	inspectRemoteDeps(&fp, "dependencies", extras.Dependencies)
 	inspectRemoteDeps(&fp, "optionalDependencies", extras.OptionalDependencies)
 

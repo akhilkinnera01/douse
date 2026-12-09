@@ -464,6 +464,7 @@ func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.R
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		PeerDependencies:     res.PackageJSON.PeerDependencies,
 		SkipFlow:             skipFlow,
 	})
 	if err != nil {

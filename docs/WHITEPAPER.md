@@ -68,7 +68,7 @@ Each `Fingerprint` persists:
 
 - **Per-File Capability Map:** $F(v): \text{path} \mapsto c \subseteq \mathcal{C}$
 - **Normalized External Egress Hosts:** $E(v)$ and **High-Risk Suspicious Egress Sinks:** $E_{\text{susp}}(v)$ (raw public IPv4/IPv6 URLs via `net/netip`, Discord/Telegram webhooks, OAST/Burp/Interactsh/Canarytoken domains, public tunnels, paste bins)
-- **Non-Registry Dependency Map:** $D_{\text{ext}}(v)$ (`https://`, `http://`, `git+`, `github:`, `file:`, `.tgz` specs across `dependencies` and `optionalDependencies`)
+- **Non-Registry Dependency Map:** $D_{\text{ext}}(v)$ (`https://`, `http://`, `git+`, `github:`, `file:`, `.tgz` specs across `dependencies`, `optionalDependencies` and `peerDependencies`)
 - **Registry-Executable Install Scripts:** $L(v)$ (`preinstall`, `install`, `postinstall` only—excluding publish/git-only `prepublish` and `prepare` per `npm/arborist`)
 - **Bundled Agent & Semantic MCP Artifacts:** $M(v)$ (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `copilot-instructions.md`, `llms.txt`, `mcp.json`, server `instructions`, and AST-extracted `server.tool(...)`/`registerTool(...)` descriptions, input/output schema fields, required params, and `readOnlyHint`/`destructiveHint`/`openWorldHint`/`idempotentHint` annotations)
 

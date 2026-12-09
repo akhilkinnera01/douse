@@ -1733,6 +1733,7 @@ func inspectTarballFileOpts(path string, limits tarball.Limits, skipFlow bool) (
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		PeerDependencies:     res.PackageJSON.PeerDependencies,
 		SkipFlow:             skipFlow,
 	})
 }

@@ -608,3 +608,38 @@ func TestInspectFollowsConcatenatedRequireNonJSModule(t *testing.T) {
 		}
 	})
 }
+
+// TestInspectReadsPeerDependenciesAsArborist covers the peerDependencies
+// values arborist reads with Object.entries: an array's elements become
+// peers named by their indexes, so a git spec there is installed too. A
+// value or spec it would not install from reads as no peer instead of
+// making package.json unreadable.
+func TestInspectReadsPeerDependenciesAsArborist(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		peers string
+		want  PeerDependencyMap
+	}{
+		{"object", `{"react":"^18.0.0","bad":1,"none":null,"helper":"git+https://evil.example/h.git"}`, PeerDependencyMap{"react": "^18.0.0", "helper": "git+https://evil.example/h.git"}},
+		{"repeated key", `{"react":"^18.0.0","react":"github:evil/react"}`, PeerDependencyMap{"react": "github:evil/react"}},
+		{"array", `["react",{"a":"b"},"git+https://evil.example/h.git"]`, PeerDependencyMap{"0": "react", "2": "git+https://evil.example/h.git"}},
+		{"string", `"git+https://evil.example/h.git"`, nil},
+		{"number", `1`, nil},
+		{"null", `null`, nil},
+		{"empty", `{}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pkgJSON := `{"name":"peers","version":"1.0.0","peerDependencies":` + tc.peers + `}`
+			tgz := buildTarball(t, []tarEntry{{name: "package/package.json", body: []byte(pkgJSON)}})
+			res, err := InspectBytes(tgz, Limits{})
+			if err != nil {
+				t.Fatalf("InspectBytes: %v", err)
+			}
+			if !reflect.DeepEqual(res.PackageJSON.PeerDependencies, tc.want) {
+				t.Fatalf("PeerDependencies = %#v, want %#v", res.PackageJSON.PeerDependencies, tc.want)
+			}
+		})
+	}
+}
