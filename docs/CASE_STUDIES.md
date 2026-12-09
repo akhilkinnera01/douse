@@ -80,7 +80,7 @@ Under concurrent large-package installations and online `lockdiff` PR reviews (`
 
 The original proxy trial recorded eight failed cold downloads. Its memory and latency figures have been withdrawn. The corrected comparison checks every response, uses a separate fixture registry and runs each version and heap limit in a fresh process. [Measured RSS and workload details](BENCHMARKS.md#memory)
 
-All five regression corpora (`bench`, `replay` balanced/strict/enforce) produced 100% identical security decisions before and after the change, and dedicated cleanup tests verify zero leaked temp files or budget slots under corrupted downloads, TCP drops, SRI mismatches, cancellation, and budget exhaustion.
+All four regression corpora (`bench`, `replay` balanced/strict/enforce) produced 100% identical security decisions before and after the change, and dedicated cleanup tests verify zero leaked temp files or budget slots under corrupted downloads, TCP drops, SRI mismatches, cancellation, and budget exhaustion.
 
 ---
 

@@ -26,7 +26,7 @@ Two landmark ML ecosystem incidents illustrate why capability-delta (`ΔCap+`) a
 
 ## Proposed Architecture (Post-`v1.0.0`)
 
-To preserve `capgate`'s core invariants — **zero third-party Go dependencies**, **bounded streaming memory**, **zero code execution during inspection**, and **deterministic sub-50 ms analysis** — PyPI support should be added as a parallel registry adapter sharing `internal/model`, `internal/policy`, `internal/store`, and `internal/osv`:
+To preserve `capgate`'s core invariants (**zero third-party Go dependencies**, **bounded streaming memory**, **zero code execution during inspection**, and **deterministic analysis within fixed work budgets**), PyPI support should be added as a parallel registry adapter sharing `internal/model`, `internal/policy`, `internal/store`, and `internal/osv`:
 
 1. **PyPI Simple Repository API Proxy (PEP 503 & PEP 691):**
    - Implement an HTTP handler supporting both PEP 691 JSON (`application/vnd.pypi.simple.v1+json`) and PEP 503 HTML simple index responses, rewriting artifact download URLs (`.whl` and `.tar.gz`) to point through `capgate` while verifying SHA-256 digests (`hashes.sha256` / `#sha256=...`) identically to npm SRI.
