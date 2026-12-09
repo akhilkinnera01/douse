@@ -371,6 +371,12 @@ type AuditEvent struct {
 	CacheHit          bool         `json:"cache_hit"`
 	FlowBaseline      string       `json:"flow_baseline,omitempty"`
 	FlowFindings      []string     `json:"flow_findings,omitempty"`
-	PrevHash          string       `json:"prev_hash,omitempty"`
-	EntryHash         string       `json:"entry_hash,omitempty"`
+	// Truncated is set on an event whose text or lists the store cut to
+	// keep its line within store.MaxAuditLineBytes. A cut text ends in a
+	// marker that gives the length and SHA-256 of the full text, and a cut
+	// list ends in a "+N more" entry. It is omitempty, like every field
+	// added after the chain existed, so older entries keep their hashes.
+	Truncated bool   `json:"truncated,omitempty"`
+	PrevHash  string `json:"prev_hash,omitempty"`
+	EntryHash string `json:"entry_hash,omitempty"`
 }

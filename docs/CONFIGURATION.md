@@ -111,6 +111,8 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 
 > **Audit integrity boundary:** Local SHA-256 hash chaining (`douse audit --verify`) is **tamper-evident** against accidental corruption, truncation, or partial edits. It is **not tamper-proof** against a local attacker with write access to `--data-dir` who rewrites the entire file from genesis. To detect full-log replacement, ship events or head hashes externally via `--audit-webhook` to a SIEM or WORM store.
 
+> **Bounded records:** A line of `audit.jsonl` is at most 64 KiB, and a reason in `audit.jsonl` or `decisions.json` at most 4 KiB, however much a package makes the policy engine report. A longer reason keeps its start and ends in `[truncated: <bytes> bytes, sha256 <hex>]`, the length and SHA-256 of the full reason, which the `403` response still carries. A longer list keeps its first entries and ends in `+N more`. An event cut this way has `"truncated": true`.
+
 > **OSV outage behavior:** By default, `douse run` and `douse start` use `--osv-fail-mode open`: if `api.osv.dev` is unreachable, evaluation continues and logs `osv_status: unavailable` (while keeping any version with an already-recorded durable `MAL-*` mark quarantined). For strict CI enforcement where an OSV outage must fail the job, pass `--osv-fail-mode closed` (returns HTTP `503`). `douse scan` defaults to `--osv-fail-mode closed` (exits `2`).
 
 ---

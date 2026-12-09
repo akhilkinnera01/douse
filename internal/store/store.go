@@ -1308,6 +1308,8 @@ type pendingAuditAppend struct {
 
 // AppendAudit appends a single AuditEvent as a hash-chained JSON line to
 // audit.jsonl, rotating the log file when MaxAuditBytes would be exceeded.
+// The event's text and lists are cut first, so its line is at most
+// MaxAuditLineBytes long (see encodeAuditLine).
 // Concurrent callers within the same Store coalesce into a single leader-driven
 // cross-process-locked batch write + fsync; no caller returns until its own
 // hash-chained record is durably synced to disk.
@@ -1479,20 +1481,11 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 	}
 
 	for i, item := range batch {
-		ev := item.ev
-		ev.PrevHash = headHash
-		entryHash, hashErr := computeAuditEntryHash(ev)
-		if hashErr != nil {
-			errs[i] = fmt.Errorf("store: hash audit event: %w", hashErr)
+		ev, line, encErr := encodeAuditLine(item.ev, headHash)
+		if encErr != nil {
+			errs[i] = encErr
 			continue
 		}
-		ev.EntryHash = entryHash
-		line, marshErr := json.Marshal(ev)
-		if marshErr != nil {
-			errs[i] = fmt.Errorf("store: marshal audit event: %w", marshErr)
-			continue
-		}
-		line = append(line, '\n')
 
 		if s.opts.MaxAuditBytes > 0 && curSize+int64(buf.Len())+int64(len(line)) > s.opts.MaxAuditBytes && (curSize > 0 || buf.Len() > 0) {
 			if flushErr := flushSegment(); flushErr != nil {
@@ -1517,7 +1510,7 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 		}
 
 		buf.Write(line)
-		headHash = entryHash
+		headHash = ev.EntryHash
 		pendingEvents = append(pendingEvents, ev)
 		pendingIdx = append(pendingIdx, i)
 	}
@@ -1528,6 +1521,31 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 		}
 	}
 	return errs
+}
+
+// encodeAuditLine cuts ev to the audit bounds, chains it to prevHash and
+// returns the event as written with its line, newline included, which is at
+// most MaxAuditLineBytes long. The first bounds leave the events of ordinary
+// packages as they are; the final ones apply only to an event whose line is
+// still too long after them.
+func encodeAuditLine(ev model.AuditEvent, prevHash string) (model.AuditEvent, []byte, error) {
+	for _, bounds := range []auditBounds{auditBoundsFirst, auditBoundsFinal} {
+		out := boundAuditEvent(ev, bounds)
+		out.PrevHash = prevHash
+		entryHash, err := computeAuditEntryHash(out)
+		if err != nil {
+			return model.AuditEvent{}, nil, fmt.Errorf("store: hash audit event: %w", err)
+		}
+		out.EntryHash = entryHash
+		line, err := json.Marshal(out)
+		if err != nil {
+			return model.AuditEvent{}, nil, fmt.Errorf("store: marshal audit event: %w", err)
+		}
+		if len(line) < MaxAuditLineBytes {
+			return out, append(line, '\n'), nil
+		}
+	}
+	return model.AuditEvent{}, nil, fmt.Errorf("store: audit event does not fit in %d bytes", MaxAuditLineBytes)
 }
 
 // loadAuditHeadHashLocked reads only the last non-empty JSON line from the
