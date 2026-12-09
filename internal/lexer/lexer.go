@@ -398,10 +398,10 @@ func ExtractTokensWithBudgetInto(filename string, src []byte, budget *FoldBudget
 
 // ExtractTokensZeroCopyInto is ExtractTokensWithBudgetInto borrowing immutable
 // string views directly from src instead of copying token text into a slab.
-// When tokenHint > 0 (e.g. from tarball.Inspect's CountModuleTokens pass),
-// the token slice is sized exactly without a second counting pass or slice
-// growth spike. Callers MUST NOT mutate src while the returned tokens are in
-// use and MUST clone any token strings retained beyond the lifetime of src.
+// When tokenHint > 0 (e.g. from tarball.Inspect's CountModuleTokensWithDynamic
+// pass), the token slice is sized exactly without a second counting pass or
+// slice growth spike. Callers MUST NOT mutate src while the returned tokens are
+// in use and MUST clone any token strings retained beyond the lifetime of src.
 func ExtractTokensZeroCopyInto(filename string, src []byte, budget *FoldBudget, dst []Token, tokenHint int) ([]Token, error) {
 	return extractTokensInto(filename, src, budget, dst, tokenHint, true)
 }
@@ -427,20 +427,11 @@ func extractTokensInto(filename string, src []byte, budget *FoldBudget, dst []To
 	return tokens, nil
 }
 
-// FoldArrayJoins folds static string-array joins such as
+// foldArrayJoins folds static string-array joins such as
 // ["child", "process"].join("_") or ["s","s","e","c","o","r","p"].reverse().join("")
-// into a single TokenString so capability checks see the resolved value.
-func FoldArrayJoins(tokens []Token) []Token {
-	if len(tokens) < 6 {
-		return tokens
-	}
-	out, _ := foldArrayJoins(slices.Clone(tokens), nil)
-	return out
-}
-
-// foldArrayJoins is FoldArrayJoins writing its output over tokens. A fold
-// only ever merges tokens, so the output index never passes the input index.
-// After an error the tokens are unusable.
+// into a single TokenString so capability checks see the resolved value. It
+// writes its output over tokens: a fold only ever merges tokens, so the output
+// index never passes the input index. After an error the tokens are unusable.
 func foldArrayJoins(tokens []Token, budget *FoldBudget) ([]Token, error) {
 	if len(tokens) < 6 {
 		return tokens, nil
@@ -580,20 +571,12 @@ func ExtractRawTokens(filename string, src []byte) []Token {
 	return lexRaw(src)
 }
 
-// FoldStringConcats folds adjacent static string literal concatenations using
-// '+' (such as "child_" + "process" or "a" + "b" + "c") into a single TokenString.
-func FoldStringConcats(tokens []Token) []Token {
-	if len(tokens) < 3 {
-		return tokens
-	}
-	out, _ := foldStringConcats(slices.Clone(tokens), nil)
-	return out
-}
-
-// FoldStringConcatsInPlace is FoldStringConcats folding within budget and
-// writing its output over the array of tokens, for callers that own the
-// slice and no longer need it. It saves a copy of the whole token stream.
-// On error, which wraps ErrFoldLimit, the tokens are unusable.
+// FoldStringConcatsInPlace folds adjacent static string literal
+// concatenations using '+' (such as "child_" + "process" or "a" + "b" + "c")
+// into a single TokenString, within budget. It writes its output over the
+// array of tokens, for callers that own the slice and no longer need it, which
+// saves a copy of the whole token stream. On error, which wraps ErrFoldLimit,
+// the tokens are unusable.
 func FoldStringConcatsInPlace(tokens []Token, budget *FoldBudget) ([]Token, error) {
 	return foldStringConcats(tokens, budget)
 }
@@ -1005,16 +988,11 @@ func CountTokens(src []byte) int {
 	return s.count
 }
 
-// CountModuleTokens uses the counting scanner and decodes only literals in
-// module positions, without retaining the full token stream.
-func CountModuleTokens(src []byte, visit func(string)) int {
-	return CountModuleTokensWithDynamic(src, visit, nil)
-}
-
-// CountModuleTokensWithDynamic is like CountModuleTokens and also invokes
-// onDynamic whenever a require(...) or import(...) call receives a non-literal
-// or computed module specifier (e.g. require("./" + name), require(p), or
-// require(`./${x}`)).
+// CountModuleTokensWithDynamic uses the counting scanner and decodes only
+// literals in module positions, without retaining the full token stream. It
+// also invokes onDynamic whenever a require(...) or import(...) call receives a
+// non-literal or computed module specifier (e.g. require("./" + name),
+// require(p), or require(`./${x}`)).
 func CountModuleTokensWithDynamic(src []byte, visit func(string), onDynamic func()) int {
 	s := initScanner(src, true)
 	s.visitModule = visit
