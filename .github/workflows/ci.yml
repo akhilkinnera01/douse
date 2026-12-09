@@ -39,7 +39,7 @@ jobs:
       - name: Staticcheck and govulncheck
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
-          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           staticcheck ./...
           govulncheck ./...
       - name: Native fuzz smoke tests (execution-bounded workaround for golang/go#75804 / #82362)
