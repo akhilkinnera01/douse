@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -145,23 +144,6 @@ func TestClient_LookupBatch_PreservesMalwareStubOnHydrationFailure(t *testing.T)
 	adv := res["bad-pkg@1.0.0"]
 	if len(adv.Malware) != 1 || adv.Malware[0] != "MAL-2026-7777" {
 		t.Fatalf("expected fallback malware stub MAL-2026-7777 preserved on hydration error, got %+v", adv)
-	}
-}
-
-func TestClient_LookupBatch_ResultCountMismatchFailsClosed(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"results":[{}]}`))
-	}))
-	defer srv.Close()
-
-	client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
-	_, err := client.LookupBatch(context.Background(), []PackageVersion{
-		{Package: "a", Version: "1.0.0"},
-		{Package: "b", Version: "1.0.0"},
-	})
-	if err == nil || !strings.Contains(err.Error(), "mismatch") {
-		t.Fatalf("expected count mismatch error, got %v", err)
 	}
 }
 
@@ -383,22 +365,15 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("result count mismatch fails closed without setting batchUnsupported or caching", func(t *testing.T) {
-		var mismatch atomic.Bool
-		mismatch.Store(true)
+	t.Run("result count mismatch falls back to /v1/query without disabling querybatch", func(t *testing.T) {
+		var queryHits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/v1/querybatch" {
-				if mismatch.Load() {
-					_, _ = w.Write([]byte(`{"results":[]}`))
-					return
-				}
-				var req batchQueryRequest
-				_ = json.NewDecoder(r.Body).Decode(&req)
-				results := make([]batchResultEntry, len(req.Queries))
-				_ = json.NewEncoder(w).Encode(batchQueryResponse{Results: results})
+				_, _ = w.Write([]byte(`{"results":[]}`))
 				return
 			}
+			queryHits.Add(1)
 			_, _ = w.Write([]byte(`{"vulns":[]}`))
 		}))
 		defer srv.Close()
@@ -406,31 +381,23 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
 		start := make(chan struct{})
 		var wg sync.WaitGroup
-		var errCount atomic.Int32
 		for i := 0; i < 4; i++ {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
 				<-start
-				if _, err := client.Lookup(context.Background(), fmt.Sprintf("mm-%d", idx), "1.0.0"); err != nil && strings.Contains(err.Error(), "mismatch") {
-					errCount.Add(1)
+				if _, err := client.Lookup(context.Background(), fmt.Sprintf("mm-%d", idx), "1.0.0"); err != nil {
+					t.Errorf("mm-%d failed: %v", idx, err)
 				}
 			}(i)
 		}
 		close(start)
 		wg.Wait()
-		if errCount.Load() != 4 {
-			t.Fatalf("expected 4 mismatch errors, got %d", errCount.Load())
+		if got := queryHits.Load(); got != 4 {
+			t.Fatalf("expected each lookup answered by /v1/query, got %d calls", got)
 		}
 		if client.batchUnsupported.Load() {
 			t.Fatal("count mismatch must not permanently disable querybatch")
-		}
-		// Must not have cached anything on mismatch.
-		mismatch.Store(false)
-		for i := 0; i < 4; i++ {
-			if _, ok := client.getCached(fmt.Sprintf("mm-%d@1.0.0", i)); ok {
-				t.Fatalf("mm-%d must not be cached after mismatch error", i)
-			}
 		}
 	})
 
