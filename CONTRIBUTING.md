@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to Douse. Whether you are reporting a false-positive quarantine on a real npm package, closing an evasion shape, improving documentation, or proposing a new feature, clear and reproducible contributions are welcome.
 
+Everyone taking part in the project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Design Principles
 
 Keep these core constraints in mind when changing code:

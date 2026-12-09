@@ -267,6 +267,8 @@ Contributions, false-positive reports, and evasion probes are welcome. See [CONT
 
 To report a security vulnerability in Douse itself, please follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
 
+Everyone taking part in the project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
