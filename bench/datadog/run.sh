@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Reproducible, strictly air-gapped Docker benchmark harness for douse vs GuardDog 3.2.0.
-# Zero malware touches the host filesystem; ephemeral Docker volume and evaluator image are
-# destroyed automatically on exit.
+# Decrypted samples stay in an ephemeral Docker volume and are never executed; the volume and
+# the evaluator image are destroyed automatically on exit.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"

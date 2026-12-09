@@ -136,13 +136,16 @@ Every security guardrail in `capgate v0.8.0` is enforced in pure Go stdlib (zero
 
 ## 4. Industry Standard Comparison Matrix
 
+> [!NOTE]
+> This v0.8.0 matrix is superseded by [COMPARISON.md](COMPARISON.md). The `capgate` cells in the three "Defeats" rows describe what the design targets, not measured outcomes: recall on real compromised release pairs has not been measured, and [THREAT_MODEL.md](THREAT_MODEL.md#4-mitigations--explicit-residual-risks) lists the residual risks, such as malicious logic added inside an already-coupled file without a new capability. The competitor cells were the authors' assessment at the time; values such as "Low (cloud-tuned)", "<10 ms" and "~50 ms" have no recorded measurement behind them.
+
 | Dimension | **`capgate v0.8.0`** | **Datadog GuardDog 3.2.0** | **npm / pnpm 72h Cooldown** | **Socket.dev (Commercial)** | **Sigstore / npm Provenance** | **OSV / Snyk / `npm audit`** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Deployment Model** | Inline zero-wait HTTP proxy + CLI | Offline CLI scanner | Registry client config | Cloud SaaS + GitHub App + CLI | Registry cryptographic attestation | Advisory DB lookup |
 | **Zero-Minute CVE Patch Fast-Lane** | **Yes** (0 min if $\Delta\text{Cap}^+ = \emptyset$, two-sided OSV verified) | No (flags static caps) | **No** (blocks 72h) | Partial (manual triage) | Yes | Yes |
-| **Defeats Sleeper Updates (>72h)** | **Yes** | Partial (66%–78% recall) | **No** | Yes | **No** | Post-disclosure only |
-| **Defeats Compromised CI w/ Valid OIDC** | **Yes** | Partial | **No** | Yes | **No** | Post-disclosure only |
-| **Defeats Capability Shadowing (`axios`)** | **Yes** (full coupled-file set + egress + deps) | Partial (single-version only) | **No** | Yes (deep AST + threat intel) | **No** | **No** |
+| **Defeats Sleeper Updates (>72h)** | Designed to (not measured) | Partial (66%–78% recall) | **No** | Yes | **No** | Post-disclosure only |
+| **Defeats Compromised CI w/ Valid OIDC** | Designed to (not measured) | Partial | **No** | Yes | **No** | Post-disclosure only |
+| **Defeats Capability Shadowing (`axios`)** | Designed to (full coupled-file set + egress + deps; not measured) | Partial (single-version only) | **No** | Yes (deep AST + threat intel) | **No** | **No** |
 | **MCP / Agent Schema & `SKILL.md` Rug-Pull** | **Yes** (semantic schema + LCS diff) | **No** | **No** | Emerging | **No** | **No** |
 | **Self-Hostable / Air-Gapped / Zero-Dep** | **Yes** (17.9 MB binary, 0 Go deps) | Python + Semgrep (~400 MB) | Built-in | Proprietary SaaS | Registry-coupled | Cloud API / DB |
 | **Measured Benign Review/FP Rate** | **1.77%** (`N=905` live) · **0.0%** (`N=20` balanced) | **25.0%** (`threat-*`) / **85.0%** (`all`) | **~80–100%** on fresh releases | Low (cloud-tuned) | 0.0% | Low |
@@ -153,7 +156,7 @@ Every security guardrail in `capgate v0.8.0` is enforced in pure Go stdlib (zero
 
 ## 5. Intensive Experimental Evaluation (Docker-Verified `v0.8.0`)
 
-All benchmarks below were executed inside hardened Docker containers. Malware samples **never touched the host filesystem** and were **never executed**: Stage A decrypted Datadog archives (`password=infected`) in memory inside a non-root container (`UID 10001`, no Node/npm) into a disposable Docker volume; Stage B ran air-gapped (`--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --tmpfs /tmp:rw,noexec,nosuid`); Stage C destroyed both the volume and evaluator image automatically.
+All benchmarks below were executed inside hardened Docker containers. Malware samples were **confined to a disposable Docker volume** and were **never executed**: Stage A decrypted Datadog archives (`password=infected`) in memory inside a non-root container (`UID 10001`, no Node/npm) into a disposable Docker volume; Stage B ran air-gapped (`--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --tmpfs /tmp:rw,noexec,nosuid`); Stage C destroyed both the volume and evaluator image automatically.
 
 ### 5.1 Large-Scale Live npm Production Calibration (`N = 905` Consecutive Release Pairs)
 

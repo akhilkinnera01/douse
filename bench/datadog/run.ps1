@@ -1,8 +1,8 @@
 ﻿$ErrorActionPreference = "Stop"
 
 # Reproducible, strictly air-gapped Docker benchmark harness for douse vs GuardDog 3.2.0.
-# Zero malware touches the host filesystem; ephemeral Docker volume and evaluator image are
-# destroyed automatically in the finally block.
+# Decrypted samples stay in an ephemeral Docker volume and are never executed; the volume and
+# the evaluator image are destroyed automatically in the finally block.
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Resolve-Path (Join-Path $ScriptDir "..\..")

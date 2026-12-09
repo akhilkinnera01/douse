@@ -8,7 +8,7 @@ This harness reproduces the head-to-head evaluation between **`douse`** and **Da
 
 ## Zero-Escape Malware Containment Protocol
 
-Malware archives **never touch the host filesystem** and **never execute**:
+Malware archives stay **confined to a disposable Docker volume** and **never execute**. On a Linux host, that volume's data lives on the host disk until the harness removes it:
 
 - **Zero JS Runtime:** The evaluator image (`python:3.12-slim` pinned by `@sha256` digest) contains only Python, `guarddog==3.2.0`, `pyzipper==0.3.6`, and the static Go `/usr/local/bin/douse` binary—no `node`, no `npm`, no `sh` execution of package code.
 - **Stage A (Isolated Fetcher):** Non-root container (`UID 10001`, `--cap-drop=ALL --security-opt=no-new-privileges:true`) downloads encrypted Datadog research zips (`password=infected`), repacks them **in memory** into standard npm `.tgz` tarballs inside an ephemeral Docker named volume, and writes `corpus_lock.json` with SHA-256 digests of every evaluated archive.
