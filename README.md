@@ -13,7 +13,6 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/Apache_2.0-27272A?style=flat" /></a>
   <a href="go.mod"><img alt="Go" src="https://img.shields.io/badge/Go-27272A?style=flat" /></a>
-  <a href="https://www.npmjs.com/"><img alt="npm" src="https://img.shields.io/badge/npm-27272A?style=flat" /></a>
 </p>
 
 ```bash
@@ -22,13 +21,13 @@ douse run -- npm install
 
 Douse (rhymes with *house*) is an open-source security gate that examines security-relevant changes between npm package releases, including updates to npm-distributed MCP servers. Before installation, it decides whether to allow the update, issue a warning, or quarantine it.
 
-No mandatory multi-day waiting period for every update. No opaque verdicts. Just inspectable local evidence, digest-bound approvals, and configurable trust decisions in a single zero-dependency Go binary.
+Updates that add no new capabilities do not wait out a multi-day cooldown. No opaque verdicts. Just inspectable local evidence, digest-bound approvals, and configurable trust decisions in a single zero-dependency Go binary.
 
 <p align="center">
   <img alt="Douse terminal demo showing benign install, incident replay quarantine, and SHA-256 audit verification" src="assets/demo.gif" width="840" />
 </p>
 
-> Recorded from real runs of a pre-release `douse v1.2.0` build (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce` using synthetic incident reconstructions, and `douse audit --verify`). Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
+> Recorded from real runs of a pre-release `douse v1.2.0` build (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce` using synthetic incident reconstructions, and `douse audit --verify`). Flow diff `enforce` is opt-in: in the default `shadow` mode, the replay quarantines 7 of the 10 reconstructions and serves the `@solana/web3.js`, `xrpl` and `postmark-mcp` mirrors on the fast lane. Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
 
 ## The problem
 
@@ -48,7 +47,7 @@ Existing security layers help, but each leaves a distinct gap:
 
 Instead of flagging every package that legitimately uses `child_process` or `fetch`, Douse compares the requested release (`v_next`) against an eligible trusted predecessor (`v_prev`) before `npm` installs it:
 
-- **Zero-delta updates** (bug fixes and clean CVE patches introducing no new security-relevant primitives) take the **fast lane** without a forced 72-hour cooldown once tarball integrity, OSV advisory checks, predecessor trust rules, and configured policy checks pass.
+- **Zero-delta updates** (bug fixes and clean CVE patches introducing no new security-relevant primitives) take the **fast lane** without a forced 72-hour cooldown once tarball integrity, OSV advisory checks, predecessor trust rules, and configured policy checks pass. Age still matters in three cases: a package with no local baseline and no older release public for at least 72 hours is judged as brand-new rather than by its changes; a newly added dependency with no release older than 72 hours is quarantined; and in `balanced`, a platform binary package recompiled in a release younger than 72 hours is quarantined unless `--allow-young-platform-binary` is set.
 - Douse **quarantines** updates with **suspicious capability jumps** and reports exact `file:line` forensic evidence with a digest-bound approval command. Examples include newly introduced `postinstall` hooks, `binding.gyp` native builds, credential/env access coupled with network egress or execution, recognized download-and-execute patterns, obfuscation + execution, changed native/WASM binaries, or mutated bundled MCP tool instructions.
 
 ## Installation
@@ -104,7 +103,7 @@ make build
 ./bin/douse version
 ```
 
-Or install directly with Go once the public `v1.2.0` release tag is published:
+Or install directly with Go once the repository is public and the `v1.2.0` tag is published:
 
 ```bash
 go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
@@ -112,11 +111,13 @@ go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
 
 ### Docker (non-root distroless container)
 
+No prebuilt image is published; `make docker` builds `douse:local` from the Dockerfile.
+
 ```bash
 make docker && docker compose up -d
 ```
 
-> Upgrading from `capgate` (`capgate-data` Docker volume, `~/.capgate`, or renamed metrics/webhook headers)? See [Upgrading from capgate](CHANGELOG.md#upgrading-from-capgate). Homebrew and additional package-manager distributions will follow after public release workflows are live.
+> Upgrading from `capgate` (`capgate-data` Docker volume, `~/.capgate`, or renamed metrics/webhook headers)? See [Upgrading from capgate](CHANGELOG.md#upgrading-from-capgate).
 
 ## Quick start
 
