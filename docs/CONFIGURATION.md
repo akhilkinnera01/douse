@@ -40,17 +40,17 @@ Pass a JSON policy file with `--policy path/to/policy.json`. The loader uses `Di
 
 Values accepted in `deny_capabilities` (case-insensitive):
 
-- `ENV_ACCESS` — `process.env`, `os.homedir()`, `os.userInfo()`, `Deno.env`
-- `SECRET_PATHS` — references to `.ssh`, `.aws`, `.npmrc`, `.claude`, `.cursor`, `mcp.json`, `id_rsa`, `GITHUB_TOKEN`, `NPM_TOKEN`, `AWS_SECRET`
-- `NET_EGRESS` — `fetch`, `http`/`https`, `net`, `dns`, `dgram`, `WebSocket`, `XMLHttpRequest`, `undici`
-- `CODE_EXEC` — `child_process`, `vm`, `eval`, `new Function`, `WebAssembly.instantiate`, dynamic module loader primitives
-- `INSTALL_HOOK` — registry-executable lifecycle scripts (`preinstall`, `install`, `postinstall`)
-- `PHANTOM_GYP` — `binding.gyp` or `"gypfile": true` native build trigger
-- `OBFUSCATION` — high-entropy literals, Unicode identifier escapes, base64/hex decode + exec, `fromCharCode` floods, minified single-line blobs
-- `MCP_RUG_PULL` — suspicious diffs in bundled agent instruction files (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `mcp.json`, MCP tool schemas)
-- `NATIVE_BINARY` — precompiled `.node`, ELF, Mach-O, PE, or XCOFF executables
-- `DYNAMIC_REFLECTION` — computed non-literal subscripts on `globalThis`/`process`/`module` or obfuscated `String.fromCharCode` decoders
-- `DOWNLOAD_EXEC` — intra-file fetched content flowing into code execution or `curl|sh` / `wget|sh` pipelines
+- `ENV_ACCESS`: `process.env`, `os.homedir()`, `os.userInfo()`, `Deno.env`
+- `SECRET_PATHS`: references to `.ssh`, `.aws`, `.npmrc`, `.claude`, `.cursor`, `mcp.json`, `id_rsa`, `GITHUB_TOKEN`, `NPM_TOKEN`, `AWS_SECRET`
+- `NET_EGRESS`: `fetch`, `http`/`https`, `net`, `dns`, `dgram`, `WebSocket`, `XMLHttpRequest`, `undici`
+- `CODE_EXEC`: `child_process`, `vm`, `eval`, `new Function`, `WebAssembly.instantiate`, dynamic module loader primitives
+- `INSTALL_HOOK`: registry-executable lifecycle scripts (`preinstall`, `install`, `postinstall`)
+- `PHANTOM_GYP`: `binding.gyp` or `"gypfile": true` native build trigger
+- `OBFUSCATION`: high-entropy literals, Unicode identifier escapes, base64/hex decode + exec, `fromCharCode` floods, minified single-line blobs
+- `MCP_RUG_PULL`: suspicious diffs in bundled agent instruction files (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `mcp.json`, MCP tool schemas)
+- `NATIVE_BINARY`: precompiled `.node`, ELF, Mach-O, PE, or XCOFF executables
+- `DYNAMIC_REFLECTION`: computed non-literal subscripts on `globalThis`/`process`/`module` or obfuscated `String.fromCharCode` decoders
+- `DOWNLOAD_EXEC`: intra-file fetched content flowing into code execution or `curl|sh` / `wget|sh` pipelines
 
 ### Example Policy (`policy/douse.strict.json`)
 
@@ -81,7 +81,7 @@ Douse enforces strict bounds against zip bombs, giant packuments, and concurrent
 
 | Setting | Default | Scope |
 |---|---|---|
-| `--max-memory-mb` | `384` (`run`, `lockdiff`) / `512` (`start`) | Go runtime soft heap limit (`debug.SetMemoryLimit`). `0` disables; if unset, a non-empty `GOMEMLIMIT` env var is honored instead. **Note:** This is a Go GC soft target, not a hard OS process RSS ceiling—pair with container memory limits (`mem_limit` / cgroups) in production. |
+| `--max-memory-mb` | `384` (`run`, `lockdiff`) / `512` (`start`) | Go runtime soft heap limit (`debug.SetMemoryLimit`). `0` disables; if unset, a non-empty `GOMEMLIMIT` env var is honored instead. **Note:** This is a Go GC soft target, not a hard OS process RSS ceiling. Pair it with container memory limits (`mem_limit` / cgroups) in production. |
 | `--max-inflight-mb` | `320` (`start`, `run`) / `256` (`lockdiff`) | Global in-flight inspection memory budget (proxy reserves `64 MiB` dedicated to packument/metadata traffic and the remainder for archives). |
 | `--max-concurrent-fetches` / `--concurrency` | `32` (`start`, `run`) / `8` (`lockdiff`) | Maximum simultaneous upstream fetches and inspections. |
 | `--max-packument-mb` | `64` | Maximum raw upstream packument JSON payload streamed. |
@@ -132,7 +132,7 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 - **Private / internal registries (Artifactory, Verdaccio, GitHub Packages):** Pass `--upstream https://registry.internal`, add `--allow-private-upstream` if the registry resolves to RFC1918/private IPs, list separate tarball CDN hosts with `--allowed-tarball-hosts "cdn.internal,*.artifacts.internal"`, and set `--require-publish-timestamps=false` if the registry omits the packument `time` map (seed a reviewed baseline with `douse seed`). Client `Authorization` / `Npm-Auth-Type` headers are forwarded **same-origin only** to `--upstream` and stripped on cross-origin tarball CDN redirects.
 - **pnpm and Yarn:** `douse run` sets only `NPM_CONFIG_*` variables, which pnpm 11 and later and Yarn 2 and later ignore. Run `douse start` and point them at it. For pnpm, set `registry=http://127.0.0.1:4873/` in `.npmrc`, `registry` in `pnpm-workspace.yaml`, or `pnpm_config_registry`. For Yarn 2 and later, set `npmRegistryServer: "http://127.0.0.1:4873"` and `unsafeHttpWhitelist: ["127.0.0.1"]` in `.yarnrc.yml` (or `YARN_NPM_REGISTRY_SERVER` and `YARN_UNSAFE_HTTP_WHITELIST`), because Yarn refuses plain-HTTP registries otherwise. These setups are not covered by tests; `douse lockdiff` and `douse scan` read only npm lockfiles.
 - **Scoped registries & proxy bypass conditions:** `douse run` sets `NPM_CONFIG_REGISTRY` for the default registry. Requests can still bypass Douse if:
-  1. A project or user `.npmrc` defines a scoped registry override (e.g., `@company:registry=https://npm.pkg.github.com/`) — run `douse doctor` to detect scoped routes and point them through a dedicated Douse instance if needed.
+  1. A project or user `.npmrc` defines a scoped registry override (e.g., `@company:registry=https://npm.pkg.github.com/`). Run `douse doctor` to detect scoped routes and point them through a dedicated Douse instance if needed.
   2. `package.json` or a lockfile references a direct `git+`, `https://`, or local `file:` dependency URL instead of the registry (use `douse lockdiff` in CI to flag non-registry dependency changes).
   3. The package manager installs a package from its local cache, or keeps an existing `node_modules`, without contacting the proxy. `douse run` does not fail in that case. Its text summary ends with a notice when no tarball at all passed through the proxy and nothing was refused or quarantined; there is no notice when only some packages came from the cache, or with `--log-format json`. The coverage line counts packages that did not pass through Douse as `unobserved` (see [CLI.md](CLI.md#douse-run)).
 - **Reverse proxy deployment:** Set `--public-base-url https://douse.internal` so rewritten packument tarball URLs always advertise your canonical origin; enable `--trust-proxy-headers` only when running behind a trusted TLS terminator; enable `--verify-warm-cache-auth` on shared multi-tenant proxies to verify upstream archive entitlement even on warm CAS hits.
@@ -144,6 +144,6 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 
 When running `douse start`:
 
-- **`GET /healthz`** — Liveness/readiness check (`200 OK`).
-- **`GET /metrics`** — JSON snapshot of proxy counters; **`GET /metrics?format=prometheus`** emits Prometheus text exposition (`douse_requests_total`, `douse_cache_hits_total`, `douse_decisions_total{decision=...}`, `douse_upstream_fetches_total`, `douse_osv_lookup_errors_total`, `douse_audit_sink_sent_total`, etc.).
+- **`GET /healthz`**: Liveness/readiness check (`200 OK`).
+- **`GET /metrics`**: JSON snapshot of proxy counters; **`GET /metrics?format=prometheus`** emits Prometheus text exposition (`douse_requests_total`, `douse_cache_hits_total`, `douse_decisions_total{decision=...}`, `douse_upstream_fetches_total`, `douse_osv_lookup_errors_total`, `douse_audit_sink_sent_total`, etc.).
 - **Response headers:** `X-Douse-Decision` (`ALLOW_FAST_LANE`, `ALLOW_WARN`, `ALLOW_APPROVED`, `QUARANTINE`) on tarball responses, and `X-Douse-Packument-Cache` (`HIT`, `REVALIDATED`, `MISS`) on packument responses.

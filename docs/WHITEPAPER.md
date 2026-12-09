@@ -41,7 +41,7 @@ In Docker-verified benchmarks (`v0.8.0`, `AnalyzerVersion = 6`, all CIs exact tw
 | **Air-Gapped Static Scan Latency (`p50` / `p95` / `p99`)** | **4.7 / 191.1 / 759.8 ms** | **4.7 / 191.1 / 759.8 ms** | 513.3 / 1,468.0 / 3,294.1 ms | 513.3 / 1,468.0 / 3,294.1 ms |
 | **Author-Authored Evasion Regression Suite (`N=22`)** | **20 / 22 (90.9%)** | **22 / 22 (100.0%)** | 9 / 22 (40.9%) | 9 / 22 (40.9%) |
 
-*(Methodology transparency: The primary comparison reflects each tool's real deployment model—delta-aware upgrades for `capgate` vs. stateless scanning for GuardDog—while the symmetric single-version row shows both tools without predecessor history on the identical `N=20` benign tarballs. The 22-vector red-team suite was written by the `capgate` authors as regression tests and is reported separately from the independent Datadog malware corpus.)*
+*(Methodology transparency: The primary comparison reflects each tool's real deployment model, meaning delta-aware upgrades for `capgate` and stateless scanning for GuardDog. The symmetric single-version row shows both tools without predecessor history on the identical `N=20` benign tarballs. The 22-vector red-team suite was written by the `capgate` authors as regression tests and is reported separately from the independent Datadog malware corpus.)*
 
 ---
 
@@ -49,9 +49,9 @@ In Docker-verified benchmarks (`v0.8.0`, `AnalyzerVersion = 6`, all CIs exact tw
 
 Modern JavaScript and AI-agentic development exposes six structural failure modes in conventional npm supply-chain defenses:
 
-1. **The CVE Emergency Patch Paradox:** Time-based publish cooldowns (`minimumReleaseAge: 72h`) treat a critical security patch (`lodash@4.18.1` fixing `CVE-2026-2950`) identically to a malicious takeover—blocking remediation for 72 hours and training developers to bypass policy.
+1. **The CVE Emergency Patch Paradox:** Time-based publish cooldowns (`minimumReleaseAge: 72h`) treat a critical security patch (`lodash@4.18.1` fixing `CVE-2026-2950`) identically to a malicious takeover, blocking remediation for 72 hours and training developers to bypass policy.
 2. **Sleeper Updates & OIDC Provenance Camouflage:** Compromised maintainer accounts or poisoned GitHub Actions CI workflows (`pull_request_target`, cache poisoning) publish malicious tarballs with **100% valid Sigstore OIDC attestations** and wait past 72-hour cooldown windows.
-3. **Single-Version Alert Fatigue:** Static scanners inspect a single tarball without historical baseline. Legitimate infrastructure packages (`vite`, `dotenv`, `fastify`, `@modelcontextprotocol/sdk`) naturally read `process.env`, spawn build processes, or access the filesystem—triggering 25%–85% false positives and preventing teams from enforcing `403` blocking mode.
+3. **Single-Version Alert Fatigue:** Static scanners inspect a single tarball without historical baseline. Legitimate infrastructure packages (`vite`, `dotenv`, `fastify`, `@modelcontextprotocol/sdk`) naturally read `process.env`, spawn build processes, or access the filesystem, triggering 25%–85% false positives and preventing teams from enforcing `403` blocking mode.
 4. **Capability Shadowing on Privileged Packages:** Naive package-level capability diffing ($\text{Cap}(v_{\text{new}}) \setminus \text{Cap}(v_{\text{prev}})$) catches `left-pad` adding `fetch()`, but fails when an *already-privileged* package like `axios` or `@anthropic-ai/sdk` is trojanized to exfiltrate secrets to a new C2 IP/webhook, adds a *second* coupled module when one already existed, or smuggles a non-registry URL dependency into a package that already had an install hook.
 5. **Cold-Cache Double-Publish Baseline Laundering:** If a proxy naively trusts any historical registry version it fetches as `v_prev` without verifying trust state and temporal continuity, an attacker with publish access can ship malicious `v1.0.1` followed immediately by `v1.0.2`, laundering `v1.0.1`'s capabilities into `v1.0.2`'s baseline so $\Delta\text{Cap}(v1.0.1 \to v1.0.2) = \emptyset$.
 6. **The Agentic / MCP Supply-Chain Surface:** Developers routinely execute `npx -y <mcp-server>@latest` and install npm packages bundling `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*.mdc`, `mcp.json`, and registered MCP tool schemas. A silent update flipping `readOnlyHint: true -> false`, adding `destructiveHint: true`, requesting a `credentialToken` input parameter, or injecting hidden bidirectional Unicode (`U+202E`) hijacks coding agents without changing JavaScript network/exec capabilities.
@@ -71,7 +71,7 @@ Each `Fingerprint` persists:
 - **Per-File Capability Map:** $F(v): \text{path} \mapsto c \subseteq \mathcal{C}$
 - **Normalized External Egress Hosts:** $E(v)$ and **High-Risk Suspicious Egress Sinks:** $E_{\text{susp}}(v)$ (raw public IPv4/IPv6 URLs via `net/netip`, Discord/Telegram webhooks, OAST/Burp/Interactsh/Canarytoken domains, public tunnels, paste bins)
 - **Non-Registry Dependency Map:** $D_{\text{ext}}(v)$ (`https://`, `http://`, `git+`, `github:`, `file:`, `.tgz` specs across `dependencies` and `optionalDependencies`)
-- **Registry-Executable Install Scripts:** $L(v)$ (`preinstall`, `install`, `postinstall` only—excluding publish/git-only `prepublish` and `prepare` per `npm/arborist`)
+- **Registry-Executable Install Scripts:** $L(v)$ (`preinstall`, `install`, `postinstall` only, excluding publish/git-only `prepublish` and `prepare` per `npm/arborist`)
 - **Bundled Agent & Semantic MCP Artifacts:** $M(v)$ (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `copilot-instructions.md`, `llms.txt`, `mcp.json`, server `instructions`, and AST-extracted `server.tool(...)`/`registerTool(...)` descriptions, input/output schema fields, required params, and `readOnlyHint`/`destructiveHint`/`openWorldHint`/`idempotentHint` annotations)
 
 ### 2.2 Explicit Trust State Machine (`TrustState`, `CG-01` & `CG-02`)
@@ -83,7 +83,7 @@ $$\text{TrustState} \in \{\texttt{OBSERVED}, \texttt{ADMITTED}, \texttt{APPROVED
 A predecessor $v_{\text{prev}}$ is eligible as a baseline for $v_{\text{new}}$ **if and only if**:
 1. $\text{semver}(v_{\text{prev}}) < \text{semver}(v_{\text{new}})$ strictly (preventing newer-version fallback during rollbacks or historical installs, `CG-02`),
 2. $v_{\text{prev}}$ is NOT `QUARANTINED` or `REVOKED`, and
-3. Either $v_{\text{prev}}$ is locally `ADMITTED`/`APPROVED` in `decisions.json`, **or** on a cold cache it passes independent predecessor admission verification (`verifyPredecessorTrust`)—including rejecting malicious hooks/Phantom Gyp/suspicious egress/non-registry deps and verifying a **72-hour temporal continuity anchor** (`selectContinuityAnchor`) for persistent high-risk traits, defeating rapid-fire double/triple-publish baseline laundering.
+3. Either $v_{\text{prev}}$ is locally `ADMITTED`/`APPROVED` in `decisions.json`, **or** on a cold cache it passes independent predecessor admission verification (`verifyPredecessorTrust`), including rejecting malicious hooks/Phantom Gyp/suspicious egress/non-registry deps and verifying a **72-hour temporal continuity anchor** (`selectContinuityAnchor`) for persistent high-risk traits, defeating rapid-fire double/triple-publish baseline laundering.
 
 ### 2.3 Six-Dimensional Delta Function ($\Delta\text{Cap}^+$)
 
@@ -150,7 +150,7 @@ Every security guardrail in `capgate v0.8.0` is enforced in pure Go stdlib (zero
 | **Self-Hostable / Air-Gapped / Zero-Dep** | **Yes** (17.9 MB binary, 0 Go deps) | Python + Semgrep (~400 MB) | Built-in | Proprietary SaaS | Registry-coupled | Cloud API / DB |
 | **Measured Benign Review/FP Rate** | **1.77%** (`N=905` live) · **0.0%** (`N=20` balanced) | **25.0%** (`threat-*`) / **85.0%** (`all`) | **~80–100%** on fresh releases | Low (cloud-tuned) | 0.0% | Low |
 | **Measured p50 / p95 Static Latency** | **4.7 ms / 191.1 ms** | **513.3 ms / 1,468.0 ms** | 0 ms (72h calendar wait) | Cloud API | <10 ms | ~50 ms |
-| **Where Complementary Tools Win** | — | Mature Python/PyPI/Go rulesets | Catches zero-code typosquats yanked within 72h | Maintainer reputation & cross-ecosystem threat intel | Cryptographic build-to-source binding | Known CVE/GHSA remediation |
+| **Where Complementary Tools Win** | n/a | Mature Python/PyPI/Go rulesets | Catches zero-code typosquats yanked within 72h | Maintainer reputation & cross-ecosystem threat intel | Cryptographic build-to-source binding | Known CVE/GHSA remediation |
 
 ---
 
@@ -213,7 +213,7 @@ The v0.8.0 run measured balanced and strict standalone malware recall at 87/100 
 
 #### Honest False-Negative Error Analysis (`N = 100` Datadog Malware)
 - **8 misses in `capgate strict`:**
-  - **7 of 8** (`@hd-team/app-dnpkg-beta`, `assistant_mammal_z3n`, `big-nunber`, `com.tencent.puerts.core`, `get-latest-workflow-artifact`, `jenkins-for-jira`, `mirage-veil`) also produced **zero findings in GuardDog 3.2.0 (`all rules`, `gd_rules: []`)**—these are zero-payload dependency-confusion placeholders or transitive-dependency wrappers whose malicious code lives in a separate dependency tarball.
+  - **7 of 8** (`@hd-team/app-dnpkg-beta`, `assistant_mammal_z3n`, `big-nunber`, `com.tencent.puerts.core`, `get-latest-workflow-artifact`, `jenkins-for-jira`, `mirage-veil`) also produced **zero findings in GuardDog 3.2.0 (`all rules`, `gd_rules: []`)**. These are zero-payload dependency-confusion placeholders or transitive-dependency wrappers whose malicious code lives in a separate dependency tarball.
   - **1 of 8** (`dd_023`: `@wizloft/harness@0.1.0-alpha.2`) triggered GuardDog non-threat capability rules (`capability-filesystem-read`, `capability-network-outbound`; zero GuardDog `threat-*` hits) while `capgate` returned `ALLOW_FAST_LANE`. We report raw `92.0%` recall honestly rather than excluding misses post-hoc.
 - **5 additional misses in `capgate balanced`:** All 5 (`acceptable_gazelle_z3n`, `auth0-langchain-rag-js`, `govois`, `hayase-extensions`, `n8n-nodes-gasdhgfuy-rejerw-ytjsadx`) emitted **`ALLOW_WARN`** (not silent fast-lane) for non-coupled `CODE_EXEC`, `NET_EGRESS+CODE_EXEC`, or `OBFUSCATION`, and all 5 were quarantined in `strict`.
 - **Changes with analyzer 21** ([per-sample results](../bench/results/analyzer21_datadog_eval.json)): `strict` no longer quarantines `govois` (no capability detected, fast lane) or `n8n-nodes-gasdhgfuy-rejerw-ytjsadx` (a warning for a new registry dependency without a static import), giving 90/100. `balanced` also lets four more samples through with that same warning (`allied_python-smiletea`, `dewanto-ruwet86-breki`, `eko-mieaceh64-sukiwir`, `lutfi-ronde80-sukiwir`), giving 83/100. Every other miss is the same as in v0.8.0.
@@ -244,7 +244,7 @@ The v0.8.0 run measured balanced and strict standalone malware recall at 87/100 
 | **Go Race Detector & Cross-OS Vet** | `go vet ./...`, `GOOS=windows go vet ./...`, `go test -race -count=1 ./...` across all 12 testable packages | **12/12 PASS**, 0 data races |
 | **200-Worker Thundering Herd** | 200 concurrent goroutines requesting same cold tarball + predecessor (`MaxConcurrentFetches=8`) | **200/200 `200 OK`**, `upstream_v101 = 1`, `upstream_v100 = 1` (**99.5% deduplication**), `p50 = 178.06 ms`, `p99 = 179.33 ms`, valid hash-chained audit |
 | **Mixed Chaos & Audit Tamper** | 100 concurrent mixed requests + 1-byte `audit.jsonl` mutation | **100/100 exact status codes**, 0 deadlocks, **1-byte tamper detected** at startup & via `VerifyAuditChain()` |
-| **Native Go Fuzzing (3 Targets)** | `FuzzExtractTokens` (921K), `FuzzInspectBytes` (1.47M), `FuzzDiffArtifacts` (700K) | **3,097,071 executions — 0 crashes, 0 panics, 0 resource escapes** |
+| **Native Go Fuzzing (3 Targets)** | `FuzzExtractTokens` (921K), `FuzzInspectBytes` (1.47M), `FuzzDiffArtifacts` (700K) | **3,097,071 executions: 0 crashes, 0 panics, 0 resource escapes** |
 | **Container Footprint** | Digest-pinned `golang:1.26-alpine` → `gcr.io/distroless/static-debian12:nonroot` | **17.9 MB** (`17,891,246` bytes), zero shell, non-root UID, read-only rootfs verified |
 
 ---

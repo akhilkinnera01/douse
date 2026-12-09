@@ -12,9 +12,9 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 
 | Exit code | Meaning |
 |---:|---|
-| `0` | Clean — command completed with no blocking security findings |
-| `1` | Security finding — one or more packages were quarantined, matched a malware advisory, or failed policy |
-| `2` | Operational error — invalid flags, missing lockfile, Git failure, network/OSV outage under fail-closed mode, or corrupted store |
+| `0` | Clean: command completed with no blocking security findings |
+| `1` | Security finding: one or more packages were quarantined, matched a malware advisory, or failed policy |
+| `2` | Operational error: invalid flags, missing lockfile, Git failure, network/OSV outage under fail-closed mode, or corrupted store |
 
 **`douse run`** wraps a child command (usually `npm` or `npx`; see [package managers](#douse-run)):
 - If the wrapped command exits non-zero, `douse run` propagates that child exit code (so an `npm` network/script/syntax failure returns whatever non-zero code `npm` returned).
@@ -24,7 +24,7 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 
 ### Default Data Directory
 
-By default, Douse stores its content-addressed cache, trust ledger, approvals, and hash-chained audit log in `~/.douse` (owner-only `0700`/`0600` permissions). If `~/.douse` does not yet exist and a legacy `~/.capgate` directory is present, Douse transparently falls back to `~/.capgate`. If **both** `~/.douse` and `~/.capgate` exist, `~/.douse` takes precedence — migrate `~/.capgate` or pass `--data-dir` explicitly (see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate)).
+By default, Douse stores its content-addressed cache, trust ledger, approvals, and hash-chained audit log in `~/.douse` (owner-only `0700`/`0600` permissions). If `~/.douse` does not yet exist and a legacy `~/.capgate` directory is present, Douse transparently falls back to `~/.capgate`. If **both** `~/.douse` and `~/.capgate` exist, `~/.douse` takes precedence. Migrate `~/.capgate` or pass `--data-dir` explicitly (see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate)).
 
 ### Review IDs
 
@@ -132,9 +132,9 @@ Douse cannot attest a dead listener from an earlier run. To recover an existing
 legacy lockfile containing a dead `127.0.0.1:<port>` entry:
 1. Verify each affected public entry's `version` and `integrity` (SHA-512 SRI)
    against trusted `registry.npmjs.org` metadata (or reviewed Git history).
-2. Restore only the verified public entry—either restore its canonical
+2. Restore only the verified public entry: either restore its canonical
    `https://registry.npmjs.org/...` URL or remove only that entry's dead
-   loopback `resolved` field—while keeping all private/scoped `resolved` URLs
+   loopback `resolved` field, while keeping all private/scoped `resolved` URLs
    and `integrity` hashes intact.
 3. Verify the recovered lockfile with clean fresh-cache ordinary `npm ci` and
    protected `douse run -- npm ci`.
@@ -221,7 +221,7 @@ Supports all proxy, policy, OSV, audit-webhook, and resource-limit flags from `d
 
 ### `douse lockdiff`
 
-Diffs two npm `package-lock.json` files (v1, v2, or v3) — either directly by path or across Git refs — to review every added, updated, or mutated transitive dependency in pull requests.
+Diffs two npm `package-lock.json` files (v1, v2, or v3), either directly by path or across Git refs, to review every added, updated, or mutated transitive dependency in pull requests.
 
 ```bash
 douse lockdiff <base-lockfile> <head-lockfile> [flags]

@@ -23,11 +23,11 @@ At the same time, `capgate` must:
 1. **Strict Zero-Dependency `go.mod`:** `capgate` uses **only the Go standard library** (`net/http`, `compress/gzip`, `archive/tar`, `crypto/sha512`, `encoding/json`, `sync`). No third-party modules and no CGO (`CGO_ENABLED=0` compatible).
 2. **In-Memory Streaming Tarball Inspection:** `internal/tarball` decompresses and parses archives via `compress/gzip` + `archive/tar` wrapped in `io.LimitReader` bounds (`MaxCompressedBytes`, `MaxUncompressedBytes`, `MaxFiles`, `MaxSingleFileBytes`), never shelling out to `/usr/bin/tar`.
 3. **Content-Addressed Filesystem Store (`~/.capgate`):**
-   - `tarballs/sha512/<2hex>/<hex>.tgz` — immutable cached archives keyed by SHA-512 hex.
-   - `fingerprints/sha512/<2hex>/<hex>.json` — serialized `model.Fingerprint` JSON.
-   - `latest_index.json` — `pkg@version -> sha512` map for fast `v_prev` lookup.
-   - `approvals.json` — `model.ApprovalRecord` store written atomically via temp file in the same directory + `Sync()` + `os.Rename`.
-   - `audit.jsonl` — append-only newline-delimited `model.AuditEvent` log, guarded with `sync.RWMutex` across store operations.
+   - `tarballs/sha512/<2hex>/<hex>.tgz`: immutable cached archives keyed by SHA-512 hex.
+   - `fingerprints/sha512/<2hex>/<hex>.json`: serialized `model.Fingerprint` JSON.
+   - `latest_index.json`: `pkg@version -> sha512` map for fast `v_prev` lookup.
+   - `approvals.json`: `model.ApprovalRecord` store written atomically via temp file in the same directory + `Sync()` + `os.Rename`.
+   - `audit.jsonl`: append-only newline-delimited `model.AuditEvent` log, guarded with `sync.RWMutex` across store operations.
 4. **Stdlib `internal/singleflight.Group`:** Coalesces concurrent requests for the same `pkg@ver` with panic recovery so parallel `npm` workers never duplicate upstream fetches or deadlock waiting goroutines.
 
 ---

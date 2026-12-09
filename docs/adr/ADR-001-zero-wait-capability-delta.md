@@ -12,7 +12,7 @@
 Software supply-chain defenses for npm in 2024–2025 converged on **publish-time cooldowns** (e.g., `minimumReleaseAge` of 24–72 hours) paired with **Sigstore / GitHub Actions OIDC provenance** checks. By late 2026, three operational shifts broke that model:
 
 1. **High-Frequency AI/MCP Releases:** AI SDKs and MCP servers (`npx -y <mcp>@latest`) routinely ship multiple legitimate patch releases per day. A 72-hour cooldown breaks developer velocity and forces teams to disable the policy or add broad allowlists.
-2. **The CVE Emergency Patch Paradox:** When a zero-day or critical CVE is patched at `T+0`, a time-based gate blocks the fix for 72 hours—leaving CI and developers exposed during the highest-risk window.
+2. **The CVE Emergency Patch Paradox:** When a zero-day or critical CVE is patched at `T+0`, a time-based gate blocks the fix for 72 hours, leaving CI and developers exposed during the highest-risk window.
 3. **Sleeper Payloads & Valid-OIDC Compromises:** Patient attackers wait >72 hours or compromise a repository's GitHub Actions workflow directly, producing malicious tarballs with valid Sigstore provenance and mature release age. Conversely, `Phantom Gyp` (`binding.gyp`) attacks achieve install-time native code execution even when `package.json` `"scripts"` is empty.
 
 We needed a policy gate that allows safe patches (including `T+0` CVE fixes) instantaneously while blocking capability escalations regardless of tarball age or Sigstore status.

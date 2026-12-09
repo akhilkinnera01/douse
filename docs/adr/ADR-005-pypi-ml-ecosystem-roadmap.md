@@ -9,7 +9,7 @@
 
 ## Context
 
-`capgate` `v1.0.0` focuses exclusively on the npm registry ecosystem (JavaScript, TypeScript, native Node.js `.node` addons, WASM modules, and npm-distributed MCP/agent packages). However, Python/PyPI — and especially the machine-learning (ML) supply chain — suffers from the same class of zero-day compromises where cooldown-only defenses fail to protect fast-moving CI/training pipelines and single-version static scanners drown engineers in false positives.
+`capgate` `v1.0.0` focuses exclusively on the npm registry ecosystem (JavaScript, TypeScript, native Node.js `.node` addons, WASM modules, and npm-distributed MCP/agent packages). However, Python/PyPI, and especially the machine-learning (ML) supply chain, suffers from the same class of zero-day compromises where cooldown-only defenses fail to protect fast-moving CI/training pipelines and single-version static scanners drown engineers in false positives.
 
 Two landmark ML ecosystem incidents illustrate why capability-delta (`ΔCap+`) analysis generalizes cleanly to PyPI:
 
