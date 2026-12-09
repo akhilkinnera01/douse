@@ -10,7 +10,7 @@ This report describes v0.8.0 and analyzer 6. The latency measurements for GuardD
 
 > **Repository:** [Douse (formerly Capgate)](https://github.com/akhilkinnera01/douse)
 > **Implementation:** Zero third-party Go dependencies (Go 1.26 stdlib only) · `17.9 MB` digest-pinned non-root distroless container · `AnalyzerVersion = 6`  
-> **Evaluation Corpus:** **905** real consecutive npm release pairs (160 packages) · **100** real Datadog npm malware archives (pinned commit `72c723be5470`) · **20** head-to-head benign pairs (both delta & symmetric single-version modes) · **22** author-authored evasion regression vectors · **3.09M+** native Go fuzz executions · **200-worker** thundering-herd load test  
+> **Evaluation Corpus:** **905** real consecutive npm release pairs (185 packages) · **100** real Datadog npm malware archives (pinned commit `72c723be5470`) · **20** head-to-head benign pairs (both delta & symmetric single-version modes) · **22** author-authored evasion regression vectors · **3.09M+** native Go fuzz executions · **200-worker** thundering-herd load test  
 > **Reproducibility:** Full air-gapped Docker harness checked into [`bench/datadog/`](../bench/datadog/README.md) (`make bench-datadog`) and calibration list in [`bench/calibration/packages.txt`](../bench/calibration/packages.txt) (`make calibrate-large`)
 
 ---
@@ -32,7 +32,7 @@ In Docker-verified benchmarks (`v0.8.0`, `AnalyzerVersion = 6`, all CIs exact tw
 
 | Headline Metric | `capgate v0.8.0` (`balanced`) | `capgate v0.8.0` (`strict`) | GuardDog 3.2.0 (`threat-*`) | GuardDog 3.2.0 (`all rules`) |
 | :--- | :---: | :---: | :---: | :---: |
-| **Live Production Calibration (`N=905` pairs, 160 pkgs)** | **97.0% fast-lane** · **1.77% quar.** `[1.01%, 2.86%]` | **97.0% fast-lane** · **2.98% quar.** `[1.98%, 4.31%]` | — | — |
+| **Live Production Calibration (`N=905` pairs, 185 pkgs)** | **97.0% fast-lane** · **1.77% quar.** `[1.01%, 2.86%]` | **97.0% fast-lane** · **2.98% quar.** `[1.98%, 4.31%]` | n/a | n/a |
 | **Datadog Head-to-Head (`N=20` benign, delta mode)** | **0.0%** `[0.00%, 16.84%]` *(0/20)* | **10.0%** `[1.23%, 31.70%]` *(2/20)* | 25.0% `[8.66%, 49.10%]` *(5/20)* | 85.0% `[62.11%, 96.79%]` *(17/20)* |
 | **Symmetric Single-Version Baseline (`N=20` benign, no `v_prev`)** | 70.0% `[45.72%, 88.11%]` *(14/20)* | 100.0% `[83.16%, 100.0%]` *(20/20)* | 25.0% `[8.66%, 49.10%]` *(5/20)* | 85.0% `[62.11%, 96.79%]` *(17/20)* |
 | **Datadog Real Malware (`N=100`, pinned `72c723be5470`)** | **87.0%** `[78.80%, 92.89%]` *(87/100)* | **92.0%** `[84.84%, 96.48%]` *(92/100)* | 66.0% `[55.85%, 75.18%]` *(66/100)* | 78.0% `[68.61%, 85.67%]` *(78/100)* |
@@ -155,7 +155,7 @@ All benchmarks below were executed inside hardened Docker containers. Malware sa
 
 ### 5.1 Large-Scale Live npm Production Calibration (`N = 905` Consecutive Release Pairs)
 
-Executed via `capgate calibrate --packages-file bench/calibration/packages.txt --pairs 5 --concurrency 8` directly against `https://registry.npmjs.org` inside a read-only non-root container across **160 production npm packages** (utilities, HTTP clients, databases, web frameworks, React/Vue/Svelte, bundlers, linters, CLIs, test runners, and AI/MCP/cloud SDKs) with **zero JavaScript execution**.
+Executed via `capgate calibrate --packages-file bench/calibration/packages.txt --pairs 5 --concurrency 8` directly against `https://registry.npmjs.org` inside a read-only non-root container across **185 production npm packages** (utilities, HTTP clients, databases, web frameworks, React/Vue/Svelte, bundlers, linters, CLIs, test runners, and AI/MCP/cloud SDKs) with **zero JavaScript execution**.
 
 **Real-World Calibration Engineering Loop (`N = 60` → `N = 905`):**
 1. **`v0.3.0` (`N = 60`):** Caught and fixed `function-bind@1.1.2` (`prepublish`) and `uuid@14.0.1/14.0.3` (`prepare`), which never execute on registry tarball installs per `npm/arborist`.
@@ -170,7 +170,7 @@ Executed via `capgate calibrate --packages-file bench/calibration/packages.txt -
 | **`balanced`** | **905** | **878 (97.0%)** | 11 (1.2%) | **16** | **1.77%** `[1.01%, 2.86%]` | **12.14 / 276.70 / 916.97 ms** |
 | **`strict`** | **905** | **878 (97.0%)** | 0 (0.0%) | **27** | **2.98%** `[1.98%, 4.31%]` | **11.17 / 264.30 / 762.15 ms** |
 
-*(20 of 160×5=800+ candidate pairs errored cleanly due to fail-closed archive DoS caps on mega-packages—e.g., `date-fns` >5,000 files, `next` >20 MiB compressed—or upstream registry timeouts.)*
+*(20 of the 185×5=925 candidate pairs errored cleanly due to fail-closed archive DoS caps on mega-packages (for example, `date-fns` >5,000 files and `next` >20 MiB compressed) or upstream registry timeouts.)*
 
 #### Transparent Taxonomy of All 16 `balanced` Quarantines (`N = 905`)
 - **10 Genuine Security-Relevant Capability Escalations (desired human review):**
