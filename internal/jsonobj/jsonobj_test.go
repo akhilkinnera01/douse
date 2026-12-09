@@ -41,7 +41,7 @@ func TestMembersKeepsKeysExactAndInOrder(t *testing.T) {
 }
 
 func TestMembersUnescapesKeys(t *testing.T) {
-	got := members(t, `{"main":1,"é":2,"bad\ud800":3,"tab\t":4}`)
+	got := members(t, `{"m\u0061in":1,"\u00e9":2,"bad\ud800":3,"tab\t":4}`)
 	want := []member{{"main", "1"}, {"é", "2"}, {"bad�", "3"}, {"tab\t", "4"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, want %q", got, want)

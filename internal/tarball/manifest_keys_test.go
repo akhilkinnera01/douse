@@ -62,7 +62,7 @@ func TestManifestKeysMatchExactly(t *testing.T) {
 		}
 	})
 	t.Run("escaped keys are the keys JSON.parse reads", func(t *testing.T) {
-		res, err := inspectManifest(t, `{"name":"p","version":"1.0.0","scripts":{"postinstall":"node x.js"},"main":"lib/core.dat"}`)
+		res, err := inspectManifest(t, `{"n\u0061me":"p","version":"1.0.0","\u0073cripts":{"postinstall":"node x.js"},"m\u0061in":"lib/core.dat"}`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func TestManifestKeysMatchExactly(t *testing.T) {
 func TestManifestRepeatingASecurityKeyIsRejected(t *testing.T) {
 	for name, manifest := range map[string]string{
 		"scripts":         `{"name":"p","version":"1.0.0","scripts":{"postinstall":"` + hookScript + `"},"scripts":{}}`,
-		"escaped main":    `{"name":"p","version":"1.0.0","main":"lib/core.dat","main":"index.js"}`,
+		"escaped main":    `{"name":"p","version":"1.0.0","main":"lib/core.dat","m\u0061in":"index.js"}`,
 		"main then false": `{"name":"p","version":"1.0.0","main":"lib/core.dat","main":false}`,
 		"dependencies":    `{"name":"p","version":"1.0.0","dependencies":{"helper":"git+https://git.example/helper.git"},"dependencies":null}`,
 		"exports":         `{"name":"p","version":"1.0.0","exports":"./lib/core.dat","exports":null}`,
