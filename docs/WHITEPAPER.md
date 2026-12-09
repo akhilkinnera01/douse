@@ -1,6 +1,8 @@
 > [!NOTE]
 > **Historical Technical Report (`v0.8.0` / `AnalyzerVersion = 6`, originally published under the `capgate` name):**
 > This historical report includes a correction to the interpretation of the v0.8.0 evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 21` with streaming archive staging, streaming packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
+>
+> The detection figures below are from the v0.8.0 run. The same harness with analyzer 21 quarantines 83 of the 100 Datadog malware archives in balanced (95% interval 74.2% to 89.8%) and 90 in strict (82.4% to 95.1%); see [BENCHMARKS.md](BENCHMARKS.md). The balanced interval now overlaps GuardDog's threat-rule interval (55.9% to 75.2%), so the non-overlapping intervals reported in section 5.2 hold for v0.8.0 only. Section 5.2 lists which samples moved.
 
 # `capgate`: Zero-Wait Structural Capability-Delta ($\Delta\text{Cap}^+$) Security Proxy for `npm` and MCP Ecosystems
 
@@ -203,7 +205,7 @@ The v0.8.0 run measured balanced and strict standalone malware recall at 87/100 
 | **`capgate v0.8.0` (`strict`, empty `v_prev`)** | 20 / 20 | 100.0% `[83.16%, 100.0%]` | 92 / 100 | 92.0% `[84.84%, 96.48%]` | 82.14% | 86.79% |
 
 **Statistical & Architectural Findings:**
-- Even with **exact Clopper–Pearson 95% CIs**, `capgate balanced` (`87.0%`, `[78.80%, 92.89%]`) and `strict` (`92.0%`, `[84.84%, 96.48%]`) exceed GuardDog `threat-*` (`66.0%`, `[55.85%, 75.18%]`) by **+21.0 to +26.0 percentage points** with **completely non-overlapping 95% confidence intervals**. GuardDog timing included Python and Semgrep startup.
+- Even with **exact Clopper–Pearson 95% CIs**, `capgate balanced` (`87.0%`, `[78.80%, 92.89%]`) and `strict` (`92.0%`, `[84.84%, 96.48%]`) exceed GuardDog `threat-*` (`66.0%`, `[55.85%, 75.18%]`) by **+21.0 to +26.0 percentage points** with **non-overlapping 95% confidence intervals** in this v0.8.0 run (with analyzer 21, the balanced interval overlaps GuardDog `threat-*`). GuardDog timing included Python and Semgrep startup.
 - Comparing the two benign cohorts proves empirically that `capgate`'s low benign FPR comes from **$\Delta\text{Cap}^+$ delta architecture**, not weaker detection rules: without `v_prev`, `capgate` flags 70%–100% of capability-rich packages; with `v_prev`, `balanced` drops benign FP to `0/20` (and `strict` to `2/20`: `dotenv@18.0.10` adding `dist/cli.cjs` and `vite@8.4.0` adding `dist/node/cli.js`, both triaged as `ALLOW_WARN` in `balanced`).
 
 #### Honest False-Negative Error Analysis (`N = 100` Datadog Malware)
@@ -211,6 +213,7 @@ The v0.8.0 run measured balanced and strict standalone malware recall at 87/100 
   - **7 of 8** (`@hd-team/app-dnpkg-beta`, `assistant_mammal_z3n`, `big-nunber`, `com.tencent.puerts.core`, `get-latest-workflow-artifact`, `jenkins-for-jira`, `mirage-veil`) also produced **zero findings in GuardDog 3.2.0 (`all rules`, `gd_rules: []`)**—these are zero-payload dependency-confusion placeholders or transitive-dependency wrappers whose malicious code lives in a separate dependency tarball.
   - **1 of 8** (`dd_023`: `@wizloft/harness@0.1.0-alpha.2`) triggered GuardDog non-threat capability rules (`capability-filesystem-read`, `capability-network-outbound`; zero GuardDog `threat-*` hits) while `capgate` returned `ALLOW_FAST_LANE`. We report raw `92.0%` recall honestly rather than excluding misses post-hoc.
 - **5 additional misses in `capgate balanced`:** All 5 (`acceptable_gazelle_z3n`, `auth0-langchain-rag-js`, `govois`, `hayase-extensions`, `n8n-nodes-gasdhgfuy-rejerw-ytjsadx`) emitted **`ALLOW_WARN`** (not silent fast-lane) for non-coupled `CODE_EXEC`, `NET_EGRESS+CODE_EXEC`, or `OBFUSCATION`, and all 5 were quarantined in `strict`.
+- **Changes with analyzer 21** ([per-sample results](../bench/results/analyzer21_datadog_eval.json)): `strict` no longer quarantines `govois` (no capability detected, fast lane) or `n8n-nodes-gasdhgfuy-rejerw-ytjsadx` (a warning for a new registry dependency without a static import), giving 90/100. `balanced` also lets four more samples through with that same warning (`allied_python-smiletea`, `dewanto-ruwet86-breki`, `eko-mieaceh64-sukiwir`, `lutfi-ronde80-sukiwir`), giving 83/100. Every other miss is the same as in v0.8.0.
 
 ### 5.3 Author-Authored Red-Team Evasion Regression Suite (`N = 22`)
 
