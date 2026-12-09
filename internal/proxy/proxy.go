@@ -1,5 +1,5 @@
 // Package proxy implements a local, singleflight-coalesced, CAS-backed npm
-// registry caching proxy that enforces zero-wait capability-delta security
+// registry caching proxy that enforces capability-delta security
 // checks on every package version before serving tarballs.
 package proxy
 

@@ -1,4 +1,4 @@
-// Package policy implements the douse zero-wait capability-delta decision
+// Package policy implements the douse capability-delta decision
 // engine, evaluating static fingerprints, behavioral coupling, MCP rug-pull
 // diffs, slopsquatting proximity, OSV malware and emergency CVE advisories,
 // and SHA-512 approvals.

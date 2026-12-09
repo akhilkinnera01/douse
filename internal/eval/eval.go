@@ -1,5 +1,5 @@
 // Package eval implements an offline, deterministic, zero-network evaluation
-// corpus and benchmark harness comparing douse (Zero-Wait ΔCap) against
+// corpus and benchmark harness comparing douse (ΔCap) against
 // plain 72h cooldown and single-version static scanning baselines.
 package eval
 
@@ -259,7 +259,7 @@ func Run(opts Options) (Report, error) {
 	baselines := []BaselineStats{
 		buildBaselineStats("Plain 72h Cooldown", cooldownBenignFP, totalBenign, cooldownAttackDetected, totalMalicious),
 		buildBaselineStats("Single-Version Static Scanner", singleBenignFP, totalBenign, singleAttackDetected, totalMalicious),
-		buildBaselineStats("douse (Zero-Wait ΔCap)", douseBenignFP, totalBenign, douseAttackDetected, totalMalicious),
+		buildBaselineStats("douse (ΔCap)", douseBenignFP, totalBenign, douseAttackDetected, totalMalicious),
 	}
 
 	return Report{

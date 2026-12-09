@@ -1,4 +1,4 @@
-# ADR-001: Zero-Wait Capability Delta (`ΔCap`) Over Time-Based Cooldowns
+# ADR-001: Capability Delta (`ΔCap`) Over Time-Based Cooldowns
 
 - **Status:** Accepted
 - **Date:** 2026-11-27
@@ -21,7 +21,7 @@ We needed a policy gate that allows safe patches (including `T+0` CVE fixes) ins
 
 ## Decision
 
-`capgate` replaces time-based cooldowns with **Zero-Wait Capability Delta (`ΔCap`) Analysis**:
+`capgate` replaces time-based cooldowns with **Capability Delta (`ΔCap`) Analysis**:
 
 1. Every inspected package version produces a static `model.Fingerprint` carrying an 8-bit `model.Capability` bitmask (`CapEnvAccess`, `CapSecretPaths`, `CapNetEgress`, `CapCodeExec`, `CapInstallHook`, `CapPhantomGyp`, `CapObfuscation`, `CapMCPRugPull`), pinned `model.Evidence` (`File`, `Line`, `Snippet`, `Reason`), and extracted `model.MCPArtifact` records.
 2. On update `v_prev -> v_new`, `ComputeDelta` computes `Added = next.Capabilities.Diff(prev.Capabilities)` (`c &^ prev`) and `BehavioralCoupling`.

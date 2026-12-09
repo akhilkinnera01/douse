@@ -1,6 +1,6 @@
 # `douse` Architecture
 
-**`douse`** is a local-first, zero-dependency Go security proxy for npm and Model Context Protocol (`npx` / MCP) registries. Instead of blindly imposing multi-day publish cooldowns, `douse` performs **Zero-Wait Capability Delta (`ΔCap`) Analysis** on every requested package tarball in real time, gating installs on *what new security-relevant primitives were introduced* rather than *how many hours ago the tarball was published*.
+**`douse`** is a local-first, zero-dependency Go security proxy for npm and Model Context Protocol (`npx` / MCP) registries. Instead of blindly imposing multi-day publish cooldowns, `douse` performs **Capability Delta (`ΔCap`) Analysis** on every requested package tarball in real time, gating installs on *what new security-relevant primitives were introduced* rather than *how many hours ago the tarball was published*.
 
 ---
 
@@ -16,7 +16,7 @@ Time-based publish cooldowns (pnpm's `minimumReleaseAge` in minutes, which defau
 4. **Valid-Sigstore OIDC Hijacks:** Trusted Publishing (npm provenance via GitHub Actions OIDC + Sigstore) verifies *who* ran the workflow and *which repository* built the tarball, not *what the code does*. If an attacker compromises a GitHub Actions workflow (`pull_request_target`, cache poisoning, or stolen repo secret), the resulting malicious tarball carries a **100% valid Sigstore provenance attestation**.
 5. **Phantom Gyp (`binding.gyp`):** A package with **zero `"scripts"` in `package.json`** can still achieve arbitrary native code execution at `npm install` time. When the package root contains `binding.gyp`, `package.json` declares no `install` or `preinstall` script and does not set `"gypfile": false`, `npm` runs `node-gyp rebuild` as an implicit install script, even though no lifecycle hook is declared. `douse` flags a `binding.gyp` at any depth, or `"gypfile": true`, so it covers npm's trigger with margin.
 
-### How Zero-Wait `ΔCap` Solves Capability-Intent Ambiguity
+### How `ΔCap` Solves Capability-Intent Ambiguity
 
 When `pkg@v_new` is published, `douse` compares its static capability `Fingerprint` against the last known-good version `pkg@v_prev` (or evaluates it from scratch if `v_prev` is absent):
 

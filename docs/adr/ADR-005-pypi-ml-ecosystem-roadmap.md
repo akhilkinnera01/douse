@@ -58,7 +58,7 @@ To preserve `capgate`'s core invariants (**zero third-party Go dependencies**, *
 ## Consequences
 
 ### Positive
-- Extends zero-wait capability-delta protection to Python/ML CI pipelines (`pip`, `uv`, `poetry`) via `UV_DEFAULT_INDEX` / `PIP_INDEX_URL`, directly countering `ultralytics`- and `torchtriton`-class attacks.
+- Extends capability-delta protection to Python/ML CI pipelines (`pip`, `uv`, `poetry`) via `UV_DEFAULT_INDEX` / `PIP_INDEX_URL`, directly countering `ultralytics`- and `torchtriton`-class attacks.
 - Reuses >70% of `capgate`'s hardened proxy, trust state machine, singleflight, `byteBudget`, OSV client, and audit-chain infrastructure.
 
 ### Trade-offs & Scope Boundary

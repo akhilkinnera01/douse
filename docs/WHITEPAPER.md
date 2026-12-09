@@ -21,7 +21,7 @@ This report describes v0.8.0 and analyzer 6. The latency measurements for GuardD
 
 Time-based npm publish cooldowns (`minimumReleaseAge: 72h`) force engineering teams into a false dichotomy between supply-chain security and operational velocity: they stall daily legitimate releases and **block emergency CVE patches for three days**, yet are bypassed cleanly by patient sleeper attacks (`>72h`) and compromised CI pipelines carrying valid Sigstore OIDC provenance. Conversely, single-version static scanners (such as Datadog GuardDog) evaluate each tarball in isolation and suffer severe false-positive rates (**25.0%–85.0% FPR**) on capability-rich packages (`vite`, `dotenv`, `fastify`, `dayjs`, `@modelcontextprotocol/sdk`), making hard-blocking inline enforcement impractical.
 
-**`capgate`** introduces **Zero-Wait Structural Capability Delta ($\Delta\text{Cap}^+$)** at the HTTP registry proxy boundary. Instead of gating on package age or flagging static capabilities in isolation, `capgate` fingerprints consecutive **verified trusted** versions using a zero-dependency streaming tarball inspector and JS/TS structural lexer, computing a six-dimensional security delta across:
+**`capgate`** introduces **Structural Capability Delta ($\Delta\text{Cap}^+$)** at the HTTP registry proxy boundary. Instead of gating on package age or flagging static capabilities in isolation, `capgate` fingerprints consecutive **verified trusted** versions using a zero-dependency streaming tarball inspector and JS/TS structural lexer, computing a six-dimensional security delta across:
 
 1. **Package Capability Escalation ($\Delta\text{Cap}$)** across a 10-bit capability lattice (including `DYNAMIC_REFLECTION`) with behavioral source–sink coupling,
 2. **Full Coupled-File Set Diffing ($\Delta\text{FileCoupling}$)** with Rollup/Vite/esbuild Base64URL and hex chunk-hash normalization,
@@ -58,7 +58,7 @@ Modern JavaScript and AI-agentic development exposes six structural failure mode
 
 ---
 
-## 2. Formal Model: Zero-Wait Structural Capability Delta ($\Delta\text{Cap}^+$) & Trust Lifecycle
+## 2. Formal Model: Structural Capability Delta ($\Delta\text{Cap}^+$) & Trust Lifecycle
 
 ### 2.1 Capability Bitmask Lattice (`AnalyzerVersion = 6`)
 
@@ -141,7 +141,7 @@ Every security guardrail in `capgate v0.8.0` is enforced in pure Go stdlib (zero
 
 | Dimension | **`capgate v0.8.0`** | **Datadog GuardDog 3.2.0** | **npm / pnpm 72h Cooldown** | **Socket.dev (Commercial)** | **Sigstore / npm Provenance** | **OSV / Snyk / `npm audit`** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Deployment Model** | Inline zero-wait HTTP proxy + CLI | Offline CLI scanner | Registry client config | Cloud SaaS + GitHub App + CLI | Registry cryptographic attestation | Advisory DB lookup |
+| **Deployment Model** | Inline HTTP proxy + CLI | Offline CLI scanner | Registry client config | Cloud SaaS + GitHub App + CLI | Registry cryptographic attestation | Advisory DB lookup |
 | **Zero-Minute CVE Patch Fast-Lane** | **Yes** (0 min if $\Delta\text{Cap}^+ = \emptyset$, two-sided OSV verified) | No (flags static caps) | **No** (blocks 72h) | Partial (manual triage) | Yes | Yes |
 | **Defeats Sleeper Updates (>72h)** | Designed to (not measured) | Partial (66%–78% recall) | **No** | Yes | **No** | Post-disclosure only |
 | **Defeats Compromised CI w/ Valid OIDC** | Designed to (not measured) | Partial | **No** | Yes | **No** | Post-disclosure only |
