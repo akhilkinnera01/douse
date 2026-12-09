@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-29
+- **Note:** Written under the project's former name, `capgate`. The command is now `douse` (for example, `douse approve`), and the default data directory is `~/.douse`.
 - **Component:** Future `internal/pypi`, `internal/pylexer`, `internal/wheel` (post-`v1.0.0`)
 
 ---

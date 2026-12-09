@@ -4,7 +4,7 @@
 >
 > The detection figures below are from the v0.8.0 run. The same harness with analyzer 21 quarantines 83 of the 100 Datadog malware archives in balanced (95% interval 74.2% to 89.8%) and 90 in strict (82.4% to 95.1%); see [BENCHMARKS.md](BENCHMARKS.md). The balanced interval now overlaps GuardDog's threat-rule interval (55.9% to 75.2%), so the non-overlapping intervals reported in section 5.2 hold for v0.8.0 only. Section 5.2 lists which samples moved.
 
-# `capgate`: Zero-Wait Structural Capability-Delta ($\Delta\text{Cap}^+$) Security Proxy for `npm` and MCP Ecosystems
+# Douse (formerly `capgate`): Structural Capability-Delta ($\Delta\text{Cap}^+$) Security Proxy for `npm` and MCP Ecosystems
 
 This report describes v0.8.0 and analyzer 6. The latency measurements for GuardDog include Python and Semgrep startup. Malware recall uses single-version archives. Phase 1 verification results are archived in [the verification history](research/VERIFICATION_HISTORY.md#phase-1-verification).
 
@@ -160,7 +160,7 @@ All benchmarks below were executed inside hardened Docker containers. Malware sa
 
 ### 5.1 Large-Scale Live npm Production Calibration (`N = 905` Consecutive Release Pairs)
 
-Executed via `capgate calibrate --packages-file bench/calibration/packages.txt --pairs 5 --concurrency 8` directly against `https://registry.npmjs.org` inside a read-only non-root container across **185 production npm packages** (utilities, HTTP clients, databases, web frameworks, React/Vue/Svelte, bundlers, linters, CLIs, test runners, and AI/MCP/cloud SDKs) with **zero JavaScript execution**.
+Executed via `douse calibrate --packages-file bench/calibration/packages.txt --pairs 5 --concurrency 8` (then named `capgate calibrate`) directly against `https://registry.npmjs.org` inside a read-only non-root container across **185 production npm packages** (utilities, HTTP clients, databases, web frameworks, React/Vue/Svelte, bundlers, linters, CLIs, test runners, and AI/MCP/cloud SDKs) with **zero JavaScript execution**.
 
 **Real-World Calibration Engineering Loop (`N = 60` → `N = 905`):**
 1. **`v0.3.0` (`N = 60`):** Caught and fixed `function-bind@1.1.2` (`prepublish`) and `uuid@14.0.1/14.0.3` (`prepare`), which never execute on registry tarball installs per `npm/arborist`.
