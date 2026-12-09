@@ -144,6 +144,17 @@ func (s *Server) tryServeFromCAS(
 	// integrity/shasum so fail-closed integrity holds identically on warm CAS hits.
 	verifiedSHA, verifiedSize, err := verifyTarballIntegrityReader(f, vm, s.cfg.FailMode == FailClosed)
 	if err != nil {
+		// A cached file that no longer hashes to its own name was damaged on
+		// disk. Remove it and treat the request as a cache miss, so that the
+		// archive is fetched, inspected and stored again, rather than failing
+		// every request for this version. An intact file that does not match
+		// the packument is a metadata conflict and still fails closed.
+		closeFile = false
+		_ = f.Close()
+		if removed, rmErr := s.cfg.Store.RemoveTarballIfDamaged(sha512Hex); rmErr == nil && removed {
+			s.logger.Warn("removed a damaged cached tarball", "pkg", pkg, "version", vm.version, "sha512", sha512Hex)
+			return tarballEvalResult{}, false, nil
+		}
 		return tarballEvalResult{}, false, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("warm cache integrity verification failed for %s@%s: %v", pkg, vm.version, err),

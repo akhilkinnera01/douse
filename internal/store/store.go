@@ -411,6 +411,39 @@ func keepIntactTarballLocked(path, norm string) (size int64, intact bool) {
 	return size, true
 }
 
+// RemoveTarballIfDamaged deletes the cached archive for sha512Hex if its bytes
+// no longer hash to sha512Hex, so that the next request fetches, inspects and
+// stores it again instead of failing on the damaged copy. It reports whether
+// it deleted the file, and leaves an intact or missing file as it is.
+func (s *Store) RemoveTarballIfDamaged(sha512Hex string) (bool, error) {
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return false, err
+	}
+	path, err := s.TarballPath(norm)
+	if err != nil {
+		return false, err
+	}
+
+	s.tarballMu.Lock()
+	defer s.tarballMu.Unlock()
+
+	size, intact := keepIntactTarballLocked(path, norm)
+	if intact {
+		return false, nil
+	}
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("store: remove damaged tarball: %w", err)
+	}
+	if s.cacheSizeKnown {
+		s.cacheBytes = max(s.cacheBytes-size, 0)
+	}
+	return true, nil
+}
+
 // OpenTarball opens the cached .tgz file for sha512Hex for bounded streaming
 // without loading the entire archive into memory, returning the open file handle
 // and its byte size. The caller must close the returned *os.File and verify

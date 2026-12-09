@@ -187,3 +187,41 @@ func TestPutTarballReplacesAFileThatDoesNotMatchItsName(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveTarballIfDamaged(t *testing.T) {
+	st, err := NewWithOptions(t.TempDir(), Options{MaxTarballCacheBytes: 1 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("tgz-cas-heal-"), 4096)
+	sha := SHA512Hex(payload)
+
+	if removed, err := st.RemoveTarballIfDamaged(sha); err != nil || removed {
+		t.Fatalf("missing file: removed=%v err=%v", removed, err)
+	}
+	path, err := st.PutTarball(sha, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := st.RemoveTarballIfDamaged(sha); err != nil || removed {
+		t.Fatalf("intact file: removed=%v err=%v", removed, err)
+	}
+	if has, err := st.HasTarball(sha); err != nil || !has {
+		t.Fatalf("intact file is gone: has=%v err=%v", has, err)
+	}
+
+	damaged := bytes.Clone(payload)
+	damaged[len(damaged)/2] ^= 0xff
+	if err := os.WriteFile(path, damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := st.RemoveTarballIfDamaged(sha); err != nil || !removed {
+		t.Fatalf("damaged file: removed=%v err=%v", removed, err)
+	}
+	if has, err := st.HasTarball(sha); err != nil || has {
+		t.Fatalf("damaged file is still there: has=%v err=%v", has, err)
+	}
+	if st.cacheBytes != 0 {
+		t.Fatalf("cacheBytes after removing the only file = %d, want 0", st.cacheBytes)
+	}
+}
