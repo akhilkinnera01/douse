@@ -1430,6 +1430,7 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 			s.auditHeadStamp = fileStatStamp{}
 			return fmt.Errorf("store: open audit log: %w", openErr)
 		}
+		statBefore, statBeforeErr := f.Stat()
 		_, writeErr := f.Write(buf.Bytes())
 		var syncErr error
 		if writeErr == nil {
@@ -1437,6 +1438,15 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 				syncErr = hook(f)
 			} else {
 				syncErr = f.Sync()
+			}
+		}
+		if (writeErr != nil || syncErr != nil) && statBeforeErr == nil {
+			// Take back what this batch wrote: its callers get an error, and
+			// a line cut short would otherwise stop every later append. A
+			// handle opened to append cannot truncate on Windows, so
+			// truncate by path.
+			if os.Truncate(path, statBefore.Size()) == nil {
+				_ = f.Sync()
 			}
 		}
 		statAfter, statAfterErr := f.Stat()
