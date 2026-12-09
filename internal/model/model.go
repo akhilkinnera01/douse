@@ -240,6 +240,11 @@ const (
 	// records that an operator cleared the OSV malware advisories on record
 	// for the version (douse clear-malware-mark).
 	DecisionMalwareMarkCleared DecisionKind = "MALWARE_MARK_CLEARED"
+	// DecisionAuditHistoryDropped is not a verdict either: the store writes
+	// an audit event with it first in a new audit log when rotation deletes
+	// the oldest retained file, so the deletion is on record (see
+	// AuditDrop).
+	DecisionAuditHistoryDropped DecisionKind = "AUDIT_HISTORY_DROPPED"
 )
 
 // PolicyDecision is the final verdict and forensic explanation produced by the policy engine.
@@ -371,6 +376,9 @@ type AuditEvent struct {
 	CacheHit          bool         `json:"cache_hit"`
 	FlowBaseline      string       `json:"flow_baseline,omitempty"`
 	FlowFindings      []string     `json:"flow_findings,omitempty"`
+	// Dropped describes the audit file rotation deleted, on an
+	// AUDIT_HISTORY_DROPPED event.
+	Dropped *AuditDrop `json:"dropped,omitempty"`
 	// Repeated is set on the record that logs refusals not logged one by
 	// one: the proxy logs a quarantine verdict once per window for the
 	// same artifact, then this record with the number of times it reached
@@ -384,4 +392,19 @@ type AuditEvent struct {
 	Truncated bool   `json:"truncated,omitempty"`
 	PrevHash  string `json:"prev_hash,omitempty"`
 	EntryHash string `json:"entry_hash,omitempty"`
+}
+
+// AuditDrop describes an audit file that rotation deleted to keep the
+// retained log within its limit.
+type AuditDrop struct {
+	// Events is the number of events the deleted file held.
+	Events int `json:"events"`
+	// Total adds the events that earlier rotations deleted and recorded.
+	Total int `json:"total"`
+	// LastHash is the entry hash of the deleted file's last event. The
+	// oldest retained event chains to it, which ties the record to the
+	// history it replaces. It is empty when that event could not be read.
+	LastHash string `json:"last_hash,omitempty"`
+	// Through is the timestamp of the deleted file's last event.
+	Through time.Time `json:"through,omitzero"`
 }

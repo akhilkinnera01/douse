@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
 )
@@ -23,12 +24,26 @@ const (
 var ErrAuditTampered = errors.New("store: audit log integrity check failed")
 
 // AuditVerifyResult summarizes the cryptographic verification of audit.jsonl.
+//
+// Valid covers the retained events only. HistoryDropped reports that older
+// events were deleted, which rotation does to keep the log within its limit.
+// DroppedEvents is the number of deleted events rotation put on record, and
+// UnrecordedDrop is set when the retained chain does not start where the
+// newest record says the deleted history ended: the events were deleted by
+// a version that wrote no record, by hand, or by tampering. OldestEvent is
+// the timestamp of the oldest retained event, and TruncatedEvents counts the
+// events whose text or lists the store cut to the line limit.
 type AuditVerifyResult struct {
-	Valid         bool   `json:"valid"`
-	TotalEvents   int    `json:"total_events"`
-	ChainedEvents int    `json:"chained_events"`
-	LegacyEvents  int    `json:"legacy_events"`
-	HeadHash      string `json:"head_hash,omitempty"`
+	Valid           bool      `json:"valid"`
+	TotalEvents     int       `json:"total_events"`
+	ChainedEvents   int       `json:"chained_events"`
+	LegacyEvents    int       `json:"legacy_events"`
+	HeadHash        string    `json:"head_hash,omitempty"`
+	HistoryDropped  bool      `json:"history_dropped"`
+	DroppedEvents   int       `json:"dropped_events"`
+	UnrecordedDrop  bool      `json:"unrecorded_drop"`
+	OldestEvent     time.Time `json:"oldest_event,omitzero"`
+	TruncatedEvents int       `json:"truncated_events"`
 }
 
 func computeAuditEntryHash(ev model.AuditEvent) (string, error) {
@@ -120,7 +135,10 @@ func validateStrippedAuditObject(stripped []byte) bool {
 // VerifyAuditChain validates the SHA-256 hash chain across all retained audit
 // files (rotated backups in oldest-to-newest order followed by audit.jsonl).
 // When no rotated backups exist, the first chained entry MUST anchor to
-// genesisAuditHash so silent prefix truncation of the active log is detected.
+// genesisAuditHash so silent prefix truncation of the active log is detected,
+// unless it is the record of a rotation that deleted the log before it.
+// With backups, it reports whether the deleted history is on record (see
+// AuditVerifyResult).
 // It reads one line at a time, so its memory does not grow with the log. When
 // it fails, the counts cover the events read before the failure.
 func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
@@ -130,13 +148,17 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 	hasRotatedBackups := s.hasRotatedAuditBackupsLocked()
 
 	res := AuditVerifyResult{Valid: true}
-	var prevHash string
+	var prevHash, anchor string
+	var lastDrop *model.AuditDrop
 	chainStarted := false
 	idx := -1
 
 	err := s.walkAuditRawLocked(func(ev model.AuditEvent, raw []byte) error {
 		idx++
 		res.TotalEvents++
+		if idx == 0 {
+			res.OldestEvent = ev.Timestamp
+		}
 		if ev.EntryHash == "" {
 			if chainStarted {
 				return fmt.Errorf("%w: unchained entry at index %d after chain started", ErrAuditTampered, idx)
@@ -150,10 +172,13 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 				return fmt.Errorf("%w: entry %d missing prev_hash", ErrAuditTampered, idx)
 			}
 			// Without rotated backups, the chain MUST begin at genesisAuditHash;
-			// accepting an arbitrary hash would hide prefix deletion.
-			if !hasRotatedBackups && ev.PrevHash != genesisAuditHash {
+			// accepting an arbitrary hash would hide prefix deletion. A log
+			// kept without backups instead starts again after each rotation
+			// with the record of the log it deleted, chained to its last event.
+			if !hasRotatedBackups && ev.PrevHash != genesisAuditHash && !recordsDeletedLog(ev) {
 				return fmt.Errorf("%w: entry %d prev_hash %s does not anchor to genesis (possible prefix truncation)", ErrAuditTampered, idx, ev.PrevHash)
 			}
+			anchor = ev.PrevHash
 		} else if ev.PrevHash != prevHash {
 			return fmt.Errorf("%w: entry %d prev_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.PrevHash, prevHash)
 		}
@@ -171,6 +196,13 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 		prevHash = rawHash
 		res.ChainedEvents++
 		res.HeadHash = rawHash
+		if ev.Truncated {
+			res.TruncatedEvents++
+		}
+		if ev.Decision == model.DecisionAuditHistoryDropped && ev.Dropped != nil {
+			drop := *ev.Dropped
+			lastDrop = &drop
+		}
 		return nil
 	})
 	if errors.Is(err, ErrAuditTampered) {
@@ -180,7 +212,30 @@ func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 	if err != nil {
 		return AuditVerifyResult{}, err
 	}
+	if lastDrop != nil {
+		res.HistoryDropped = true
+		res.DroppedEvents = lastDrop.Total
+	}
+	if chainStarted && anchor != genesisAuditHash {
+		res.HistoryDropped = true
+		// The newest record names the last event it deleted, which the oldest
+		// retained event chains to. A record that could not read that event
+		// leaves the hash empty and is taken at its word.
+		if lastDrop == nil || (lastDrop.LastHash != "" && lastDrop.LastHash != anchor) {
+			res.UnrecordedDrop = true
+		}
+	}
 	return res, nil
+}
+
+// recordsDeletedLog reports whether ev is the record a rotation without
+// backups writes first in the new log: it chains to the last event of the
+// log it deleted and names that event, unless it could not read it.
+func recordsDeletedLog(ev model.AuditEvent) bool {
+	if ev.Decision != model.DecisionAuditHistoryDropped || ev.Dropped == nil {
+		return false
+	}
+	return ev.Dropped.LastHash == "" || ev.Dropped.LastHash == ev.PrevHash
 }
 
 func (s *Store) hasRotatedAuditBackupsLocked() bool {

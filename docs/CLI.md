@@ -340,6 +340,8 @@ Displays recent events from `audit.jsonl` or cryptographically verifies the full
 douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
 ```
 
+With `--verify`, it also reports what the retained log no longer holds: where the retained history starts and how many events rotation deleted and recorded (`AUDIT_HISTORY_DROPPED` events), a warning when older events were deleted without such a record, and how many events have text or lists cut to the line limit (`"truncated": true`). It exits with an error only when the chain of the retained events fails to verify. `--json` gives the same report as `history_dropped`, `dropped_events`, `unrecorded_drop`, `oldest_event` and `truncated_events`.
+
 ---
 
 ## Verification & Benchmarking Commands

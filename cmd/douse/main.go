@@ -1511,6 +1511,7 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "Audit chain valid: %d events (%d chained, %d legacy, head=%s)\n",
 			res.TotalEvents, res.ChainedEvents, res.LegacyEvents, res.HeadHash)
+		printAuditRetention(stdout, res)
 		return nil
 	}
 
@@ -1536,10 +1537,14 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 		if len(ev.AddedCaps) > 0 {
 			caps = strings.Join(ev.AddedCaps, ",")
 		}
-		fmt.Fprintf(stdout, "%s\t%s@%s\tprev=%s\tbaseline=%s\tdecision=%s\tadded=%s\tcache_hit=%v\tlatency=%.2fms\t%s\n",
+		target := ev.Package + "@" + ev.NewVersion
+		if ev.Package == "" {
+			// Not about a package, such as the record of a rotation.
+			target = "-"
+		}
+		fmt.Fprintf(stdout, "%s\t%s\tprev=%s\tbaseline=%s\tdecision=%s\tadded=%s\tcache_hit=%v\tlatency=%.2fms\t%s\n",
 			ev.Timestamp.Format(time.RFC3339),
-			ev.Package,
-			ev.NewVersion,
+			target,
 			ev.PrevVersion,
 			ev.BaselineSource,
 			ev.Decision,
@@ -1550,6 +1555,26 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 		)
 	}
 	return nil
+}
+
+// printAuditRetention reports what the retained audit log no longer holds:
+// events rotation deleted, with or without a record, and events whose text
+// or lists were cut to the line limit.
+func printAuditRetention(w io.Writer, res store.AuditVerifyResult) {
+	if res.HistoryDropped {
+		if !res.OldestEvent.IsZero() {
+			fmt.Fprintf(w, "Retained history starts at %s; older events were deleted.\n", res.OldestEvent.UTC().Format(time.RFC3339))
+		}
+		if res.DroppedEvents > 0 {
+			fmt.Fprintf(w, "Rotation deleted %d events and recorded each deletion in the log.\n", res.DroppedEvents)
+		}
+		if res.UnrecordedDrop {
+			fmt.Fprintln(w, "Warning: the oldest retained event does not follow the deleted history on record, so events were deleted without a record: by a douse version that wrote none, by hand, or by tampering.")
+		}
+	}
+	if res.TruncatedEvents > 0 {
+		fmt.Fprintf(w, "%d events have text or lists cut to the audit line limit (marked \"truncated\").\n", res.TruncatedEvents)
+	}
 }
 
 func runBench(args []string, stdout, stderr io.Writer) error {

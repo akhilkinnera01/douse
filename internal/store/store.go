@@ -1497,7 +1497,8 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 				}
 				return errs
 			}
-			if rotErr := s.rotateAuditLocked(path); rotErr != nil {
+			record, rotErr := s.rotateAuditLocked(path)
+			if rotErr != nil {
 				s.auditHeadKnown = false
 				s.auditHeadStamp = fileStatStamp{}
 				wrapped := fmt.Errorf("store: rotate audit log: %w", rotErr)
@@ -1507,6 +1508,25 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 				return errs
 			}
 			curSize = 0
+			if record != nil {
+				// Put the deletion on record first in the new log, chained
+				// like any event, then chain this event to the record.
+				recEv, recLine, recErr := encodeAuditLine(*record, headHash)
+				if recErr == nil {
+					ev, line, recErr = encodeAuditLine(item.ev, recEv.EntryHash)
+				}
+				if recErr != nil {
+					s.auditHeadKnown = false
+					s.auditHeadStamp = fileStatStamp{}
+					for j := i; j < len(batch); j++ {
+						errs[j] = recErr
+					}
+					return errs
+				}
+				buf.Write(recLine)
+				headHash = recEv.EntryHash
+				pendingEvents = append(pendingEvents, recEv)
+			}
 		}
 
 		buf.Write(line)
@@ -1573,26 +1593,36 @@ func (s *Store) loadAuditHeadHashLocked() (string, error) {
 	return genesisAuditHash, nil
 }
 
-func (s *Store) rotateAuditLocked(activePath string) error {
+// rotateAuditLocked moves the active log to audit.jsonl.1, shifting the
+// backups up and deleting the oldest one, or deletes the active log itself
+// when MaxAuditBackups is negative. It returns the record of what it deleted,
+// unchained, for the caller to write first in the new active log, or nil
+// when it deleted no events.
+func (s *Store) rotateAuditLocked(activePath string) (*model.AuditEvent, error) {
 	backups := s.opts.MaxAuditBackups
 	if backups <= 0 {
-		return os.Remove(activePath)
+		record := s.auditDropRecordLocked(activePath, activePath, time.Now().UTC())
+		if err := os.Remove(activePath); err != nil {
+			return nil, err
+		}
+		return record, nil
 	}
 	oldest := fmt.Sprintf("%s.%d", activePath, backups)
+	record := s.auditDropRecordLocked(activePath, oldest, time.Now().UTC())
 	if err := os.Remove(oldest); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
 	for i := backups - 1; i >= 1; i-- {
 		src := fmt.Sprintf("%s.%d", activePath, i)
 		dst := fmt.Sprintf("%s.%d", activePath, i+1)
 		if err := os.Rename(src, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return nil, err
 		}
 	}
 	if err := os.Rename(activePath, activePath+".1"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
-	return nil
+	return record, nil
 }
 
 // QueryAudit reads audit.jsonl (and rotated backups) and returns up to limit
