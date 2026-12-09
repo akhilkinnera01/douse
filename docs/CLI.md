@@ -26,9 +26,11 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 
 By default, Douse stores its content-addressed cache, trust ledger, approvals, and hash-chained audit log in `~/.douse` (owner-only `0700`/`0600` permissions). If `~/.douse` does not yet exist and a legacy `~/.capgate` directory is present, Douse transparently falls back to `~/.capgate`. If **both** `~/.douse` and `~/.capgate` exist, `~/.douse` takes precedence — migrate `~/.capgate` or pass `--data-dir` explicitly (see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate)).
 
+The `~/.capgate` fallback will be removed in v2.0.0.
+
 ### Review IDs
 
-Quarantined and warned packages receive deterministic 12-hex Review IDs (`ds-<12hex>`). `douse explain` and `douse approve` accept both `ds-...` and legacy `cg-...` Review IDs as well as `<pkg>@<ver>`.
+Quarantined and warned packages receive deterministic 12-hex Review IDs (`ds-<12hex>`). `douse explain` and `douse approve` accept `ds-...` Review IDs, legacy `cg-...` Review IDs until v2.0.0, and `<pkg>@<ver>`.
 
 ---
 
