@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `douse` (formerly `capgate`) are documented in this file. The project follows [Semantic Versioning](https://semver.org/) and preserves its complete, un-squashed commit history.
+All notable changes to `douse` (formerly `capgate`) are documented in this file. The project follows [Semantic Versioning](https://semver.org/).
 
 ## [v1.2.0] - Unreleased
 
