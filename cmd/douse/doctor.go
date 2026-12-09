@@ -53,7 +53,7 @@ type npmrcRoute struct {
 }
 
 type doctorReport struct {
-	DouseVersion  string            `json:"douse_version"`
+	DouseVersion    string            `json:"douse_version"`
 	WorkingDir      string            `json:"working_dir"`
 	DataDir         string            `json:"data_dir"`
 	ActiveRegistry  string            `json:"active_registry"`
@@ -101,11 +101,11 @@ func runDoctor(args []string, stdout, stderr io.Writer) error {
 
 func collectDoctorReport(cwd, dataDir string, checkOSV bool) doctorReport {
 	rep := doctorReport{
-		DouseVersion: version,
-		WorkingDir:     cwd,
-		DataDir:        dataDir,
-		DetectedTools:  make(map[string]string),
-		AllPassed:      true,
+		DouseVersion:  version,
+		WorkingDir:    cwd,
+		DataDir:       dataDir,
+		DetectedTools: make(map[string]string),
+		AllPassed:     true,
 	}
 
 	// 1. Environment routing check (catches IDE / GUI tasks bypassing shell integration).
