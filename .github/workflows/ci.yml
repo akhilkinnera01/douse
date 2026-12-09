@@ -24,6 +24,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache: false
       - name: Verify generated benchmark tables and charts
         run: python3 bench/results/generate_charts.py --check
@@ -79,6 +80,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -142,6 +144,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache: false
       - name: Build distroless non-root container image and validate Compose
         run: |
