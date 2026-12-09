@@ -1043,9 +1043,9 @@ type jsSyntaxChecker struct {
 // control/invalid non-ASCII bytes outside strings/comments, top-level `#`
 // headings, leading `<` markup other than Annex B `<!--`, top-level JSON
 // objects `{"k":...}`, and two consecutive non-keyword identifiers on the same
-// line such as English prose in README/LICENSE). Any valid JS payload—even
+// line such as English prose in README/LICENSE). Any valid JS payload, even
 // inside .txt, .md, LICENSE, dotfiles, or .dat files containing invalid UTF-8
-// or control bytes inside comments/strings—returns true.
+// or control bytes inside comments/strings, returns true.
 func MayBeExecutableJS(src []byte) bool {
 	if len(src) == 0 {
 		return false
@@ -1577,9 +1577,9 @@ func (s *scanner) emitModule(tok Token) {
 	if s.requirePending {
 		s.requirePending = false
 		if tok.Kind == TokenPunct && tok.Value == "(" {
-			// Direct call `require(...)` — handled below by isCallOpen.
+			// Direct call `require(...)`: handled below by isCallOpen.
 		} else if tok.Kind == TokenPunct && tok.Value == "." {
-			// Property access `require.resolve` / `require.call` — inspect property next.
+			// Property access `require.resolve` / `require.call`: inspect property next.
 			s.requireDotPending = true
 		} else if s.onDynamicModule != nil {
 			// Catches `const r = require`, `const { require: r } = module`,
@@ -1617,7 +1617,7 @@ func (s *scanner) emitModule(tok Token) {
 			}
 		}
 		if s.moduleFromCall && s.onDynamicModule != nil {
-			// require("a" + expr) or require("a".concat(...)) — computed specifier.
+			// require("a" + expr) or require("a".concat(...)): computed specifier.
 			if s.moduleWantNext || !(tok.Kind == TokenPunct && (tok.Value == ")" || tok.Value == ",")) {
 				s.onDynamicModule()
 			}

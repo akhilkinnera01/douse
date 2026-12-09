@@ -443,9 +443,9 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 			if _, err := g.file.ReadAt(data, member.offset); err != nil {
 				return err
 			}
-			// Any file Node.js CommonJS could execute as JS—regardless of
+			// Any file Node.js CommonJS could execute as JS, regardless of
 			// extension (.txt, .md, LICENSE, dotfiles, .dat, .d.ts) or invalid
-			// UTF-8 / control bytes inside comments or strings—must be inspected.
+			// UTF-8 / control bytes inside comments or strings, must be inspected.
 			if lexer.MayBeExecutableJS(data) {
 				g.want(name)
 			}

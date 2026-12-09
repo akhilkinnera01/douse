@@ -148,7 +148,7 @@ func TestPutDecisionBatchDirtyKeyInheritsPersistenceError(t *testing.T) {
 		t.Fatalf("reqA err = %v, want %v", errA, injectedErr)
 	}
 	if !errors.Is(errB, injectedErr) {
-		t.Fatalf("reqB (same dirty key) err = %v, want %v — uncommitted mutation must NOT be skipped as no-op", errB, injectedErr)
+		t.Fatalf("reqB (same dirty key) err = %v, want %v: uncommitted mutation must NOT be skipped as no-op", errB, injectedErr)
 	}
 	if errC != nil {
 		t.Fatalf("reqC (untouched already-durable key) err = %v, want nil", errC)

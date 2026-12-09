@@ -232,7 +232,7 @@ func splitSimpleCommandString(s string) []string {
 // any leading-hyphen count accepted by nopt). `npm config list` and
 // `npm prefix` reject workspace flags with ENOWORKSPACES even though workspace
 // selectors do not alter default registry configuration. We drop only the
-// flag token itself—never a subsequent argument—so a following registry flag
+// flag token itself, never a subsequent argument, so a following registry flag
 // (e.g. `-w -reg https://...`) remains visible to npm's own parser.
 func isWorkspaceSelectorToken(arg string) bool {
 	if !strings.HasPrefix(arg, "-") {
