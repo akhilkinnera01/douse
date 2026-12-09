@@ -68,10 +68,13 @@ sboms:
     documents:
       - "{{ .ArtifactName }}.cdx.json"
 
+# Releases publish the tag's CHANGELOG.md entry as their notes
+# (--release-notes in release.yml). This commit list is only the fallback for a
+# run without that flag. Do not set disable: true, which also drops the notes
+# passed with --release-notes.
 changelog:
+  use: git
   sort: asc
   filters:
     exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
+      - "^Merge "
