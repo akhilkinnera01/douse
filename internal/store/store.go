@@ -1040,10 +1040,6 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 	return nil, ErrNotFound
 }
 
-func (s *Store) loadLatestIndexLocked() (map[string]string, error) {
-	return s.readLatestIndexFromDisk(filepath.Join(s.baseDir, latestIndexFile))
-}
-
 func (s *Store) readLatestIndexFromDisk(path string) (map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
