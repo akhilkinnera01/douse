@@ -1393,6 +1393,7 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 	}
 	var headHash string
 	var curSize int64
+	var needsLineBreak bool
 	if s.auditHeadKnown && s.auditHeadStamp.matches(fi, statErr) {
 		headHash = s.auditHeadHash
 		if statErr == nil && fi != nil {
@@ -1402,6 +1403,9 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 		// CG-05: Fail closed on any audit log read/parse error instead of silently
 		// resetting to genesisAuditHash.
 		headHash, err = s.loadAuditHeadHashLocked()
+		if err == nil {
+			needsLineBreak, err = auditFileNeedsLineBreak(path)
+		}
 		if err != nil {
 			s.auditHeadKnown = false
 			s.auditHeadStamp = fileStatStamp{}
@@ -1419,6 +1423,11 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 	var buf bytes.Buffer
 	var pendingEvents []model.AuditEvent
 	var pendingIdx []int
+	if needsLineBreak {
+		// The last event is complete but a write cut short before its line
+		// break; end its line before the next one.
+		buf.WriteByte('\n')
+	}
 
 	flushSegment := func() error {
 		if buf.Len() == 0 {

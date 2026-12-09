@@ -65,3 +65,41 @@ func TestFailedAuditWriteIsTakenBack(t *testing.T) {
 		t.Fatalf("VerifyAuditChain() = (%+v, %v), want 4 valid events", res, err)
 	}
 }
+
+func mustOpenStore(t *testing.T, dir string) *Store {
+	t.Helper()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestAppendAfterACompleteEventWithoutItsLineBreak(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendTailEvents(t, s, 3)
+	path := filepath.Join(dir, auditFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A write cut short just before the line break leaves a complete event.
+	if err := os.WriteFile(path, bytes.TrimSuffix(raw, []byte{'\n'}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := mustOpenStore(t, dir)
+	if res, err := reopened.VerifyAuditChain(); err != nil || res.ChainedEvents != 3 {
+		t.Fatalf("VerifyAuditChain() = (%+v, %v), want 3 valid events", res, err)
+	}
+	appendTailEvents(t, reopened, 1)
+	if res, err := reopened.VerifyAuditChain(); err != nil || res.ChainedEvents != 4 {
+		t.Fatalf("VerifyAuditChain() after the next append = (%+v, %v), want 4 valid events", res, err)
+	}
+}
