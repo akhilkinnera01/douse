@@ -90,6 +90,14 @@ const (
 	// fallbackFailureLimit is how many /v1/query calls in a row may fail
 	// before the rest of a fallback is failed without being sent.
 	fallbackFailureLimit = batchHydrateWorkers
+	// batchUnsupportedBackoff is how long the client sends no batch after
+	// the endpoint answered as if it did not implement /v1/querybatch: a
+	// 404, 405 or 501, or a response without results.
+	batchUnsupportedBackoff = 10 * time.Minute
+	// batchFailureBackoff is how long the client sends no batch after one
+	// failed in any other way, so that a struggling endpoint does not cost
+	// every later batch a wasted round trip or timeout before its fallback.
+	batchFailureBackoff = 30 * time.Second
 )
 
 // PackageVersion identifies one npm package release for batch OSV queries.
@@ -344,12 +352,11 @@ func (c *Client) microBatchDelay() time.Duration {
 // lookupMicroBatched coalesces concurrent live Lookup calls over a brief window
 // into a single /v1/querybatch request, hydrating every package with findings
 // or a continuation token via /v1/query. Single isolated lookups (< 4 keys)
-// skip /v1/querybatch and use /v1/query directly. If the endpoint does not
-// implement /v1/querybatch (404/405/501 or a response without a "results"
-// array), the client falls back permanently to /v1/query so fail-closed checks
-// and legacy mock servers keep working. A batch that fails in any other way
-// falls back to /v1/query for each of its packages (see fetch). No results
-// are persisted to disk and errors are never cached.
+// skip /v1/querybatch and use /v1/query directly. A batch that fails falls
+// back to /v1/query for each of its packages, and the client then sends no
+// batch for a while (see fetch and queryBatches), so an endpoint that does
+// not implement /v1/querybatch still answers every lookup and is tried again
+// later. No results are persisted to disk and errors are never cached.
 func (c *Client) lookupMicroBatched(ctx context.Context, pkg, version string) (Advisories, error) {
 	if err := ctx.Err(); err != nil {
 		return Advisories{}, err
@@ -472,23 +479,23 @@ func (c *Client) runMicroBatchCollector(fullCh chan struct{}) {
 }
 
 // fetch looks up every release in items and calls resolve exactly once for
-// each. With at least minBatch items, and the batch endpoint not known to be
-// unsupported, it asks /v1/querybatch first, a chunk at a time: a release the
-// batch reports clean is cached and resolved at once, and only a release with
-// a reported advisory or a continuation token is hydrated through /v1/query,
-// so that alias resolution, pagination, ValidID filtering and the
-// MaxListedIDs bounds are exactly those of Lookup. A chunk that fails for any
-// reason (a transport error, a status other than 200, an undecodable or
-// oversized body, a response without results or with the wrong number of
-// them) does not fail its releases: they and every release in a later chunk
-// are queried one by one through /v1/query instead, so that one bad batch
-// cannot turn into a lookup error, and so a skipped malware check, for every
-// release it carried. Each release then succeeds or fails on its own query.
-// At most workers single queries run at once.
+// each. With at least minBatch items, and batches not backed off, it asks
+// /v1/querybatch first, a chunk at a time: a release the batch reports clean
+// is cached and resolved at once, and only a release with a reported advisory
+// or a continuation token is hydrated through /v1/query, so that alias
+// resolution, pagination, ValidID filtering and the MaxListedIDs bounds are
+// exactly those of Lookup. A chunk that fails for any reason (a transport
+// error, a status other than 200, an undecodable or oversized body, a response
+// without results or with the wrong number of them) does not fail its
+// releases: they and every release in a later chunk are queried one by one
+// through /v1/query instead, so that one bad batch cannot turn into a lookup
+// error, and so a skipped malware check, for every release it carried. Each
+// release then succeeds or fails on its own query. At most workers single
+// queries run at once.
 func (c *Client) fetch(ctx context.Context, items []PackageVersion, minBatch, workers int, resolve resolveFunc) {
 	var jobs []pendingHydration
 	rest := items
-	if len(items) >= minBatch && !c.batchUnsupported.Load() {
+	if len(items) >= minBatch && c.batchAvailable() {
 		jobs, rest = c.queryBatches(ctx, items, resolve)
 	}
 	for _, pv := range rest {
@@ -501,9 +508,10 @@ func (c *Client) fetch(ctx context.Context, items []PackageVersion, minBatch, wo
 // caches and resolves each release the batch reports clean, and returns the
 // releases to hydrate together with the releases it could not ask about: the
 // items of the first chunk that failed and of every chunk after it. A
-// response without results means the endpoint does not implement
-// /v1/querybatch, as a 404, 405 or 501 does, and batching is turned off for
-// the client.
+// failed chunk also stops the client from sending batches for a while (see
+// backOffBatch): for batchUnsupportedBackoff when the response had no results
+// or a 404, 405 or 501 status, as from an endpoint that does not implement
+// /v1/querybatch, and for batchFailureBackoff otherwise.
 func (c *Client) queryBatches(ctx context.Context, items []PackageVersion, resolve resolveFunc) (hydrate []pendingHydration, unasked []PackageVersion) {
 	for start := 0; start < len(items); start += maxBatchQueries {
 		chunk := items[start:min(start+maxBatchQueries, len(items))]
@@ -519,7 +527,9 @@ func (c *Client) queryBatches(ctx context.Context, items []PackageVersion, resol
 		}
 		if err != nil {
 			if errors.Is(err, errBatchUnsupported) {
-				c.batchUnsupported.Store(true)
+				c.backOffBatch(batchUnsupportedBackoff)
+			} else {
+				c.backOffBatch(batchFailureBackoff)
 			}
 			return hydrate, items[start:]
 		}
@@ -611,4 +621,21 @@ func deliverBatchResult(list []*batchWaiter, adv Advisories, err error) {
 // hasFindings reports whether adv lists or counts any advisory.
 func (a Advisories) hasFindings() bool {
 	return len(a.Malware) > 0 || a.MalwareOmitted > 0 || len(a.Vulns) > 0 || a.VulnsOmitted > 0
+}
+
+// batchAvailable reports whether /v1/querybatch may be tried now.
+func (c *Client) batchAvailable() bool {
+	return c.now().UnixNano() >= c.batchRetryAt.Load()
+}
+
+// backOffBatch stops the client from sending batches for d. A backoff
+// already running that ends later is kept.
+func (c *Client) backOffBatch(d time.Duration) {
+	until := c.now().Add(d).UnixNano()
+	for {
+		cur := c.batchRetryAt.Load()
+		if cur >= until || c.batchRetryAt.CompareAndSwap(cur, until) {
+			return
+		}
+	}
 }

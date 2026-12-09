@@ -311,8 +311,8 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		if queryHits.Load() != 4 {
 			t.Fatalf("expected 4 fallback /v1/query calls, got %d (batchHits=%d)", queryHits.Load(), batchHits.Load())
 		}
-		if !client.batchUnsupported.Load() {
-			t.Fatalf("expected client to remember querybatch is unsupported after 404")
+		if wait := time.Until(time.Unix(0, client.batchRetryAt.Load())); wait <= batchFailureBackoff {
+			t.Fatalf("expected the client to stop batching for %v after a 404, got %v", batchUnsupportedBackoff, wait)
 		}
 	})
 
@@ -365,7 +365,7 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("result count mismatch falls back to /v1/query without disabling querybatch", func(t *testing.T) {
+	t.Run("result count mismatch falls back to /v1/query and backs off briefly", func(t *testing.T) {
 		var queryHits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -396,8 +396,8 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		if got := queryHits.Load(); got != 4 {
 			t.Fatalf("expected each lookup answered by /v1/query, got %d calls", got)
 		}
-		if client.batchUnsupported.Load() {
-			t.Fatal("count mismatch must not permanently disable querybatch")
+		if wait := time.Until(time.Unix(0, client.batchRetryAt.Load())); wait > batchFailureBackoff {
+			t.Fatalf("a mismatched batch should stop batching for at most %v, got %v", batchFailureBackoff, wait)
 		}
 	})
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -117,6 +118,8 @@ func TestClient_LookupBatch_FallsBackToSingleQueriesWhenABatchFails(t *testing.T
 			}
 			srv := f.start(t)
 			client := NewClient(Options{BaseURL: srv.URL, Timeout: 300 * time.Millisecond})
+			now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+			client.now = func() time.Time { return now }
 			pkgs := []PackageVersion{{Package: "a", Version: "1.0.0"}, {Package: "b", Version: "1.0.0"}, {Package: "c", Version: "1.0.0"}}
 
 			res, err := client.LookupBatch(context.Background(), pkgs)
@@ -135,8 +138,12 @@ func TestClient_LookupBatch_FallsBackToSingleQueriesWhenABatchFails(t *testing.T
 			if b, s := f.batchCalls.Load(), f.singleCalls.Load(); b != 1 || s != 3 {
 				t.Fatalf("expected 1 batch and 3 single queries, got %d and %d", b, s)
 			}
-			if got := client.batchUnsupported.Load(); got != tc.unsupported {
-				t.Fatalf("batchUnsupported = %v, want %v", got, tc.unsupported)
+			backoff := batchFailureBackoff
+			if tc.unsupported {
+				backoff = batchUnsupportedBackoff
+			}
+			if got, want := time.Unix(0, client.batchRetryAt.Load()), now.Add(backoff); !got.Equal(want) {
+				t.Fatalf("batches resume at %v, want %v (a %v backoff)", got.UTC(), want, backoff)
 			}
 
 			// The single answers are complete, so they are cached.
@@ -248,5 +255,75 @@ func TestClient_LookupBatch_OutageStopsTheFallbackEarly(t *testing.T) {
 		if _, ok := client.getCached(pv.Key()); ok {
 			t.Fatalf("%s must not be cached", pv.Key())
 		}
+	}
+}
+
+// testClock is a settable clock for Client.now.
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *testClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// A batch endpoint that failed is left alone for its backoff and then tried
+// again, never given up on for the life of the client.
+func TestClient_BatchEndpointIsTriedAgainAfterItsBackoff(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		backoff time.Duration
+	}{
+		{name: "unsupported", status: http.StatusNotFound, backoff: batchUnsupportedBackoff},
+		{name: "failed", status: http.StatusBadGateway, backoff: batchFailureBackoff},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeOSV{}
+			f.batch = func(w http.ResponseWriter, _ *http.Request, queries []queryRequest) {
+				if f.batchCalls.Load() == 1 {
+					w.WriteHeader(tc.status)
+					return
+				}
+				writeCleanBatch(w, len(queries))
+			}
+			srv := f.start(t)
+			clock := &testClock{now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+			client := NewClient(Options{BaseURL: srv.URL, Timeout: 2 * time.Second, CacheTTL: 24 * time.Hour})
+			client.now = clock.Now
+
+			lookup := func(prefix string) {
+				t.Helper()
+				res, err := client.LookupBatch(context.Background(), packageVersions(5, prefix+"-%d"))
+				if err != nil || len(res) != 5 {
+					t.Fatalf("LookupBatch(%s) = %d answers, %v", prefix, len(res), err)
+				}
+			}
+			counts := func(wantBatch, wantSingle int32) {
+				t.Helper()
+				if b, s := f.batchCalls.Load(), f.singleCalls.Load(); b != wantBatch || s != wantSingle {
+					t.Fatalf("got %d batch and %d single queries, want %d and %d", b, s, wantBatch, wantSingle)
+				}
+			}
+
+			lookup("first") // the batch fails and its packages are queried singly
+			counts(1, 5)
+			clock.Advance(tc.backoff - time.Second)
+			lookup("during") // still backed off: single queries only
+			counts(1, 10)
+			clock.Advance(time.Second)
+			lookup("after") // the backoff is over: one batch again
+			counts(2, 10)
+		})
 	}
 }

@@ -92,12 +92,12 @@ type Client struct {
 	mu    sync.RWMutex
 	cache map[string]cacheEntry
 
-	batchUnsupported atomic.Bool
-	batchMu          sync.Mutex
-	batchQueue       []*batchWaiter
-	batchScheduled   bool
-	batchFull        chan struct{}
-	inflight         map[string]*inflightLookup
+	batchRetryAt   atomic.Int64 // UnixNano before which /v1/querybatch is not tried
+	batchMu        sync.Mutex
+	batchQueue     []*batchWaiter
+	batchScheduled bool
+	batchFull      chan struct{}
+	inflight       map[string]*inflightLookup
 
 	httpRequests atomic.Int64
 	cacheHits    atomic.Int64
@@ -205,7 +205,7 @@ func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, e
 			return Advisories{}, ctx.Err()
 		}
 	}
-	if c.batchUnsupported.Load() {
+	if !c.batchAvailable() {
 		return c.lookupSingle(ctx, pkg, version)
 	}
 	return c.lookupMicroBatched(ctx, pkg, version)
