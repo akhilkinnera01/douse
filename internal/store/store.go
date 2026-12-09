@@ -6,6 +6,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/hex"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/semver"
 )
 
 // ErrNotFound is returned when a requested tarball, fingerprint, approval, or
@@ -965,7 +967,7 @@ func (s *Store) GetVersionSHA512(pkg, version string) (string, error) {
 }
 
 // GetPrevFingerprint finds the most recent strictly older previously indexed
-// version of pkg (compareSemver(ver, currentVersion) < 0) excluding any version
+// version of pkg (semver.Compare(ver, currentVersion) < 0) excluding any version
 // marked QUARANTINED or REVOKED in the durable decision ledger.
 func (s *Store) GetPrevFingerprint(pkg, currentVersion string) (*model.Fingerprint, error) {
 	return s.getPrevFingerprint(pkg, currentVersion, false, nil)
@@ -1006,7 +1008,7 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 				continue
 			}
 			// CG-02: Predecessor must be strictly older than currentVersion.
-			if currentVersion != "" && compareSemver(item.version, currentVersion) >= 0 {
+			if currentVersion != "" && semver.Compare(item.version, currentVersion) >= 0 {
 				continue
 			}
 			k := pkgVersionKey(pkg, item.version)
@@ -1034,7 +1036,7 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 	}
 
 	sort.Slice(matches, func(i, j int) bool {
-		return compareSemver(matches[i].version, matches[j].version) > 0
+		return compareVersions(matches[i].version, matches[j].version) > 0
 	})
 
 	for _, m := range matches {
@@ -1211,7 +1213,7 @@ func (s *Store) ListApprovals() ([]model.ApprovalRecord, error) {
 		if out[i].Package != out[j].Package {
 			return out[i].Package < out[j].Package
 		}
-		return out[i].Version < out[j].Version
+		return compareVersions(out[i].Version, out[j].Version) < 0
 	})
 	return out, nil
 }
@@ -1703,6 +1705,12 @@ func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
 
 func pkgVersionKey(pkg, version string) string {
 	return pkg + "@" + version
+}
+
+// compareVersions orders versions by precedence and breaks ties by byte order,
+// so that sorted lists do not depend on map iteration order.
+func compareVersions(a, b string) int {
+	return cmp.Or(semver.Compare(a, b), strings.Compare(a, b))
 }
 
 // compareSemver compares two version strings (major.minor.patch with optional

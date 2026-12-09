@@ -404,7 +404,7 @@ func (s *Store) ListDecisions() ([]model.DecisionRecord, error) {
 		if out[i].Package != out[j].Package {
 			return out[i].Package < out[j].Package
 		}
-		return compareSemver(out[i].Version, out[j].Version) < 0
+		return compareVersions(out[i].Version, out[j].Version) < 0
 	})
 	return out, nil
 }
@@ -511,7 +511,7 @@ func buildMalwareByPkg(decisions map[string]model.DecisionRecord) map[string][]s
 		}
 	}
 	for _, vers := range byPkg {
-		sort.Slice(vers, func(i, j int) bool { return compareSemver(vers[i], vers[j]) < 0 })
+		slices.SortFunc(vers, compareVersions)
 	}
 	return byPkg
 }
@@ -555,7 +555,7 @@ func (s *Store) refreshMalwarePackagesLocked(modifiedKeys, pkgs []string) {
 	}
 	for p := range need {
 		if vers := s.decisionsMalwareByPkg[p]; len(vers) > 1 {
-			sort.Slice(vers, func(i, j int) bool { return compareSemver(vers[i], vers[j]) < 0 })
+			slices.SortFunc(vers, compareVersions)
 		}
 	}
 }
