@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1684,77 +1683,4 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 			Results: results,
 		}},
 	}
-}
-
-// cmpSemver compares two semantic versions according to SemVer 2.0.0 core +
-// prerelease precedence (1.0.0-alpha.1 < 1.0.0-alpha.2 < 1.0.0-beta < 1.0.0).
-func cmpSemver(a, b string) int {
-	pa, preA := parseSemver(a)
-	pb, preB := parseSemver(b)
-	for i := 0; i < 3; i++ {
-		if pa[i] != pb[i] {
-			if pa[i] < pb[i] {
-				return -1
-			}
-			return 1
-		}
-	}
-	if preA == "" && preB == "" {
-		return 0
-	}
-	if preA == "" {
-		return 1 // release > prerelease
-	}
-	if preB == "" {
-		return -1
-	}
-	partsA := strings.Split(preA, ".")
-	partsB := strings.Split(preB, ".")
-	for i := 0; i < len(partsA) && i < len(partsB); i++ {
-		if partsA[i] == partsB[i] {
-			continue
-		}
-		na, errA := strconv.Atoi(partsA[i])
-		nb, errB := strconv.Atoi(partsB[i])
-		switch {
-		case errA == nil && errB == nil:
-			if na < nb {
-				return -1
-			}
-			return 1
-		case errA == nil:
-			return -1 // numeric identifiers always have lower precedence than non-numeric
-		case errB == nil:
-			return 1
-		default:
-			return strings.Compare(partsA[i], partsB[i])
-		}
-	}
-	if len(partsA) != len(partsB) {
-		if len(partsA) < len(partsB) {
-			return -1
-		}
-		return 1
-	}
-	return 0
-}
-
-func parseSemver(v string) ([3]int, string) {
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if idx := strings.IndexByte(v, '+'); idx >= 0 {
-		v = v[:idx] // build metadata does not affect precedence
-	}
-	var pre string
-	if idx := strings.IndexByte(v, '-'); idx >= 0 {
-		pre = v[idx+1:]
-		v = v[:idx]
-	}
-	parts := strings.Split(v, ".")
-	var core [3]int
-	for i := 0; i < len(parts) && i < 3; i++ {
-		if n, err := strconv.Atoi(parts[i]); err == nil {
-			core[i] = n
-		}
-	}
-	return core, pre
 }

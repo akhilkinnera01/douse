@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -476,26 +475,4 @@ func selectRecentStableVersions(versions map[string]registryVersion, count int) 
 		stable = stable[len(stable)-count:]
 	}
 	return slices.Clone(stable)
-}
-
-func compareCalSemver(a, b string) int {
-	ap := strings.Split(strings.TrimPrefix(a, "v"), ".")
-	bp := strings.Split(strings.TrimPrefix(b, "v"), ".")
-	n := max(len(ap), len(bp))
-	for i := range n {
-		var ai, bi int
-		if i < len(ap) {
-			ai, _ = strconv.Atoi(ap[i])
-		}
-		if i < len(bp) {
-			bi, _ = strconv.Atoi(bp[i])
-		}
-		if ai != bi {
-			if ai < bi {
-				return -1
-			}
-			return 1
-		}
-	}
-	return strings.Compare(a, b)
 }

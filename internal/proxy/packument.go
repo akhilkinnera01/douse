@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -695,76 +694,6 @@ func preferenceRank(v string) int {
 		return 2
 	case semver.IsPrerelease(v):
 		return 1
-	}
-	return 0
-}
-
-func isPrerelease(v string) bool {
-	core, _, _ := strings.Cut(strings.TrimPrefix(v, "v"), "+")
-	_, pre, hasPre := strings.Cut(core, "-")
-	return hasPre && pre != ""
-}
-
-// compareSemver compares two semver-like version strings, returning >0 if a > b,
-// <0 if a < b, and 0 if equal.
-func compareSemver(a, b string) int {
-	aCore, aPre, _ := strings.Cut(strings.TrimPrefix(a, "v"), "-")
-	bCore, bPre, _ := strings.Cut(strings.TrimPrefix(b, "v"), "-")
-
-	aCore, _, _ = strings.Cut(aCore, "+")
-	bCore, _, _ = strings.Cut(bCore, "+")
-
-	aParts := strings.Split(aCore, ".")
-	bParts := strings.Split(bCore, ".")
-	maxLen := len(aParts)
-	if len(bParts) > maxLen {
-		maxLen = len(bParts)
-	}
-
-	for i := range maxLen {
-		var av, bv int
-		var aErr, bErr error
-		if i < len(aParts) {
-			av, aErr = strconv.Atoi(aParts[i])
-		}
-		if i < len(bParts) {
-			bv, bErr = strconv.Atoi(bParts[i])
-		}
-		if aErr != nil || bErr != nil {
-			var as, bs string
-			if i < len(aParts) {
-				as = aParts[i]
-			}
-			if i < len(bParts) {
-				bs = bParts[i]
-			}
-			if as != bs {
-				if as > bs {
-					return 1
-				}
-				return -1
-			}
-			continue
-		}
-		if av != bv {
-			if av > bv {
-				return 1
-			}
-			return -1
-		}
-	}
-
-	if aPre == "" && bPre != "" {
-		return 1
-	}
-	if aPre != "" && bPre == "" {
-		return -1
-	}
-	if aPre > bPre {
-		return 1
-	}
-	if aPre < bPre {
-		return -1
 	}
 	return 0
 }
