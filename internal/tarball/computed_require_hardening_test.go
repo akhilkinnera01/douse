@@ -268,6 +268,7 @@ func TestOversizedTextAndSpoofedAssetsFailClosed(t *testing.T) {
 	realOgg := append([]byte{'O', 'g', 'g', 'S', 0x00, 0x02}, bytes.Repeat([]byte{0x00}, 8192)...)
 	realID3 := append([]byte{'I', 'D', '3', 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, bytes.Repeat([]byte{0x00}, 8192)...)
 	realMP4 := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{0x00}, 8192)...)
+	realAVIF := append([]byte{0x00, 0x00, 0x00, 0x1c, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f'}, bytes.Repeat([]byte{0x00}, 8192)...)
 	realPDF := append([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), bytes.Repeat([]byte("0"), 8192)...)
 
 	for _, tc := range []struct {
@@ -313,7 +314,10 @@ func TestOversizedTextAndSpoofedAssetsFailClosed(t *testing.T) {
 		{"oversized_real_otf_allowed", "package/real.otf", realOtf, false},
 		{"oversized_real_ogg_allowed", "package/real.ogg", realOgg, false},
 		{"oversized_real_mp3_allowed", "package/real.mp3", realID3, false},
-		{"oversized_real_mp4_allowed", "package/real.mp4", realMP4, false},
+		// MP4 and AVIF start with a box size the publisher chooses freely, so
+		// no oversized one is accepted.
+		{"oversized_real_mp4_fails_closed", "package/real.mp4", realMP4, true},
+		{"oversized_real_avif_fails_closed", "package/real.avif", realAVIF, true},
 		{"oversized_real_pdf_allowed", "package/real.pdf", realPDF, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

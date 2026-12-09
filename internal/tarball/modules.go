@@ -53,6 +53,10 @@ type moduleGraph struct {
 //   - Binary media, font, and PDF formats must match real container/header
 //     fields AND hit a V8-fatal syntax byte before any comment, string,
 //     template, shebang, or line terminator can open.
+//
+// MP4 and AVIF are not accepted: their first four bytes are a box size the
+// publisher chooses freely, so nothing fixed stands before the bytes that
+// decide how V8 reads the file.
 func isOversizedSafeAsset(_ string, ext string, head []byte, totalSize int64) bool {
 	switch ext {
 	case ".map", ".tsbuildinfo":
@@ -96,8 +100,6 @@ func isOversizedSafeAsset(_ string, ext string, head []byte, totalSize int64) bo
 		return bytes.HasPrefix(head, []byte{0x00, 0x01, 0x00, 0x00}) && hasFatalJSSyntaxPrefix(head)
 	case ".otf":
 		return len(head) >= 12 && bytes.HasPrefix(head, []byte("OTTO")) && hasFatalJSSyntaxPrefix(head)
-	case ".mp4", ".avif":
-		return len(head) >= 12 && bytes.Equal(head[4:8], []byte("ftyp")) && hasFatalJSSyntaxPrefix(head)
 	case ".webm":
 		return bytes.HasPrefix(head, []byte{0x1a, 0x45, 0xdf, 0xa3}) && hasFatalJSSyntaxPrefix(head)
 	case ".ogg":
