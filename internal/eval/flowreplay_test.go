@@ -24,11 +24,21 @@ func TestFlowReplayMirrors(t *testing.T) {
 			if !rep.AllPassed || rep.ErrorCount != 0 {
 				t.Fatalf("replay failed:\n%s", FormatReplayMarkdown(rep))
 			}
-			wantDetected := 7
-			if mode == flowdiff.ModeEnforce {
-				wantDetected = 10
+			// The base suite's incidents are caught in every mode; the three
+			// reuse mirrors only under enforce.
+			baseIncidents, baseBenign := 0, 0
+			for _, sc := range buildReplayScenarios() {
+				if sc.benignControl {
+					baseBenign++
+				} else {
+					baseIncidents++
+				}
 			}
-			if rep.IncidentTotal != 10 || rep.BenignTotal != 6 || rep.IncidentDetected != wantDetected || rep.BenignAllowed != 6 {
+			wantDetected := baseIncidents
+			if mode == flowdiff.ModeEnforce {
+				wantDetected = baseIncidents + 3
+			}
+			if rep.IncidentTotal != baseIncidents+3 || rep.BenignTotal != baseBenign+1 || rep.IncidentDetected != wantDetected || rep.BenignAllowed != baseBenign+1 {
 				t.Fatalf("incident %d/%d, benign %d/%d", rep.IncidentDetected, rep.IncidentTotal, rep.BenignAllowed, rep.BenignTotal)
 			}
 			seen := 0
