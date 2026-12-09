@@ -88,7 +88,8 @@ jobs:
           make build
           mkdir -p /tmp/douse-smoke && cd /tmp/douse-smoke
           npm init -y
-          "${GITHUB_WORKSPACE}/bin/douse" run --profile strict --data-dir /tmp/douse-data -- npm install --ignore-scripts lodash zod axios
+          # Pin the top-level releases so a new release of one cannot change the result.
+          "${GITHUB_WORKSPACE}/bin/douse" run --profile strict --data-dir /tmp/douse-data -- npm install --ignore-scripts lodash@4.18.1 zod@4.6.7 axios@1.22.0
           "${GITHUB_WORKSPACE}/bin/douse" audit --data-dir /tmp/douse-data --limit 20
           verify_json=$("${GITHUB_WORKSPACE}/bin/douse" audit --data-dir /tmp/douse-data --verify --json)
           echo "$verify_json"
