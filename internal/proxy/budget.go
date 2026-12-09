@@ -229,30 +229,6 @@ func inspectionReservation(compressed int, st tarball.Stats) int64 {
 		outputs
 }
 
-// stagedArchive holds verified bytes on disk across changes of reservation.
-type stagedArchive struct {
-	*os.File
-	size int
-}
-
-func stageArchive(dir string, data []byte) (*stagedArchive, error) {
-	f, err := os.CreateTemp(dir, ".inspection-*.tgz")
-	if err != nil {
-		return nil, err
-	}
-	archive := &stagedArchive{File: f, size: len(data)}
-	if _, err := f.Write(data); err != nil {
-		archive.remove()
-		return nil, err
-	}
-	return archive, nil
-}
-
-func (a *stagedArchive) remove() {
-	a.Close()
-	os.Remove(a.Name())
-}
-
 func cleanupStaleTempFiles(dir string, maxAge time.Duration, logger *slog.Logger) {
 	if dir == "" {
 		return
@@ -297,21 +273,13 @@ func (s *Server) minInFlightHintMB(requiredArchiveBytes int64) int64 {
 	return (total + mib - 1) / mib
 }
 
-// reserveInspection charges the in-flight budget for inspecting tgz, the
-// downloaded tarball of pkg@version, and returns the release. It first
-// charges for a scan of the archive, which tells what inspection will hold,
-// then trades that charge for the inspection's, never holding one while
+// reserveInspectionStaged charges the in-flight budget for inspecting
+// archive, the downloaded tarball of pkg@version, and returns the release. It
+// first charges for a scan of the archive, which tells what inspection will
+// hold, then trades that charge for the inspection's, never holding one while
 // waiting for the other. An archive the scan rejects, such as one over the
 // token limits, fails as Inspect would fail it, without being inspected.
 // Errors are *httpStatusError.
-func (s *Server) reserveInspection(ctx context.Context, pkg, version, digest string, archive *stagedArchive) (func(), error) {
-	staged := &StagedTarball{
-		file: archive.File,
-		size: int64(archive.size),
-	}
-	return s.reserveInspectionStaged(ctx, pkg, version, digest, staged)
-}
-
 func (s *Server) reserveInspectionStaged(ctx context.Context, pkg, version, digest string, archive *StagedTarball) (func(), error) {
 	saturated := func(err error) error {
 		return &httpStatusError{
