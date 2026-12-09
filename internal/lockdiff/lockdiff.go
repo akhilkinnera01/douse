@@ -12,7 +12,6 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -440,109 +439,116 @@ type rawLockV1Dep struct {
 	Dependencies map[string]rawLockV1Dep `json:"dependencies"`
 }
 
-// The lockfile is read with exact keys, as npm reads it with JSON.parse.
-// Struct decoding with encoding/json matches keys case-insensitively, so a
-// "Resolved" or "Link" key overrode the "resolved" or "link" member npm
-// installs from, and a trailing "Packages": null hid every entry. npm never
-// writes a key twice, and readers disagree on which copy of a repeated key
-// wins, so a repeated key fails the parse.
-
-func (lf *rawLockfile) UnmarshalJSON(data []byte) error {
-	return jsonobj.UniqueMembers(data, func(key string, value []byte) error {
+// decodeLockfile reads a lockfile with exact keys, as npm reads it with
+// JSON.parse. Struct decoding with encoding/json matches keys
+// case-insensitively, so a "Resolved" or "Link" key overrode the "resolved"
+// or "link" member npm installs from, and a trailing "Packages": null hid
+// every entry. npm never writes a key twice, and readers disagree on which
+// copy of a repeated key wins, so a repeated key fails the parse.
+//
+// The lockfile is read in one pass, so a v1 lockfile's nested dependencies
+// cost no more to read than a flat one.
+func decodeLockfile(data []byte) (rawLockfile, error) {
+	var lf rawLockfile
+	d := jsonobj.NewDecoder(data)
+	if _, err := d.Object(func(key string) error {
 		switch key {
 		case "name":
-			return json.Unmarshal(value, &lf.Name)
+			return d.String(&lf.Name)
 		case "lockfileVersion":
-			return json.Unmarshal(value, &lf.LockfileVersion)
+			return d.Int(&lf.LockfileVersion)
 		case "packages":
-			return unmarshalLockMap(value, &lf.Packages)
+			return readLockMap(d, &lf.Packages, readLockPkg)
 		case "dependencies":
-			return unmarshalLockMap(value, &lf.Dependencies)
+			return readLockMap(d, &lf.Dependencies, readLockV1Dep)
 		}
-		return nil
-	})
+		return d.Skip()
+	}); err != nil {
+		return rawLockfile{}, err
+	}
+	return lf, d.End()
 }
 
-func (p *rawLockPkg) UnmarshalJSON(data []byte) error {
-	return jsonobj.UniqueMembers(data, func(key string, value []byte) error {
+func readLockPkg(d *jsonobj.Decoder, p *rawLockPkg) error {
+	_, err := d.Object(func(key string) error {
 		switch key {
 		case "name":
-			return json.Unmarshal(value, &p.Name)
+			return d.String(&p.Name)
 		case "version":
-			return json.Unmarshal(value, &p.Version)
+			return d.String(&p.Version)
 		case "resolved":
-			return json.Unmarshal(value, &p.Resolved)
+			return d.String(&p.Resolved)
 		case "integrity":
-			return json.Unmarshal(value, &p.Integrity)
+			return d.String(&p.Integrity)
 		case "hasInstallScript":
-			return json.Unmarshal(value, &p.HasInstallScript)
+			return d.Bool(&p.HasInstallScript)
 		case "dev":
-			return json.Unmarshal(value, &p.Dev)
+			return d.Bool(&p.Dev)
 		case "optional":
-			return json.Unmarshal(value, &p.Optional)
+			return d.Bool(&p.Optional)
 		case "link":
-			return json.Unmarshal(value, &p.Link)
+			return d.Bool(&p.Link)
 		case "dependencies":
-			return unmarshalLockMap(value, &p.Dependencies)
+			return readLockMap(d, &p.Dependencies, readLockString)
 		case "optionalDependencies":
-			return unmarshalLockMap(value, &p.OptionalDependencies)
+			return readLockMap(d, &p.OptionalDependencies, readLockString)
 		case "devDependencies":
-			return unmarshalLockMap(value, &p.DevDependencies)
+			return readLockMap(d, &p.DevDependencies, readLockString)
 		case "peerDependencies":
-			return unmarshalLockMap(value, &p.PeerDependencies)
+			return readLockMap(d, &p.PeerDependencies, readLockString)
 		}
-		return nil
+		return d.Skip()
 	})
+	return err
 }
 
-func (d *rawLockV1Dep) UnmarshalJSON(data []byte) error {
-	return jsonobj.UniqueMembers(data, func(key string, value []byte) error {
+func readLockV1Dep(d *jsonobj.Decoder, dep *rawLockV1Dep) error {
+	_, err := d.Object(func(key string) error {
 		switch key {
 		case "version":
-			return json.Unmarshal(value, &d.Version)
+			return d.String(&dep.Version)
 		case "resolved":
-			return json.Unmarshal(value, &d.Resolved)
+			return d.String(&dep.Resolved)
 		case "integrity":
-			return json.Unmarshal(value, &d.Integrity)
+			return d.String(&dep.Integrity)
 		case "dev":
-			return json.Unmarshal(value, &d.Dev)
+			return d.Bool(&dep.Dev)
 		case "optional":
-			return json.Unmarshal(value, &d.Optional)
+			return d.Bool(&dep.Optional)
 		case "requires":
-			return unmarshalLockMap(value, &d.Requires)
+			return readLockMap(d, &dep.Requires, readLockString)
 		case "dependencies":
-			return unmarshalLockMap(value, &d.Dependencies)
+			return readLockMap(d, &dep.Dependencies, readLockV1Dep)
 		}
-		return nil
+		return d.Skip()
 	})
+	return err
 }
 
-// unmarshalLockMap decodes a lockfile object whose keys are package paths
-// or names. A null leaves the map nil, as encoding/json does.
-func unmarshalLockMap[V any](data []byte, dst *map[string]V) error {
-	if bytes.Equal(data, []byte("null")) {
-		*dst = nil
-		return nil
-	}
+func readLockString(d *jsonobj.Decoder, s *string) error {
+	return d.String(s)
+}
+
+// readLockMap reads a lockfile object whose keys are package paths or
+// names. A null leaves the map nil, as encoding/json does.
+func readLockMap[V any](d *jsonobj.Decoder, dst *map[string]V, read func(*jsonobj.Decoder, *V) error) error {
 	m := make(map[string]V)
-	err := jsonobj.UniqueMembers(data, func(key string, value []byte) error {
+	null, err := d.Object(func(key string) error {
 		var v V
-		// value is already checked JSON, so an entry type's own decoder
-		// runs without json.Unmarshal checking it again.
-		var err error
-		if u, ok := any(&v).(json.Unmarshaler); ok {
-			err = u.UnmarshalJSON(value)
-		} else {
-			err = json.Unmarshal(value, &v)
-		}
-		if err != nil {
+		if err := read(d, &v); err != nil {
 			return err
 		}
 		m[key] = v
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if null {
+		m = nil
+	}
 	*dst = m
-	return err
+	return nil
 }
 
 // ParseLockfile parses and validates an npm package-lock.json (v1, v2, or v3).
@@ -551,8 +557,8 @@ func ParseLockfile(data []byte) (Lockfile, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return Lockfile{}, errors.New("parse package-lock.json: empty input")
 	}
-	var raw rawLockfile
-	if err := raw.UnmarshalJSON(data); err != nil {
+	raw, err := decodeLockfile(data)
+	if err != nil {
 		return Lockfile{}, fmt.Errorf("parse package-lock.json: %w", err)
 	}
 	if raw.Packages == nil && raw.Dependencies == nil {

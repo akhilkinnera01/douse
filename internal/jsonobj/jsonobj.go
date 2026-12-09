@@ -1,5 +1,5 @@
-// Package jsonobj reads the members of a JSON object with the key rules of
-// JavaScript's JSON.parse, which npm and Node.js use.
+// Package jsonobj reads JSON objects with the key rules of JavaScript's
+// JSON.parse, which npm and Node.js use.
 //
 // encoding/json matches struct field names case-insensitively, and a later
 // member overwrites an earlier one even when its case differs, so decoding
@@ -10,10 +10,12 @@
 package jsonobj
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
+	"io"
+	"strconv"
 )
 
 // ErrDuplicateKey reports an object that holds the same key twice.
@@ -70,37 +72,155 @@ func Members(data []byte, visit func(key string, value []byte) error) error {
 	}
 }
 
-// UniqueMembers is Members for an object that may not repeat a key. It
-// fails with ErrDuplicateKey on the second copy of a key, after unescaping,
-// so "a" and "a" are the same key.
-func UniqueMembers(data []byte, visit func(key string, value []byte) error) error {
-	// Most objects are small, so keys are compared in a slice until there
-	// are enough of them to need a map.
-	var small [16]string
-	keys := small[:0]
+// Decoder reads a JSON document in one pass, with the exact keys of
+// JSON.parse, and fails on an object that holds the same key twice, after
+// unescaping. It suits documents whose objects nest deeply, such as a v1
+// package-lock.json. Members finds the end of each value before its caller
+// reads it, so reading nested objects with Members scans each object's
+// bytes again for every level it is nested in.
+//
+// Each read takes the next value, so a caller reads every member of an
+// object it visits, with Skip where it wants none.
+type Decoder struct {
+	dec *json.Decoder
+}
+
+// NewDecoder returns a Decoder that reads data.
+func NewDecoder(data []byte) *Decoder {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return &Decoder{dec: dec}
+}
+
+// Object reads an object and calls member with each key, in document
+// order; member reads the key's value. A null reads as an object with no
+// members, and Object reports it so that the caller can tell it from {}.
+// Any other value is an error, as is the second copy of a key.
+func (d *Decoder) Object(member func(key string) error) (null bool, err error) {
+	tok, err := d.dec.Token()
+	if err != nil {
+		return false, err
+	}
+	switch tok {
+	case nil:
+		return true, nil
+	case json.Delim('{'):
+	default:
+		return false, fmt.Errorf("expected a JSON object, found %s", tokenKind(tok))
+	}
 	var seen map[string]struct{}
-	return Members(data, func(key string, value []byte) error {
-		dup := false
-		switch {
-		case seen != nil:
-			_, dup = seen[key]
-			seen[key] = struct{}{}
-		case len(keys) < len(small):
-			dup = slices.Contains(keys, key)
-			keys = append(keys, key)
-		default:
-			seen = make(map[string]struct{}, 2*len(keys))
-			for _, k := range keys {
-				seen[k] = struct{}{}
-			}
-			_, dup = seen[key]
-			seen[key] = struct{}{}
+	for d.dec.More() {
+		tok, err := d.dec.Token()
+		if err != nil {
+			return false, err
 		}
-		if dup {
-			return fmt.Errorf("%w %q", ErrDuplicateKey, key)
+		key, ok := tok.(string)
+		if !ok {
+			return false, fmt.Errorf("expected an object key, found %s", tokenKind(tok))
 		}
-		return visit(key, value)
-	})
+		if _, dup := seen[key]; dup {
+			return false, fmt.Errorf("%w %q", ErrDuplicateKey, key)
+		}
+		if seen == nil {
+			seen = make(map[string]struct{})
+		}
+		seen[key] = struct{}{}
+		if err := member(key); err != nil {
+			return false, err
+		}
+	}
+	_, err = d.dec.Token() // the closing brace
+	return false, err
+}
+
+// String reads a string into dst. A null leaves dst as it is, as
+// encoding/json leaves a string field; any other value is an error.
+func (d *Decoder) String(dst *string) error {
+	tok, err := d.dec.Token()
+	if err != nil {
+		return err
+	}
+	switch v := tok.(type) {
+	case nil:
+	case string:
+		*dst = v
+	default:
+		return fmt.Errorf("expected a JSON string, found %s", tokenKind(tok))
+	}
+	return nil
+}
+
+// Bool reads true or false into dst. A null leaves dst as it is; any other
+// value is an error.
+func (d *Decoder) Bool(dst *bool) error {
+	tok, err := d.dec.Token()
+	if err != nil {
+		return err
+	}
+	switch v := tok.(type) {
+	case nil:
+	case bool:
+		*dst = v
+	default:
+		return fmt.Errorf("expected a JSON boolean, found %s", tokenKind(tok))
+	}
+	return nil
+}
+
+// Int reads an integer into dst, written as encoding/json reads one into an
+// int field: with no fraction or exponent. A null leaves dst as it is; any
+// other value is an error.
+func (d *Decoder) Int(dst *int) error {
+	tok, err := d.dec.Token()
+	if err != nil {
+		return err
+	}
+	switch v := tok.(type) {
+	case nil:
+	case json.Number:
+		n, err := strconv.Atoi(string(v))
+		if err != nil {
+			return fmt.Errorf("expected an integer, found %s", v)
+		}
+		*dst = n
+	default:
+		return fmt.Errorf("expected a JSON number, found %s", tokenKind(tok))
+	}
+	return nil
+}
+
+// Skip reads past the next value.
+func (d *Decoder) Skip() error {
+	var v json.RawMessage
+	return d.dec.Decode(&v)
+}
+
+// End reports an error unless the document holds nothing more.
+func (d *Decoder) End() error {
+	if _, err := d.dec.Token(); err != io.EOF {
+		if err == nil {
+			err = errors.New("invalid JSON: data after the top-level value")
+		}
+		return err
+	}
+	return nil
+}
+
+func tokenKind(tok json.Token) string {
+	switch v := tok.(type) {
+	case json.Delim:
+		if v == '[' {
+			return "an array"
+		}
+		return "an object"
+	case string:
+		return "a string"
+	case bool:
+		return "a boolean"
+	case nil:
+		return "null"
+	}
+	return "a number"
 }
 
 func skipSpace(data []byte, i int) int {

@@ -3,7 +3,10 @@ package lockdiff
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -90,5 +93,47 @@ func TestLockfileRepeatingAKeyIsRejected(t *testing.T) {
 				t.Fatalf("got %v, want ErrDuplicateKey", err)
 			}
 		})
+	}
+}
+
+// TestLockfileDeepNestingParsesInOnePass covers a v1 lockfile whose
+// dependencies nest thousands of levels deep. Finding the end of each member
+// before reading it scanned the nested bytes again at every level, so the
+// time to parse grew with the lockfile's size times its depth: this one, of
+// under 1 MB, took 300 times as long as the same entries side by side.
+func TestLockfileDeepNestingParsesInOnePass(t *testing.T) {
+	const depth = 4000
+	entry := func(i int) string {
+		return fmt.Sprintf(`"d%d":{"version":"1.0.0","resolved":"https://registry.npmjs.org/d%d/-/d%d-1.0.0.tgz","integrity":%q`, i, i, i, fakeSRI("d"))
+	}
+	var nested, flat strings.Builder
+	nested.WriteString(`{"lockfileVersion":1,"dependencies":`)
+	flat.WriteString(`{"lockfileVersion":1,"dependencies":{`)
+	for i := range depth {
+		nested.WriteString("{" + entry(i) + `,"dependencies":`)
+		if i > 0 {
+			flat.WriteString(",")
+		}
+		flat.WriteString(entry(i) + "}")
+	}
+	nested.WriteString(`{}` + strings.Repeat(`}}`, depth) + `}`)
+	flat.WriteString(`}}`)
+
+	parse := func(raw string) time.Duration {
+		t.Helper()
+		start := time.Now()
+		lf, err := ParseLockfile([]byte(raw))
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(lf.Entries) != depth {
+			t.Fatalf("got %d entries, want %d", len(lf.Entries), depth)
+		}
+		return elapsed
+	}
+	flatTime := parse(flat.String())
+	if nestedTime := parse(nested.String()); nestedTime > 5*flatTime+time.Second {
+		t.Fatalf("parsing %d entries nested %d levels deep took %v, against %v side by side", depth, depth, nestedTime, flatTime)
 	}
 }

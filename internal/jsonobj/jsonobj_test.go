@@ -76,34 +76,124 @@ func TestMembersStopsAtVisitError(t *testing.T) {
 	}
 }
 
-func TestUniqueMembersRejectsRepeatedKeys(t *testing.T) {
-	for _, data := range []string{`{"a":1,"a":2}`, `{"a":1,"a":2}`, `{"a":{"a":1},"b":2,"a":null}`} {
-		err := UniqueMembers([]byte(data), func(string, []byte) error { return nil })
-		if !errors.Is(err, ErrDuplicateKey) {
-			t.Fatalf("UniqueMembers(%s) = %v, want ErrDuplicateKey", data, err)
+// objectKeys reads the top-level object in data with a Decoder, skipping
+// every value, and returns its keys.
+func objectKeys(data []byte) ([]string, error) {
+	d := NewDecoder(data)
+	var keys []string
+	if _, err := d.Object(func(key string) error {
+		keys = append(keys, key)
+		return d.Skip()
+	}); err != nil {
+		return nil, err
+	}
+	return keys, d.End()
+}
+
+func TestDecoderRejectsRepeatedKeys(t *testing.T) {
+	for _, data := range []string{
+		`{"a":1,"a":2}`,
+		`{"a":1,"\u0061":2}`,
+		`{"a":{"a":1},"b":2,"a":null}`,
+		`{"x":{"b":1,"c":{"d":[1,2]},"b":2}}`,
+	} {
+		d := NewDecoder([]byte(data))
+		var visit func(string) error
+		visit = func(key string) error {
+			if key == "x" {
+				_, err := d.Object(visit)
+				return err
+			}
+			return d.Skip()
+		}
+		if _, err := d.Object(visit); !errors.Is(err, ErrDuplicateKey) {
+			t.Fatalf("Decoder on %s: got %v, want ErrDuplicateKey", data, err)
 		}
 	}
-	// Objects past the size where keys move from a slice to a map.
-	for _, dup := range []int{0, 15, 16, 17, 39} {
-		var b strings.Builder
-		b.WriteString("{")
-		for i := 0; i < 40; i++ {
-			fmt.Fprintf(&b, `"k%d":%d,`, i, i)
-		}
-		fmt.Fprintf(&b, `"k%d":0}`, dup)
-		err := UniqueMembers([]byte(b.String()), func(string, []byte) error { return nil })
-		if !errors.Is(err, ErrDuplicateKey) {
-			t.Fatalf("repeat of key %d: got %v, want ErrDuplicateKey", dup, err)
-		}
+	var b strings.Builder
+	b.WriteString("{")
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&b, `"k%d":%d,`, i, i)
 	}
-	// Case variants and nested repeats are distinct keys of this object.
-	if err := UniqueMembers([]byte(`{"a":{"x":1},"A":{"x":2},"b":{"x":3}}`), func(string, []byte) error { return nil }); err != nil {
+	b.WriteString(`"k17":0}`)
+	if _, err := objectKeys([]byte(b.String())); !errors.Is(err, ErrDuplicateKey) {
+		t.Fatalf("repeat of key 17 of 40: got %v, want ErrDuplicateKey", err)
+	}
+	// Case variants are distinct keys, and so are the same keys in
+	// different objects.
+	keys, err := objectKeys([]byte(`{"a":{"x":1},"A":{"x":2},"m\u0061in":{"x":3}}`))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if want := []string{"a", "A", "main"}; !reflect.DeepEqual(keys, want) {
+		t.Fatalf("keys %q, want %q", keys, want)
 	}
 }
 
-// FuzzMembers checks Members against encoding/json's token reader, which
-// also keeps keys exact.
+func TestDecoderReadsValues(t *testing.T) {
+	d := NewDecoder([]byte(` {"s":"a\u0062","n":null,"t":true,"i":3,"o":{"s":"x"},"z":null,"skip":[{"a":1,"a":2}]} `))
+	var s, n, inner string
+	var b bool
+	var i int
+	n = "kept"
+	var objectNull, zNull bool
+	null, err := d.Object(func(key string) error {
+		var err error
+		switch key {
+		case "s":
+			return d.String(&s)
+		case "n":
+			return d.String(&n)
+		case "t":
+			return d.Bool(&b)
+		case "i":
+			return d.Int(&i)
+		case "o":
+			objectNull, err = d.Object(func(string) error { return d.String(&inner) })
+		case "z":
+			zNull, err = d.Object(func(string) error { return errors.New("null has no members") })
+		default:
+			return d.Skip()
+		}
+		return err
+	})
+	if err == nil {
+		err = d.End()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if null || objectNull || !zNull || s != "ab" || n != "kept" || !b || i != 3 || inner != "x" {
+		t.Fatalf("null=%v objectNull=%v zNull=%v s=%q n=%q b=%v i=%d inner=%q", null, objectNull, zNull, s, n, b, i, inner)
+	}
+}
+
+func TestDecoderRejectsMismatchedValues(t *testing.T) {
+	read := map[string]func(d *Decoder) error{
+		"string": func(d *Decoder) error { var v string; return d.String(&v) },
+		"bool":   func(d *Decoder) error { var v bool; return d.Bool(&v) },
+		"int":    func(d *Decoder) error { var v int; return d.Int(&v) },
+		"object": func(d *Decoder) error { _, err := d.Object(func(string) error { return d.Skip() }); return err },
+	}
+	for _, tc := range []struct{ read, data string }{
+		{"string", `1`}, {"string", `{}`}, {"string", `true`},
+		{"bool", `"true"`}, {"bool", `0`},
+		{"int", `2.5`}, {"int", `1e2`}, {"int", `"3"`}, {"int", `99999999999999999999`},
+		{"object", `[]`}, {"object", `"x"`}, {"object", `{"a":1,}`}, {"object", `{"a"}`},
+	} {
+		if err := read[tc.read](NewDecoder([]byte(tc.data))); err == nil {
+			t.Fatalf("reading %s from %s succeeded, want an error", tc.read, tc.data)
+		}
+	}
+	for _, data := range []string{`{} {}`, `{}x`, `{"a":1}]`} {
+		if _, err := objectKeys([]byte(data)); err == nil {
+			t.Fatalf("Decoder on %q succeeded, want an error for the data after the object", data)
+		}
+	}
+}
+
+// FuzzMembers checks Members, and the keys a Decoder reads, against
+// encoding/json's token reader, which also keeps keys exact.
 func FuzzMembers(f *testing.F) {
 	for _, seed := range []string{
 		`{"scripts":{"postinstall":"x"},"Scripts":null}`,
@@ -119,12 +209,15 @@ func FuzzMembers(f *testing.F) {
 			got = append(got, member{key, string(value)})
 			return nil
 		})
-		uniqueErr := UniqueMembers(data, func(string, []byte) error { return nil })
+		decoderKeys, decoderErr := objectKeys(data)
 		want, wantErr := tokenMembers(data)
 		if (err != nil) != (wantErr != nil) {
 			t.Fatalf("Members error %v, token reader error %v, for %q", err, wantErr, data)
 		}
 		if err != nil {
+			if decoderErr == nil {
+				t.Fatalf("Decoder read %q, which Members rejects: %v", data, err)
+			}
 			return
 		}
 		if len(got) != len(want) {
@@ -136,12 +229,15 @@ func FuzzMembers(f *testing.F) {
 			repeated = repeated || keys[m.key]
 			keys[m.key] = true
 		}
-		if repeated != errors.Is(uniqueErr, ErrDuplicateKey) {
-			t.Fatalf("UniqueMembers error %v, repeated keys %v, for %q", uniqueErr, repeated, data)
+		if repeated != errors.Is(decoderErr, ErrDuplicateKey) || !repeated && decoderErr != nil {
+			t.Fatalf("Decoder error %v, repeated keys %v, for %q", decoderErr, repeated, data)
+		}
+		if !repeated && len(decoderKeys) != len(want) {
+			t.Fatalf("Decoder read %d keys, want %d, for %q", len(decoderKeys), len(want), data)
 		}
 		for i := range got {
-			if got[i].key != want[i].key {
-				t.Fatalf("member %d key %q, want %q", i, got[i].key, want[i].key)
+			if got[i].key != want[i].key || !repeated && decoderKeys[i] != want[i].key {
+				t.Fatalf("member %d key %q (Decoder %q), want %q", i, got[i].key, decoderKeys, want[i].key)
 			}
 			var a, b bytes.Buffer
 			if err := json.Compact(&a, []byte(got[i].value)); err != nil {
