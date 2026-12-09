@@ -309,6 +309,44 @@ func (g *moduleGraph) want(name string) {
 	g.queue = append(g.queue, name)
 }
 
+// wantRunnable queues every staged file that match accepts and that Node.js
+// could run as JavaScript, reading each through scratch. Node.js CommonJS
+// runs a file as JavaScript whatever its extension (.txt, .md, LICENSE,
+// dotfiles, .dat, .d.ts), even with invalid UTF-8 or control bytes inside
+// its comments or strings.
+func (g *moduleGraph) wantRunnable(match func(string) bool, scratch *[]byte) error {
+	if len(g.locations) == 0 || g.file == nil {
+		return nil
+	}
+	names := make([]string, 0, len(g.locations))
+	for name := range g.locations {
+		if !g.wanted[name] && match(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		member := g.locations[name]
+		if cap(*scratch) < member.size {
+			*scratch = make([]byte, member.size)
+		}
+		data := (*scratch)[:member.size]
+		if _, err := g.file.ReadAt(data, member.offset); err != nil {
+			return err
+		}
+		if lexer.MayBeExecutableJS(data) {
+			g.want(name)
+		}
+	}
+	return nil
+}
+
+// isBundledPath reports whether name lies in a node_modules directory of the
+// package, where npm puts bundled dependencies.
+func isBundledPath(name string) bool {
+	return strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/")
+}
+
 // Manifest exports can be conditional objects or fallback arrays. Object
 // keys in a browser map may themselves name local modules.
 func manifestStrings(raw json.RawMessage, browser bool, visit func(string)) error {
@@ -455,33 +493,24 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 				g.want(name)
 			}
 		}
-		if len(g.locations) == 0 || g.file == nil {
-			return nil
+		return g.wantRunnable(func(string) bool { return true }, &scratch)
+	}
+	// A bare require such as require("helper/core.dat") loads any file of a
+	// bundled dependency, so each one that could run is analysed, and the
+	// queue below fails closed on an oversized one not proven safe, as it
+	// does for a computed require.
+	var bundledOver []string
+	for name := range g.oversized {
+		if isBundledPath(name) && !g.oversizedSafe[name] && !g.wanted[name] {
+			bundledOver = append(bundledOver, name)
 		}
-		names := make([]string, 0, len(g.locations))
-		for name := range g.locations {
-			if !g.wanted[name] {
-				names = append(names, name)
-			}
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			member := g.locations[name]
-			if cap(scratch) < member.size {
-				scratch = make([]byte, member.size)
-			}
-			data := scratch[:member.size]
-			if _, err := g.file.ReadAt(data, member.offset); err != nil {
-				return err
-			}
-			// Any file Node.js CommonJS could execute as JS—regardless of
-			// extension (.txt, .md, LICENSE, dotfiles, .dat, .d.ts) or invalid
-			// UTF-8 / control bytes inside comments or strings—must be inspected.
-			if lexer.MayBeExecutableJS(data) {
-				g.want(name)
-			}
-		}
-		return nil
+	}
+	slices.Sort(bundledOver)
+	for _, name := range bundledOver {
+		g.want(name)
+	}
+	if err := g.wantRunnable(isBundledPath, &scratch); err != nil {
+		return err
 	}
 	if err := expandDynamic(); err != nil {
 		return err

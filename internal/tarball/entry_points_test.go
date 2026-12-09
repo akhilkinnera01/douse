@@ -65,6 +65,15 @@ func TestEntryPointsNodeLoads(t *testing.T) {
 			},
 			payload: []string{"node_modules/helper/core.dat"},
 		},
+		{
+			name: "a file of a bundled dependency a bare require names",
+			files: map[string]string{
+				"package.json":                     `{"name":"p","version":"1.0.0","main":"index.js","dependencies":{"helper":"1.0.0"},"bundleDependencies":["helper"]}`,
+				"index.js":                         "module.exports = require('helper/core.dat');\n",
+				"node_modules/helper/package.json": `{"name":"helper","version":"1.0.0"}`,
+			},
+			payload: []string{"node_modules/helper/core.dat"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var entries []tarEntry

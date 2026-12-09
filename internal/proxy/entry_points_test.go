@@ -8,7 +8,7 @@ import (
 // TestPackageEntryPointsCannotHideARelease covers files that Node.js loads
 // through a package.json other than the main fields of the root one: the
 // root "imports" map, the "main" of a directory a require names, and the
-// "main" of a bundled dependency. The module graph did not follow any of
+// files of a bundled dependency. The module graph did not follow any of
 // them, so each release below rode the zero-delta fast lane in both
 // profiles while Node.js ran lib/core.dat.
 func TestPackageEntryPointsCannotHideARelease(t *testing.T) {
@@ -30,6 +30,12 @@ func TestPackageEntryPointsCannotHideARelease(t *testing.T) {
 			"package/package.json":                     `{"name":"entry-points","version":"1.0.1","main":"index.js","bundleDependencies":["helper"]}`,
 			"package/index.js":                         "module.exports = require('helper');\n",
 			"package/node_modules/helper/package.json": `{"name":"helper","version":"1.0.0","main":"lib/core.dat"}`,
+			"package/node_modules/helper/lib/core.dat": exfil,
+		},
+		"bundled dependency file": {
+			"package/package.json":                     `{"name":"entry-points","version":"1.0.1","main":"index.js","bundleDependencies":["helper"]}`,
+			"package/index.js":                         "module.exports = require('helper/lib/core.dat');\n",
+			"package/node_modules/helper/package.json": `{"name":"helper","version":"1.0.0"}`,
 			"package/node_modules/helper/lib/core.dat": exfil,
 		},
 	}
