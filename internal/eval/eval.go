@@ -303,7 +303,7 @@ func FormatMarkdown(r Report) string {
 	b.WriteString("| Tier | Scope | p50 (ms) | p95 (ms) |\n")
 	b.WriteString("| --- | --- | ---: | ---: |\n")
 	fmt.Fprintf(&b, "| **Analyzer-Only (Cold)** | In-memory gzip/tar + lexer + ΔCap+ + policy | %.3f | %.3f |\n", r.P50ColdMs, r.P95ColdMs)
-	fmt.Fprintf(&b, "| **Analyzer-Only (Cached CAS)** | CAS fingerprint load + ΔCap+ + policy (parity-verified) | %.3f | — |\n", r.P50CachedMs)
+	fmt.Fprintf(&b, "| **Analyzer-Only (Cached CAS)** | CAS fingerprint load + ΔCap+ + policy (parity-verified) | %.3f | n/a |\n", r.P50CachedMs)
 	fmt.Fprintf(&b, "| **Full-Stack Proxy (Cold, N=%d)** | Loopback HTTP + packument rewrite + SRI + analysis + CAS write + hash-chained audit | %.3f | %.3f |\n", r.ProxyIterations, r.ProxyColdP50Ms, r.ProxyColdP95Ms)
 	fmt.Fprintf(&b, "| **Full-Stack Proxy (Warm, N=%d)** | Loopback HTTP + warm CAS hit + SRI + policy + hash-chained audit | %.3f | %.3f |\n\n", r.ProxyIterations, r.ProxyWarmP50Ms, r.ProxyWarmP95Ms)
 
