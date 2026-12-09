@@ -167,6 +167,24 @@ func TestComputedAndAliasedRequireBypassHardening(t *testing.T) {
 			hiddenBody: payload,
 		},
 		{
+			name:       "require_extensions_registration",
+			indexJS:    `require.extensions[".dat"] = require.extensions[".js"]; module.exports = require("./payload");`,
+			hiddenPath: "package/payload.dat",
+			hiddenBody: payload,
+		},
+		{
+			name:       "module_underscore_extensions_registration",
+			indexJS:    `const Module = require("module"); Module._extensions[".dat"] = Module._extensions[".js"]; module.exports = require("./payload");`,
+			hiddenPath: "package/payload.dat",
+			hiddenBody: payload,
+		},
+		{
+			name:       "module_bracket_extensions_registration",
+			indexJS:    `require("module")["_extensions"][".dat"] = require("module")["_extensions"][".js"]; module.exports = require("./payload");`,
+			hiddenPath: "package/payload.dat",
+			hiddenBody: payload,
+		},
+		{
 			name:       "comment_then_annex_b_html_comment",
 			indexJS:    `module.exports = require("./" + name);`,
 			hiddenPath: "package/comment_annex.txt",
