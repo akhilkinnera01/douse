@@ -11,7 +11,7 @@ Select a built-in profile with `--profile <name>` or `"profile"` inside a JSON p
 | Profile | Behavior | Recommended use |
 |---|---|---|
 | `balanced` *(default)* | Allows zero-delta updates on the fast lane; quarantines behavioral coupling (secret/env + net/exec), new install hooks (`preinstall`/`install`/`postinstall`), `binding.gyp`, `DOWNLOAD_EXEC`, `OBFUSCATION + CODE_EXEC`, MCP rug-pull diffs, slopsquatting, young (`<72h`) platform-binary recompiles, blocklists, and OSV `MAL-*` advisories; allows non-coupled single-capability additions with `ALLOW_WARN`. | Everyday developer workstations and initial CI rollouts |
-| `strict` | Enables `quarantine_on_any_added_capability`, `quarantine_brand_new_with_any_cap`, and `quarantine_platform_binary_recompile` (quarantining any newly added capability, brand-new package with capabilities, or platform-binary recompile regardless of age). | High-security CI pipelines, production release locks, sensitive internal repos |
+| `strict` | Enables `quarantine_on_any_added_capability`, `quarantine_brand_new_with_any_cap`, and `quarantine_platform_binary_recompile` (quarantining any newly added capability, new registry dependency that no code imports, brand-new package with capabilities, or platform-binary recompile regardless of age). | High-security CI pipelines, production release locks, sensitive internal repos |
 | `audit-only` | Downgrades capability/policy quarantines to `ALLOW_WARN` (`[audit-only] would quarantine: ...`) so teams can evaluate signal before blocking. **Hard exceptions:** explicit `blocked_packages` and OSV `MAL-*` malware advisories still quarantine even in `audit-only`. | Shadow rollouts and baseline observation |
 
 ---
@@ -27,7 +27,7 @@ Pass a JSON policy file with `--policy path/to/policy.json`. The loader uses `Di
 | `profile` | `string` | `"balanced"` | Base profile: `"balanced"`, `"strict"`, or `"audit-only"`. Applied first; remaining fields in the file override the base profile. |
 | `blocked_packages` | `string[]` | `[]` | Exact package names (`"evil-pkg"`), version pins (`"event-stream@3.3.6"`), or prefix wildcards (`"@bad-org/*"`). Always quarantines ahead of approvals and `audit-only`. |
 | `deny_capabilities` | `string[]` | `[]` | Capabilities that always trigger quarantine if present (even when inherited from a predecessor). See [Capability Names](#capability-names). |
-| `quarantine_on_any_added_capability` | `bool` | `false` (`true` in `strict`) | Quarantine whenever `delta.Added != 0` instead of emitting `ALLOW_WARN` for non-coupled additions. |
+| `quarantine_on_any_added_capability` | `bool` | `false` (`true` in `strict`) | Quarantine whenever `delta.Added != 0`, or a release adds a registry dependency that no code imports, instead of emitting `ALLOW_WARN`. |
 | `quarantine_brand_new_with_any_cap` | `bool` | `false` (`true` in `strict`) | Quarantine any brand-new package (no aged predecessor) that declares any tracked capability. |
 | `quarantine_new_egress_hosts` | `bool` | `false` | Quarantine when a release introduces a previously unseen static egress host not covered by `allowed_egress_hosts`. |
 | `allowed_egress_hosts` | `string[]` | `[]` | Egress hostnames allowed under `quarantine_new_egress_hosts` and downgraded to Tier 3 in `flow_diff`. |

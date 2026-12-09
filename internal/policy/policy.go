@@ -385,6 +385,13 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if len(delta.YoungDependencies) > 0 {
 		reasons = append(reasons, "new registry dependency has no established release history: "+strings.Join(delta.YoungDependencies, ", "))
 	}
+	// A new dependency that no code in the release imports can still run:
+	// from its own install scripts, as a linked bin, or through a load the
+	// static import check cannot follow. Balanced warns; strict holds the
+	// release for review like any other addition.
+	if e.opts.QuarantineOnAnyAddedCapability && len(delta.UnimportedDependencies) > 0 {
+		reasons = append(reasons, fmt.Sprintf("strict policy: new registry dependency without a static import (%s) requires SHA-512 approval", strings.Join(delta.UnimportedDependencies, ", ")))
+	}
 	if len(delta.AddedNonRegistryDeps) > 0 {
 		keys := make([]string, 0, len(delta.AddedNonRegistryDeps))
 		for k := range delta.AddedNonRegistryDeps {
