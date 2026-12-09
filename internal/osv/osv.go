@@ -40,6 +40,18 @@ const (
 	microBatchWindow  = 6 * time.Millisecond
 	microBatchMinSize = 4
 	microBatchMaxSize = 64
+
+	// maxConcurrentSingles is how many Lookup queries may be in flight on
+	// their own before further Lookup calls are combined into /v1/querybatch
+	// requests. A batch saves requests but is not faster: it answers only
+	// with IDs, so every release it reports an advisory for takes a second
+	// round trip to /v1/query for the full records. Below this limit every
+	// lookup is a single round trip. One npm install stays below it: with
+	// npm's default of 15 sockets it has at most 30 lookups in flight (a
+	// target and a baseline per tarball request). The limit matches the idle
+	// connections kept per host, so an HTTP/1.1 OSV endpoint is not sent more
+	// requests at once than the client keeps connections for.
+	maxConcurrentSingles = 32
 )
 
 // Options configures an OSV Client.
@@ -93,6 +105,9 @@ type Client struct {
 	cache map[string]cacheEntry
 
 	batchRetryAt   atomic.Int64 // UnixNano before which /v1/querybatch is not tried
+	singles        atomic.Int64 // Lookup queries sent on their own and still in flight
+	maxSingles     int64        // singles allowed before Lookup calls are batched
+	batchWindow    time.Duration
 	batchMu        sync.Mutex
 	batchQueue     []*batchWaiter
 	batchScheduled bool
@@ -160,14 +175,19 @@ func NewClient(opts Options) *Client {
 		httpClient = &http.Client{Timeout: timeout, Transport: transport}
 	}
 
+	// A batch waits at most a quarter of the request timeout for company.
+	batchWindow := max(min(microBatchWindow, timeout/4), time.Millisecond)
+
 	return &Client{
-		baseURL:    baseURL,
-		timeout:    timeout,
-		cacheTTL:   cacheTTL,
-		httpClient: httpClient,
-		now:        time.Now,
-		cache:      make(map[string]cacheEntry),
-		inflight:   make(map[string]*inflightLookup),
+		baseURL:     baseURL,
+		timeout:     timeout,
+		cacheTTL:    cacheTTL,
+		httpClient:  httpClient,
+		now:         time.Now,
+		cache:       make(map[string]cacheEntry),
+		maxSingles:  maxConcurrentSingles,
+		batchWindow: batchWindow,
+		inflight:    make(map[string]*inflightLookup),
 	}
 }
 
@@ -179,6 +199,10 @@ func NewClient(opts Options) *Client {
 // the TTL. On timeout, offline errors, non-200 responses or an undecodable
 // body it returns an error and any records from completed pages. Only a
 // complete answer can establish absence or enter the cache.
+//
+// Each call sends its own /v1/query, unless maxConcurrentSingles are already
+// in flight: past that, calls are combined into /v1/querybatch requests (see
+// lookupMicroBatched).
 func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, error) {
 	if c == nil {
 		return Advisories{}, errors.New("osv: nil client")
@@ -205,10 +229,26 @@ func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, e
 			return Advisories{}, ctx.Err()
 		}
 	}
-	if !c.batchAvailable() {
-		return c.lookupSingle(ctx, pkg, version)
+	if !c.reserveSingle() {
+		return c.lookupMicroBatched(ctx, pkg, version)
 	}
-	return c.lookupMicroBatched(ctx, pkg, version)
+	defer c.singles.Add(-1)
+	return c.lookupSingle(ctx, pkg, version)
+}
+
+// reserveSingle counts a Lookup query about to be sent on its own and reports
+// whether it may be: while fewer than maxSingles are in flight, or while
+// batches are backed off. Otherwise the lookup is to be batched.
+func (c *Client) reserveSingle() bool {
+	for {
+		n := c.singles.Load()
+		if n >= c.maxSingles && c.batchAvailable() {
+			return false
+		}
+		if c.singles.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
 }
 
 func (c *Client) lookupSingle(ctx context.Context, pkg, version string) (Advisories, error) {

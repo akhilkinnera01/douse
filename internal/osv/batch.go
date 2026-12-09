@@ -338,25 +338,16 @@ func mergeBatchStubs(adv *Advisories, stubs []string) {
 	adv.addPage(fake, seen)
 }
 
-func (c *Client) microBatchDelay() time.Duration {
-	d := microBatchWindow
-	if quarter := c.timeout / 4; quarter > 0 && quarter < d {
-		d = quarter
-	}
-	if d < time.Millisecond {
-		d = time.Millisecond
-	}
-	return d
-}
-
-// lookupMicroBatched coalesces concurrent live Lookup calls over a brief window
-// into a single /v1/querybatch request, hydrating every package with findings
-// or a continuation token via /v1/query. Single isolated lookups (< 4 keys)
-// skip /v1/querybatch and use /v1/query directly. A batch that fails falls
-// back to /v1/query for each of its packages, and the client then sends no
-// batch for a while (see fetch and queryBatches), so an endpoint that does
-// not implement /v1/querybatch still answers every lookup and is tried again
-// later. No results are persisted to disk and errors are never cached.
+// lookupMicroBatched answers a Lookup made while maxSingles queries are in
+// flight. It coalesces such calls over a brief window into a single
+// /v1/querybatch request, hydrating every package with findings or a
+// continuation token via /v1/query. A window with fewer than
+// microBatchMinSize packages skips /v1/querybatch and uses /v1/query
+// directly. A batch that fails falls back to /v1/query for each of its
+// packages, and the client then sends no batch for a while (see fetch and
+// queryBatches), so an endpoint that does not implement /v1/querybatch still
+// answers every lookup and is tried again later. No results are persisted to
+// disk and errors are never cached.
 func (c *Client) lookupMicroBatched(ctx context.Context, pkg, version string) (Advisories, error) {
 	if err := ctx.Err(); err != nil {
 		return Advisories{}, err
@@ -391,7 +382,7 @@ func (c *Client) lookupMicroBatched(ctx context.Context, pkg, version string) (A
 }
 
 func (c *Client) runMicroBatchCollector(fullCh chan struct{}) {
-	timer := time.NewTimer(c.microBatchDelay())
+	timer := time.NewTimer(c.batchWindow)
 	select {
 	case <-timer.C:
 	case <-fullCh:

@@ -103,8 +103,8 @@ func TestClient_LookupBatch_CallerThatGivesUpDoesNotFailJoinedLookups(t *testing
 	}
 }
 
-// A Lookup whose caller gives up returns at once, and the query it started
-// still completes and fills the cache for the next caller.
+// A batched Lookup whose caller gives up returns at once, and the query it
+// joined still completes and fills the cache for the next caller.
 func TestClient_Lookup_WaiterThatGivesUpDoesNotCancelTheQuery(t *testing.T) {
 	g := newGate()
 	f := &fakeOSV{single: func(w http.ResponseWriter, r *http.Request, _ queryRequest) {
@@ -114,6 +114,7 @@ func TestClient_Lookup_WaiterThatGivesUpDoesNotCancelTheQuery(t *testing.T) {
 	srv := f.start(t)
 	t.Cleanup(g.release)
 	client := NewClient(Options{BaseURL: srv.URL, Timeout: 5 * time.Second})
+	client.maxSingles = 0 // no lookup may go alone, so this one is batched
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

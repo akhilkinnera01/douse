@@ -208,6 +208,7 @@ func TestClient_Lookup_MicroBatchesConcurrentRequestsAndHydratesHits(t *testing.
 	defer srv.Close()
 
 	client := NewClient(Options{BaseURL: srv.URL, Timeout: 2 * time.Second})
+	client.maxSingles = 0 // no lookup may go alone, so every one is batched
 	type reqItem struct {
 		pkg string
 		ver string
@@ -293,6 +294,7 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		defer srv.Close()
 
 		client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
+		client.maxSingles = 0
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		for i := 0; i < 4; i++ {
@@ -337,6 +339,7 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		defer srv.Close()
 
 		client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
+		client.maxSingles = 0
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		var errCount atomic.Int32
@@ -379,6 +382,7 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		defer srv.Close()
 
 		client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
+		client.maxSingles = 0
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		for i := 0; i < 4; i++ {
@@ -428,6 +432,7 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		defer srv.Close()
 
 		client := NewClient(Options{BaseURL: srv.URL, Timeout: time.Second})
+		client.maxSingles = 0
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		var malAdv Advisories
@@ -479,6 +484,7 @@ func TestClient_Lookup_MicroBatchFallbackAndFailClosed(t *testing.T) {
 		defer srv.Close()
 
 		client := NewClient(Options{BaseURL: srv.URL, Timeout: 2 * time.Second})
+		client.maxSingles = 0
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
