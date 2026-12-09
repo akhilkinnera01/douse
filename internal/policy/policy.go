@@ -159,7 +159,7 @@ func (e *Engine) EvaluateWithContext(
 			Decision: model.DecisionQuarantine,
 			Reason:   fmt.Sprintf("package matches policy blocklist pattern %q", pat),
 			ForensicLines: []string{
-				fmt.Sprintf("package.json:1 — explicitly blocked by policy (%q) [%s@%s]", pat, next.Package, next.Version),
+				fmt.Sprintf("package.json:1: explicitly blocked by policy (%q) [%s@%s]", pat, next.Package, next.Version),
 			},
 			Delta: delta,
 		}
@@ -545,14 +545,14 @@ func buildEvidenceLines(delta model.DeltaReport, next model.Fingerprint, include
 			src = "mcp"
 		}
 		if snippet != "" {
-			lines = append(lines, fmt.Sprintf("%s:1 — %s [%s]", src, md.Detail, snippet))
+			lines = append(lines, fmt.Sprintf("%s:1: %s [%s]", src, md.Detail, snippet))
 		} else {
-			lines = append(lines, fmt.Sprintf("%s:1 — %s", src, md.Detail))
+			lines = append(lines, fmt.Sprintf("%s:1: %s", src, md.Detail))
 		}
 	}
 
 	if includeContext && delta.SlopsquatMatch != "" && len(lines) < maxForensicEvidenceLines {
-		lines = append(lines, fmt.Sprintf("package.json:1 — potential slopsquatting target %q (distance %d) [%s]", delta.SlopsquatMatch, delta.SlopsquatDist, next.Package))
+		lines = append(lines, fmt.Sprintf("package.json:1: potential slopsquatting target %q (distance %d) [%s]", delta.SlopsquatMatch, delta.SlopsquatDist, next.Package))
 	}
 
 	return lines
@@ -573,9 +573,9 @@ func formatEvidenceLine(ev model.Evidence) string {
 	}
 	snippet := truncate(strings.TrimSpace(ev.Snippet), maxSnippetLen)
 	if snippet == "" {
-		return fmt.Sprintf("%s:%d — %s", file, line, reason)
+		return fmt.Sprintf("%s:%d: %s", file, line, reason)
 	}
-	return fmt.Sprintf("%s:%d — %s [%s]", file, line, reason, snippet)
+	return fmt.Sprintf("%s:%d: %s [%s]", file, line, reason, snippet)
 }
 
 func truncate(s string, max int) string {

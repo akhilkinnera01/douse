@@ -1045,7 +1045,7 @@ func runInspect(args []string, stdout, stderr io.Writer) error {
 	if len(fp.Evidence) > 0 {
 		fmt.Fprintf(stdout, "Evidence (%d):\n", len(fp.Evidence))
 		for _, ev := range fp.Evidence {
-			fmt.Fprintf(stdout, "  %s:%d — [%s] %s (%s)\n", ev.File, ev.Line, ev.CapName, ev.Reason, strings.TrimSpace(ev.Snippet))
+			fmt.Fprintf(stdout, "  %s:%d [%s] %s (%s)\n", ev.File, ev.Line, ev.CapName, ev.Reason, strings.TrimSpace(ev.Snippet))
 		}
 	}
 

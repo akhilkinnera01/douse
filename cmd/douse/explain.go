@@ -399,7 +399,7 @@ func formatExplainEvidence(fe model.Evidence) string {
 		snip = snip[:90] + "..."
 	}
 	if snip != "" {
-		return fmt.Sprintf("%s:%d [%s] %s — %s", fe.File, fe.Line, fe.CapName, fe.Reason, snip)
+		return fmt.Sprintf("%s:%d [%s] %s: %s", fe.File, fe.Line, fe.CapName, fe.Reason, snip)
 	}
 	return fmt.Sprintf("%s:%d [%s] %s", fe.File, fe.Line, fe.CapName, fe.Reason)
 }
