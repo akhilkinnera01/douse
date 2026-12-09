@@ -16,6 +16,8 @@
   <a href="https://www.npmjs.com/"><img alt="npm" src="https://img.shields.io/badge/npm-27272A?style=flat" /></a>
 </p>
 
+<p align="center"><strong>Public preview.</strong> CI tests npm 11 on Node 24 through <code>douse run</code>. The <a href="docs/BENCHMARKS.md">benchmarks</a> and the <a href="docs/THREAT_MODEL.md">threat model</a> describe what the current evidence does and does not show.</p>
+
 ```bash
 douse run -- npm install
 ```
