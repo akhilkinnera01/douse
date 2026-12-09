@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -845,7 +846,7 @@ func findVersionByTarballFile(meta *packumentMeta, file string) (versionMeta, bo
 }
 
 func packCacheKeyForUpstream(upstreamURL, pkg string, headers http.Header) string {
-	scope := authScopeHashForUpstream(upstreamURL, headers)
+	scope := packumentScopeHashForUpstream(upstreamURL, headers)
 	if scope == "anon" {
 		return pkg
 	}
@@ -1688,7 +1689,86 @@ func (s *Server) requiresWarmTarballAuth(pkg string, vm versionMeta, authScope s
 	return false
 }
 
+// inertForwardedHeaders are request headers that the client packument path
+// forwards upstream and that carry no credential: content negotiation and
+// conditional requests, what npm and other package managers say about
+// themselves, and what HTTP proxies and tracing in front of douse add. So do
+// headers that start with "pacote-" or "x-b3-". They stay out of the
+// packument scope, so they do not split the caches.
+var inertForwardedHeaders = map[string]bool{
+	"accept":                true,
+	"accept-language":       true,
+	"cache-control":         true,
+	"pragma":                true,
+	"if-none-match":         true,
+	"if-modified-since":     true,
+	"content-type":          true,
+	"content-encoding":      true,
+	"user-agent":            true,
+	"referer":               true,
+	"npm-command":           true,
+	"npm-session":           true,
+	"npm-scope":             true,
+	"npm-in-ci":             true,
+	"proxy-connection":      true,
+	"forwarded":             true,
+	"via":                   true,
+	"x-forwarded-for":       true,
+	"x-forwarded-host":      true,
+	"x-forwarded-port":      true,
+	"x-forwarded-proto":     true,
+	"x-real-ip":             true,
+	"x-request-id":          true,
+	"x-correlation-id":      true,
+	"traceparent":           true,
+	"tracestate":            true,
+	"baggage":               true,
+	"b3":                    true,
+	"x-amzn-trace-id":       true,
+	"x-cloud-trace-context": true,
+}
+
+// otherForwardedCredentials returns the headers of h that the client
+// packument path forwards upstream and that may carry a credential, besides
+// those that authScopeHashForUpstream reads by name, as sorted "name: value"
+// lines. A registry can take an API key in a header of its own.
+func otherForwardedCredentials(h http.Header) []string {
+	var out []string
+	for name, vals := range h {
+		lower := strings.ToLower(name)
+		switch {
+		case shouldSkipForwardHeader(lower, true), inertForwardedHeaders[lower],
+			strings.HasPrefix(lower, "pacote-"), strings.HasPrefix(lower, "x-b3-"):
+			continue
+		case lower == "authorization", lower == "npm-auth-type", lower == "npm-otp":
+			continue
+		}
+		for _, v := range vals {
+			if v = strings.TrimSpace(v); v != "" {
+				out = append(out, lower+": "+v)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func authScopeHashForUpstream(upstreamURL string, h http.Header) string {
+	return scopeHashForUpstream(upstreamURL, h, nil)
+}
+
+// packumentScopeHashForUpstream is the scope of the in-memory packument
+// caches. The client packument path forwards the client's own headers
+// upstream, so this scope also covers every forwarded header that may carry a
+// credential: a packument that a registry gave for an API key in a header of
+// its own is not served to a request without that key. Tarball fetches and
+// douse's own packument fetch forward only Authorization and Npm-Auth-Type, so
+// the rest of the proxy keeps authScopeHashForUpstream.
+func packumentScopeHashForUpstream(upstreamURL string, h http.Header) string {
+	return scopeHashForUpstream(upstreamURL, h, otherForwardedCredentials(h))
+}
+
+func scopeHashForUpstream(upstreamURL string, h http.Header, other []string) string {
 	if h == nil {
 		return "anon"
 	}
@@ -1700,7 +1780,7 @@ func authScopeHashForUpstream(upstreamURL string, h http.Header) string {
 	// Only on the canonical public npm registry is Npm-Auth-Type alone
 	// (e.g. "web", emitted by npm on every public read) classified as anonymous.
 	// Custom/private upstreams preserve conservative Npm-Auth-Type auth scoping.
-	if len(auth) == 0 && len(cookie) == 0 && len(otp) == 0 && len(proxyAuth) == 0 {
+	if len(auth) == 0 && len(cookie) == 0 && len(otp) == 0 && len(proxyAuth) == 0 && len(other) == 0 {
 		if len(authType) == 0 || IsCanonicalPublicNPMRegistry(upstreamURL) {
 			return "anon"
 		}
@@ -1721,6 +1801,11 @@ func authScopeHashForUpstream(upstreamURL string, h http.Header) string {
 	writeField(cookie)
 	writeField(otp)
 	writeField(proxyAuth)
+	if len(other) > 0 {
+		// Left out when empty, so the scope of a request without such headers
+		// is its authentication scope.
+		writeField(other)
+	}
 	var sum [sha256.Size]byte
 	hasher.Sum(sum[:0])
 	return hex.EncodeToString(sum[:16])
