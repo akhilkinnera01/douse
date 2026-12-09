@@ -30,6 +30,39 @@ By default, Douse stores its content-addressed cache, trust ledger, approvals, a
 
 Quarantined and warned packages receive deterministic 12-hex Review IDs (`ds-<12hex>`). `douse explain` and `douse approve` accept both `ds-...` and legacy `cg-...` Review IDs as well as `<pkg>@<ver>`.
 
+### Fail Modes
+
+`douse run` and `douse start` have two separate settings for checks that cannot
+complete.
+
+`--osv-fail-mode` (default `open`) covers OSV lookups. With `open`, a failed
+lookup lets evaluation continue without OSV and records `osv_status:
+unavailable`; a version already marked for a malware advisory stays refused.
+With `closed`, the request answers `503`. `douse scan` defaults to `closed`.
+
+`--fail-mode` (default `closed`) covers the other checks. With `closed`, Douse
+refuses the request, or refuses to start. With `open`, it carries on without
+the failed check:
+
+| Situation | `closed` | `open` |
+|---|---|---|
+| A predecessor or continuity anchor cannot be fetched | `503` | The version is evaluated without a baseline |
+| A new dependency's release history cannot be fetched | `503` | Allowed with a warning (`dependency history unavailable`) |
+| The archive's `package.json` name or version differs from the request | `502` | Served |
+| The packument gives neither `dist.integrity` nor `dist.shasum` | Refused | Served without a digest check |
+| An audit record cannot be written | `500` | Served; the error is logged |
+| Durable decision records cannot be read after an OSV lookup failed | `500` | Evaluation continues without them |
+| At startup, the audit hash chain is broken | Startup fails | Not checked |
+| At startup, durable quarantine state cannot be loaded | Startup fails | Startup continues with what loaded |
+
+A digest that is present but does not match is refused in both modes, and so
+are baseline errors that come from an OSV refusal under
+`--osv-fail-mode closed`. Some paths warn in every mode: a new dependency
+whose releases have no publish dates is allowed with a warning, `douse run`
+only reports packages that did not pass through the proxy (see
+[Run summary and coverage](#douse-run)), and audit webhook delivery is best
+effort (events dropped from a full queue stay in `audit.jsonl`).
+
 ---
 
 ## Developer Workflow Commands
@@ -143,7 +176,7 @@ notice text.
 | `--osv` | `true` | Enable OSV advisory lookups (`MAL-*` malware quarantine and CVE context) |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials) |
 | `--osv-fail-mode` | `open` | Behavior on OSV lookup failure (`open` records `unavailable`; `closed` returns HTTP `503`) |
-| `--fail-mode` | `closed` | Predecessor fetch failure policy (`closed` or `open`) |
+| `--fail-mode` | `closed` | What to do when a check other than OSV cannot complete (`closed` refuses, `open` continues without it; see [Fail Modes](#fail-modes)) |
 | `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors (set `false` for private registries lacking a `time` map) |
 | `--max-cache-mb` | `1024` | CAS tarball disk quota in MiB (`<= 0` disables) |
 | `--max-audit-mb` | `10` | `audit.jsonl` rotation threshold in MiB (`<= 0` disables) |
