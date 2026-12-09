@@ -31,6 +31,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/policy"
 	"github.com/akhilkinnera01/douse/internal/proxy"
 	"github.com/akhilkinnera01/douse/internal/sarif"
+	"github.com/akhilkinnera01/douse/internal/semver"
 	"github.com/akhilkinnera01/douse/internal/singleflight"
 	"github.com/akhilkinnera01/douse/internal/store"
 	"github.com/akhilkinnera01/douse/internal/tarball"
@@ -660,7 +661,7 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 
 		prev := pickClosestBaseline(baseList, he.Version)
 		kind := ChangeUpgrade
-		if cmpSemver(he.Version, prev.Version) < 0 {
+		if semver.Compare(he.Version, prev.Version) < 0 {
 			kind = ChangeDowngrade
 		}
 		changes = append(changes, Change{
@@ -704,11 +705,11 @@ func pickClosestBaseline(baseList []Entry, targetVer string) Entry {
 	bestAny := baseList[0]
 	for i := range baseList {
 		cand := baseList[i]
-		if cmpSemver(cand.Version, bestAny.Version) > 0 {
+		if semver.Compare(cand.Version, bestAny.Version) > 0 {
 			bestAny = cand
 		}
-		if cmpSemver(cand.Version, targetVer) < 0 {
-			if bestOlder == nil || cmpSemver(cand.Version, bestOlder.Version) > 0 {
+		if semver.Compare(cand.Version, targetVer) < 0 {
+			if bestOlder == nil || semver.Compare(cand.Version, bestOlder.Version) > 0 {
 				c := cand
 				bestOlder = &c
 			}
@@ -1302,66 +1303,41 @@ func selectAgedPredecessor(
 	}
 
 	now := opts.Now().UTC()
-	type candidate struct {
-		version     string
-		tarball     string
-		sha512Hex   string
-		publishedAt time.Time
+	versions := make([]string, 0, len(doc.Versions))
+	for ver := range doc.Versions {
+		versions = append(versions, ver)
 	}
-	var cands []candidate
-	for ver, meta := range doc.Versions {
-		if ver == targetVer || cmpSemver(ver, targetVer) >= 0 {
-			continue
+	// Try the newest strictly older aged releases first, in the order the
+	// proxy walks predecessors: stable releases ahead of prereleases when the
+	// target itself is stable, so that e.g. 0.35.6 diffs against 0.35.5
+	// rather than 0.35.6-rc.0.
+	tried := 0
+	for _, ver := range semver.Predecessors(targetVer, versions) {
+		if tried == maxAgedCandidates {
+			break
 		}
 		pubAt, ok := parsePackumentTime(doc, ver)
 		if !ok || now.Sub(pubAt) < agedPredecessorWindow {
 			continue
 		}
+		meta := doc.Versions[ver]
 		tarURL := strings.TrimSpace(meta.Tarball)
-		shaHex := ParseIntegritySHA512(meta.Integrity)
 		if tarURL == "" {
 			continue
 		}
-		cands = append(cands, candidate{version: ver, tarball: tarURL, sha512Hex: shaHex, publishedAt: pubAt})
-	}
-	if len(cands) == 0 {
-		return model.Fingerprint{}, "", false
-	}
-	// Try newest strictly-older aged candidates first, preferring stable
-	// releases ahead of prereleases when the target itself is stable (matching
-	// proxy predecessor selection so e.g. 0.35.6 diffs against 0.35.5 rather
-	// than 0.35.6-rc.0).
-	targetStable := !strings.Contains(targetVer, "-")
-	slices.SortFunc(cands, func(a, b candidate) int {
-		if targetStable {
-			aPre := strings.Contains(a.version, "-")
-			bPre := strings.Contains(b.version, "-")
-			if aPre != bPre {
-				if !aPre {
-					return -1
-				}
-				return 1
-			}
-		}
-		return cmpSemver(b.version, a.version)
-	})
-	if len(cands) > maxAgedCandidates {
-		cands = cands[:maxAgedCandidates]
-	}
-
-	skipFlow := opts.Engine.FlowDiffMode() == flowdiff.ModeOff
-	for _, cand := range cands {
+		tried++
 		if opts.OSVClient != nil {
-			if _, hasMal, _ := opts.OSVClient.HasMalwareAdvisory(ctx, pkg, cand.version); hasMal {
+			if _, hasMal, _ := opts.OSVClient.HasMalwareAdvisory(ctx, pkg, ver); hasMal {
 				continue
 			}
 		}
-		fp, err := state.getFingerprint(ctx, cand.tarball, pkg, cand.version, cand.sha512Hex, opts.TarballLimits, skipFlow)
+		skipFlow := opts.Engine.FlowDiffMode() == flowdiff.ModeOff
+		fp, err := state.getFingerprint(ctx, tarURL, pkg, ver, ParseIntegritySHA512(meta.Integrity), opts.TarballLimits, skipFlow)
 		if err != nil {
 			continue
 		}
-		fp.PublishedAt = cand.publishedAt
-		return fp, cand.version, true
+		fp.PublishedAt = pubAt
+		return fp, ver, true
 	}
 	return model.Fingerprint{}, "", false
 }
