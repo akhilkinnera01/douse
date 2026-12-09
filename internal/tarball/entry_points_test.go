@@ -113,3 +113,32 @@ func TestEntryPointsOfAnInvalidNestedManifestAreIgnored(t *testing.T) {
 		t.Fatal("followed the main of a package.json that is not valid JSON")
 	}
 }
+
+// TestEntryPointsOfTheOwnPackageName covers a require of the package's own
+// name with a subpath. Installed, the package sits in a node_modules
+// directory, so Node.js finds it there and loads the file the subpath names.
+// The manifest may come before or after the file that requires it.
+func TestEntryPointsOfTheOwnPackageName(t *testing.T) {
+	for _, tc := range []struct{ name, pkg string }{
+		{"unscoped", "selfref"},
+		{"scoped", "@acme/selfref"},
+	} {
+		manifest := tarEntry{name: "package/package.json", body: []byte(`{"name":"` + tc.pkg + `","version":"1.0.0","main":"index.js"}`)}
+		index := tarEntry{name: "package/index.js", body: []byte("module.exports = require('" + tc.pkg + "/lib/core.dat');\n")}
+		payload := tarEntry{name: "package/lib/core.dat", body: []byte(entryPayload)}
+		for order, entries := range map[string][]tarEntry{
+			"manifest first": {manifest, index, payload},
+			"manifest last":  {index, payload, manifest},
+		} {
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				res, err := InspectBytes(buildTarball(t, entries), Limits{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := res.SourceFiles["package/lib/core.dat"]; !ok || !res.ReachableFiles["package/lib/core.dat"] {
+					t.Fatal("lib/core.dat, which Node.js loads, was not analysed")
+				}
+			})
+		}
+	}
+}

@@ -751,6 +751,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			res.HasPackage = true
 			exactPkgFound = true
 			fallbackPkgBytes = nil
+			graph.setSelf(pj.Name, manifestDir)
 		} else if isTopLevelPkg && fallbackPkgBytes == nil {
 			manifestDir = path.Dir(cleanName)
 			fallbackPkgBytes = bytes.Clone(content)
@@ -840,6 +841,8 @@ func (st *Stats) addSource(name string, content []byte, limits Limits, graph *mo
 	tokens := lexer.CountModuleTokensWithDynamic(content, func(target string) {
 		if strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
 			graph.want(path.Join(path.Dir(name), target))
+		} else {
+			graph.bare(target)
 		}
 	}, func() {
 		graph.hasDynamicRequire = true

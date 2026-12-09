@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -34,6 +35,9 @@ type moduleGraph struct {
 	wanted            map[string]bool
 	queue             []string
 	patterns          map[string]bool
+	selfName          string
+	selfDir           string
+	selfSpecs         map[string]bool
 	hasDynamicRequire bool
 	dynamicExpanded   bool
 	err               error
@@ -420,6 +424,45 @@ func (g *moduleGraph) root(dir, raw string) {
 	g.want(name)
 }
 
+// bare follows a bare specifier that names the package itself, such as
+// require("pkg/lib/core.dat"). Installed, the package sits in a node_modules
+// directory, so Node.js finds it there and loads the file the subpath names.
+// Until the root package.json is read, a specifier with a subpath waits.
+func (g *moduleGraph) bare(spec string) {
+	if g.selfName != "" {
+		if sub, ok := strings.CutPrefix(spec, g.selfName+"/"); ok {
+			g.root(g.selfDir, sub)
+		}
+		return
+	}
+	if g.err != nil || !strings.Contains(spec, "/") || g.selfSpecs[spec] {
+		return
+	}
+	g.referenceBytes += int64(len(spec) + 128)
+	if g.referenceBytes > maxModuleReferenceBytes {
+		g.err = fmt.Errorf("%w: module references exceed inspection limits", ErrLimitExceeded)
+		return
+	}
+	if g.selfSpecs == nil {
+		g.selfSpecs = map[string]bool{}
+	}
+	g.selfSpecs[spec] = true
+}
+
+// setSelf records the root package.json's name and directory, and follows
+// the specifiers that waited for them.
+func (g *moduleGraph) setSelf(name, dir string) {
+	if name == "" || g.selfName != "" {
+		return
+	}
+	g.selfName, g.selfDir = name, dir
+	specs := slices.Sorted(maps.Keys(g.selfSpecs))
+	g.selfSpecs = nil
+	for _, spec := range specs {
+		g.bare(spec)
+	}
+}
+
 // manifestEntryPoints queues the entry points any package.json in the archive
 // names, relative to its directory. Node.js loads a directory's "main" when a
 // require names the directory, resolves a "#" specifier through the nearest
@@ -442,6 +485,7 @@ func (g *moduleGraph) manifestEntryPoints(dir string, data []byte) error {
 
 func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 	// The manifest supplies roots even when it is the last tar entry.
+	g.setSelf(r.PackageJSON.Name, dir)
 	root := func(raw string) { g.root(dir, raw) }
 	root(string(r.PackageJSON.Main))
 	root(string(r.PackageJSON.Module))
