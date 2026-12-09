@@ -40,6 +40,7 @@ func (s *Server) sweepLoop() {
 			return
 		case <-ticker.C:
 			s.sweepExpiredPackuments()
+			s.flushAuditRepeats(false)
 		}
 	}
 }

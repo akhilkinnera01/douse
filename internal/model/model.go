@@ -371,6 +371,11 @@ type AuditEvent struct {
 	CacheHit          bool         `json:"cache_hit"`
 	FlowBaseline      string       `json:"flow_baseline,omitempty"`
 	FlowFindings      []string     `json:"flow_findings,omitempty"`
+	// Repeated is set on the record that logs refusals not logged one by
+	// one: the proxy logs a quarantine verdict once per window for the
+	// same artifact, then this record with the number of times it reached
+	// the same verdict again in that window.
+	Repeated int `json:"repeated,omitempty"`
 	// Truncated is set on an event whose text or lists the store cut to
 	// keep its line within store.MaxAuditLineBytes. A cut text ends in a
 	// marker that gives the length and SHA-256 of the full text, and a cut
