@@ -35,7 +35,7 @@ var fileScratchPool = sync.Pool{
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 21
+const AnalyzerVersion = 22
 
 const (
 	maxSnippetLen      = 160

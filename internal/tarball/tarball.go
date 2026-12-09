@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/lexer"
 	"github.com/akhilkinnera01/douse/internal/model"
 )
@@ -123,6 +124,9 @@ var (
 	// ErrDuplicatePath indicates an archive contained duplicate normalized file paths,
 	// which can cause differential extraction ambiguity between scanner and npm/tar.
 	ErrDuplicatePath = errors.New("tarball duplicate archive path rejected")
+	// ErrAmbiguousManifest indicates package.json repeated a key that decides what
+	// npm installs or Node.js runs, which tools resolve to different copies.
+	ErrAmbiguousManifest = errors.New("tarball ambiguous package.json rejected")
 )
 
 // Limits bounds compressed size, decompressed size, file count, per-file
@@ -1049,20 +1053,72 @@ func binaryFormatSize(data []byte, totalSize int64) string {
 	return ""
 }
 
+// manifestKeys are the package.json members that decide which files Node.js
+// loads, which lifecycle scripts npm runs, and which other packages it
+// installs. A manifest may not repeat one of them: JSON.parse and npm keep
+// the last copy, Node.js's own package.json reader keeps the last copy of
+// the type it expects, and bundlers such as esbuild keep the first.
+var manifestKeys = map[string]bool{
+	"name": true, "version": true, "type": true,
+	"main": true, "module": true, "browser": true, "exports": true, "imports": true,
+	"bin": true, "directories": true, "scripts": true, "gypfile": true,
+	"dependencies": true, "optionalDependencies": true, "peerDependencies": true,
+	"peerDependenciesMeta": true, "bundleDependencies": true, "bundledDependencies": true,
+	"os": true, "cpu": true,
+}
+
+// decodeManifest reads package.json as npm and Node.js do, with JSON.parse's
+// exact keys. Struct decoding with encoding/json would not do: it matches
+// keys case-insensitively, so a later "Scripts": null erased the "scripts"
+// npm runs and a "Main" key replaced the "main" Node.js loads.
+//
 // Scan retains only the fields that select module roots. Large dependency maps
 // belong to the separately budgeted inspection step.
 func decodeManifest(data []byte, keep bool) (PackageJSON, error) {
 	var pj PackageJSON
-	if keep {
-		err := json.Unmarshal(data, &pj)
-		return pj, err
-	}
-	var roots struct {
-		Main, Module          moduleEntry
-		Exports, Browser, Bin json.RawMessage
-	}
-	err := json.Unmarshal(data, &roots)
-	pj.Main, pj.Module = roots.Main, roots.Module
-	pj.Exports, pj.Browser, pj.Bin = roots.Exports, roots.Browser, roots.Bin
+	seen := make(map[string]bool, len(manifestKeys))
+	err := jsonobj.Members(data, func(key string, value []byte) error {
+		if !manifestKeys[key] {
+			return nil
+		}
+		if seen[key] {
+			return fmt.Errorf("%w: key %q appears more than once", ErrAmbiguousManifest, key)
+		}
+		seen[key] = true
+		switch key {
+		case "main":
+			return json.Unmarshal(value, &pj.Main)
+		case "module":
+			return json.Unmarshal(value, &pj.Module)
+		case "exports":
+			pj.Exports = bytes.Clone(value)
+		case "browser":
+			pj.Browser = bytes.Clone(value)
+		case "bin":
+			pj.Bin = bytes.Clone(value)
+		}
+		if !keep {
+			return nil
+		}
+		switch key {
+		case "name":
+			return json.Unmarshal(value, &pj.Name)
+		case "version":
+			return json.Unmarshal(value, &pj.Version)
+		case "os":
+			return json.Unmarshal(value, &pj.OS)
+		case "cpu":
+			return json.Unmarshal(value, &pj.CPU)
+		case "scripts":
+			return json.Unmarshal(value, &pj.Scripts)
+		case "dependencies":
+			return json.Unmarshal(value, &pj.Dependencies)
+		case "optionalDependencies":
+			return json.Unmarshal(value, &pj.OptionalDependencies)
+		case "gypfile":
+			return json.Unmarshal(value, &pj.Gypfile)
+		}
+		return nil
+	})
 	return pj, err
 }
