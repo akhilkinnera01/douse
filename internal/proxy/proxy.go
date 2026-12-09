@@ -45,8 +45,9 @@ const (
 
 // FailMode controls proxy behavior when a check it depends on cannot complete:
 // FailClosed refuses the request, FailOpen carries on without the check.
-// Config.FailMode applies it to predecessor baselines, integrity metadata and
-// audit writes; Config.OSVFailMode applies it to the OSV advisory lookup.
+// Config.FailMode applies it to predecessor baselines, integrity metadata,
+// manifest identity, dependency history, the audit log and decisions.json;
+// Config.OSVFailMode applies it to the OSV advisory lookup.
 type FailMode string
 
 const (

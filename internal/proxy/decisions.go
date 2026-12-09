@@ -243,7 +243,9 @@ type commitHooks struct {
 // walk of the retry passes over that baseline. The verdict is recorded under
 // next.SHA512, the digest of the requested version's tarball. With FailMode
 // closed, a failed audit write, or a decisions.json that cannot be read for
-// those checks, is returned as a 500 and nothing else is written.
+// those checks, is returned as a 500 and nothing else is written. A verdict
+// that decisions.json does not take is returned as a 500 too, after its audit
+// event; a quarantine it reached still holds in this process.
 //
 // Another douse can still record an advisory after that check and before
 // the durable write. The write of a verdict reached without an answer from
@@ -331,6 +333,19 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 			}
 		}
 		return decision, nil
+	}
+	if err != nil && s.cfg.FailMode == FailClosed {
+		// The audit log has the verdict and decisions.json does not, so a
+		// restart would not know it. Refuse the request, as for a failed
+		// audit write. A quarantine still holds in this process, and nothing
+		// that the verdict would lift is lifted.
+		if decision.Decision == model.DecisionQuarantine {
+			s.updateQuarantineState(pkg, version, next.SHA512, decision)
+		}
+		return model.PolicyDecision{}, &httpStatusError{
+			code: http.StatusInternalServerError,
+			msg:  fmt.Sprintf("durable decision write failed (fail-closed): %v", err),
+		}
 	}
 	s.updateQuarantineState(pkg, version, next.SHA512, decision)
 	return decision, nil
