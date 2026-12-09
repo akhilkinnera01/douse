@@ -755,6 +755,11 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			manifestDir = path.Dir(cleanName)
 			fallbackPkgBytes = bytes.Clone(content)
 		}
+		if path.Base(cleanName) == "package.json" {
+			if err := graph.manifestEntryPoints(path.Dir(cleanName), content); err != nil {
+				return nil, fmt.Errorf("tarball: parse %s: %w", cleanName, err)
+			}
+		}
 
 		if !isBinary && (isSource || (isExecCandidate && (bytes.HasPrefix(content, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/")))) {
 			tokCount, err := res.Stats.addSource(cleanName, content, limits, graph)

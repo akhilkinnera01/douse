@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
@@ -32,6 +33,7 @@ type moduleGraph struct {
 	oversizedSafe     map[string]bool
 	wanted            map[string]bool
 	queue             []string
+	patterns          map[string]bool
 	hasDynamicRequire bool
 	dynamicExpanded   bool
 	err               error
@@ -349,31 +351,60 @@ func manifestStrings(raw json.RawMessage, browser bool, visit func(string)) erro
 	return walk(0)
 }
 
+// root queues a module that a package.json in dir names as an entry point,
+// or keeps it as a pattern if it holds a "*".
+func (g *moduleGraph) root(dir, raw string) {
+	raw = strings.TrimSpace(raw)
+	if g.err != nil || raw == "" || strings.HasPrefix(raw, "/") {
+		return
+	}
+	// A directory's "main" may climb out of that directory, but no entry
+	// point leaves the package.
+	name := path.Join(dir, raw)
+	top, _, _ := strings.Cut(dir, "/")
+	if name == dir || (top == "." && (name == ".." || strings.HasPrefix(name, "../"))) || (top != "." && !strings.HasPrefix(name, top+"/")) {
+		return
+	}
+	if strings.Contains(name, "*") {
+		if !g.patterns[name] {
+			g.referenceBytes += int64(len(name) + 128)
+			if g.referenceBytes > maxModuleReferenceBytes || len(name) > maxArchivePathLen {
+				g.err = fmt.Errorf("%w: export patterns exceed inspection limits", ErrLimitExceeded)
+				return
+			}
+			if g.patterns == nil {
+				g.patterns = map[string]bool{}
+			}
+			g.patterns[name] = true
+		}
+		return
+	}
+	g.want(name)
+}
+
+// manifestEntryPoints queues the entry points any package.json in the archive
+// names, relative to its directory. Node.js loads a directory's "main" when a
+// require names the directory, resolves a "#" specifier through the nearest
+// "imports", and loads a bundled dependency through its own fields. Every
+// copy of a repeated key counts, since tools disagree on which one wins, and
+// a package.json that is not valid JSON names nothing: Node.js fails to read
+// it.
+func (g *moduleGraph) manifestEntryPoints(dir string, data []byte) error {
+	if !json.Valid(data) {
+		return nil
+	}
+	return jsonobj.Members(data, func(key string, value []byte) error {
+		switch key {
+		case "main", "module", "bin", "exports", "imports", "browser":
+			return manifestStrings(value, key == "browser", func(raw string) { g.root(dir, raw) })
+		}
+		return nil
+	})
+}
+
 func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 	// The manifest supplies roots even when it is the last tar entry.
-	patterns := map[string]bool{}
-	root := func(raw string) {
-		if g.err != nil || raw == "" || raw == "." || strings.HasPrefix(raw, "/") {
-			return
-		}
-		rel := normalizeBinTarget(raw)
-		if rel == "" {
-			return
-		}
-		name := path.Join(dir, rel)
-		if strings.Contains(name, "*") {
-			if !patterns[name] {
-				g.referenceBytes += int64(len(name) + 128)
-				if g.referenceBytes > maxModuleReferenceBytes || len(name) > maxArchivePathLen {
-					g.err = fmt.Errorf("%w: export patterns exceed inspection limits", ErrLimitExceeded)
-					return
-				}
-				patterns[name] = true
-			}
-			return
-		}
-		g.want(name)
-	}
+	root := func(raw string) { g.root(dir, raw) }
 	root(string(r.PackageJSON.Main))
 	root(string(r.PackageJSON.Module))
 	if err := manifestStrings(r.PackageJSON.Bin, false, root); err != nil {
@@ -385,10 +416,10 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 	if err := manifestStrings(r.PackageJSON.Browser, true, root); err != nil {
 		return err
 	}
-	if int64(len(patterns))*int64(len(g.locations)+len(g.oversized)) > 1_000_000 {
+	if int64(len(g.patterns))*int64(len(g.locations)+len(g.oversized)) > 1_000_000 {
 		return fmt.Errorf("%w: too many export pattern comparisons", ErrLimitExceeded)
 	}
-	for pattern := range patterns {
+	for pattern := range g.patterns {
 		prefix, suffix, _ := strings.Cut(pattern, "*")
 		for name := range g.locations {
 			if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
