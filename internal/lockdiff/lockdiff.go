@@ -26,6 +26,7 @@ import (
 
 	"github.com/akhilkinnera01/douse/internal/capability"
 	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -439,6 +440,111 @@ type rawLockV1Dep struct {
 	Dependencies map[string]rawLockV1Dep `json:"dependencies"`
 }
 
+// The lockfile is read with exact keys, as npm reads it with JSON.parse.
+// Struct decoding with encoding/json matches keys case-insensitively, so a
+// "Resolved" or "Link" key overrode the "resolved" or "link" member npm
+// installs from, and a trailing "Packages": null hid every entry. npm never
+// writes a key twice, and readers disagree on which copy of a repeated key
+// wins, so a repeated key fails the parse.
+
+func (lf *rawLockfile) UnmarshalJSON(data []byte) error {
+	return jsonobj.UniqueMembers(data, func(key string, value []byte) error {
+		switch key {
+		case "name":
+			return json.Unmarshal(value, &lf.Name)
+		case "lockfileVersion":
+			return json.Unmarshal(value, &lf.LockfileVersion)
+		case "packages":
+			return unmarshalLockMap(value, &lf.Packages)
+		case "dependencies":
+			return unmarshalLockMap(value, &lf.Dependencies)
+		}
+		return nil
+	})
+}
+
+func (p *rawLockPkg) UnmarshalJSON(data []byte) error {
+	return jsonobj.UniqueMembers(data, func(key string, value []byte) error {
+		switch key {
+		case "name":
+			return json.Unmarshal(value, &p.Name)
+		case "version":
+			return json.Unmarshal(value, &p.Version)
+		case "resolved":
+			return json.Unmarshal(value, &p.Resolved)
+		case "integrity":
+			return json.Unmarshal(value, &p.Integrity)
+		case "hasInstallScript":
+			return json.Unmarshal(value, &p.HasInstallScript)
+		case "dev":
+			return json.Unmarshal(value, &p.Dev)
+		case "optional":
+			return json.Unmarshal(value, &p.Optional)
+		case "link":
+			return json.Unmarshal(value, &p.Link)
+		case "dependencies":
+			return unmarshalLockMap(value, &p.Dependencies)
+		case "optionalDependencies":
+			return unmarshalLockMap(value, &p.OptionalDependencies)
+		case "devDependencies":
+			return unmarshalLockMap(value, &p.DevDependencies)
+		case "peerDependencies":
+			return unmarshalLockMap(value, &p.PeerDependencies)
+		}
+		return nil
+	})
+}
+
+func (d *rawLockV1Dep) UnmarshalJSON(data []byte) error {
+	return jsonobj.UniqueMembers(data, func(key string, value []byte) error {
+		switch key {
+		case "version":
+			return json.Unmarshal(value, &d.Version)
+		case "resolved":
+			return json.Unmarshal(value, &d.Resolved)
+		case "integrity":
+			return json.Unmarshal(value, &d.Integrity)
+		case "dev":
+			return json.Unmarshal(value, &d.Dev)
+		case "optional":
+			return json.Unmarshal(value, &d.Optional)
+		case "requires":
+			return unmarshalLockMap(value, &d.Requires)
+		case "dependencies":
+			return unmarshalLockMap(value, &d.Dependencies)
+		}
+		return nil
+	})
+}
+
+// unmarshalLockMap decodes a lockfile object whose keys are package paths
+// or names. A null leaves the map nil, as encoding/json does.
+func unmarshalLockMap[V any](data []byte, dst *map[string]V) error {
+	if bytes.Equal(data, []byte("null")) {
+		*dst = nil
+		return nil
+	}
+	m := make(map[string]V)
+	err := jsonobj.UniqueMembers(data, func(key string, value []byte) error {
+		var v V
+		// value is already checked JSON, so an entry type's own decoder
+		// runs without json.Unmarshal checking it again.
+		var err error
+		if u, ok := any(&v).(json.Unmarshaler); ok {
+			err = u.UnmarshalJSON(value)
+		} else {
+			err = json.Unmarshal(value, &v)
+		}
+		if err != nil {
+			return err
+		}
+		m[key] = v
+		return nil
+	})
+	*dst = m
+	return err
+}
+
 // ParseLockfile parses and validates an npm package-lock.json (v1, v2, or v3).
 // Non-lockfile JSON documents and unsupported lockfile versions fail closed.
 func ParseLockfile(data []byte) (Lockfile, error) {
@@ -446,7 +552,7 @@ func ParseLockfile(data []byte) (Lockfile, error) {
 		return Lockfile{}, errors.New("parse package-lock.json: empty input")
 	}
 	var raw rawLockfile
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := raw.UnmarshalJSON(data); err != nil {
 		return Lockfile{}, fmt.Errorf("parse package-lock.json: %w", err)
 	}
 	if raw.Packages == nil && raw.Dependencies == nil {
