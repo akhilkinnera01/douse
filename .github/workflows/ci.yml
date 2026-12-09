@@ -43,11 +43,11 @@ jobs:
           govulncheck ./...
       - name: Native fuzz smoke tests (execution-bounded workaround for golang/go#75804 / #82362)
         run: |
-          go test -fuzz=FuzzExtractTokens -fuzztime=20000x -fuzzminimizetime=100x ./internal/lexer
-          go test -fuzz=FuzzInspectBytes -fuzztime=20000x -fuzzminimizetime=100x ./internal/tarball
+          go test -run=^$ -fuzz=FuzzExtractTokens -fuzztime=20000x -fuzzminimizetime=100x ./internal/lexer
+          go test -run=^$ -fuzz=FuzzInspectBytes -fuzztime=20000x -fuzzminimizetime=100x ./internal/tarball
           go test -run=^$ -fuzz=FuzzSummarize -fuzztime=20000x -fuzzminimizetime=100x ./internal/flowdiff
-          go test -fuzz=FuzzDiffArtifacts -fuzztime=20000x -fuzzminimizetime=100x ./internal/mcpdiff
-          go test -fuzz=FuzzCapabilityExtraction -fuzztime=10000x -fuzzminimizetime=100x ./internal/capability
+          go test -run=^$ -fuzz=FuzzDiffArtifacts -fuzztime=20000x -fuzzminimizetime=100x ./internal/mcpdiff
+          go test -run=^$ -fuzz=FuzzCapabilityExtraction -fuzztime=10000x -fuzzminimizetime=100x ./internal/capability
           go test -run=^$ -fuzz=FuzzPackumentRewrite -fuzztime=20000x -fuzzminimizetime=100x ./internal/proxy
           go test -run=^$ -fuzz=FuzzDecodePackumentSecurityMeta -fuzztime=20000x -fuzzminimizetime=100x ./internal/proxy
       - name: Build, offline benchmark, and real-proxy incident replay
