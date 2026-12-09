@@ -254,3 +254,42 @@ func TestSecurityPackumentLookupUsesOnlyFullMetadata(t *testing.T) {
 		})
 	}
 }
+
+// A new dependency whose registry sends no publish times has an unknown age,
+// which counts as too young to trust, as it does for a continuity anchor.
+// Only with missing timestamps allowed (--require-publish-timestamps=false,
+// for registries without a time map) is the upgrade let through with a
+// warning that the dependency's history is unverified.
+func TestUndatedDependencyHistory(t *testing.T) {
+	const pkg, dep = "parent-fixture", "dependency-fixture"
+	upstream := dependencyFixtureUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name":      dep,
+			"dist-tags": map[string]string{"latest": "1.0.0"},
+			"versions":  map[string]any{"1.0.0": map[string]any{"name": dep, "version": "1.0.0"}},
+		})
+	})
+	for _, tc := range []struct {
+		name         string
+		allowMissing bool
+		status       int
+		decision     model.DecisionKind
+		young        []string
+		unverified   []string
+	}{
+		{"timestamps required", false, http.StatusForbidden, model.DecisionQuarantine, []string{dep}, nil},
+		{"timestamps optional", true, http.StatusOK, model.DecisionAllowWarn, nil, []string{dep}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, st, ts := newOSVTestProxy(t, upstream.URL, policy.ProfileBalanced, nil, func(c *Config) {
+				c.AllowMissingPublishTimestamps = tc.allowMissing
+			})
+			out := getTarball(t, ts, pkg, "1.0.1")
+			ev := lastAuditFor(t, st, pkg, "1.0.1")
+			if out.status != tc.status || ev.Decision != tc.decision || !slices.Equal(ev.YoungDependencies, tc.young) || !slices.Equal(ev.UnverifiedDependencies, tc.unverified) {
+				t.Fatalf("HTTP %d decision=%s young=%v unverified=%v reason=%s, want HTTP %d %s young=%v unverified=%v",
+					out.status, ev.Decision, ev.YoungDependencies, ev.UnverifiedDependencies, ev.Reason, tc.status, tc.decision, tc.young, tc.unverified)
+			}
+		})
+	}
+}

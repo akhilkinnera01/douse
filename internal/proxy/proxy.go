@@ -96,7 +96,9 @@ type Config struct {
 	// follows) or its own publish time shows that it is 72h old, so copies of
 	// a payload cannot vouch for one another however many there are. On a
 	// cold cache with nothing trusted, a package from such a registry is then
-	// judged without a baseline.
+	// judged without a baseline. It also decides how a dependency that an
+	// upgrade adds is judged when none of its releases has a publish time:
+	// as young (QUARANTINE) by default, or as unverified (ALLOW_WARN) when set.
 	AllowMissingPublishTimestamps bool
 	TrustProxyHeaders             bool
 	AllowPrivateUpstream          bool
