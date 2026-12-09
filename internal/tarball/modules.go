@@ -31,7 +31,7 @@ type moduleGraph struct {
 	referenceBytes    int64
 	locations         map[string]moduleLocation
 	oversized         map[string]int64
-	oversizedSafe     map[string]bool
+	oversizedInert    map[string]bool
 	wanted            map[string]bool
 	queue             []string
 	patterns          map[string]bool
@@ -286,20 +286,50 @@ func rejectedOutsideLiterals(b []byte) bool {
 	return r == utf8.RuneError && size == 1
 }
 
+// opensWithSyntaxError reports whether V8 rejects head by its opening tokens
+// alone, whatever the bytes after them hold: a strict JSON object prefix in a
+// .map or .tsbuildinfo file, a leading '%', or at most one ASCII identifier or
+// number (such as GIF89a or OggS) followed by a character no token accepts.
+// hasFatalJSSyntaxPrefix proves more files, but only by walking header bytes
+// the publisher chose, which holds only while it knows every way a comment,
+// string or template can open. Oversized files a computed require could load
+// must pass this stronger test instead.
+func opensWithSyntaxError(ext string, head []byte) bool {
+	if ext == ".map" || ext == ".tsbuildinfo" {
+		return isStrictJSONObjectPrefix(head)
+	}
+	if len(head) > 0 && head[0] == '%' {
+		return true
+	}
+	i := 0
+	for i < len(head) && isASCIIAlnum(head[i]) {
+		i++
+	}
+	return i < len(head) && rejectedOutsideLiterals(head[i:])
+}
+
+func isASCIIAlnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
 func newModuleGraph(limits Limits) *moduleGraph {
 	return &moduleGraph{limits: limits, locations: map[string]moduleLocation{}, wanted: map[string]bool{}}
 }
 
-func (g *moduleGraph) markOversized(name string, size int64, provablyNonJS bool) {
+// markOversized records an oversized file that was skipped without analysis.
+// inert says that its opening bytes alone are a syntax error, so it may sit
+// beside a computed require; any other oversized file fails closed when the
+// package has one.
+func (g *moduleGraph) markOversized(name string, size int64, inert bool) {
 	if g.oversized == nil {
 		g.oversized = make(map[string]int64, 4)
 	}
 	g.oversized[name] = size
-	if provablyNonJS {
-		if g.oversizedSafe == nil {
-			g.oversizedSafe = make(map[string]bool, 4)
+	if inert {
+		if g.oversizedInert == nil {
+			g.oversizedInert = make(map[string]bool, 4)
 		}
-		g.oversizedSafe[name] = true
+		g.oversizedInert[name] = true
 	}
 }
 
@@ -554,10 +584,13 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 			return nil
 		}
 		g.dynamicExpanded = true
+		// A computed require can load any file in the package, so an oversized
+		// file whose opening bytes alone are not a syntax error is wanted, and
+		// the queue below fails closed on it.
 		if len(g.oversized) > 0 {
 			overNames := make([]string, 0, len(g.oversized))
 			for name := range g.oversized {
-				if !g.oversizedSafe[name] && !g.wanted[name] {
+				if !g.oversizedInert[name] && !g.wanted[name] {
 					overNames = append(overNames, name)
 				}
 			}

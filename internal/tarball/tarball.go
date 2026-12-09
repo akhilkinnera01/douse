@@ -626,9 +626,10 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 				}
 			} else if !isBinary && ext != ".json" {
 				// Record oversized non-binary files so moduleGraph fails closed
-				// if package.json or any script imports them (or on dynamic
-				// require if not provably V8-unparseable).
-				graph.markOversized(cleanName, hdr.Size, safeAsset)
+				// if package.json or any script imports them, or if a computed
+				// require exists and their opening bytes alone are not a
+				// syntax error.
+				graph.markOversized(cleanName, hdr.Size, opensWithSyntaxError(ext, head))
 			}
 			continue
 		}
