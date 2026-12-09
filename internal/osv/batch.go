@@ -139,6 +139,10 @@ type pendingHydration struct {
 // IDs already reported by /v1/querybatch for any package whose hydration
 // failed) alongside the first error so callers never lose a confirmed malware
 // hit. Errors are never cached.
+//
+// If ctx ends first, LookupBatch returns what it has with ctx's error. The
+// queries it started still run to completion, bounded by the client timeout,
+// so their answers are cached and reach any Lookup that joined them.
 func (c *Client) LookupBatch(ctx context.Context, pkgs []PackageVersion) (map[string]Advisories, error) {
 	if c == nil {
 		return nil, errors.New("osv: nil client")
@@ -179,8 +183,12 @@ func (c *Client) LookupBatch(ctx context.Context, pkgs []PackageVersion) (map[st
 
 	// Claim uncached keys in c.inflight so concurrent Lookup / LookupBatch
 	// callers coalesce onto this batch instead of issuing duplicate HTTP calls.
+	type pendingKey struct {
+		key   string
+		entry *inflightLookup
+	}
+	pending := make([]pendingKey, 0, len(uncached))
 	owned := make(map[string]*inflightLookup, len(uncached))
-	waitInflight := make(map[string]*inflightLookup)
 	toFetch := make([]PackageVersion, 0, len(uncached))
 	c.batchMu.Lock()
 	if c.inflight == nil {
@@ -188,71 +196,58 @@ func (c *Client) LookupBatch(ctx context.Context, pkgs []PackageVersion) (map[st
 	}
 	for _, pv := range uncached {
 		key := pv.Key()
-		if existing, ok := c.inflight[key]; ok {
-			waitInflight[key] = existing
-			continue
+		entry, ok := c.inflight[key]
+		if !ok {
+			entry = &inflightLookup{done: make(chan struct{})}
+			c.inflight[key] = entry
+			owned[key] = entry
+			toFetch = append(toFetch, pv)
 		}
-		entry := &inflightLookup{done: make(chan struct{})}
-		c.inflight[key] = entry
-		owned[key] = entry
-		toFetch = append(toFetch, pv)
+		pending = append(pending, pendingKey{key: key, entry: entry})
 	}
 	c.batchMu.Unlock()
 
-	var (
-		ownedMu  sync.Mutex
-		firstErr error
-	)
-	defer func() {
-		ownedMu.Lock()
-		c.abortRemainingInflight(owned, firstErr)
-		ownedMu.Unlock()
-	}()
+	// The owned keys are fetched on a context the caller's cancellation does
+	// not reach (each request is still bounded by the client timeout), so a
+	// caller that gives up stops only its own wait and never fails a Lookup
+	// or LookupBatch that joined one of its keys.
+	if len(toFetch) > 0 {
+		go func() {
+			var mu sync.Mutex
+			c.fetch(context.WithoutCancel(ctx), toFetch, 1, batchHydrateWorkers, func(pv PackageVersion, adv Advisories, err error) {
+				mu.Lock()
+				c.finishInflight(owned, pv.Key(), adv, err)
+				mu.Unlock()
+			})
+			// fetch resolves every owned key; release any it somehow left
+			// so that no waiter can hang.
+			mu.Lock()
+			c.abortRemainingInflight(owned, nil)
+			mu.Unlock()
+		}()
+	}
 
-	c.fetch(ctx, toFetch, 1, batchHydrateWorkers, func(pv PackageVersion, adv Advisories, err error) {
-		key := pv.Key()
-		ownedMu.Lock()
-		defer ownedMu.Unlock()
-		c.finishInflight(owned, key, adv, err)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			if adv.hasFindings() {
-				out[key] = adv
-			}
-			return
-		}
-		out[key] = adv
-	})
-
-	// fetch resolves every owned key; release any it somehow left before
-	// waiting on external in-flight keys, so a joined Lookup cannot hang.
-	ownedMu.Lock()
-	c.abortRemainingInflight(owned, firstErr)
-	ownedMu.Unlock()
-
-	for key, entry := range waitInflight {
+	var firstErr error
+	for _, p := range pending {
 		select {
-		case <-entry.done:
-			if entry.err != nil {
-				if firstErr == nil {
-					firstErr = entry.err
-				}
-				if entry.adv.hasFindings() {
-					out[key] = entry.adv.clone()
-				}
-			} else {
-				out[key] = entry.adv.clone()
-			}
+		case <-p.entry.done:
 		case <-ctx.Done():
 			if firstErr == nil {
 				firstErr = ctx.Err()
 			}
 			return out, firstErr
 		}
+		if p.entry.err != nil {
+			if firstErr == nil {
+				firstErr = p.entry.err
+			}
+			if p.entry.adv.hasFindings() {
+				out[p.key] = p.entry.adv.clone()
+			}
+			continue
+		}
+		out[p.key] = p.entry.adv.clone()
 	}
-
 	return out, firstErr
 }
 
@@ -466,17 +461,12 @@ func (c *Client) runMicroBatchCollector(fullCh chan struct{}) {
 		return
 	}
 
-	// A lone lookup with a single caller keeps that caller's context, as it
-	// would outside a batch.
-	fetchCtx := context.Background()
-	if len(toFetch) == 1 {
-		if list := waiters[toFetch[0].Key()]; len(list) == 1 && list[0].ctx != nil {
-			fetchCtx = list[0].ctx
-		}
-	}
-	// Sets of fewer than microBatchMinSize releases go straight to /v1/query:
-	// one round trip, and no second one to hydrate a finding.
-	c.fetch(fetchCtx, toFetch, microBatchMinSize, microBatchMaxSize, func(pv PackageVersion, adv Advisories, err error) {
+	// The fetch ignores every caller's cancellation (each waiter stops
+	// waiting on its own context instead), so a caller that gives up never
+	// fails the others. Sets of fewer than microBatchMinSize releases go
+	// straight to /v1/query: one round trip, and no second one to hydrate a
+	// finding.
+	c.fetch(context.Background(), toFetch, microBatchMinSize, microBatchMaxSize, func(pv PackageVersion, adv Advisories, err error) {
 		deliverBatchResult(waiters[pv.Key()], adv, err)
 	})
 }
