@@ -99,6 +99,28 @@ legacy lockfile containing a dead `127.0.0.1:<port>` entry:
 Never bulk-strip `resolved` URLs from a mixed lockfile: that can discard the
 only mapping that keeps a private package name on its intended registry.
 
+**Run summary and coverage.** After the wrapped command exits, `douse run`
+prints a summary on stderr. The first line counts requests and decisions, and
+the second names the version, profile, flow diff mode, OSV state and fail mode.
+
+The coverage line compares `node_modules/.package-lock.json` in npm's resolved
+prefix with the packages that passed through the proxy (global installs are
+skipped). `evaluated_current_policy` counts the packages Douse judged on this
+run, and `unobserved` counts installed packages that did not pass through it,
+for example because npm took them from its cache or an existing `node_modules`,
+or because a scoped registry served them. Without that file (pnpm and Yarn do
+not write it), the line shows the proxy's own counts, and only when something
+was evaluated or quarantined. For `npx`, the audit currently reads the project
+prefix, not npx's own cache directory.
+
+When no package tarball passed through the proxy and nothing was refused or
+quarantined, the summary ends with one of two notices: `npm made no registry
+requests. Douse inspected no downloads on this run.`, or, when npm fetched only
+metadata, `No package tarballs were downloaded through Douse on this run`.
+None of these lines changes the exit code. With `--log-format json`, Douse
+emits a single `run_summary` event with the same counts instead, without the
+notice text.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--upstream` | `https://registry.npmjs.org` | Upstream npm registry URL |
