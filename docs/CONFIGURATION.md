@@ -26,7 +26,7 @@ Pass a JSON policy file with `--policy path/to/policy.json`. The loader uses `Di
 |---|---|---|---|
 | `profile` | `string` | `"balanced"` | Base profile: `"balanced"`, `"strict"`, or `"audit-only"`. Applied first; remaining fields in the file override the base profile. |
 | `blocked_packages` | `string[]` | `[]` | Exact package names (`"evil-pkg"`), version pins (`"event-stream@3.3.6"`), or prefix wildcards (`"@bad-org/*"`). Always quarantines ahead of approvals and `audit-only`. |
-| `deny_capabilities` | `string[]` | `[]` | Capabilities that always trigger quarantine if present (even when inherited from a predecessor). See [Capability Names](#capability-names). |
+| `deny_capabilities` | `string[]` | `[]` | Capabilities that trigger quarantine whenever the requested version has them, even when inherited from a predecessor. An exact SHA-512 approval still admits that version, and `audit-only` turns the quarantine into a warning. See [Capability Names](#capability-names). |
 | `quarantine_on_any_added_capability` | `bool` | `false` (`true` in `strict`) | Quarantine whenever `delta.Added != 0` instead of emitting `ALLOW_WARN` for non-coupled additions. |
 | `quarantine_brand_new_with_any_cap` | `bool` | `false` (`true` in `strict`) | Quarantine any brand-new package (no aged predecessor) that declares any tracked capability. |
 | `quarantine_new_egress_hosts` | `bool` | `false` | Quarantine when a release introduces a previously unseen static egress host not covered by `allowed_egress_hosts`. |
