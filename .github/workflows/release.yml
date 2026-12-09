@@ -85,6 +85,10 @@ jobs:
             echo "::error::The tag moved from $VERIFIED to $head during the release run"
             exit 1
           fi
+      - name: Take the release notes from the changelog
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/release/changelog-entry.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.x"
@@ -98,7 +102,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.5
-          args: release --clean
+          args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Attest build provenance for release artifacts
