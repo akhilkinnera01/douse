@@ -16,7 +16,7 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 | `1` | Security finding — one or more packages were quarantined, matched a malware advisory, or failed policy |
 | `2` | Operational error — invalid flags, missing lockfile, Git failure, network/OSV outage under fail-closed mode, or corrupted store |
 
-**`douse run`** wraps a child command (`npm`, `pnpm`, `yarn`, `npx`):
+**`douse run`** wraps a child command (usually `npm` or `npx`; see [package managers](#douse-run)):
 - If the wrapped command exits non-zero, `douse run` propagates that child exit code (so an `npm` network/script/syntax failure returns whatever non-zero code `npm` returned).
 - If the wrapped command exits `0` and `--fail-on-quarantine=true` (the default) with one or more still-unresolved quarantined packages, `douse run` exits `1` (for example, after `npm` skips a quarantined optional dependency).
 - If the wrapped command exits `0` and one or more requested artifacts still have unresolved inspection refusals (such as persistent HTTP `502`/`503` upstream, OSV fail-closed, budget, or delivery failures that did not recover on retry), `douse run` exits `2`.
@@ -36,11 +36,21 @@ Quarantined and warned packages receive deterministic 12-hex Review IDs (`ds-<12
 
 ### `douse run`
 
-Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
+Runs a package-manager command (tested with `npm` and `npx`) through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
 
 ```bash
 douse run [flags] -- <command> [args...]
 ```
+
+**Package managers.** `douse run` routes a command only by setting
+`NPM_CONFIG_*` environment variables. npm and npx read them, and Douse
+validates their effective configuration before the run (below). pnpm 10 and
+Yarn 1 also read `npm_config_*` variables, but they are not covered by tests
+and are not validated. pnpm 11 and later and Yarn 2 and later ignore these
+variables, so `douse run` does not route their installs at all, and the run
+summary reports that Douse inspected no downloads. Point those package managers
+at `douse start` with their own registry setting instead (see
+[CONFIGURATION.md](CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
 
 **Public npm scope & pre-run validation (v1.2.0).** For wrapped `npm` and `npx`
 commands (including Windows `cmd.exe /c npm|npx` batch shims), `douse run` is

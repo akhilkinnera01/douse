@@ -133,7 +133,7 @@ douse lockdiff --base origin/main --compare-profile strict
 douse replay
 ```
 
-> **Package-manager coverage & bypass caveats:** Live CI tests exercise `npm` 11.x (Node 24) through `douse run`. `npx`, `pnpm`, and Yarn can also route through Douse via `douse run` or `douse start` (`registry=http://127.0.0.1:4873/`), while `douse lockdiff` and `douse scan` currently parse npm `package-lock.json` (v1/v2/v3). Scoped `.npmrc` registry overrides, direct `git+`/`https://` tarball URLs, or pre-populated package-manager caches can bypass a registry proxy unless routed explicitly or checked with `douse doctor` and `douse lockdiff` (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
+> **Package-manager coverage & bypass caveats:** Live CI tests exercise `npm` 11.x (Node 24) through `douse run`, and release validation also covers `npx`. `douse run` only sets `NPM_CONFIG_*` variables, which pnpm 11 and later and Yarn 2 and later ignore, so point those at `douse start` instead; pnpm and Yarn setups are not covered by tests. `douse lockdiff` and `douse scan` currently parse npm `package-lock.json` (v1/v2/v3). Scoped `.npmrc` registry overrides (reported by `douse doctor`), direct `git+`/`https://` tarball URLs (flagged by `douse lockdiff`), and packages installed from a pre-populated package-manager cache bypass a registry proxy; the `douse run` coverage line counts the last as `unobserved` (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
 
 ### Common developer workflows
 
