@@ -140,6 +140,7 @@ type MetricsSnapshot struct {
 	AuditSinkSent      int64 `json:"audit_sink_sent,omitempty"`
 	AuditSinkDropped   int64 `json:"audit_sink_dropped,omitempty"`
 	AuditSinkErrors    int64 `json:"audit_sink_errors,omitempty"`
+	RefusedRequests    int64 `json:"refused_requests"`
 }
 
 // QuarantineResponse is the structured 403 JSON payload returned when a
@@ -236,6 +237,8 @@ type Server struct {
 	packLockBindings    map[[32]byte]struct{} // session-local public packument bindings (hashed, bounded)
 	tarballLockBindings map[[32]byte]struct{} // session-local served public tarball bindings (hashed, bounded)
 	logger              *slog.Logger
+	hosts               hostCheck       // Host names served; see refuseForeignRequest
+	foreign             foreignRequests // requests refuseForeignRequest turned away
 
 	// inspectTarball is tarball.Inspect. Tests replace it to make
 	// inspection fail in ways no real archive can.
@@ -373,6 +376,7 @@ func NewServer(cfg Config) (*Server, error) {
 		targetStages:   make(chan struct{}, cfg.MaxConcurrentFetches),
 		prevStages:     make(chan struct{}, cfg.MaxConcurrentFetches),
 		logger:         logger,
+		hosts:          newHostCheck(cfg.ListenAddr, cfg.PublicBaseURL),
 		inspectTarball: tarball.Inspect,
 		stopCh:         make(chan struct{}),
 		packCache:      make(map[string]cachedPackument),
@@ -488,12 +492,17 @@ func (s *Server) Metrics() MetricsSnapshot {
 		AuditSinkSent:      sinkStats.Sent,
 		AuditSinkDropped:   sinkStats.Dropped,
 		AuditSinkErrors:    sinkStats.Errors,
+		RefusedRequests:    s.foreign.refused.Load(),
 	}
 }
 
 // ServeHTTP dispatches /healthz, /metrics, npm ping/search/audit passthrough,
-// packument requests, and tarball requests.
+// packument requests, and tarball requests, after refusing requests that web
+// pages make (refuseForeignRequest).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.refuseForeignRequest(w, r) {
+		return
+	}
 	rawPath := r.URL.Path
 
 	if r.Method == http.MethodPost && isAuditPassthroughPath(rawPath) {
@@ -1111,6 +1120,9 @@ func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) 
 	b.WriteString("# HELP douse_audit_sink_errors_total External audit sink delivery failures after retries.\n")
 	b.WriteString("# TYPE douse_audit_sink_errors_total counter\n")
 	fmt.Fprintf(&b, "douse_audit_sink_errors_total %d\n", m.AuditSinkErrors)
+	b.WriteString("# HELP douse_refused_requests_total Requests refused because a web page made them or, on a loopback listener, their Host was not a loopback name.\n")
+	b.WriteString("# TYPE douse_refused_requests_total counter\n")
+	fmt.Fprintf(&b, "douse_refused_requests_total %d\n", m.RefusedRequests)
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

@@ -185,7 +185,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	addr := fs.String("addr", "127.0.0.1:4873", "listen address")
+	addr := fs.String("addr", "127.0.0.1:4873", "listen address (on a loopback address, only requests to localhost, a loopback IP or the --public-base-url host are answered)")
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")

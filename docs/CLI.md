@@ -152,6 +152,8 @@ Supports all proxy, policy, OSV, audit-webhook, and resource-limit flags from `d
 | `--trust-proxy-headers` | `false` | Trust `X-Forwarded-Proto` from a reverse proxy |
 | `--verify-warm-cache-auth` | `false` | Verify upstream archive entitlement on every warm CAS hit, including unauthenticated requests |
 
+Douse refuses requests that a web page could make. Package managers send neither `Origin` nor `Sec-Fetch-Site`, so a request with `Origin`, or with a `Sec-Fetch-Site` value other than `none` (an address typed into the browser), gets `403` whatever the listen address. On a loopback `--addr` (the default), douse also answers only requests whose `Host` is `localhost`, a loopback IP address such as `127.0.0.1` or `[::1]`, or the host of `--public-base-url`, so a page that rebinds its own DNS name to `127.0.0.1` gets `403` too. Point package managers at `http://127.0.0.1:4873/` or `http://localhost:4873/`, not `http://0.0.0.0:4873/`. On any other `--addr`, such as `0.0.0.0:4873` in the container image, douse cannot know the names its clients use and accepts any `Host`. Refused requests are counted in the `refused_requests` metric (`douse_refused_requests_total`) and logged at most once every 10 seconds. `douse run` applies the same checks to its loopback listener.
+
 ---
 
 ### `douse lockdiff`
