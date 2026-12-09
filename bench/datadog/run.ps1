@@ -18,7 +18,7 @@ try {
     docker build -t $ImgName $ScriptDir
     if ($LASTEXITCODE -ne 0) { throw "evaluator image build failed" }
 
-    Write-Host "[3/4] Stage A — Fetching pinned corpus into ephemeral Docker volume ($VolName)..."
+    Write-Host "[3/4] Stage A: Fetching pinned corpus into ephemeral Docker volume ($VolName)..."
     docker volume create $VolName | Out-Null
     docker run --rm `
         --cap-drop=ALL `
@@ -30,7 +30,7 @@ try {
         python3 /bench/fetch_corpus.py
     if ($LASTEXITCODE -ne 0) { throw "Stage A fetch failed" }
 
-    Write-Host "[4/4] Stage B — Running air-gapped evaluation (--network=none --read-only)..."
+    Write-Host "[4/4] Stage B: Running air-gapped evaluation (--network=none --read-only)..."
     docker run --rm `
         --network=none `
         --read-only `
