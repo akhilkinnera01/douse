@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# Measurements of a commit that was pushed over are not needed.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   measure:
     runs-on: ubuntu-24.04

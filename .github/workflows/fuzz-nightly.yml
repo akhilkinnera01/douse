@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A manual run waits for the nightly run instead of starting a second one.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   nightly-fuzz:
     runs-on: ubuntu-latest

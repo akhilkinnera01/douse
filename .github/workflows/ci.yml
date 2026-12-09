@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run still going for it. Pushes to
+# branches group by commit, so every pushed commit still gets a full run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   test-fuzz-and-bench:
     runs-on: ubuntu-latest
