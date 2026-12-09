@@ -930,16 +930,19 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	}
 	rawBody = nil
 
-	// Only cache packument security metadata when it carries publish timestamps OR
-	// the client did not request an abbreviated install-v1+json view. Abbreviated
-	// client responses (e.g. pnpm) omit the `time` map and must never poison the
-	// security metadata cache.
 	if s.cfg.TrackRunSummary && r.Method == http.MethodGet && isAnonymousPublicRequest(r.Header) {
 		s.rememberPublicLockfileBindings(baseURL, meta)
 	}
-	if meta.hasTimeMap || !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
+	// Cache packument security metadata only when it carries publish times.
+	// The Accept header that went upstream is the client's, or the
+	// abbreviated default when it sent none, so the view that came back is
+	// the client's choice: decide on what it holds, not on what was asked
+	// for. The abbreviated install-v1 view omits the time map and must never
+	// poison the security metadata cache; getOrFetchPackument fetches the
+	// full document instead.
+	if meta.hasTimeMap {
 		s.putPackumentCache(s.packCacheKey(pkg, r.Header), meta)
-		if !upMeta.notModified && allowDisk && !isAnonPublicAbbrev && meta.hasTimeMap && upMeta.etag != "" && meta.name == pkg && rawBodyLen > 0 {
+		if !upMeta.notModified && allowDisk && !isAnonPublicAbbrev && upMeta.etag != "" && meta.name == pkg && rawBodyLen > 0 {
 			_ = s.cfg.Store.PutPackumentMeta(cachedFromPackumentMeta(s.upstreamOrigin, upMeta.etag, rawBodyLen, meta))
 		}
 	}
