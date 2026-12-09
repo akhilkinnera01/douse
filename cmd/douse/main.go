@@ -405,8 +405,24 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	defer stop()
 
 	callerEnv := os.Environ()
+	absDataDir, err := filepath.Abs(*dataDir)
+	if err != nil {
+		return fmt.Errorf("resolve --data-dir: %w", err)
+	}
+	// npm and npx get an empty cache of their own for each run, so that every
+	// package the command installs or runs is fetched through Douse and checked
+	// on this run. With the user's cache, npx runs a package it installed
+	// earlier, and npm takes archives it already has, without asking the
+	// registry, whether or not they ever came through Douse.
+	npmCache, err := store.NewRunDir(absDataDir, "npm-cache")
+	if err != nil {
+		return fmt.Errorf("create an npm cache for this run: %w", err)
+	}
+	defer func() { _ = npmCache.Remove() }()
+	runEnv := setNPMConfigEnvVar(callerEnv, "NPM_CONFIG_CACHE", npmCache.Path())
+
 	probeStart := time.Now()
-	runPlan, err := validateEffectiveNPMRunConfig(sigCtx, *upstream, cmdArgs, callerEnv)
+	runPlan, err := validateEffectiveNPMRunConfig(sigCtx, *upstream, cmdArgs, runEnv)
 	probeDur := time.Since(probeStart)
 	if err != nil {
 		if jsonLogs {
@@ -414,6 +430,12 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 			return exitCodeError{code: 2}
 		}
 		return exitCodeError{code: 2, msg: err.Error()}
+	}
+	// npm writes its debug logs into its cache unless logs-dir is set, and the
+	// run's cache is removed when the command exits. Keep the logs, whose path
+	// npm prints when a command fails, in the data directory instead.
+	if !runPlan.logsDirSet && envValueCaseInsensitive(callerEnv, "NPM_CONFIG_LOGS_DIR") == "" {
+		runEnv = setNPMConfigEnvVar(runEnv, "NPM_CONFIG_LOGS_DIR", filepath.Join(absDataDir, "npm-logs"))
 	}
 
 	effectiveUpstream := *upstream
@@ -504,7 +526,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = safeStderr
-	env := setNPMConfigEnvVar(callerEnv, "NPM_CONFIG_REGISTRY", proxyURL)
+	env := setNPMConfigEnvVar(runEnv, "NPM_CONFIG_REGISTRY", proxyURL)
 	if *ignoreScripts {
 		env = setNPMConfigEnvVar(env, "NPM_CONFIG_IGNORE_SCRIPTS", "true")
 	}
@@ -563,6 +585,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, *failOnQuarantine)
 	summaryCtx := runSummaryContext{
+		NPMCommand:       runPlan.isNPM,
 		Profile:          strings.ToLower(strings.TrimSpace(*profile)),
 		FlowDiff:         string(engine.FlowDiffMode()),
 		OSVEnabled:       *enableOSV,
@@ -611,6 +634,7 @@ func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, f
 }
 
 type runSummaryContext struct {
+	NPMCommand       bool // the wrapped command is npm or npx
 	Profile          string
 	FlowDiff         string
 	OSVEnabled       bool
@@ -702,9 +726,16 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	printRunCoverageLine(w, ctx.Coverage)
 
 	if summary.TarballDecisions == 0 && !hasRefusals && !hasQuarantines && ctx.ProxyErr == nil && ctx.LockfileErr == nil {
-		if m.RequestsTotal == 0 {
+		switch {
+		case m.RequestsTotal == 0 && ctx.NPMCommand:
 			fmt.Fprintln(w, "[douse] npm made no registry requests. Douse inspected no downloads on this run.")
-		} else {
+		case m.RequestsTotal == 0:
+			fmt.Fprintln(w, "[douse] The command made no registry requests through Douse, so Douse checked no package on this run. Yarn 2 and later ignore NPM_CONFIG_REGISTRY, and package managers take the packages they already have from their own caches.")
+		case ctx.NPMCommand:
+			// npm starts every run with an empty cache, so there is no
+			// cache it could have taken archives from.
+			fmt.Fprintln(w, "[douse] No package tarballs were downloaded through Douse on this run (metadata requests only).")
+		default:
 			fmt.Fprintln(w, "[douse] No package tarballs were downloaded through Douse on this run (metadata requests only; package-manager cache may have satisfied archives).")
 		}
 		return

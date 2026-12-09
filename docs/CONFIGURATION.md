@@ -124,6 +124,7 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 | `DOUSE_AUDIT_WEBHOOK_TOKEN` | Default env var read for `Authorization: Bearer` header on `--audit-webhook` deliveries (falls back to legacy `CAPGATE_AUDIT_WEBHOOK_TOKEN`). |
 | `NPM_CONFIG_REGISTRY` | Set automatically by `douse run`; checked by `douse doctor`. |
 | `NPM_CONFIG_IGNORE_SCRIPTS` | Set to `true` automatically by `douse run` unless `--ignore-scripts=false`. |
+| `NPM_CONFIG_CACHE` | Set automatically by `douse run` to an empty directory under `<data-dir>/npm-cache/`, removed when the command exits, so that npm and npx download every package through Douse. |
 
 ---
 
@@ -133,7 +134,8 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 - **Scoped registries & proxy bypass conditions:** `douse run` sets `NPM_CONFIG_REGISTRY` for the default registry. Requests can still bypass Douse if:
   1. A project or user `.npmrc` defines a scoped registry override (e.g., `@company:registry=https://npm.pkg.github.com/`) — run `douse doctor` to detect scoped routes and point them through a dedicated Douse instance if needed.
   2. `package.json` or a lockfile references a direct `git+`, `https://`, or local `file:` dependency URL instead of the registry (use `douse lockdiff` in CI to flag non-registry dependency changes).
-  3. The package manager satisfies a tarball entirely from its local cache without contacting the proxy (`douse run` prints a notice when zero tarballs flowed through the proxy).
+  3. The package manager takes a package from its own cache or store without contacting the proxy. `douse run` gives npm and npx an empty cache for each run, so for them this applies only behind `douse start`; pnpm and Yarn keep using their stores and caches under `douse run` (`douse run` prints a notice when no tarball came through the proxy).
+  4. Yarn 2 and later read neither `NPM_CONFIG_REGISTRY` nor `.npmrc`, so `douse run` does not route them through Douse; they use their own `npmRegistryServer` setting.
 - **Reverse proxy deployment:** Set `--public-base-url https://douse.internal` so rewritten packument tarball URLs always advertise your canonical origin; enable `--trust-proxy-headers` only when running behind a trusted TLS terminator; enable `--verify-warm-cache-auth` on shared multi-tenant proxies to verify upstream archive entitlement even on warm CAS hits.
 - **External audit webhook:** Configure `--audit-webhook https://siem.internal/douse-events` with `DOUSE_AUDIT_WEBHOOK_SECRET` and/or `DOUSE_AUDIT_WEBHOOK_TOKEN`. Deliveries include `X-Douse-Entry-Hash`, `X-Douse-Prev-Hash`, and (when a secret is set) `X-Douse-Signature-256`, streamed in lock-ordered sequence with retry/backoff; delivery counters appear in `/metrics`.
 

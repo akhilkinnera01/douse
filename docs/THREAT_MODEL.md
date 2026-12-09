@@ -88,7 +88,7 @@ flowchart TB
 
 For `douse` to deliver its designed guarantees, operators MUST preserve these invariants:
 
-1. **Registry Enforcement:** All package installations (`npm`, `pnpm`, `yarn`, `npx`) must route through `douse` (e.g., via `~/.npmrc` or `NPM_CONFIG_REGISTRY`). Direct registry fetches bypass the gate.
+1. **Registry Enforcement:** All package installations (`npm`, `pnpm`, `yarn`, `npx`) must route through `douse` (e.g., via `~/.npmrc` or `NPM_CONFIG_REGISTRY`). Direct registry fetches bypass the gate, and so do packages that a package manager takes from its own cache or store: `douse run` gives npm and npx an empty cache for each run, but pnpm's store, Yarn's caches and npm's cache behind `douse start` are used as they are. Yarn 2 and later read neither `NPM_CONFIG_REGISTRY` nor `.npmrc`.
 2. **Integrity Verification:** `npm` lockfiles and `douse` SRI verification must remain enabled so an upstream MITM cannot swap tarballs after inspection.
 3. **Human Discipline on `douse approve`:** `ALLOW_APPROVED` trusts the human who ran `douse approve <pkg>@<ver> --sha512 <hash>`. Approving without inspecting `ForensicLines` defeats the gate—though the SHA-512 binding guarantees that only the exact reviewed tarball is unlocked.
 4. **Layered Runtime Controls:** Pair `douse` with `ignore-scripts=true` where feasible, container/sandbox isolation for MCP servers, and outbound network egress allowlists in CI.

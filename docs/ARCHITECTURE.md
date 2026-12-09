@@ -153,7 +153,7 @@ Observing or fingerprinting an artifact (`OBSERVED`) never makes it a trusted ba
 
 ### Ephemeral Wrapper (`douse run -- <cmd>`)
 
-For zero-config daily use without mutating `~/.npmrc` (and without interfering with `npm publish` or private registries), `douse run` binds an ephemeral loopback listener (`127.0.0.1:0`), injects `NPM_CONFIG_REGISTRY` and `NPM_CONFIG_IGNORE_SCRIPTS=true`, runs the wrapped command, prints a decision summary, and shuts down cleanly while preserving the child exit code:
+For zero-config daily use without mutating `~/.npmrc` (and without interfering with `npm publish` or private registries), `douse run` binds an ephemeral loopback listener (`127.0.0.1:0`), injects `NPM_CONFIG_REGISTRY`, `NPM_CONFIG_IGNORE_SCRIPTS=true`, and an empty npm cache of its own (`NPM_CONFIG_CACHE`), runs the wrapped command, prints a decision summary, and shuts down cleanly while preserving the child exit code:
 
 ```bash
 douse run -- npm install lodash zod
