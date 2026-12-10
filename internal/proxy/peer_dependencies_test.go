@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/policy"
 )
 
 // peerRegistry serves pkg, whose aged 1.0.0 declares no peers and whose new
@@ -76,7 +77,8 @@ func TestNonRegistryPeerDependencyIsQuarantined(t *testing.T) {
 
 // TestNewPeerDependencyHistory covers a registry peer added by a release,
 // required or optional: it goes through the same release history and
-// import checks as a new dependency.
+// import checks as a new dependency. Strict quarantines an established
+// peer the code never imports, as it does any such new dependency.
 func TestNewPeerDependencyHistory(t *testing.T) {
 	const pkg = "peer-host"
 	const dep = "peer-fixture"
@@ -90,12 +92,17 @@ func TestNewPeerDependencyHistory(t *testing.T) {
 				name     string
 				age      time.Duration
 				imported bool
-				decision model.DecisionKind
+				balanced model.DecisionKind
+				strict   model.DecisionKind
 			}{
-				{"recent-unused", time.Hour, false, model.DecisionQuarantine},
-				{"established-unused", 7 * 24 * time.Hour, false, model.DecisionAllowWarn},
-				{"established-used", 7 * 24 * time.Hour, true, model.DecisionAllowFastLane},
+				{"recent-unused", time.Hour, false, model.DecisionQuarantine, model.DecisionQuarantine},
+				{"established-unused", 7 * 24 * time.Hour, false, model.DecisionAllowWarn, model.DecisionQuarantine},
+				{"established-used", 7 * 24 * time.Hour, true, model.DecisionAllowFastLane, model.DecisionAllowFastLane},
 			} {
+				want := tc.balanced
+				if profile == policy.ProfileStrict {
+					want = tc.strict
+				}
 				name := string(profile) + "/" + tc.name
 				if optional {
 					name = "optional/" + name
@@ -109,7 +116,7 @@ func TestNewPeerDependencyHistory(t *testing.T) {
 					_, st, ts := newOSVTestProxy(t, upstream.URL, profile, nil, nil)
 					getTarball(t, ts, pkg, "1.0.1")
 					ev := lastAuditFor(t, st, pkg, "1.0.1")
-					if ev.Decision != tc.decision || !slices.Equal(ev.AddedRegistryDependencies, []string{dep}) || slices.Contains(ev.UnimportedDependencies, dep) == tc.imported {
+					if ev.Decision != want || !slices.Equal(ev.AddedRegistryDependencies, []string{dep}) || slices.Contains(ev.UnimportedDependencies, dep) == tc.imported {
 						t.Fatalf("audit decision=%s added=%v unimported=%v reason=%s", ev.Decision, ev.AddedRegistryDependencies, ev.UnimportedDependencies, ev.Reason)
 					}
 				})

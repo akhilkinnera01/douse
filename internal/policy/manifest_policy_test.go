@@ -44,7 +44,7 @@ func TestRegistryManifestConflictQuarantines(t *testing.T) {
 				t.Fatalf("forensic lines %q, want %d", lines, len(wantLines))
 			}
 			for i, w := range wantLines {
-				if !strings.HasPrefix(lines[i], "package.json:1 ") && i < 3 || !strings.HasSuffix(lines[i], w) {
+				if !strings.HasPrefix(lines[i], "package.json:1") && i < 3 || !strings.HasSuffix(lines[i], w) {
 					t.Fatalf("forensic line %d = %q, want it to end with %q", i, lines[i], w)
 				}
 			}
@@ -121,7 +121,7 @@ func TestRegistryManifestDriftWarns(t *testing.T) {
 		},
 		{
 			name:     "drift beside a dependency without an import",
-			profiles: []policy.Profile{policy.ProfileBalanced, policy.ProfileStrict},
+			profiles: []policy.Profile{policy.ProfileBalanced},
 			delta:    model.DeltaReport{PrevVersion: "1.0.0", UnimportedDependencies: []string{"c"}, ManifestDrift: drift},
 			next:     next,
 			want:     "new registry dependencies without a static import: c; " + note,

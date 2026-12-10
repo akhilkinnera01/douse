@@ -607,7 +607,7 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 	// does for a computed require.
 	var bundledOver []string
 	for name := range g.oversized {
-		if isBundledPath(name) && !g.oversizedSafe[name] && !g.wanted[name] {
+		if isBundledPath(name) && !g.oversizedInert[name] && !g.wanted[name] {
 			bundledOver = append(bundledOver, name)
 		}
 	}
