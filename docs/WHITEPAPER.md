@@ -1,6 +1,6 @@
 > [!NOTE]
 > **Historical Technical Report (`v0.8.0` / `AnalyzerVersion = 6`, originally published under the `capgate` name):**
-> This historical report includes a correction to the interpretation of the v0.8.0 evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 21` with streaming archive staging, streaming packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
+> This historical report includes a correction to the interpretation of the v0.8.0 evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 22` with streaming archive staging, streaming packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
 
 # `capgate`: Zero-Wait Structural Capability-Delta ($\Delta\text{Cap}^+$) Security Proxy for `npm` and MCP Ecosystems
 

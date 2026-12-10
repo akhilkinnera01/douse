@@ -88,7 +88,7 @@ Douse enforces strict bounds against zip bombs, giant packuments, and concurrent
 | `--max-tarball-mb` | `48` | Maximum compressed `.tgz` size accepted. |
 | `--max-uncompressed-mb` | `256` | Maximum decompressed archive bytes. |
 | `--max-files` | `12000` | Maximum archive entries. |
-| `--max-file-mb` | `16` | Maximum single extracted text/source file size (verified native/WASM binaries and provably non-JS assets stream directly without buffering whole). |
+| `--max-file-mb` | `16` | Maximum single extracted text/source file size. Verified native/WASM binaries, and assets whose opening bytes V8 cannot parse, stream through without being buffered whole. Larger `.mp4` and `.avif` files are refused, and next to a computed `require()` an asset passes only when its opening bytes alone are a syntax error. |
 | `--max-file-tokens` | `4000000` | Maximum lexer tokens in one source file. |
 | `--max-archive-tokens` | `32000000` | Maximum total lexer tokens across a tarball. |
 
