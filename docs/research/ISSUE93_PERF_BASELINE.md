@@ -1,5 +1,7 @@
 # Issue #93 — Phase 1 Performance Baseline, Truthful Inspection Coverage, and Profiling Report
 
+> **Later measurements:** [ISSUE93_REPEAT_INSTALLS.md](ISSUE93_REPEAT_INSTALLS.md) has the repeat-install matrix measured after Phase 2 PRs 1 to 3, the state of the Phase 2 plan below, what each mode inspects, and a profile of the warm data-directory path. This document keeps the Phase 1 baseline at `7d819c4` unchanged.
+
 > **Scope (Phase 1 — Measurement & Profiling Only):** This document establishes the reproducible post-PR #101 performance baseline (including the three parallel npm-native pre-run configuration probes), documents truthful post-run inspection coverage across all cache states, and ranks Phase 2 optimization opportunities strictly by measured wall-clock, CPU, memory, disk I/O, and profiling impact. **No security-sensitive hot paths were modified in Phase 1.**
 
 ## 1. Measurement Environment & Methodology

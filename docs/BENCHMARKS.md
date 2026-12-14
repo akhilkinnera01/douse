@@ -69,6 +69,91 @@ Live registry access and CDN conditions affect timings. Node v24.22.3, npm 11.19
 
 Reproduce with `make build && sh bench/results/run_install_latency.sh` on Linux with Node 24. [analyzer21_install_latency.json](../bench/results/analyzer21_install_latency.json)
 
+## Repeat installs
+
+![Repeat installs](../assets/charts/repeat_installs.svg)
+
+5 runs per cell, cells interleaved and their order rotated each round. Every cell starts from fresh copies of the seeded npm cache, Douse CAS and node_modules, and every successful install is checked to have the same SHA-256 over the sorted (path, package, version, integrity) records of node_modules/.package-lock.json as plain npm installs for the same command, lockfile and node_modules state (recorded package identity, not file contents). The warm npm cache holds every archive any cell installs. The warm Douse CAS is the data directory left by douse run npm ci on the canonical lockfile, douse run npm install without a lockfile and douse run npm ci on the lockfile that install wrote, each with an empty npm cache. The npm cache is chosen with NPM_CONFIG_CACHE and install scripts are off. Request counts come from npm's own "http fetch" log lines, the OSV stub's counters and Douse's run_summary or proxy_shutdown telemetry.
+
+| Workload | State | Runs | Median (s) | Observed range (s) | Douse coverage (last run) |
+| --- | --- | --- | --- | --- | --- |
+| CLI tool (commander, yargs, chalk, semver) | npm ci, empty npm cache | 5 | 0.60 | 0.59 to 0.64 | no Douse |
+| CLI tool (commander, yargs, chalk, semver) | npm ci, warm npm cache | 5 | 0.42 | 0.37 to 0.52 | no Douse |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, both caches empty | 5 | 1.07 | 0.90 to 1.30 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, Douse data directory restored | 5 | 0.75 | 0.71 to 0.81 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, both caches restored | 5 | 0.58 | 0.55 to 0.65 | 19 supplied by npm (on record: 19 current) |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, lockfile written by douse run, both restored | 5 | 0.84 | 0.81 to 0.96 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm install over an installed tree | 5 | 0.46 | 0.44 to 0.48 | 19 supplied by npm (on record: 19 current) |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm install, no lockfile, both restored | 5 | 1.39 | 1.20 to 1.48 | 19 supplied by npm (on record: 19 current) |
+| CLI tool (commander, yargs, chalk, semver) | douse start, npm ci, Douse data restored | 5 | 0.65 | 0.58 to 0.70 | 19 tarball requests reached the daemon |
+| CLI tool (commander, yargs, chalk, semver) | douse start, npm ci, both restored | 5 | 0.45 | 0.40 to 0.64 | 0 tarball requests reached the daemon |
+| CLI tool (commander, yargs, chalk, semver) | douse scan on the lockfile | 5 | 0.01 | 0.01 to 0.01 | OSV: 1 batch request, 19 packages |
+| Web app (vite@6.3.5 + react@19.1.0) | npm ci, empty npm cache | 5 | 0.96 | 0.93 to 1.03 | no Douse |
+| Web app (vite@6.3.5 + react@19.1.0) | npm ci, warm npm cache | 5 | 0.62 | 0.55 to 0.70 | no Douse |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, both caches empty | 5 | 2.50 | 2.42 to 2.89 | 15 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, Douse data directory restored | 5 | 1.17 | 1.06 to 1.25 | 15 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, both caches restored | 5 | 0.78 | 0.66 to 0.81 | 15 supplied by npm (on record: 15 current) |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, lockfile written by douse run, both restored | 5 | 1.35 | 1.31 to 1.48 | 15 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm install over an installed tree | 5 | 0.58 | 0.54 to 0.64 | 15 supplied by npm (on record: 15 current) |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm install, no lockfile, both restored | 5 | 5.28 | 5.12 to 5.58 | 14 supplied by npm (on record: 14 current) |
+| Web app (vite@6.3.5 + react@19.1.0) | douse start, npm ci, Douse data restored | 5 | 0.85 | 0.83 to 0.94 | 15 tarball requests reached the daemon |
+| Web app (vite@6.3.5 + react@19.1.0) | douse start, npm ci, both restored | 5 | 0.57 | 0.51 to 0.66 | 0 tarball requests reached the daemon |
+| Web app (vite@6.3.5 + react@19.1.0) | douse scan on the lockfile | 5 | 0.01 | 0.01 to 0.01 | OSV: 1 batch request, 59 packages |
+
+Coverage comes from the run summary: artifacts Douse judged in the run (from the network or from its data directory, with policy, approvals, predecessor checks and OSV run again), and artifacts npm supplied from its own cache or an existing node_modules, with what Douse's records say about the same bytes. A warm npm cache keeps every tarball of a canonical lockfile away from Douse. [Coverage semantics, every state and the assurance in each mode](research/ISSUE93_REPEAT_INSTALLS.md).
+
+Where: Sandbox VM: 4 vCPU Intel Xeon @ 2.10GHz, 15.7 GiB RAM, Linux 6.18 (not a GitHub-hosted runner). registry.npmjs.org over the internet; OSV answered by an in-process stub (api.osv.dev is not reachable from this sandbox). Node v22.23.5, npm 10.9.9, go1.26.0, source commit `1cc26f362a19`. OSV was answered by a local stub with no added latency, so live OSV round trips are not in these times. [repeat_install_matrix.json](../bench/results/repeat_install_matrix.json)
+
+### Packument revalidation
+
+Before and after Douse stopped rewriting a cached packument when a 304 repeats its ETag in strong form, for npm ci with an empty npm cache and a restored data directory whose entries were stored from full answers, as in a CI cache saved after the first run (7 interleaved runs each; Douse CPU is user plus system time of the Douse process).
+
+| Workload | Mode | Median wall (s) before / after | Douse CPU (ms) before / after | Go allocations (MiB) before / after |
+| --- | --- | --- | --- | --- |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci | 0.83 / 0.81 | 197 / 126 | 38.0 / 14.1 |
+| CLI tool (commander, yargs, chalk, semver) | douse start, npm ci | 0.62 / 0.62 | 170 / 110 | not recorded |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci | 1.02 / 1.05 | 307 / 248 | 60.5 / 32.2 |
+| Web app (vite@6.3.5 + react@19.1.0) | douse start, npm ci | 0.85 / 0.88 | 280 / 230 | not recorded |
+| Server app (express@5.1.0) | douse run npm ci | 1.15 / 1.13 | 447 / 283 | 109.6 / 29.6 |
+| Server app (express@5.1.0) | douse start, npm ci | 0.94 / 0.87 | 410 / 240 | not recorded |
+
+Before: `175176f7ab06`. After: `1cc26f362a19`. OSV was answered by a local stub with no added latency, so live OSV round trips are not in these times. [repeat_install_etag_ab.json](../bench/results/repeat_install_etag_ab.json)
+
+### Unmerged branches
+
+The same matrix on a local merge of this tree with fix/run-npx-cache, which gives npm an empty cache of its own on every douse run, and perf/osv-microbatching-v2. With it, a restored npm cache no longer keeps archives away from Douse; an existing node_modules still does. Times move between result files with the registry's latency, so compare each Douse row with the plain npm row of the same file.
+
+| Workload | State | Median (s) | Douse coverage | With both branches: median (s) | Douse coverage |
+| --- | --- | --- | --- | --- | --- |
+| CLI tool (commander, yargs, chalk, semver) | plain npm ci, warm npm cache | 0.42 | no Douse | 0.44 | no Douse |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, both caches restored | 0.58 | 19 supplied by npm (on record: 19 current) | 0.74 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm install, no lockfile, both restored | 1.39 | 19 supplied by npm (on record: 19 current) | 1.40 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm install over an installed tree | 0.46 | 19 supplied by npm (on record: 19 current) | 0.46 | 19 supplied by npm (on record: 19 current) |
+| Web app (vite@6.3.5 + react@19.1.0) | plain npm ci, warm npm cache | 0.62 | no Douse | 0.50 | no Douse |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, both caches restored | 0.78 | 15 supplied by npm (on record: 15 current) | 0.88 | 15 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm install, no lockfile, both restored | 5.28 | 14 supplied by npm (on record: 14 current) | 5.03 | 14 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm install over an installed tree | 0.58 | 15 supplied by npm (on record: 15 current) | 0.44 | 15 supplied by npm (on record: 15 current) |
+
+Local scratch merge 1e843d8 (not pushed): fix/repeat-install-coverage 1cc26f3 + fix/run-npx-cache 65cd638 + perf/osv-microbatching-v2 f3b62dd. OSV was answered by a local stub with no added latency, so live OSV round trips are not in these times. [repeat_install_matrix_combined.json](../bench/results/repeat_install_matrix_combined.json)
+
+OSV lookups with a stub that waits before each answer, this tree against the same merge, as a stand-in for live OSV round trips (5 interleaved runs each; plain npm does not depend on the build, so it ran once per round). perf/osv-microbatching-v2 batches lookups only past 32 in flight, which one install does not reach: both builds sent the same single lookups and no batch.
+
+| Workload | State | Median (s), this tree / merge | OSV requests, this tree / merge |
+| --- | --- | --- | --- |
+| CLI tool (commander, yargs, chalk, semver) | plain npm ci, empty npm cache | 0.52 | none |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, both caches empty | 1.36 / 1.26 | 40 / 40 |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, Douse data directory restored | 1.09 / 1.12 | 38 / 38 |
+| Web app (vite@6.3.5 + react@19.1.0) | plain npm ci, empty npm cache | 0.77 | none |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, both caches empty | 2.72 / 2.78 | 36 / 36 |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, Douse data directory restored | 1.13 / 1.16 | 30 / 30 |
+| Server app (express@5.1.0) | plain npm ci, empty npm cache | 0.79 | none |
+| Server app (express@5.1.0) | douse run npm ci, both caches empty | 2.74 / 2.58 | 135 / 135 |
+| Server app (express@5.1.0) | douse run npm ci, Douse data directory restored | 2.05 / 2.10 | 135 / 135 |
+
+OSV was answered by a local stub that waited 250 ms before each answer, in place of live OSV round trips. [repeat_install_osv_latency_ab.json](../bench/results/repeat_install_osv_latency_ab.json)
+
+Reproduce with `make build && node bench/results/run_repeat_install_matrix.cjs` (the header of the script lists its settings).
+
 ## Memory
 
 ![Peak process memory](../assets/charts/memory_streaming.svg)
