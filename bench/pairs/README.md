@@ -13,6 +13,7 @@ This directory holds the cohorts, labels and harness for [the labeled release pa
 | `pairs.tsv` | The frozen benign cohort: 211 pairs with provenance, features, buckets, split and labels |
 | `disagreements.tsv` | Label disagreements and adjudications (protocol section 4.2) |
 | `select_pairs.py` | Builds the files above from registry metadata; downloads no tarball |
+| `run_pairs.py` | Runs Douse on the frozen pairs and writes [`analyzer21_labeled_pairs.json`](../results/analyzer21_labeled_pairs.json) |
 | `incident_candidates.tsv` | Historical compromised upgrades named by public incident reports (protocol section 5) |
 | `incidents.tsv` | Every compromised upgrade candidate with its malware advisories, registry status, label and replay status |
 | `devset_labels.tsv` | The development flow regression manifest's labels next to the advisory evidence for the same versions |
@@ -32,6 +33,17 @@ The search endpoint and download counts change daily, so `population` will not r
 ## The cohort at a glance
 
 The walk stopped at its cap of 2,500 packuments with every bucket full except `bundled`, which reached 4 of 20: bundled dependencies are rare in the population. 211 pairs: 166 held-out and 45 calibration; 117 patch, 64 minor and 30 major upgrades; 30 popular, 150 mid and 31 long-tail packages. No visited pair had a malware advisory, so rule E6 excluded nothing.
+
+## Running Douse on the cohort
+
+```sh
+go build -trimpath -o /tmp/douse ./cmd/douse
+python3 -I bench/pairs/run_pairs.py --douse /tmp/douse --work "$(mktemp -d)" \
+    --built-from "$(git rev-parse HEAD)" --freeze-commit <commit that froze pairs.tsv> --where "<where it ran>"
+python3 bench/results/generate_charts.py
+```
+
+`run_pairs.py` first checks that the registry still reports each frozen integrity value. It then runs `douse lockdiff` (balanced, with strict as the comparison profile, OSV off) on lockfiles built from the manifest, and `douse diff` in both profiles on the same tarballs, each downloaded into its own directory under `--work`, checked against its SHA-512 value and deleted after use. It refuses to write results if the binary's analyzer version differs from the checkout's. The results file holds decisions, reasons, capability names and errors for each pair, never package contents. A run downloads about 1.2 GB.
 
 ## Historical compromised upgrades
 
