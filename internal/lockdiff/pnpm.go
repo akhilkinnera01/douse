@@ -146,13 +146,6 @@ type pnpmBuilder struct {
 	g       *Graph
 	snapPkg map[string]string // graph node path of a snapshot -> entry index key
 	entries map[string]int    // entry key (prefix + packages key) -> index in lf.Entries
-	// reachability inputs, keyed by graph node path
-	importerRoots []pnpmRootEdge
-}
-
-type pnpmRootEdge struct {
-	target string
-	kind   string
 }
 
 func newPnpmBuilder() *pnpmBuilder {
