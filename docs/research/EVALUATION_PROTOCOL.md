@@ -198,4 +198,8 @@ Manifests hold package names, versions, publish times, `sha512` integrity values
 
 ## Amendments
 
-None.
+### 1. Malware advisory titles (2026-12-14, before any Douse run)
+
+Rule 1 of 4.1 counted an advisory as malware evidence when its title contained `hijack`, or `malicious` or `compromised` anywhere. Checking the advisories behind the compromised cohort showed that this also matches ordinary vulnerabilities: three axios advisories about request hijacking through prototype pollution (CWE-1321) and two cline advisories about cross-origin WebSocket hijacking would have counted as malware.
+
+From this amendment on, an advisory is malware evidence when its CWE list includes CWE-506 or CWE-912, or its title contains the word `malware`, the phrase `malicious package`, `malicious code` or `malicious version`, or the word `backdoor`. The amended rule matches a subset of what the original matched. The original rule excluded no benign pair (`walk.tsv` has no E6 row), so the frozen benign cohort is identical under both; the compromised cohort is labeled under the amended rule. No Douse decision existed for any pair in either cohort when this was changed.

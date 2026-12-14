@@ -52,7 +52,9 @@ POPULAR_WEEKLY = 1_000_000
 LONG_TAIL_WEEKLY = 1_000
 
 STABLE_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
-MALWARE_TITLE_RE = re.compile(r"malware|malicious|compromised|backdoor|hijack", re.IGNORECASE)
+# Protocol amendment 1: the original pattern, malware|malicious|compromised|backdoor|hijack,
+# also matched vulnerability titles such as "request hijacking".
+MALWARE_TITLE_RE = re.compile(r"\bmalware\b|\bmalicious (?:package|code|version)|\bbackdoor", re.IGNORECASE)
 MALWARE_CWES = {"CWE-506", "CWE-912"}
 NATIVE_HELPERS = {
     "node-gyp-build",
