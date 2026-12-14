@@ -29,6 +29,16 @@ git clone --depth 1 --branch v1.2.0 https://github.com/akhilkinnera01/douse.git 
 (cd /tmp/douse-src && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/douse ./cmd/douse)
 ```
 
+Options A and C write to `/usr/local/bin`. To install without `sudo`, use the release's install script instead (v1.2.0 and later). It checks the archive against `checksums.txt` in the same way and installs into the directory you name ([INSTALL.md](INSTALL.md)):
+
+```bash
+VERSION=1.2.0
+echo "$HOME/.local/bin" >> "$GITHUB_PATH" # GitHub Actions: later steps find douse on PATH
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
+grep ' install.sh$' checksums.txt | sha256sum -c - && sh install.sh --version "v${VERSION}" --dir "$HOME/.local/bin"
+```
+
 ---
 
 ## 1. Single Updating PR Comment (`douse lockdiff`)
@@ -329,3 +339,19 @@ DOUSE_TEST_PACKAGED_BINARY="$PWD/douse" go test -v -count=1 -run '^(TestPackaged
 ```
 
 On Windows, supply the absolute path to `douse.exe` instead.
+
+## Install script tests
+
+The `installer` job in the same workflow checks `install.sh` and `install.ps1` on `ubuntu-latest`, `macos-latest`, and `windows-latest` runners. It runs `go test ./scripts/install`, which runs both scripts offline against a release server that the test starts. Then `scripts/ci/installer-smoke.sh` (`installer-smoke.ps1` on Windows) serves the snapshot release from a local web server and follows [INSTALL.md](INSTALL.md): it checks the script against `checksums.txt`, installs Douse, opens a new terminal that must find `douse` on `PATH` and run `douse version`, runs a protected `douse run -- npm install semver@7.7.2` with scripts ignored, upgrades to a newer build while `douse start` is running, and uninstalls.
+
+Local equivalent on Linux or macOS, with `goreleaser`, `node`, `npm`, `python3`, `jq`, and `curl` installed. The smoke test works under a temporary `HOME`, so it leaves your shell startup files, `~/.local/bin`, and `~/.douse` alone:
+
+```sh
+go test -count=1 ./scripts/install
+tag=$(go run ./cmd/douse version | awk '{print $2}')
+GORELEASER_CURRENT_TAG=$tag goreleaser release --snapshot --clean --skip=sbom,sign
+cp scripts/install/install.sh scripts/install/install.ps1 dist/
+bash scripts/ci/installer-smoke.sh dist "$tag"
+```
+
+`installer-smoke.ps1` changes the user `PATH` of the account that runs it, so it runs only where `CI=true`, such as a disposable GitHub Actions runner.
