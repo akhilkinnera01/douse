@@ -248,6 +248,10 @@ type PolicyDecision struct {
 	Reason        string       `json:"reason"`
 	ForensicLines []string     `json:"forensic_lines,omitempty"`
 	Delta         DeltaReport  `json:"delta"`
+	// ApprovalSource names the project approvals file that allowed the
+	// release (see ApprovalRecord.Source). It is empty for a release that a
+	// local approval or no approval allowed.
+	ApprovalSource string `json:"approval_source,omitempty"`
 }
 
 // ApprovalRecord persists an explicit human approval bound to an exact tarball SHA-512.
@@ -260,6 +264,11 @@ type ApprovalRecord struct {
 	Reason     string     `json:"reason"`
 	ApprovedAt time.Time  `json:"approved_at"`
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	// Source names the project approvals file, and the git revision it was
+	// read at, that this approval comes from, as in "douse-approvals.json at
+	// origin/main (1a2b3c4d5e6f)". It is empty for an approval in the local
+	// ledger, and it is never stored there.
+	Source string `json:"-"`
 }
 
 // TrustState represents the explicit security lifecycle state of a package version.

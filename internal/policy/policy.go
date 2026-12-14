@@ -182,15 +182,12 @@ func (e *Engine) EvaluateWithContext(
 
 	// 1. Exact SHA-512 human approval override (honoring optional ExpiresAt TTL).
 	if approvalMatches(approval, next, now()) {
-		reason := fmt.Sprintf("approved via SHA-512 override (%s)", shortHash(next.SHA512))
-		if approval.ApprovedBy != "" {
-			reason = fmt.Sprintf("approved by %s via SHA-512 override (%s)", approval.ApprovedBy, shortHash(next.SHA512))
-		}
 		return model.PolicyDecision{
-			Decision:      model.DecisionAllowApproved,
-			Reason:        reason,
-			ForensicLines: buildEvidenceLines(delta, next, false),
-			Delta:         delta,
+			Decision:       model.DecisionAllowApproved,
+			Reason:         ApprovedReason(approval, next.SHA512),
+			ForensicLines:  buildEvidenceLines(delta, next, false),
+			Delta:          delta,
+			ApprovalSource: approval.Source,
 		}
 	}
 
@@ -308,6 +305,25 @@ func malwareForensicLines(ids []string, next model.Fingerprint) []string {
 		lines = append(lines, fmt.Sprintf("osv.dev/vulnerability/%s: OSV malware advisory lists %s@%s as malicious", id, next.Package, next.Version))
 	}
 	return append(lines, "SHA-512 approvals do not override a malware advisory; use a version without one")
+}
+
+// ApprovedReason is the reason of a release that approval allows, whose
+// tarball has digest sha512: who approved it and the digest, and for a
+// project approval the file and revision it was read from and when it
+// expires, so that the reader knows which reviewed file to change to renew
+// or revoke it.
+func ApprovedReason(approval *model.ApprovalRecord, sha512 string) string {
+	reason := fmt.Sprintf("approved via SHA-512 override (%s)", shortHash(sha512))
+	if approval.ApprovedBy != "" {
+		reason = fmt.Sprintf("approved by %s via SHA-512 override (%s)", approval.ApprovedBy, shortHash(sha512))
+	}
+	if approval.Source != "" {
+		reason += " from project approvals in " + approval.Source
+		if approval.ExpiresAt != nil {
+			reason += ", expires " + approval.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+	}
+	return reason
 }
 
 func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint, now time.Time) bool {
