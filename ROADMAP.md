@@ -25,7 +25,7 @@ This document tracks Douse's active engineering and product roadmap. Historical 
 ## Near-Term Roadmap (`v1.3`+)
 
 - **Package manager distribution:** Add automated Homebrew tap, Winget/Scoop, and npm launcher distribution once public release workflows are live.
-- **Expanded lockfile formats in `lockdiff` & `scan`:** Native parsing support for `pnpm-lock.yaml` and `yarn.lock` alongside `package-lock.json` (v1/v2/v3).
+- **Expanded lockfile formats in `lockdiff` & `scan`:** `pnpm-lock.yaml` (`lockfileVersion: '9.0'`) is read since v1.2.0; `yarn.lock`, `bun.lock` and the pnpm 13 lockfile format remain, prioritized by demand as described in [docs/PACKAGE_MANAGERS.md](docs/PACKAGE_MANAGERS.md#prioritizing-other-integrations).
 - **`flow_diff` calibration toward opt-in CI defaults:** Complete fresh large-scale calibration across modern npm ecosystems to satisfy the remaining promotion gates documented in [docs/FLOWDIFF.md](docs/FLOWDIFF.md#gates-before-enforce-becomes-a-default).
 - **Large-package inspection budget ergonomics:** Continue optimizing high-file-count monorepo packages (`aws-sdk`, `monaco-editor`) under tight default `--max-inflight-mb` budgets.
 
