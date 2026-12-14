@@ -1,5 +1,6 @@
-// Package lockdiff diffs two npm package-lock.json files (v1, v2, or v3) across
-// the full transitive dependency graph, flagging integrity mutations,
+// Package lockdiff diffs two lockfiles (npm package-lock.json v1, v2 or v3, or
+// pnpm pnpm-lock.yaml with lockfileVersion '9.0') across the full transitive
+// dependency graph, flagging integrity mutations,
 // non-registry resolved URLs, newly added install scripts, and (in online mode)
 // full capability-delta, MCP, and flow-diff policy escalations with shared
 // proxy manifest-identity verification, SSRF egress protection, and global
@@ -271,12 +272,15 @@ type Entry struct {
 }
 
 // Lockfile holds the normalized entries and dependency graph parsed from a
-// package-lock.json file.
+// package-lock.json or pnpm-lock.yaml file.
 type Lockfile struct {
 	Name            string
 	LockfileVersion int
-	Entries         []Entry
-	Graph           *Graph
+	// Format is the package manager that wrote the lockfile. An empty value
+	// means npm, for lockfiles parsed directly with ParseLockfile.
+	Format  LockfileFormat
+	Entries []Entry
+	Graph   *Graph
 }
 
 // Change describes a single transitive package delta between base and head.
@@ -584,6 +588,8 @@ func packageNameFromLockPath(pathKey string) string {
 // with the number of packages removed in head.
 func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts []string) ([]Change, int) {
 	allowedHosts := buildAllowedHosts(registryURL, extraAllowedHosts)
+	baseResolved := comparableResolver(base.Format, registryURL)
+	headResolved := comparableResolver(head.Format, registryURL)
 
 	baseByPkg := make(map[string][]Entry)
 	for _, e := range base.Entries {
@@ -612,7 +618,7 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 		for i := range baseList {
 			be := &baseList[i]
 			if be.Version == he.Version {
-				if be.SHA512 == he.SHA512 && be.Integrity == he.Integrity && be.Resolved == he.Resolved {
+				if be.SHA512 == he.SHA512 && be.Integrity == he.Integrity && baseResolved(*be) == headResolved(he) {
 					exactMatch = true
 					break
 				}
@@ -697,6 +703,28 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 		return strings.Compare(string(a.Kind), string(b.Kind))
 	})
 	return changes, removed
+}
+
+// comparableResolver returns the function that gives an entry's download
+// location for deciding whether a base and a head entry are the same
+// artifact. pnpm records only the integrity for packages from the registry,
+// so such entries stand for the standard tarball URL on the configured
+// registry. That lets an npm lockfile be compared with a pnpm lockfile, while
+// a pnpm entry that moves to an explicit tarball elsewhere still differs.
+func comparableResolver(format LockfileFormat, registryURL string) func(Entry) string {
+	if format != FormatPNPM {
+		return func(e Entry) string { return e.Resolved }
+	}
+	if strings.TrimSpace(registryURL) == "" {
+		registryURL = defaultRegistryURL
+	}
+	regURL, err := url.Parse(registryURL)
+	return func(e Entry) string {
+		if e.Resolved != "" || err != nil {
+			return e.Resolved
+		}
+		return resolveTarballURL("", regURL, e.Package, e.Version)
+	}
 }
 
 func pickClosestBaseline(baseList []Entry, targetVer string) Entry {
