@@ -178,6 +178,7 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 | `--allowed-tarball-hosts` | `""` | Comma-separated extra allowed tarball CDN hostnames/wildcards |
 | `--allow-private-upstream` | `false` | Allow private/RFC1918 registry targets |
 | `--osv` | `true` | Enable OSV advisory lookups in online mode |
+| `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials), for example an internal mirror |
 | `--concurrency` | `8` | Maximum concurrent tarball inspections |
 | `--fetch-timeout` | `60s` | Per-request timeout for packument and tarball downloads |
 | `--max-inflight-mb` | `256` | Global in-flight archive inspection memory budget in MiB |

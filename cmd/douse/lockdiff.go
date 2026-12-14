@@ -36,6 +36,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 registry targets")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups in online mode")
+	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	concurrency := fs.Int("concurrency", 8, "maximum concurrent tarball inspections")
 	fetchTimeout := fs.Duration("fetch-timeout", 60*time.Second, "per-request timeout for registry packument and tarball downloads")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive inspection memory budget in MiB")
@@ -50,7 +51,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return operationalExitError(err)
 	}
-	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
+	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
 
 	outFormats := 0
 	if *jsonOut {
@@ -137,7 +138,11 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 
 	var osvClient *osv.Client
 	if !*offline && *enableOSV {
-		osvClient = osv.NewClient(osv.Options{})
+		validOSVURL, err := validateOSVURL(*osvURL)
+		if err != nil {
+			return operationalExitError(err)
+		}
+		osvClient = osv.NewClient(osv.Options{BaseURL: validOSVURL})
 	}
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
 	if err != nil {
