@@ -49,7 +49,7 @@ To ensure zero host contamination and complete external reproducibility (`CG-17`
 
 ### Verified `v0.8.0` Results (`N = 20` Benign + `N = 100` Real Datadog Malware)
 
-The balanced and strict profiles quarantined 87/100 and 92/100 standalone malware archives, respectively. In a separate evaluation of 20 benign upgrades with real predecessors, balanced quarantined 0 and strict quarantined 2. The historical report details the single-version controls and confidence intervals. [v0.8.0 evaluation](WHITEPAPER.md)
+The balanced and strict profiles quarantined 87/100 and 92/100 standalone malware archives, respectively. In a separate evaluation of 20 benign upgrades with real predecessors, balanced quarantined 0 and strict quarantined 2. Those 20 pairs are a convenience sample of hand-picked packages; a later evaluation on independently labeled release pairs is in [Labeled release pairs](research/LABELED_RELEASE_PAIRS.md). The historical report details the single-version controls and confidence intervals. [v0.8.0 evaluation](WHITEPAPER.md)
 
 
 ### Honest Takeaway
