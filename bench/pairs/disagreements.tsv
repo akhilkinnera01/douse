@@ -1,0 +1,3 @@
+# Label disagreements and adjudications for douse-pairs-v1 (protocol sections 4.2 and 5.3).
+# One row per disagreement. The primary analysis keeps the frozen label; adjudicated labels feed a sensitivity analysis.
+cohort	id	package	prev	next	label_1	source_1	label_2	source_2	evidence	adjudicated_by	adjudicated_label	recorded
