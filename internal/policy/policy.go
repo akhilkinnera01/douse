@@ -168,7 +168,7 @@ func (e *Engine) EvaluateWithContext(
 	if pat, blocked := matchBlockedPackage(next.Package, next.Version, e.opts.BlockedPackages); blocked {
 		return model.PolicyDecision{
 			Decision: model.DecisionQuarantine,
-			Reason:   fmt.Sprintf("package matches policy blocklist pattern %q", pat),
+			Reason:   BlocklistReason(pat),
 			ForensicLines: []string{
 				fmt.Sprintf("package.json:1 — explicitly blocked by policy (%q) [%s@%s]", pat, next.Package, next.Version),
 			},
@@ -342,11 +342,25 @@ func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint, now
 
 // IsBlocked reports whether pkg@version matches any policy blocklist entry.
 func (e *Engine) IsBlocked(pkg, version string) bool {
-	if e == nil {
-		return false
-	}
-	_, blocked := matchBlockedPackage(pkg, version, e.opts.BlockedPackages)
+	_, blocked := e.BlockedBy(pkg, version)
 	return blocked
+}
+
+// BlockedBy reports the first policy blocklist entry that pkg@version
+// matches. An entry names releases by name and version alone, so a check
+// that inspects no tarball, such as an offline lockfile review, applies it
+// all the same.
+func (e *Engine) BlockedBy(pkg, version string) (string, bool) {
+	if e == nil {
+		return "", false
+	}
+	return matchBlockedPackage(pkg, version, e.opts.BlockedPackages)
+}
+
+// BlocklistReason is the reason of a quarantine that blocklist entry pattern
+// made.
+func BlocklistReason(pattern string) string {
+	return fmt.Sprintf("package matches policy blocklist pattern %q", pattern)
 }
 
 func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint) []string {

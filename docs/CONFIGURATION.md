@@ -27,7 +27,7 @@ Pass a JSON policy file with `--policy path/to/policy.json`. The loader uses `Di
 | JSON key | Type | Default (`balanced`) | Description |
 |---|---|---|---|
 | `profile` | `string` | `"balanced"` | Base profile: `"balanced"`, `"strict"`, or `"audit-only"`. Applied first; remaining fields in the file override the base profile. |
-| `blocked_packages` | `string[]` | `[]` | Exact package names (`"evil-pkg"`), version pins (`"event-stream@3.3.6"`), or prefix wildcards (`"@bad-org/*"`). Always quarantines ahead of approvals and `audit-only`. |
+| `blocked_packages` | `string[]` | `[]` | Exact package names (`"evil-pkg"`), version pins (`"event-stream@3.3.6"`), or prefix wildcards (`"@bad-org/*"`). Always quarantines ahead of approvals and `audit-only`, including in an offline `douse lockdiff` and for a release whose tarball cannot be fetched, since it needs no tarball. |
 | `deny_capabilities` | `string[]` | `[]` | Capabilities that always trigger quarantine if present (even when inherited from a predecessor). See [Capability Names](#capability-names). |
 | `quarantine_on_any_added_capability` | `bool` | `false` (`true` in `strict`) | Quarantine whenever `delta.Added != 0` instead of emitting `ALLOW_WARN` for non-coupled additions. |
 | `quarantine_brand_new_with_any_cap` | `bool` | `false` (`true` in `strict`) | Quarantine any brand-new package (no aged predecessor) that declares any tracked capability. |

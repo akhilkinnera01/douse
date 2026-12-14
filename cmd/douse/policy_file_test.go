@@ -114,3 +114,17 @@ func TestCLIRunSummaryReportsPolicyFileProfile(t *testing.T) {
 		t.Fatalf("run_summary profile with --profile strict = %q, want strict", got)
 	}
 }
+
+func TestCLILockdiffOfflineAppliesBlocklist(t *testing.T) {
+	dir := t.TempDir()
+	basePath := writePolicyTestFile(t, dir, "base.json", `{"lockfileVersion":3,"packages":{"":{}}}`)
+	headPath := writePolicyTestFile(t, dir, "head.json", `{"lockfileVersion":3,"packages":{"":{},
+		"node_modules/evil-pkg":{"version":"1.0.0","resolved":"https://registry.npmjs.org/evil-pkg/-/evil-pkg-1.0.0.tgz","integrity":"`+testSRI("evil-pkg-1.0.0")+`"}}}`)
+	blockPolicy := writePolicyTestFile(t, dir, "block.json", `{"profile":"audit-only","blocked_packages":["evil-pkg@1.0.0"]}`)
+
+	rep, code := runLockdiffJSON(t, basePath, headPath, "--offline", "--policy", blockPolicy)
+	if code != 1 || rep.Quarantined != 1 || !strings.Contains(rep.Items[0].Reason, "policy blocklist") {
+		t.Fatalf("offline lockdiff of a blocked release: exit=%d quarantined=%d items=%+v, want exit 1 by the blocklist",
+			code, rep.Quarantined, rep.Items)
+	}
+}

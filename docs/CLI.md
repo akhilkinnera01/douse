@@ -168,7 +168,7 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 | `--base` | `""` | Git ref for the base lockfile (e.g., `origin/main` or `HEAD~1`) |
 | `--head` | `""` | Optional Git ref for the head lockfile (defaults to working tree; requires `--base`) |
 | `--lockfile` | `package-lock.json` | Lockfile path when using `--base` |
-| `--offline` | `false` | Inspect lockfile metadata only without downloading tarballs |
+| `--offline` | `false` | Inspect lockfile metadata only without downloading tarballs. The policy blocklist still applies, since it names releases by name and version |
 | `--profile` | `balanced` | Guardrail profile (`balanced`, `strict`, `audit-only`) |
 | `--compare-profile` | `""` | Optional second profile to dry-run for impact comparison (`balanced`, `strict`, `audit-only`) without extra downloads |
 | `--policy` | `""` | Optional JSON policy file path |
