@@ -8,7 +8,7 @@ douse v1.2.0 · Analyzer 21. This report combines a pinned scanner evaluation, s
 
 ![Detection and upgrade decisions](../assets/charts/detection_effectiveness.svg)
 
-Datadog malware was scanned against an empty predecessor (dataset commit `72c723be5470`). The 20 benign upgrades use real predecessors. Malware recall on genuine compromised release pairs remains unmeasured. The intervals below are exact 95% Clopper–Pearson intervals. With this small benign sample, even zero quarantines leaves substantial uncertainty.
+Datadog malware was scanned against an empty predecessor (dataset commit `72c723be5470`). The 20 benign upgrades use real predecessors: the latest two releases of 20 hand-picked packages, a convenience sample with no label record. [Labeled release pairs](#labeled-release-pairs) measures independently selected, labeled upgrades. Malware recall on genuine compromised release pairs remains unmeasured. The intervals below are exact 95% Clopper–Pearson intervals. With this small benign sample, even zero quarantines leaves substantial uncertainty.
 
 | Cohort | Scanner / profile | Flagged | 95% interval | Median / p95 (ms) |
 | --- | --- | --- | --- | --- |
@@ -43,6 +43,91 @@ The author-built regression suite quarantined 20/22 in balanced and 22/22 in str
 | enforce | 10/10 | 6/6 | [analyzer21_replay_enforce.json](../bench/results/analyzer21_replay_enforce.json) |
 
 Offline fixtures detected 11/11 and flagged 0/10 benign cases. [analyzer21_bench.json](../bench/results/analyzer21_bench.json)
+
+## Labeled release pairs
+
+A pre-registered evaluation on independently selected npm release pairs, run under [protocol `douse-pairs-v1`](research/EVALUATION_PROTOCOL.md) with amendment 1. The protocol was committed before any pair was selected, and the labels in [pairs.tsv](../bench/pairs/pairs.tsv) were frozen in commit `f3b28fe` before Douse ran. These results are a separate cohort from the 20 benign pairs and the standalone malware above, and are not pooled with them. [Methods and discussion](research/LABELED_RELEASE_PAIRS.md)
+
+### Benign upgrades
+
+211 pairs of adjacent stable releases (117 patch, 64 minor, 30 major), one per package, chosen in a fixed hash order from an npm registry search population. 166 are held out and 45 are calibration pairs. A pair is labeled benign when no malware advisory covers either release, both are still listed, and the newer one is not deprecated, so the label means no public evidence of compromise. The `random` bucket estimates a population rate; the other buckets oversample install scripts, native code, major upgrades and other features on purpose.
+
+On the primary estimate (held-out `random` bucket, `douse lockdiff`), balanced quarantined 1 of 124 benign upgrades, 0.8% (0.1% to 4.4%) with the Wilson 95% interval, and warned on 4. Strict quarantined 5 of 124, 4.0% (1.7% to 9.1%).
+
+| Scope | Profile | Pairs | Quarantined / warned / allowed / inconclusive | False quarantine rate (Wilson 95%) | Exact 95% (Clopper-Pearson) | Counting inconclusive as quarantined |
+| --- | --- | --- | --- | --- | --- | --- |
+| Held-out, random bucket (primary) | balanced | 124 | 1 / 4 / 119 / 0 | 0.8% (0.1% to 4.4%) | 0.0% to 4.4% | 0.8% (0.1% to 4.4%) |
+| Held-out, random bucket (primary) | strict | 124 | 5 / 2 / 117 / 0 | 4.0% (1.7% to 9.1%) | 1.3% to 9.2% | 4.0% (1.7% to 9.1%) |
+| Held-out, all buckets | balanced | 166 | 9 / 8 / 147 / 2 | 5.5% (2.9% to 10.1%) | 2.5% to 10.2% | 6.6% (3.7% to 11.5%) |
+| Held-out, all buckets | strict | 166 | 17 / 4 / 143 / 2 | 10.4% (6.6% to 16.0%) | 6.2% to 16.1% | 11.4% (7.5% to 17.2%) |
+| Calibration, all buckets | balanced | 45 | 3 / 2 / 39 / 1 | 6.8% (2.3% to 18.2%) | 1.4% to 18.7% | 8.9% (3.5% to 20.7%) |
+| Calibration, all buckets | strict | 45 | 4 / 2 / 38 / 1 | 9.1% (3.6% to 21.2%) | 2.5% to 21.7% | 11.1% (4.8% to 23.5%) |
+| All pairs | balanced | 211 | 12 / 10 / 186 / 3 | 5.8% (3.3% to 9.8%) | 3.0% to 9.9% | 7.1% (4.4% to 11.4%) |
+| All pairs | strict | 211 | 21 / 6 / 181 / 3 | 10.1% (6.7% to 14.9%) | 6.4% to 15.0% | 11.4% (7.8% to 16.4%) |
+
+Rates use conclusive pairs. The last column counts inconclusive pairs as quarantines, as fail-closed enforcement would. 3 pairs were inconclusive on both paths and in both profiles because a release exceeded Douse's default archive limits (a single file over 16 MiB, or a compressed tarball over 48 MiB).
+
+By selection bucket (all splits, `douse lockdiff`). Buckets overlap, so their counts are not added; the `bundled` bucket filled 4 of its 20 places before the walk reached its cap.
+
+| Bucket | Pairs | Balanced: quarantined / warned / allowed / inconclusive | Strict: quarantined / warned / allowed / inconclusive |
+| --- | --- | --- | --- |
+| random | 150 | 1 / 6 / 143 / 0 | 5 / 4 / 141 / 0 |
+| major | 20 | 1 / 3 / 16 / 0 | 2 / 2 / 16 / 0 |
+| install-script | 20 | 7 / 2 / 10 / 1 | 9 / 0 / 10 / 1 |
+| native | 20 | 4 / 1 / 14 / 1 | 10 / 0 / 9 / 1 |
+| module-format | 20 | 0 / 2 / 18 / 0 | 1 / 1 / 18 / 0 |
+| bundled | 4 | 0 / 0 / 2 / 2 | 0 / 0 / 2 / 2 |
+| new-dependency | 20 | 0 / 6 / 14 / 0 | 0 / 6 / 14 / 0 |
+| long-tail | 20 | 2 / 1 / 17 / 0 | 2 / 1 / 17 / 0 |
+| popular | 20 | 0 / 0 / 20 / 0 | 0 / 0 / 20 / 0 |
+
+`douse diff` on the same tarballs, the path the 20 earlier benign pairs used. It has no publish times, so balanced also quarantines every rebuilt platform binary that `lockdiff` allows once the release is over 72 hours old.
+
+| Scope | Profile | Pairs | Quarantined / warned / allowed / inconclusive | False quarantine rate (Wilson 95%) | Exact 95% (Clopper-Pearson) | Counting inconclusive as quarantined |
+| --- | --- | --- | --- | --- | --- | --- |
+| Held-out, random bucket (primary) | balanced | 124 | 3 / 4 / 117 / 0 | 2.4% (0.8% to 6.9%) | 0.5% to 6.9% | 2.4% (0.8% to 6.9%) |
+| Held-out, random bucket (primary) | strict | 124 | 5 / 2 / 117 / 0 | 4.0% (1.7% to 9.1%) | 1.3% to 9.2% | 4.0% (1.7% to 9.1%) |
+| Held-out, all buckets | balanced | 166 | 13 / 8 / 143 / 2 | 7.9% (4.7% to 13.1%) | 4.3% to 13.2% | 9.0% (5.6% to 14.4%) |
+| Held-out, all buckets | strict | 166 | 17 / 4 / 143 / 2 | 10.4% (6.6% to 16.0%) | 6.2% to 16.1% | 11.4% (7.5% to 17.2%) |
+| Calibration, all buckets | balanced | 45 | 4 / 2 / 38 / 1 | 9.1% (3.6% to 21.2%) | 2.5% to 21.7% | 11.1% (4.8% to 23.5%) |
+| Calibration, all buckets | strict | 45 | 4 / 2 / 38 / 1 | 9.1% (3.6% to 21.2%) | 2.5% to 21.7% | 11.1% (4.8% to 23.5%) |
+| All pairs | balanced | 211 | 17 / 10 / 181 / 3 | 8.2% (5.2% to 12.7%) | 4.8% to 12.8% | 9.5% (6.2% to 14.2%) |
+| All pairs | strict | 211 | 21 / 6 / 181 / 3 | 10.1% (6.7% to 14.9%) | 6.4% to 15.0% | 11.4% (7.8% to 16.4%) |
+
+### Review of quarantines
+
+Every pair quarantined by either profile on either path was reviewed from Douse's stated reason and a static reading of both releases ([quarantine_review.tsv](../bench/pairs/quarantine_review.tsv)): 19 are changes the profile is designed to block, 2 are analyzer artifacts and none raised doubt about the benign label. The review explains the counts; it does not change them.
+
+| Stated reason | Pairs | Designed to block | Analyzer artifact | Suspicious | Pairs not designed to block |
+| --- | --- | --- | --- | --- | --- |
+| Changed native or WebAssembly binary | 13 | 13 | 0 | 0 | none |
+| New or changed install script | 2 | 2 | 0 | 0 | none |
+| Capability added (strict only) | 3 | 3 | 0 | 0 | none |
+| MCP tool description change | 1 | 1 | 0 | 0 | none |
+| New coupling of capabilities in one file | 2 | 0 | 2 | 0 | `palbase`, `@crvouga/mockingbird-service-s3` |
+
+### Historical compromised upgrades
+
+103 candidate upgrades from public incident reports and the development flow regression set ([incidents.tsv](../bench/pairs/incidents.tsv)). No compromised tarball was downloaded, so no Douse decision is recorded for any of them and the block rate on genuine compromised upgrades remains unmeasured.
+
+| Historical compromised upgrades | Upgrades |
+| --- | --- |
+| Candidates | 103 |
+| Labeled malicious: a malware advisory covers the exact version | 81 |
+| Excluded: the advisory also covers the predecessor | 2 |
+| Unconfirmed: no malware advisory for the version | 20 |
+| Measured here (blocked, warned or missed) | 0 |
+| Labeled malicious and unavailable here for static replay | 81 |
+
+57 candidates come from the development flow regression set, whose real artifacts are held offline and were last run at an older analyzer, so they are not current measurements. 5 of the replay reconstructions above are named after a candidate's exact version; reconstructions stay in the synthetic results.
+
+### Labels, disagreements and limits
+
+The second labeler's review (protocol section 4.2) is pending for all 211 benign pairs, so no adjudicated sensitivity analysis exists yet. [disagreements.tsv](../bench/pairs/disagreements.tsv) records 16 disagreements between the development set's labels and the advisories, 2 about the versions that reconstructions are named after, and none for benign pairs.
+
+The population comes from registry search and leans toward popular packages. Each package contributes its latest pair before 2026-11-01. OSV was not reachable, so OSV malware records were not consulted. The registry proxy's own checks (the predecessor trust walk, the age of new dependencies and OSV lookups) did not run. One environment ran everything.
+
+Ran from 2026-12-14T15:34:57Z to 2026-12-14T15:37:14Z on linux/x86_64 with 4 CPUs: a Linux sandbox with 15 GB of RAM, reaching the public npm registry over the network. douse v1.2.0 built from `6dbdcf88f073`, analyzer 21. [analyzer21_labeled_pairs.json](../bench/results/analyzer21_labeled_pairs.json)
 
 ## Install latency
 

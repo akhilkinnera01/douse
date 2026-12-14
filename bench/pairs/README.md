@@ -46,6 +46,8 @@ python3 bench/results/generate_charts.py
 
 `run_pairs.py` first checks that the registry still reports each frozen integrity value. It then runs `douse lockdiff` (balanced, with strict as the comparison profile, OSV off) on lockfiles built from the manifest, and `douse diff` in both profiles on the same tarballs, each downloaded into its own directory under `--work`, checked against its SHA-512 value and deleted after use. It refuses to write results if the binary's analyzer version differs from the checkout's. The results file holds decisions, reasons, capability names and errors for each pair, never package contents. A run downloads about 1.2 GB.
 
+On the held-out `random` bucket, balanced quarantined 1 of 124 benign upgrades and strict 5 of 124. [BENCHMARKS.md](../../docs/BENCHMARKS.md#labeled-release-pairs) has the tables and [LABELED_RELEASE_PAIRS.md](../../docs/research/LABELED_RELEASE_PAIRS.md) the discussion.
+
 ## Historical compromised upgrades
 
 `check_incidents.py` combines `incident_candidates.tsv`, the 57 malicious rows of the development flow regression manifest and any rule E6 exclusion from the walk, then asks the npm bulk advisory endpoint about each exact version and reads which versions the registry still lists. Of 103 candidate upgrades, 81 are confirmed by a malware advisory, 2 are excluded because the advisory also covers the predecessor (protocol 5.2), and 20 are unconfirmed because the endpoint returned no malware advisory for that version. No tarball was requested, so every row is `unavailable here` for static replay; the development set's real artifacts are held offline and were last run at an older analyzer.
