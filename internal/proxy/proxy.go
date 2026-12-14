@@ -232,6 +232,7 @@ type Server struct {
 	metrics             metricsCounters
 	telemetry           proxyTelemetryCounters
 	runTracker          *runSummaryTracker
+	verdictDigest       string // see verdictSettingsDigest
 	lockBindingsMu      sync.RWMutex
 	packLockBindings    map[[32]byte]struct{} // session-local public packument bindings (hashed, bounded)
 	tarballLockBindings map[[32]byte]struct{} // session-local served public tarball bindings (hashed, bounded)
@@ -378,6 +379,7 @@ func NewServer(cfg Config) (*Server, error) {
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),
 		quarantined:    make(map[string]quarantineEntry),
+		verdictDigest:  verdictSettingsDigest(cfg.Engine, cfg.FailMode, cfg.AllowMissingPublishTimestamps),
 	}
 	if cfg.TrackRunSummary {
 		s.runTracker = newRunSummaryTracker()

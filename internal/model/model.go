@@ -314,6 +314,20 @@ type DecisionRecord struct {
 	// it, also after a restart, and it never serves as a baseline.
 	MalwareAdvisories []string `json:"malware_advisories,omitempty"`
 	MalwareOmitted    int      `json:"malware_advisories_omitted,omitempty"`
+	// PolicyDigest, AnalyzerVersion and OSVStatus record what a verdict on
+	// the requested version was reached under: the digest of the settings
+	// that shape verdicts (the policy without its blocklist, which is read
+	// live, the fail mode, and whether missing publish times are allowed;
+	// see proxy.Server.PolicyDigest), the analyzer revision of the fingerprint
+	// it judged, and whether OSV answered for the version. When npm installs
+	// these bytes without asking Douse, douse run compares them with its own
+	// to tell whether the verdict still speaks for the current settings.
+	// They are empty on records that are not such a verdict (predecessor
+	// checks, lockfile seeds, revocations) and on records written before
+	// Douse kept them.
+	PolicyDigest    string    `json:"policy_digest,omitempty"`
+	AnalyzerVersion int       `json:"analyzer_version,omitempty"`
+	OSVStatus       OSVStatus `json:"osv_status,omitempty"`
 }
 
 // HasMalwareAdvisory reports whether an OSV malware advisory is on record for

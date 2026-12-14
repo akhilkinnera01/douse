@@ -140,7 +140,10 @@ func decisionRecordEquivalent(a, b model.DecisionRecord) bool {
 		a.Reason == b.Reason &&
 		a.TrustRules == b.TrustRules &&
 		a.MalwareOmitted == b.MalwareOmitted &&
-		slices.Equal(a.MalwareAdvisories, b.MalwareAdvisories)
+		slices.Equal(a.MalwareAdvisories, b.MalwareAdvisories) &&
+		a.PolicyDigest == b.PolicyDigest &&
+		a.AnalyzerVersion == b.AnalyzerVersion &&
+		a.OSVStatus == b.OSVStatus
 }
 
 func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error {
