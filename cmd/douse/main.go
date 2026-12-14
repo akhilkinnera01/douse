@@ -126,6 +126,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runApprove(rest, stdout, stderr)
 	case "revoke":
 		return runRevoke(rest, stdout, stderr)
+	case "approvals":
+		return runApprovals(rest, stdout, stderr)
 	case "clear-malware-mark":
 		return runClearMalwareMark(rest, stdout, stderr)
 	case "allowlist":
@@ -167,6 +169,9 @@ Usage:
   douse seed --lockfile package-lock.json [--data-dir ~/.douse] [--json]
   douse approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.douse]
   douse revoke <pkg>@<ver> [--data-dir ~/.douse]
+  douse approvals add (<pkg>@<ver> | <review-id>) --reason "..." [--sha512 <hex>] [--ttl 90d | --expires YYYY-MM-DD] [--by name] [--reference URL] [--replace] [--file douse-approvals.json] [--data-dir ~/.douse]
+  douse approvals list [--ref <git-ref>] [--file douse-approvals.json] [--json]
+  douse approvals revoke (<pkg>@<ver> | <review-id>) [--file douse-approvals.json]
   douse clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.douse]   # after checking an OSV malware advisory; restart douse afterwards
   douse allowlist [--json] [--data-dir ~/.douse]
   douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
