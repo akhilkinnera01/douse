@@ -170,7 +170,7 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 | `--lockfile` | `package-lock.json` | Lockfile path when using `--base` |
 | `--offline` | `false` | Inspect lockfile metadata only without downloading tarballs. The policy blocklist still applies, since it names releases by name and version |
 | `--profile` | `balanced` | Guardrail profile (`balanced`, `strict`, `audit-only`) |
-| `--compare-profile` | `""` | Optional second profile to dry-run for impact comparison (`balanced`, `strict`, `audit-only`) without extra downloads |
+| `--compare-profile` | `""` | Optional second profile to dry-run for impact comparison (`balanced`, `strict`, `audit-only`) without extra downloads. The preview shows what the same check would decide with `--profile` set to that profile: the `--policy` file still applies |
 | `--policy` | `""` | Optional JSON policy file path |
 | `--allow-young-platform-binary` | `false` | Allow same-path platform-binary recompiles younger than 72h in `balanced` mode |
 | `--flow-diff` | `""` | Override flow-diff mode (`off`, `shadow`, `warn`, `enforce`) |

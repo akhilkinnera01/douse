@@ -1388,35 +1388,51 @@ func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
 }
 
 func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClient *osv.Client) (*policy.Engine, error) {
-	explicitProfile := false
-	explicitAllowYoungBin := false
-	allowYoungBinVal := false
+	return newPolicyEngine(readPolicySettings(fs, profileName, policyPath), osvClient)
+}
+
+// policySettings are the command-line settings a policy engine is built from.
+type policySettings struct {
+	profile string
+	// explicitProfile is set when --profile was given: it then replaces the
+	// policy file's profile.
+	explicitProfile bool
+	policyPath      string
+	// allowYoungBin is --allow-young-platform-binary, when it was given.
+	allowYoungBin *bool
+}
+
+func readPolicySettings(fs *flag.FlagSet, profileName, policyPath string) policySettings {
+	s := policySettings{profile: profileName, policyPath: policyPath}
 	if fs != nil {
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
 			case "profile":
-				explicitProfile = true
+				s.explicitProfile = true
 			case "allow-young-platform-binary":
-				explicitAllowYoungBin = true
-				allowYoungBinVal = strings.EqualFold(f.Value.String(), "true")
+				allow := strings.EqualFold(f.Value.String(), "true")
+				s.allowYoungBin = &allow
 			}
 		})
 	}
+	return s
+}
 
-	opts, err := policy.OptionsForProfile(policy.Profile(profileName))
+func newPolicyEngine(s policySettings, osvClient *osv.Client) (*policy.Engine, error) {
+	opts, err := policy.OptionsForProfile(policy.Profile(s.profile))
 	if err != nil {
 		return nil, err
 	}
 	opts.OSVClient = osvClient
-	if strings.TrimSpace(policyPath) != "" {
-		opts, err = policy.LoadPolicyFile(policyPath, opts)
+	if strings.TrimSpace(s.policyPath) != "" {
+		opts, err = policy.LoadPolicyFile(s.policyPath, opts)
 		if err != nil {
 			return nil, err
 		}
-		if explicitProfile {
+		if s.explicitProfile {
 			// Explicit CLI --profile takes precedence over the policy file's default profile
 			// while preserving blocklists, deny_capabilities, and slopsquat settings.
-			profOpts, err := policy.OptionsForProfile(policy.Profile(profileName))
+			profOpts, err := policy.OptionsForProfile(policy.Profile(s.profile))
 			if err != nil {
 				return nil, err
 			}
@@ -1428,8 +1444,8 @@ func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClie
 		}
 		opts.OSVClient = osvClient
 	}
-	if explicitAllowYoungBin {
-		opts.AllowYoungPlatformBinaryRecompile = allowYoungBinVal
+	if s.allowYoungBin != nil {
+		opts.AllowYoungPlatformBinaryRecompile = *s.allowYoungBin
 	}
 	return policy.NewEngine(opts), nil
 }

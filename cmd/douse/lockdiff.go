@@ -30,7 +30,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	compareProfile := fs.String("compare-profile", "", "optional second policy profile to dry-run for impact comparison (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
-	allowYoungPlatformBin := fs.Bool("allow-young-platform-binary", false, "allow platform-binary recompiles published less than 72h ago in balanced mode")
+	_ = fs.Bool("allow-young-platform-binary", false, "allow platform-binary recompiles published less than 72h ago in balanced mode")
 	flowDiffFlag := fs.String("flow-diff", "", "flow diff mode (off|shadow|warn|enforce); overrides the policy file")
 	registry := fs.String("registry", "https://registry.npmjs.org", "upstream npm registry URL for tarball fetches and host allowlist")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
@@ -158,16 +158,16 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return operationalExitError(err)
 		}
-		cmpOpts, err := policy.OptionsForProfile(parsedCompare)
+		// The preview shows what this check would decide with --profile set
+		// to the compared profile: the policy file still applies, with that
+		// profile in place of its own.
+		settings := readPolicySettings(fs, string(parsedCompare), *policyPath)
+		settings.explicitProfile = true
+		compareEngine, err = newPolicyEngine(settings, osvClient)
 		if err != nil {
 			return operationalExitError(err)
 		}
-		cmpOpts.FlowDiff = effectiveFlow
-		cmpOpts.OSVClient = osvClient
-		if parsedCompare == policy.ProfileBalanced && *allowYoungPlatformBin {
-			cmpOpts.AllowYoungPlatformBinaryRecompile = true
-		}
-		compareEngine = policy.NewEngine(cmpOpts)
+		compareEngine = compareEngine.WithFlowDiff(effectiveFlow)
 	}
 
 	rep, err := lockdiff.Evaluate(context.Background(), baseLF, headLF, lockdiff.Options{

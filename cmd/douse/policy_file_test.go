@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akhilkinnera01/douse/internal/lockdiff"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -127,4 +130,69 @@ func TestCLILockdiffOfflineAppliesBlocklist(t *testing.T) {
 		t.Fatalf("offline lockdiff of a blocked release: exit=%d quarantined=%d items=%+v, want exit 1 by the blocklist",
 			code, rep.Quarantined, rep.Items)
 	}
+}
+
+// The --compare-profile preview answers what the same check would decide
+// under another profile, so the policy file applies to it as it does to the
+// check itself: a rollout preview from audit-only to balanced must show what
+// the organization's policy would block, not what the bare profile would.
+func TestCLILockdiffComparePreviewKeepsPolicyFile(t *testing.T) {
+	t.Run("offline blocklist", func(t *testing.T) {
+		dir := t.TempDir()
+		basePath := writePolicyTestFile(t, dir, "base.json", `{"lockfileVersion":3,"packages":{"":{}}}`)
+		headPath := writePolicyTestFile(t, dir, "head.json", `{"lockfileVersion":3,"packages":{"":{},
+			"node_modules/evil-pkg":{"version":"1.0.0","resolved":"https://registry.npmjs.org/evil-pkg/-/evil-pkg-1.0.0.tgz","integrity":"`+testSRI("evil-pkg-1.0.0")+`"}}}`)
+		blockPolicy := writePolicyTestFile(t, dir, "block.json", `{"blocked_packages":["evil-pkg"]}`)
+
+		rep, code := runLockdiffJSON(t, basePath, headPath, "--offline", "--policy", blockPolicy,
+			"--profile", "audit-only", "--compare-profile", "balanced")
+		if code != 1 || rep.PolicyComparison == nil {
+			t.Fatalf("exit=%d comparison=%+v, want exit 1 with a comparison", code, rep.PolicyComparison)
+		}
+		if n := len(rep.PolicyComparison.NewlyAllowed); n != 0 || rep.Items[0].CompareDecision != "QUARANTINE" {
+			t.Fatalf("the preview drops the blocklist: newly allowed=%d compare=%s (%s)",
+				n, rep.Items[0].CompareDecision, rep.Items[0].CompareReason)
+		}
+	})
+
+	t.Run("online deny_capabilities", func(t *testing.T) {
+		v1, v1SRI := buildTestTarball(t, "net-lib", "1.0.0", map[string][]byte{"index.js": []byte("exports.ok = 1;\n")}, nil)
+		v2, v2SRI := buildTestTarball(t, "net-lib", "1.0.1", map[string][]byte{"index.js": []byte("exports.ping = (u) => fetch(u);\n")}, nil)
+		now := time.Now().UTC()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/net-lib":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"time": map[string]string{
+					"1.0.0": now.Add(-60 * 24 * time.Hour).Format(time.RFC3339),
+					"1.0.1": now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+				}})
+			case "/net-lib/-/net-lib-1.0.0.tgz":
+				_, _ = w.Write(v1)
+			case "/net-lib/-/net-lib-1.0.1.tgz":
+				_, _ = w.Write(v2)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		dir := t.TempDir()
+		lockFor := func(name, ver, sri string) string {
+			return writePolicyTestFile(t, dir, name, `{"lockfileVersion":3,"packages":{"":{},
+				"node_modules/net-lib":{"version":"`+ver+`","resolved":"`+srv.URL+`/net-lib/-/net-lib-`+ver+`.tgz","integrity":"`+sri+`"}}}`)
+		}
+		basePath, headPath := lockFor("base.json", "1.0.0", v1SRI), lockFor("head.json", "1.0.1", v2SRI)
+		denyPolicy := writePolicyTestFile(t, dir, "deny.json", `{"deny_capabilities":["NET_EGRESS"]}`)
+
+		rep, code := runLockdiffJSON(t, basePath, headPath, "--registry", srv.URL, "--allow-private-upstream", "--osv=false",
+			"--policy", denyPolicy, "--profile", "audit-only", "--compare-profile", "balanced")
+		if code != 0 || rep.PolicyComparison == nil {
+			t.Fatalf("audit-only check: exit=%d comparison=%+v, want exit 0 with a comparison", code, rep.PolicyComparison)
+		}
+		newly := rep.PolicyComparison.NewlyQuarantined
+		if len(newly) != 1 || newly[0].Package != "net-lib" || !strings.Contains(newly[0].CompareReason, "policy denies capability") {
+			t.Fatalf("the balanced preview must quarantine the denied capability: %+v", rep.PolicyComparison)
+		}
+	})
 }
