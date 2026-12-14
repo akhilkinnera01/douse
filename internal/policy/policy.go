@@ -41,6 +41,10 @@ type Options struct {
 	// FlowDiff is how flow findings take part in decisions; empty means
 	// flowdiff.ModeShadow.
 	FlowDiff flowdiff.Mode
+	// Source names the policy file these options were read from, for
+	// reports and logs. It takes no part in decisions. Nil means that no
+	// policy file was read.
+	Source *Source
 }
 
 // DefaultOptions returns recommended production policy defaults.
@@ -65,6 +69,16 @@ func NewEngine(opts Options) *Engine {
 		opts.MaxSlopsquatDistance = defaultMaxSlopsquatDistance
 	}
 	return &Engine{opts: opts}
+}
+
+// Source returns where the policy file the engine enforces was read, or nil
+// when the engine enforces a profile without a policy file.
+func (e *Engine) Source() *Source {
+	if e == nil || e.opts.Source == nil {
+		return nil
+	}
+	src := *e.opts.Source
+	return &src
 }
 
 // QuarantinesPlatformBinaryRecompile reports whether this policy quarantines

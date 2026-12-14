@@ -20,6 +20,8 @@ Select a built-in profile with `--profile <name>` or `"profile"` inside a JSON p
 
 Pass a JSON policy file with `--policy path/to/policy.json`. The loader uses `DisallowUnknownFields()` and rejects trailing content so typos fail closed at startup rather than being silently ignored.
 
+Douse names the policy file it enforces, with the SHA-256 of the bytes it parsed: `douse lockdiff` reports carry it (`policy` in JSON, a `Policy:` line in text and Markdown), `douse run` prints it at startup and records it in its JSON `run_summary`, and `douse start` prints it with its startup line. Compare the digest with the one your policy owner publishes to confirm which policy a check enforced.
+
 ### Complete Schema
 
 | JSON key | Type | Default (`balanced`) | Description |

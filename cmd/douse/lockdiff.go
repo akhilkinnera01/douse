@@ -347,6 +347,9 @@ func runGit(dir string, args ...string) ([]byte, string, error) {
 func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 	fmt.Fprintf(w, "douse lockdiff (%s, profile=%s, flow-diff=%s)\n", rep.Mode, rep.Profile, rep.FlowDiff)
 	fmt.Fprintf(w, "Base: %s | Head: %s\n", rep.BaseLockfile, rep.HeadLockfile)
+	if rep.Policy != nil {
+		fmt.Fprintln(w, describePolicySource(*rep.Policy))
+	}
 	fmt.Fprintf(w, "Changed: %d (added=%d, upgraded=%d, downgraded=%d, integrity-mutations=%d, removed=%d)\n",
 		rep.TotalChanged, rep.Added, rep.Upgraded, rep.Downgraded, rep.IntegrityMutations, rep.Removed)
 	fmt.Fprintf(w, "Verdicts: quarantined=%d, warned=%d, allowed=%d, errors=%d | passed=%v\n",

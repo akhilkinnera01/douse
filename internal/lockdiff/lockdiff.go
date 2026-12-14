@@ -385,6 +385,9 @@ type Report struct {
 	OperationalErrors  int               `json:"operational_errors,omitempty"`
 	Passed             bool              `json:"passed"`
 	PolicyComparison   *PolicyComparison `json:"policy_comparison,omitempty"`
+	// Policy names the policy file the check enforced: where it was read,
+	// and its SHA-256. It is nil when the check enforced a profile alone.
+	Policy *policy.Source `json:"policy,omitempty"`
 	// ProjectApprovals describes the project approvals the check honored,
 	// and those that only the change under review holds. It is nil when no
 	// project approvals were read.
@@ -791,6 +794,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		Mode:         mode,
 		Profile:      opts.Profile,
 		FlowDiff:     opts.FlowDiff,
+		Policy:       opts.Engine.Source(),
 		TotalChanged: len(changes),
 		Removed:      removed,
 		Items:        make([]ItemResult, len(changes)),
