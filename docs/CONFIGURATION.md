@@ -37,6 +37,8 @@ douse lockdiff --base "origin/$GITHUB_BASE_REF" --policy org-policy/npm/douse-po
 
 The `--policy` path is relative to the current directory and names the file in the repository that holds it, which need not be the current one; the file does not have to exist in the working tree. The revision must hold a regular file at that path, not a symlink or a submodule, of at most 4 MiB, and must be in the local clone (fetch it first in a shallow checkout); otherwise the command stops before checking anything, and `douse lockdiff` exits `2`. Reports name the path from the repository root, the revision, the commit it resolved to and the SHA-256. `douse start` reads the revision once at startup, so restart it after the policy changes. A branch or tag can move: pin a full commit hash where the policy must not change under you.
 
+`--policy-sha256 <hex>` pins the bytes as well: Douse computes the SHA-256 of the file it read, from disk or from `--policy-ref`, and refuses a file with any other digest before parsing it, so a moved tag, a force-pushed branch, an edited checkout or a policy file fetched over the network cannot take the place of the one you reviewed. Publish the digest with each policy release (`sha256sum douse-policy.json`) and pass it next to the path. A mismatch stops `douse start` and `douse run`, and `douse lockdiff` exits `2`.
+
 ### Complete Schema
 
 | JSON key | Type | Default (`balanced`) | Description |

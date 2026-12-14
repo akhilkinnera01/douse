@@ -198,6 +198,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	_ = fs.String("policy-ref", "", policyRefFlagUsage)
+	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
@@ -361,6 +362,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	_ = fs.String("policy-ref", "", policyRefFlagUsage)
+	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
@@ -1475,7 +1477,7 @@ func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClie
 		})
 	}
 
-	ref, err := policyRef(fs, policyPath)
+	pin, err := policyPinFlags(fs, policyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -1485,7 +1487,7 @@ func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClie
 	}
 	opts.OSVClient = osvClient
 	if strings.TrimSpace(policyPath) != "" {
-		data, src, err := readPolicySource(policyPath, ref)
+		data, src, err := readPolicySource(policyPath, pin)
 		if err != nil {
 			return nil, err
 		}

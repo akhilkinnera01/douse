@@ -323,3 +323,66 @@ func TestCLIPolicyRefReadsACentralPolicyRepository(t *testing.T) {
 		t.Fatalf("lockdiff: exit %d (%v), policy %+v, want %+v", code, err, rep.Policy, want)
 	}
 }
+
+// TestCLIPolicySHA256PinsTheBytes checks that --policy-sha256 refuses any
+// policy file but the one it names, read from disk or from a revision, as
+// when a tag of a central policy repository has moved.
+func TestCLIPolicySHA256PinsTheBytes(t *testing.T) {
+	first := `{"blocked_packages":["color-pad"]}`
+	repo, firstCommit := policyRepo(t, first)
+	second := `{"blocked_packages":[]}`
+	writeTestFile(t, filepath.Join(repo, filepath.FromSlash(pinnedPolicyPath)), second)
+	runGitOrFail(t, repo, "commit", "-q", "-am", "empty the blocklist")
+	runGitOrFail(t, repo, "tag", "policy-v1", firstCommit)
+	lockfile := filepath.Join(t.TempDir(), "package-lock.json")
+	writeTestFile(t, lockfile, approvalsLockfile(false))
+	check := []string{"--offline", lockfile, lockfile, "--policy", pinnedPolicyPath}
+
+	// The digest of the file read, in either case, passes.
+	for _, args := range [][]string{
+		{"--policy-sha256", policyDigest(second)},
+		{"--policy-sha256", strings.ToUpper(policyDigest(second))},
+		{"--policy-ref", "policy-v1", "--policy-sha256", policyDigest(first)},
+	} {
+		rep, code, err := pinnedLockdiff(t, append(append([]string{}, check...), args...)...)
+		if code != 0 || rep.Policy == nil || rep.Policy.SHA256 != strings.ToLower(args[len(args)-1]) {
+			t.Fatalf("%v: exit %d (%v), policy %+v", args, code, err, rep.Policy)
+		}
+	}
+
+	// The tag moves to the commit that empties the blocklist: the pinned
+	// digest no longer matches, and the check stops.
+	runGitOrFail(t, repo, "tag", "-f", "policy-v1", "HEAD")
+	secondCommit := gitOutput(t, repo, "rev-parse", "HEAD")
+	moved := "policy: " + pinnedPolicyPath + " at policy-v1 (" + secondCommit[:12] + ") has SHA-256 " + policyDigest(second) +
+		", not the " + policyDigest(first) + " that --policy-sha256 pins"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"moved tag", []string{"--policy", pinnedPolicyPath, "--policy-ref", "policy-v1", "--policy-sha256", policyDigest(first)}, moved},
+		{"edited file", []string{"--policy", pinnedPolicyPath, "--policy-sha256", policyDigest(first)},
+			"policy: " + pinnedPolicyPath + " has SHA-256 " + policyDigest(second) + ", not the " + policyDigest(first) + " that --policy-sha256 pins"},
+		{"short digest", []string{"--policy", pinnedPolicyPath, "--policy-sha256", policyDigest(first)[:63]}, "invalid --policy-sha256"},
+		{"not hexadecimal", []string{"--policy", pinnedPolicyPath, "--policy-sha256", strings.Repeat("g", 64)}, "invalid --policy-sha256"},
+		{"no policy", []string{"--policy-sha256", policyDigest(first)}, "--policy-sha256 pins the --policy file, and needs --policy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, code, err := pinnedLockdiff(t, append([]string{"--offline", lockfile, lockfile}, tc.args...)...)
+			if code != 2 || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("lockdiff: exit %d, %v; want exit 2 and %q", code, err, tc.want)
+			}
+			t.Setenv("GO_WANT_DOUSE_UX_CHILD", "noop")
+			for _, args := range [][]string{
+				append(append([]string{"run", "--data-dir", t.TempDir(), "--osv=false"}, tc.args...), "--", os.Args[0], "-test.run=^TestHelperUXChildProcess$"),
+				append([]string{"start", "--data-dir", t.TempDir(), "--addr", "127.0.0.1:0", "--osv=false"}, tc.args...),
+			} {
+				var out, errBuf bytes.Buffer
+				if err := run(args, &out, &errBuf); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(out.String(), "listening") {
+					t.Fatalf("%s: %v (stdout %q); want an error with %q", args[0], err, out.String(), tc.want)
+				}
+			}
+		})
+	}
+}

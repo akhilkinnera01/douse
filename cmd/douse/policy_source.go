@@ -17,14 +17,36 @@ import (
 // approvals files are capped.
 const maxPolicyFileBytes = 4 << 20
 
-// policyRefFlagUsage describes --policy-ref, which douse start, douse run and
-// douse lockdiff share.
-const policyRefFlagUsage = "git revision to read the --policy file from instead of the working tree, such as a commit of a central policy repository or the --base ref (off when empty)"
+// The flags that pin the policy file, which douse start, douse run and douse
+// lockdiff share.
+const (
+	policyRefFlagUsage    = "git revision to read the --policy file from instead of the working tree, such as a commit of a central policy repository or the --base ref (off when empty)"
+	policySHA256FlagUsage = "SHA-256 the --policy file must have, as 64 hexadecimal digits; any other file is refused before it is parsed (off when empty)"
+)
 
-// readPolicySource reads the policy file at path, from the git revision ref
-// when ref is set and from disk otherwise, and records where it was read and
-// the SHA-256 of the bytes that douse parses.
-func readPolicySource(path, ref string) ([]byte, policy.Source, error) {
+// policyPin is how a command pins the policy file it enforces: the git
+// revision to read it from, and the SHA-256 it must have. An empty field
+// pins nothing.
+type policyPin struct {
+	ref    string
+	sha256 string
+}
+
+// readPolicySource reads the policy file at path, from the git revision that
+// pin names or from disk, checks it against the SHA-256 that pin names, and
+// records where it was read and the SHA-256 of the bytes that douse parses.
+func readPolicySource(path string, pin policyPin) ([]byte, policy.Source, error) {
+	data, src, err := readPolicyBytes(path, pin.ref)
+	if err != nil {
+		return nil, src, err
+	}
+	if pin.sha256 != "" && src.SHA256 != pin.sha256 {
+		return nil, src, fmt.Errorf("policy: %s has SHA-256 %s, not the %s that --policy-sha256 pins", src, src.SHA256, pin.sha256)
+	}
+	return data, src, nil
+}
+
+func readPolicyBytes(path, ref string) ([]byte, policy.Source, error) {
 	if ref == "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -99,21 +121,34 @@ func locatePolicyFile(path string) (repoRoot, relPath string, err error) {
 	return root, rel, nil
 }
 
-// policyRef returns the --policy-ref value of a command that has the flag,
-// and checks that it comes with --policy.
-func policyRef(fs *flag.FlagSet, policyPath string) (string, error) {
+// policyPinFlags reads --policy-ref and --policy-sha256 from a command that
+// has them, and checks them: both need --policy, and the SHA-256 must be 64
+// hexadecimal digits.
+func policyPinFlags(fs *flag.FlagSet, policyPath string) (policyPin, error) {
+	var pin policyPin
 	if fs == nil {
-		return "", nil
+		return pin, nil
 	}
-	f := fs.Lookup("policy-ref")
-	if f == nil {
-		return "", nil
+	if f := fs.Lookup("policy-ref"); f != nil {
+		pin.ref = f.Value.String()
 	}
-	ref := f.Value.String()
-	if ref != "" && strings.TrimSpace(policyPath) == "" {
-		return "", errors.New("--policy-ref names the revision to read the --policy file from, and needs --policy")
+	if f := fs.Lookup("policy-sha256"); f != nil {
+		pin.sha256 = strings.ToLower(f.Value.String())
 	}
-	return ref, nil
+	if strings.TrimSpace(policyPath) == "" {
+		switch {
+		case pin.ref != "":
+			return pin, errors.New("--policy-ref names the revision to read the --policy file from, and needs --policy")
+		case pin.sha256 != "":
+			return pin, errors.New("--policy-sha256 pins the --policy file, and needs --policy")
+		}
+	}
+	if pin.sha256 != "" {
+		if _, err := hex.DecodeString(pin.sha256); err != nil || len(pin.sha256) != 2*sha256.Size {
+			return pin, fmt.Errorf("invalid --policy-sha256 %q: want the 64 hexadecimal digits of a SHA-256", pin.sha256)
+		}
+	}
+	return pin, nil
 }
 
 func sha256Hex(data []byte) string {
