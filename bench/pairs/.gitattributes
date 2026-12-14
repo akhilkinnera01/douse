@@ -1,0 +1,4 @@
+# A row whose last field is empty ends with a tab. That tab is data, and
+# pairs.tsv is bound to its results by SHA-256, so git diff --check should
+# not report it and git apply --whitespace=fix should not strip it.
+*.tsv whitespace=-blank-at-eol
