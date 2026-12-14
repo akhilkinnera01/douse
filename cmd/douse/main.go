@@ -1357,13 +1357,27 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// A project approval lives in the reviewed approvals file, not in this
+	// store, so the next check honors it again: say so rather than let the
+	// revocation look complete.
+	var projectNote string
+	if rec, err := st.GetDecision(pkg, ver); err == nil && rec.State == model.TrustApproved && rec.ApprovalSource != "" {
+		projectNote = fmt.Sprintf("the project approval in %s allowed %s@%s, and checks that read it keep honoring it: run `douse approvals revoke %s@%s` in a change of its own to withdraw it",
+			rec.ApprovalSource, pkg, ver, pkg, ver)
+	}
 	if err := st.DeleteApproval(pkg, ver); err != nil {
+		if errors.Is(err, store.ErrNotFound) && projectNote != "" {
+			return fmt.Errorf("no local approval of %s@%s to revoke: %s", pkg, ver, projectNote)
+		}
 		return err
 	}
 	if err := st.MarkRevoked(pkg, ver, "approval revoked via CLI"); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Revoked approval for %s@%s\n", pkg, ver)
+	if projectNote != "" {
+		fmt.Fprintf(stdout, "Note: %s.\n", projectNote)
+	}
 	return nil
 }
 

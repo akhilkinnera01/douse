@@ -341,3 +341,34 @@ func TestCLIExplainProjectApproval(t *testing.T) {
 		}
 	}
 }
+
+// TestCLIRevokeNamesTheProjectApproval checks that douse revoke, which edits
+// the local ledger, says that it leaves a project approval standing.
+func TestCLIRevokeNamesTheProjectApproval(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, source := projectApprovedRelease(t, st, true)
+	note := "the project approval in " + source + " allowed hook-lib@3.0.0, and checks that read it keep honoring it: " +
+		"run `douse approvals revoke hook-lib@3.0.0` in a change of its own to withdraw it"
+	_, err = runCLI(t, "revoke", "hook-lib@3.0.0", "--data-dir", dataDir)
+	if err == nil || err.Error() != "no local approval of hook-lib@3.0.0 to revoke: "+note {
+		t.Fatalf("expected the refusal to name the project approval, got %v", err)
+	}
+	if rec, err := st.GetDecision("hook-lib", "3.0.0"); err != nil || rec.State != model.TrustApproved {
+		t.Fatalf("a refused revoke must leave the record as it was: %+v, %v", rec, err)
+	}
+
+	if err := st.PutApproval(model.ApprovalRecord{Package: "hook-lib", Version: "3.0.0", SHA512: sha, ApprovedBy: "Grace"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, "revoke", "hook-lib@3.0.0", "--data-dir", dataDir)
+	if err != nil || out != "Revoked approval for hook-lib@3.0.0\nNote: "+note+".\n" {
+		t.Fatalf("revoke: %v\n%s", err, out)
+	}
+	if rec, err := st.GetDecision("hook-lib", "3.0.0"); err != nil || rec.State != model.TrustRevoked || rec.ApprovalSource != "" {
+		t.Fatalf("expected the release to be recorded as revoked: %+v, %v", rec, err)
+	}
+}
