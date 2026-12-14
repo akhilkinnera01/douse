@@ -298,6 +298,11 @@ type Change struct {
 	MissingIntegrity   bool       `json:"missing_integrity,omitempty"`
 	Dev                bool       `json:"dev,omitempty"`
 	Optional           bool       `json:"optional,omitempty"`
+
+	// installScriptsUnrecorded marks a change whose head lockfile does not
+	// record install scripts (pnpm 9 and later dropped requiresBuild), so
+	// online evaluation derives InstallScriptAdded from the tarballs.
+	installScriptsUnrecorded bool
 }
 
 // Options configures lockfile diff evaluation.
@@ -702,6 +707,11 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 		}
 		return strings.Compare(string(a.Kind), string(b.Kind))
 	})
+	if head.Format == FormatPNPM {
+		for i := range changes {
+			changes[i].installScriptsUnrecorded = true
+		}
+	}
 	return changes, removed
 }
 
@@ -1144,6 +1154,11 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		}
 	}
 
+	if c.installScriptsUnrecorded {
+		deriveInstallScriptAdded(&c, prevFP, &nextFP, baselineSource)
+		lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(c, opts.Profile)
+	}
+
 	delta := proxy.ComputeFullDelta(prevFP, &nextFP)
 	// Populate release publication timestamps from the registry packument when
 	// evaluating a platform-binary recompile so online lockdiff enforces the
@@ -1223,6 +1238,39 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 	return item
 }
 
+// deriveInstallScriptAdded sets InstallScriptAdded for a lockfile that does
+// not record install scripts, using the same rules npm's hasInstallScript
+// flag gets: an upgrade or downgrade adds one when the base tarball had none;
+// an added package adds one unless its aged registry predecessor already had
+// scripts. A same-version integrity mutation is quarantined on its own.
+func deriveInstallScriptAdded(c *Change, prevFP, nextFP *model.Fingerprint, baselineSource string) {
+	if c.Kind == ChangeIntegrityMutation || !hasInstallScript(nextFP) {
+		c.InstallScriptAdded = false
+		return
+	}
+	switch {
+	case c.Kind == ChangeAdded && baselineSource == "registry_aged_predecessor" && prevFP != nil:
+		c.InstallScriptAdded = len(prevFP.Scripts) == 0
+	case c.Kind == ChangeAdded:
+		c.InstallScriptAdded = true
+	default:
+		c.InstallScriptAdded = prevFP == nil || !hasInstallScript(prevFP)
+	}
+}
+
+// hasInstallScript mirrors npm's hasInstallScript lockfile flag.
+func hasInstallScript(fp *model.Fingerprint) bool {
+	if fp == nil {
+		return false
+	}
+	for _, name := range []string{"preinstall", "install", "postinstall"} {
+		if strings.TrimSpace(fp.Scripts[name]) != "" {
+			return true
+		}
+	}
+	return fp.HasBindingGyp
+}
+
 func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bool, reasons []string) {
 	if c.Kind == ChangeIntegrityMutation {
 		quarantine = true
@@ -1238,7 +1286,11 @@ func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bo
 		} else {
 			warn = true
 		}
-		reasons = append(reasons, "lockfile metadata indicates newly introduced install script (hasInstallScript=true)")
+		if c.installScriptsUnrecorded {
+			reasons = append(reasons, "package tarball introduces an install script (preinstall, install, postinstall or binding.gyp); the lockfile does not record install scripts")
+		} else {
+			reasons = append(reasons, "lockfile metadata indicates newly introduced install script (hasInstallScript=true)")
+		}
 	}
 	if c.MissingIntegrity {
 		if prof == policy.ProfileStrict {
