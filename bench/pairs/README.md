@@ -14,6 +14,7 @@ This directory holds the cohorts, labels and harness for [the labeled release pa
 | `disagreements.tsv` | Label disagreements and adjudications (protocol section 4.2) |
 | `select_pairs.py` | Builds the files above from registry metadata; downloads no tarball |
 | `run_pairs.py` | Runs Douse on the frozen pairs and writes [`analyzer21_labeled_pairs.json`](../results/analyzer21_labeled_pairs.json) |
+| `quarantine_review.tsv` | The review of every benign pair that a profile quarantined, with its class (protocol section 4.4) |
 | `incident_candidates.tsv` | Historical compromised upgrades named by public incident reports (protocol section 5) |
 | `incidents.tsv` | Every compromised upgrade candidate with its malware advisories, registry status, label and replay status |
 | `devset_labels.tsv` | The development flow regression manifest's labels next to the advisory evidence for the same versions |
