@@ -145,6 +145,8 @@ jobs:
 
 > **Tip:** To also upload findings to GitHub Code Scanning, run a second pass with `--sarif > douse.sarif` and pass it to `github/codeql-action/upload-sarif`.
 
+> **Project approvals:** This workflow already honors the approvals in `douse-approvals.json` as `origin/<base branch>` holds it, because `--base` is also the revision `douse lockdiff` reads approvals from. An approval that the pull request itself adds is listed in the comment but not honored. See [section 4](#4-sharing-approvals-through-the-repository-douse-approvalsjson).
+
 ---
 
 ## 2. Scheduled Daily Lockfile Monitor (`douse scan`)
@@ -299,6 +301,50 @@ When running wrapped installs locally or in CI (`douse run -- npm install ...`),
 5. Live `/healthz` reachability of a configured local proxy (when routing through Douse)
 6. End-to-end in-process loopback proxy self-check (verifying benign `200` and coupled-behavior `403 QUARANTINE`)
 7. Live reachability of `api.osv.dev` (disable with `--osv=false` in air-gapped environments)
+
+---
+
+## 4. Sharing Approvals Through the Repository (`douse-approvals.json`)
+
+A release approved with `douse approve` is allowed on one workstation only. To allow it for every developer and CI job, record the approval in the project approvals file and merge it like code. Douse honors the file only as a trusted revision holds it (the base branch in pull requests, or the `--approvals-ref` you name), so a pull request cannot approve its own dependencies. See [CONFIGURATION.md](CONFIGURATION.md#8-project-approvals-douse-approvalsjson) for the format and precedence and [THREAT_MODEL.md](THREAT_MODEL.md) for the trust model.
+
+**1. Approve the reviewed release in a change of its own.** For each quarantined release that an approval can allow, the lockfile review comment gives the command to run, with the SHA-512 that the lockfile pins. After reviewing the release, run it on a branch of its own:
+
+```bash
+git switch -c approve-color-pad origin/main
+douse approvals add color-pad@1.0.1 \
+  --sha512 "<SHA-512 from the lockfile review comment>" \
+  --reason "Reviewed the new postinstall script: it only builds the native addon" \
+  --reference "https://github.com/example/app/pull/1234"
+git add douse-approvals.json
+git commit -m "Approve color-pad 1.0.1"
+```
+
+The approval expires after 90 days unless you pass `--ttl` or `--expires`. Open the branch as its own pull request.
+
+**2. Merge it, then re-run the dependency check.** Once the approval is on the base branch, re-run the lockfile review of the dependency pull request (re-run the job, or push to the pull request): `douse lockdiff --base "origin/${{ github.base_ref }}"` now reads the approval from the base branch and allows that exact tarball. If the dependency pull request carries the approval itself, its comment lists the approval under **Project Approvals** as not yet honored and the release stays quarantined until the approval is merged on its own.
+
+**3. Require review of the file and of the workflow.** The approval is only as strong as the review of the change that adds it, and a `pull_request` workflow runs the workflow file of the pull request itself. Give both owners, and turn on **Require review from Code Owners** in the branch protection or ruleset of the base branch:
+
+```text
+# .github/CODEOWNERS
+/douse-approvals.json   @your-org/dependency-reviewers
+/.github/workflows/     @your-org/dependency-reviewers
+```
+
+**4. Use the same approvals on workstations.** On a developer machine, even with an empty `~/.douse`:
+
+```bash
+git fetch origin
+douse run --approvals-ref origin/main -- npm ci
+```
+
+`douse run` reads the file from `origin/main` once at startup and prints what it honors; an approval only in your working tree is listed but not honored. A persistent `douse start --approvals-ref origin/main` reads the file at startup too, so restart it after approvals change.
+
+**Notes:**
+- Reading approvals needs no secret and no extra permission: they come from the git history that `actions/checkout` fetched with `fetch-depth: 0`.
+- To withdraw an approval, run `douse approvals revoke color-pad@1.0.1` and merge the change; `douse revoke` edits only one workstation's data directory.
+- A job that checks each push to the default branch with `douse lockdiff --base HEAD~1 --head HEAD` reads approvals from `HEAD~1`. Merging the approval before the dependency change, as above, keeps that check passing too.
 
 ## Packaged npm smoke tests
 

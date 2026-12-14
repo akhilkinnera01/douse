@@ -182,7 +182,7 @@ flowchart LR
 | **Allow** (`ALLOW_FAST_LANE`) | `200 OK` | The release satisfies the configured admission policy with zero unexpected capability jump. |
 | **Warn** (`ALLOW_WARN`) | `200 OK` | Installation is permitted, but notable non-coupled changes are logged and surfaced for review. |
 | **Quarantine** (`QUARANTINE`) | `403 Forbidden` / exit `1` | The release is blocked pending inspection or digest-bound approval (`douse explain --last`). |
-| **Approved** (`ALLOW_APPROVED`) | `200 OK` | An authorized operator explicitly approved the exact tarball SHA-512 (`douse approve`). Does not override `blocked_packages` or active OSV `MAL-*` advisories. |
+| **Approved** (`ALLOW_APPROVED`) | `200 OK` | An authorized operator explicitly approved the exact tarball SHA-512 (`douse approve`, or a reviewed project approval in `douse-approvals.json`). Does not override `blocked_packages` or active OSV `MAL-*` advisories. |
 
 > **Important:** An `ALLOW` decision means the release satisfied the configured static policy relative to its predecessor. It is **not** proof that a package is completely free of malicious behavior. Pair Douse with `ignore-scripts`, lockfile pinning, and runtime isolation.
 
@@ -196,7 +196,7 @@ flowchart LR
   - Configurable Go soft heap limits (`--max-memory-mb` / `GOMEMLIMIT`).
 - **Configurable admission policies:** Built-in `balanced`, `strict`, and `audit-only` profiles plus strict JSON policies (`--policy`), egress host allowlists, slopsquatting protection, optional OSV advisory checks (`--osv-fail-mode open` by default, or `closed` for CI), and experimental intra-file destination `flow_diff` (`off` | `shadow` | `warn` | `enforce`).
 - **Explainable quarantines:** Exact `file:line` snippets, capability deltas, dependency-path attribution via `douse explain --last`, and deterministic Review IDs (`ds-<12hex>`).
-- **Explicit predecessor trust & digest-bound approvals:** Cold-cache trust rules block rapid double-publish baseline laundering, and `douse approve` pins approvals to exact SHA-512 digests with optional TTLs and revocation.
+- **Explicit predecessor trust & digest-bound approvals:** Cold-cache trust rules block rapid double-publish baseline laundering, and `douse approve` pins approvals to exact SHA-512 digests with optional TTLs and revocation. `douse approvals` records such approvals in a reviewed, checked-in file that workstations and CI jobs read from a trusted git revision, so that a pull request cannot approve its own dependencies.
 - **Tamper-evident audit history:** Append-only SHA-256 hash-chained `audit.jsonl` verified with `douse audit --verify` (detects local edits/truncation; ship events via HMAC-signed `--audit-webhook` to protect against full-file rewrites by a compromised host).
 - **PR lockfile review & scheduled monitoring:**
   - `douse lockdiff` reviews Git refs and emits GitHub PR Markdown comments, SARIF 2.1.0, and `--compare-profile` dry runs.

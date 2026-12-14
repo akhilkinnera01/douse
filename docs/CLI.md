@@ -131,6 +131,8 @@ only mapping that keeps a private package name on its intended registry.
 | `--max-archive-tokens` | `32000000` | Maximum total lexer tokens across a tarball |
 | `--allow-private-upstream` | `false` | Allow private/RFC1918 upstream registry targets |
 | `--allowed-tarball-hosts` | `""` | Comma-separated extra allowed tarball CDN hostnames/wildcards |
+| `--approvals-ref` | `""` (off) | Git revision whose project approvals file Douse honors, such as `origin/main`, read once at startup. See [`douse approvals`](#douse-approvals) |
+| `--approvals` | `douse-approvals.json` at the repository root | Project approvals file, relative to the current directory and inside the repository; needs `--approvals-ref` |
 | `--log-format` | `text` | Structured log format (`text` or `json`) |
 
 ---
@@ -183,9 +185,13 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 | `--fetch-timeout` | `60s` | Per-request timeout for packument and tarball downloads |
 | `--max-inflight-mb` | `256` | Global in-flight archive inspection memory budget in MiB |
 | `--max-memory-mb` | `384` | Go runtime soft heap limit in MiB (`0` disables; `GOMEMLIMIT` is honored when unset). Soft GC target, not a hard OS RSS cap. |
+| `--approvals-ref` | the `--base` ref | Git revision whose project approvals file is honored. Without `--base`, approvals are read only when this names a revision; an empty value (`--approvals-ref=`) reads none |
+| `--approvals` | `douse-approvals.json` at the repository root | Project approvals file, relative to the current directory and inside the repository that holds the lockfile |
 | `--json` | `false` | Emit structured JSON report |
 | `--sarif` | `false` | Emit OASIS SARIF 2.1.0 JSON |
 | `--markdown` | `false` | Emit single-comment GitHub PR Markdown with `<!-- douse-lockdiff-comment -->` marker |
+
+**Project approvals.** With `--base`, lockdiff honors the approvals in `douse-approvals.json` as the base revision holds it, so a change cannot approve its own dependencies. The copy at `--head`, or in the working tree, is read too: an approval that only it holds is listed in the report and named in the item's reason, but not honored until it is on the base revision, and a copy that is not valid fails the check with exit `2`. A project approval lifts the findings on the reviewed tarball, as an approval does in the proxy, and an install script that the lockfile shows it adds; it never lifts a blocklist match, an OSV `MAL-*` advisory, an integrity mutation, a missing integrity hash or a non-registry source. The JSON report names the approval behind an allowed item in `approval_source` and summarizes what was read in `project_approvals`; the Markdown report adds a **Project Approvals** section. See [`douse approvals`](#douse-approvals).
 
 ---
 
@@ -214,7 +220,7 @@ douse scan [flags]
 
 ### `douse explain`
 
-Explains the forensic evidence, capability delta, dependency path (when a lockfile is present), and approval command for a quarantined or warned package.
+Explains the forensic evidence, capability delta, dependency path (when a lockfile is present), and approval command for a quarantined or warned package. For a release that a project approval allowed, it names the approvals file and the revision it was read from (`approval_source` in JSON) and how to withdraw the approval.
 
 ```bash
 douse explain --last [flags]
@@ -295,7 +301,7 @@ douse seed --lockfile package-lock.json [--data-dir ~/.douse] [--json]
 
 ### `douse approve`
 
-Records a human approval bound to the exact SHA-512 digest of a reviewed tarball. Approvals do not override policy `blocked_packages` or active OSV `MAL-*` malware advisories.
+Records a human approval bound to the exact SHA-512 digest of a reviewed tarball. Approvals do not override policy `blocked_packages` or active OSV `MAL-*` malware advisories. They stay in the local data directory; to share an approval with other developers and CI, record it in the project approvals file with [`douse approvals add`](#douse-approvals). When both approve a release, the local approval is the one applied.
 
 ```bash
 douse approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.douse]
@@ -316,6 +322,42 @@ Revokes an existing SHA-512 approval for `<pkg>@<ver>` and appends a revocation 
 ```bash
 douse revoke <pkg>@<ver> [--data-dir ~/.douse]
 ```
+
+`douse revoke` edits the local data directory only. A project approval lives in the reviewed approvals file, so checks that read it keep honoring it until a change made with `douse approvals revoke` reaches the revision they trust; when the last decision for the release came from a project approval, `douse revoke` says so.
+
+### `douse approvals`
+
+Manages the project approvals file: a reviewed file checked into the repository (`douse-approvals.json` at its root by default) that carries SHA-512 approvals to every developer and CI job that checks the project. Each entry approves one exact release (package, version and the SHA-512 of the reviewed tarball) with a reason, who approved it, when, an expiry and an optional reference. See [CONFIGURATION.md](CONFIGURATION.md#8-project-approvals-douse-approvalsjson) for the file format.
+
+```bash
+douse approvals add (<pkg>@<ver> | <review-id>) --reason "..." [--sha512 <hex>] [--ttl 90d | --expires YYYY-MM-DD] [--by name] [--reference URL] [--replace] [--file douse-approvals.json] [--data-dir ~/.douse]
+douse approvals list [--ref <git-ref>] [--file douse-approvals.json] [--json]
+douse approvals revoke (<pkg>@<ver> | <review-id>) [--file douse-approvals.json]
+```
+
+`add` and `revoke` edit the file in the working tree and write it sorted, the same approvals always giving the same bytes, so that the change reads as a small diff. Nothing is honored until the change is committed and reaches the revision that checks trust: `douse lockdiff` reads the file from its `--base` revision (or `--approvals-ref`), and `douse run` and `douse start` read it from `--approvals-ref` only. A change that adds a dependency and approves it in one go therefore stays quarantined in its own check; merge the approval in a change of its own, reviewed by the people who own the file, then the dependency change. Approvals are never read from the working tree or from the change under review, whose copy is only reported.
+
+`douse approvals add` flags:
+
+| Flag | Default | Description |
+|---|---|---|
+| `--reason` | (required) | What was reviewed and why the release is safe |
+| `--sha512` | the digest Douse recorded for the release | SHA-512 of the reviewed tarball, as hex or as an npm `sha512-...` integrity string. Without it, the digest is read from the local data directory, which refuses a release with a malware advisory on record |
+| `--ttl` | `90d` | How long the approval lasts: whole days (`30d`) or a Go duration (`72h`) |
+| `--expires` | `""` | When the approval expires, as a date (`2027-03-01`, at 00:00 UTC) or an RFC 3339 time, in place of `--ttl` |
+| `--by` | `git config user.name`, else the current OS user | Who reviewed and approved the release |
+| `--reference` | `""` | Ticket, review or pull request the approval comes from |
+| `--replace` | `false` | Replace an approval of another SHA-512 for the same release. A version's tarball never changes on the registry, so a new digest for an approved version needs a look at where it comes from |
+| `--file` | `douse-approvals.json` at the repository root | Approvals file to edit; relative to the current directory |
+| `--data-dir` | `~/.douse` | Data directory to resolve a review ID or a recorded SHA-512 from |
+
+Adding an approval of a release that the file already approves with the same digest renews it with the new reason and expiry.
+
+`douse approvals list` prints the file in the working tree, or with `--ref` the file as that revision holds it, which is what checks honor, with each entry's review ID and whether it has expired. `--json` emits `source`, `found` and `approvals` (each entry's fields plus `review_id` and `expired`).
+
+`douse approvals revoke` removes the approval of `<pkg>@<ver>`, or of the release a review ID names, from the file. Commit the change: checks stop honoring the approval once it reaches the revision they trust.
+
+**Precedence.** A project approval is honored only while it has not expired and only for the exact SHA-512 it names; an expired approval or one of another digest is named in the decision's reason, and the release is judged without it. A local approval made with `douse approve` comes first when it covers the release. No approval lifts a policy blocklist match or an OSV `MAL-*` malware advisory, and lockdiff never lets one lift an integrity mutation, a missing integrity hash or a non-registry source.
 
 ### `douse clear-malware-mark`
 
