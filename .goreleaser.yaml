@@ -41,7 +41,18 @@ archives:
       - README.md
       - CHANGELOG.md
 
+# Each release carries the install scripts next to the archives.
+release:
+  extra_files:
+    - glob: scripts/install/install.sh
+    - glob: scripts/install/install.ps1
+
 checksum:
+  # The install scripts are listed too, so they can be checked before they run
+  # (docs/INSTALL.md).
+  extra_files:
+    - glob: scripts/install/install.sh
+    - glob: scripts/install/install.ps1
   name_template: "checksums.txt"
   algorithm: sha256
 
