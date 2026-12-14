@@ -197,6 +197,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.String("policy-ref", "", policyRefFlagUsage)
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
@@ -359,6 +360,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.String("policy-ref", "", policyRefFlagUsage)
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
@@ -1473,13 +1475,17 @@ func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClie
 		})
 	}
 
+	ref, err := policyRef(fs, policyPath)
+	if err != nil {
+		return nil, err
+	}
 	opts, err := policy.OptionsForProfile(policy.Profile(profileName))
 	if err != nil {
 		return nil, err
 	}
 	opts.OSVClient = osvClient
 	if strings.TrimSpace(policyPath) != "" {
-		data, src, err := readPolicySource(policyPath)
+		data, src, err := readPolicySource(policyPath, ref)
 		if err != nil {
 			return nil, err
 		}

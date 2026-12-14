@@ -44,7 +44,16 @@ func TestEngineSourceNamesThePolicyFile(t *testing.T) {
 	if src := engine.WithFlowDiff(flowdiff.ModeEnforce).Source(); src == nil || *src != want {
 		t.Fatalf("WithFlowDiff dropped the source: %+v", src)
 	}
-	if got := want.String(); got != "douse-policy.json" {
-		t.Fatalf("String() = %q", got)
+	for _, tc := range []struct {
+		src  Source
+		want string
+	}{
+		{want, "douse-policy.json"},
+		{Source{Path: "douse-policy.json", Revision: "v3"}, "douse-policy.json at v3"},
+		{Source{Path: "douse-policy.json", Revision: "v3", Commit: "0123456789abcdef0123456789abcdef01234567"}, "douse-policy.json at v3 (0123456789ab)"},
+	} {
+		if got := tc.src.String(); got != tc.want {
+			t.Fatalf("String() = %q, want %q", got, tc.want)
+		}
 	}
 }
