@@ -130,3 +130,47 @@ jobs:
           $binary = if ($IsWindows) { './douse-bin/douse.exe' } else { './douse' }
           $env:DOUSE_TEST_PACKAGED_BINARY = (Resolve-Path $binary).Path
           go test -v -count=1 -run '^(TestPackagedMixedRegistries|TestPackagedOutageAndRecovery)$' ./cmd/douse
+
+  installer:
+    needs: snapshot
+    env:
+      EXPECTED_VERSION: ${{ needs.snapshot.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-snapshot
+          path: ${{ runner.temp }}/release
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.12.0'
+      - name: Pin and report npm
+        shell: bash
+        run: |
+          npm install --global --ignore-scripts --no-audit --no-fund npm@11.17.0
+          node --version
+          npm --version
+          test "$(npm --version | tr -d '\r')" = 11.17.0
+      - name: Test the install scripts against a local release server
+        run: go test -count=1 -v ./scripts/install
+      - name: Install, use, upgrade and uninstall with install.sh
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/ci/installer-smoke.sh "$RUNNER_TEMP/release" "$EXPECTED_VERSION"
+      - name: Install, use, upgrade and uninstall with install.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci/installer-smoke.ps1 -Release "$env:RUNNER_TEMP/release" -Tag $env:EXPECTED_VERSION

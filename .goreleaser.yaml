@@ -6,6 +6,12 @@ before:
   hooks:
     - go vet ./...
 
+# Snapshot builds get release names (douse_1.2.0_linux_amd64.tar.gz rather
+# than douse_1.2.0-SNAPSHOT-<commit>_linux_amd64.tar.gz), so release
+# validation can run the install scripts against the names they download.
+snapshot:
+  version_template: "{{ .Version }}"
+
 builds:
   - id: douse
     main: ./cmd/douse
