@@ -13,6 +13,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/lockdiff"
 	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/policy"
 	"github.com/akhilkinnera01/douse/internal/store"
 )
 
@@ -270,5 +271,73 @@ func TestCLIApprovalsListAtARevision(t *testing.T) {
 	}
 	if _, err := runCLI(t, "approvals", "list", "--ref", "no-such-branch"); err == nil || !strings.Contains(err.Error(), `resolve git ref "no-such-branch"`) {
 		t.Fatalf("expected an unknown revision to be refused, got %v", err)
+	}
+}
+
+// projectApprovedRelease records hook-lib@3.0.0 as allowed by a project
+// approval, as the proxy does, and returns its digest and the approval's
+// source.
+func projectApprovedRelease(t *testing.T, st *store.Store, audit bool) (sha, source string) {
+	t.Helper()
+	sha = lockdiff.ParseIntegritySHA512(testSRI("hook-lib-3.0.0"))
+	source = "douse-approvals.json at main (0123456789ab)"
+	expires := time.Date(2099, 1, 31, 0, 0, 0, 0, time.UTC)
+	reason := policy.ApprovedReason(&model.ApprovalRecord{ApprovedBy: "Ada Reviewer", ExpiresAt: &expires, Source: source}, sha)
+	if err := st.PutDecision(model.DecisionRecord{Package: "hook-lib", Version: "3.0.0", SHA512: sha, State: model.TrustApproved,
+		Reason: reason, ApprovalSource: source}); err != nil {
+		t.Fatal(err)
+	}
+	if audit {
+		if err := st.AppendAudit(model.AuditEvent{Package: "hook-lib", NewVersion: "3.0.0", SHA512: sha, Decision: model.DecisionAllowApproved,
+			Reason: reason, ApprovalSource: source}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sha, source
+}
+
+func explainJSON(t *testing.T, args ...string) explainEntry {
+	t.Helper()
+	out, err := runCLI(t, append([]string{"explain", "--json"}, args...)...)
+	if err != nil {
+		t.Fatalf("explain %v: %v", args, err)
+	}
+	var rep explainReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Entries) != 1 {
+		t.Fatalf("decode explain JSON (%v):\n%s", err, out)
+	}
+	return rep.Entries[0]
+}
+
+func TestCLIExplainProjectApproval(t *testing.T) {
+	for _, audit := range []bool{true, false} {
+		dataDir := t.TempDir()
+		st, err := store.New(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sha, source := projectApprovedRelease(t, st, audit)
+		e := explainJSON(t, "hook-lib@3.0.0", "--data-dir", dataDir)
+		if e.Decision != model.DecisionAllowApproved || e.ApprovalSource != source || e.ApprovalStatus != "project approval in "+source ||
+			e.RootCause != "project_approved" || e.ApproveCommand != "" ||
+			!strings.Contains(e.NextStep, "allowed by the project approval in "+source+". To withdraw it, run `douse approvals revoke hook-lib@3.0.0`") {
+			t.Fatalf("audit event %v: unexpected explain entry %+v", audit, e)
+		}
+
+		// A local approval of the release is shown beside the project's.
+		expired := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+		if err := st.PutApproval(model.ApprovalRecord{Package: "hook-lib", Version: "3.0.0", SHA512: sha, ApprovedBy: "Grace",
+			ApprovedAt: expired.Add(-time.Hour), ExpiresAt: &expired}); err != nil {
+			t.Fatal(err)
+		}
+		e = explainJSON(t, "hook-lib@3.0.0", "--data-dir", dataDir)
+		want := "project approval in " + source + "; local approval expired (approved by Grace, expired " + expired.Format(time.RFC3339) + ")"
+		if e.ApprovalStatus != want {
+			t.Fatalf("audit event %v: approval status %q, want %q", audit, e.ApprovalStatus, want)
+		}
+		out, err := runCLI(t, "explain", "hook-lib@3.0.0", "--data-dir", dataDir)
+		if err != nil || !strings.Contains(out, "\nApproval:   "+want+"\n") {
+			t.Fatalf("audit event %v: expected the approval line in the text report (%v):\n%s", audit, err, out)
+		}
 	}
 }
