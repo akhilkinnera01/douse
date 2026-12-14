@@ -67,6 +67,17 @@ func NewEngine(opts Options) *Engine {
 	return &Engine{opts: opts}
 }
 
+// Profile reports the guardrail profile the engine enforces: the one its
+// policy file names, unless an explicit --profile replaced it. Commands that
+// report a profile, or apply profile rules of their own, take it from here
+// rather than from the --profile flag, whose default would hide the file's.
+func (e *Engine) Profile() Profile {
+	if e == nil || e.opts.Profile == "" {
+		return ProfileBalanced
+	}
+	return e.opts.Profile
+}
+
 // QuarantinesPlatformBinaryRecompile reports whether this policy quarantines
 // same-path binary recompiles in pure OS+CPU platform-binary packages (e.g.
 // strict profile).

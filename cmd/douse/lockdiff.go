@@ -144,10 +144,10 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		effectiveFlow = mode
 	}
 
-	parsedProfile, err := policy.ParseProfile(*profile)
-	if err != nil {
-		return operationalExitError(err)
-	}
+	// The profile in force is the engine's: a policy file's profile applies
+	// unless --profile was given, and the lockfile-level rules below follow
+	// it too.
+	parsedProfile := engine.Profile()
 
 	var (
 		parsedCompare policy.Profile

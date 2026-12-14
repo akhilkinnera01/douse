@@ -8,6 +8,8 @@ Douse works out of the box with the `balanced` profile and zero config files. Wh
 
 Select a built-in profile with `--profile <name>` or `"profile"` inside a JSON policy file.
 
+With both, an explicit `--profile` replaces the file's profile and the three switches a profile sets (`quarantine_on_any_added_capability`, `quarantine_brand_new_with_any_cap`, `quarantine_platform_binary_recompile`), and keeps the file's other settings. Without `--profile`, the file's profile is the one in force: `douse lockdiff` applies it to its lockfile-level rules (under `strict`, a missing integrity hash or an install script added to an existing package quarantines), and `lockdiff` and the `douse run` summary report it.
+
 | Profile | Behavior | Recommended use |
 |---|---|---|
 | `balanced` *(default)* | Allows zero-delta updates on the fast lane; quarantines behavioral coupling (secret/env + net/exec), new install hooks (`preinstall`/`install`/`postinstall`), `binding.gyp`, `DOWNLOAD_EXEC`, `OBFUSCATION + CODE_EXEC`, MCP rug-pull diffs, slopsquatting, young (`<72h`) platform-binary recompiles, blocklists, and OSV `MAL-*` advisories; allows non-coupled single-capability additions with `ALLOW_WARN`. | Everyday developer workstations and initial CI rollouts |

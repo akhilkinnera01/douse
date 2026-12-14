@@ -563,7 +563,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, *failOnQuarantine)
 	summaryCtx := runSummaryContext{
-		Profile:          strings.ToLower(strings.TrimSpace(*profile)),
+		Profile:          string(engine.Profile()),
 		FlowDiff:         string(engine.FlowDiffMode()),
 		OSVEnabled:       *enableOSV,
 		FailMode:         string(effectiveFailMode),
