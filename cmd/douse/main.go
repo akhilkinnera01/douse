@@ -514,6 +514,9 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		// while that request is still in flight and cancel it mid-proxy.
 		env = setNPMConfigEnvVar(env, "NPM_CONFIG_UPDATE_NOTIFIER", "false")
 	}
+	if runPlan.isPnpm {
+		env = setPnpmRunEnv(env, proxyURL, *ignoreScripts)
+	}
 	cmd.Env = env
 
 	var beforeLocks map[string]bool

@@ -67,6 +67,7 @@ type npmInvocation struct {
 
 type npmRunPlan struct {
 	isNPM           bool
+	isPnpm          bool
 	isGlobal        bool
 	lockRoot        string
 	scopeRegistries map[string]string
@@ -447,6 +448,9 @@ func sameCanonicalRegistryOrigin(got, want string) bool {
 func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs []string, env []string) (npmRunPlan, error) {
 	inv := detectNPMInvocation(cmdArgs)
 	if !inv.isNPM {
+		if pinv := detectPnpmInvocation(cmdArgs); pinv.isPnpm {
+			return validateEffectivePnpmRunConfig(ctx, upstream, pinv, env)
+		}
 		return npmRunPlan{lockRoot: "."}, nil
 	}
 	if inv.ambiguousErr != nil {
