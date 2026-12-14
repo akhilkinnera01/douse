@@ -64,8 +64,7 @@ func TestAddedPrereleaseIsDiffedAgainstThePreviousPrerelease(t *testing.T) {
 			tarballs := map[string][]byte{}
 			versions := map[string]any{}
 			times := map[string]string{}
-			var srv *httptest.Server
-			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/"+pkg {
 					_ = json.NewEncoder(w).Encode(map[string]any{"name": pkg, "time": times, "versions": versions})
 					return
