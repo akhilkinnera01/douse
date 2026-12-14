@@ -53,6 +53,54 @@ release:
     - glob: scripts/install/install.sh
     - glob: scripts/install/install.ps1
 
+# Package manager manifests. Every release writes them to dist/, but they are
+# not published (skip_upload) until the tap repository and the winget-pkgs
+# fork exist; docs/INSTALL.md lists what turning them on takes.
+homebrew_casks:
+  - name: douse
+    description: Differential supply-chain security gate for npm packages
+    homepage: https://github.com/akhilkinnera01/douse
+    repository:
+      owner: akhilkinnera01
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    skip_upload: "true"
+    # The release binaries are not notarized, so clear the quarantine flag
+    # that macOS puts on downloads, or Gatekeeper refuses to run douse.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/douse"]
+          end
+
+winget:
+  - name: douse
+    package_identifier: AkhilKinnera.Douse
+    publisher: Akhil Kinnera
+    publisher_url: https://github.com/akhilkinnera01
+    short_description: Differential supply-chain security gate for npm packages
+    homepage: https://github.com/akhilkinnera01/douse
+    license: Apache-2.0
+    license_url: https://github.com/akhilkinnera01/douse/blob/main/LICENSE
+    release_notes_url: "https://github.com/akhilkinnera01/douse/releases/tag/{{ .Tag }}"
+    tags:
+      - npm
+      - security
+      - supply-chain
+    skip_upload: "true"
+    repository:
+      owner: akhilkinnera01
+      name: winget-pkgs
+      branch: "douse-{{ .Version }}"
+      token: "{{ .Env.WINGET_GITHUB_TOKEN }}"
+      pull_request:
+        enabled: true
+        base:
+          owner: microsoft
+          name: winget-pkgs
+          branch: master
+
 checksum:
   # The install scripts are listed too, so they can be checked before they run
   # (docs/INSTALL.md).
