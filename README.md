@@ -253,6 +253,7 @@ Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model,
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Streaming archive pipeline, trust bootstrap, decision state machine, and scaling path |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Explicit attacker models, covered loader shapes, and non-goals |
 | [docs/CI_RECIPES.md](docs/CI_RECIPES.md) | Copy-pasteable GitHub Actions workflows for `lockdiff`, `scan`, and `doctor` |
+| [docs/pilot/README.md](docs/pilot/README.md) | Kit for piloting Douse on existing projects: protocol, CI checklist, templates, and a measurement script that writes redacted records |
 | [docs/FLOWDIFF.md](docs/FLOWDIFF.md) | Experimental destination flow-diff modes, tiers, and calibration gates |
 | [docs/CASE_STUDIES.md](docs/CASE_STUDIES.md) | Engineering failure → fix → proof narratives (`v0.2.0`–`v1.2.0`) |
 | [docs/WHITEPAPER.md](docs/WHITEPAPER.md) | Historical `v0.8.0` technical report and formal `ΔCap⁺` model |

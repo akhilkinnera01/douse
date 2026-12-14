@@ -291,6 +291,8 @@ When running wrapped installs locally or in CI (`douse run -- npm install ...`),
 - `--fail-on-quarantine=true` (default): exits `1` if Douse quarantined any package during the run, even if `npm` exited `0` after skipping an optional platform dependency. Pass `--fail-on-quarantine=false` only when you intentionally want to accept an incomplete install.
 - `--allow-young-platform-binary=false` (default): in Balanced mode, recompiles of pure platform-binary packages published less than 72 hours ago are quarantined until aged or explicitly approved (`douse approve <review-id>`). Developers who want to allow same-day platform-binary recompiles can pass `--allow-young-platform-binary` (or set `"allow_young_platform_binary_recompile": true` in `policy.json`).
 
+To introduce wrapped installs into an existing GitHub Actions workflow (shadow mode first, caching the data directory, approvals, and routing an authenticated scope without logging its token), follow the pilot [CI checklist](pilot/CI_CHECKLIST.md).
+
 `douse doctor` checks:
 1. Active `NPM_CONFIG_REGISTRY` and `NPM_CONFIG_IGNORE_SCRIPTS` in the current process environment
 2. Project and user `.npmrc` default and `@scope:registry=` routes (redacting secrets)
