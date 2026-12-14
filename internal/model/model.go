@@ -323,6 +323,9 @@ type DecisionRecord struct {
 	// it, also after a restart, and it never serves as a baseline.
 	MalwareAdvisories []string `json:"malware_advisories,omitempty"`
 	MalwareOmitted    int      `json:"malware_advisories_omitted,omitempty"`
+	// ApprovalSource names where the project approval that allowed the
+	// release was read from, for a release that one allowed.
+	ApprovalSource string `json:"approval_source,omitempty"`
 }
 
 // HasMalwareAdvisory reports whether an OSV malware advisory is on record for
@@ -368,6 +371,7 @@ type AuditEvent struct {
 	Decision          DecisionKind `json:"decision"`
 	AddedCaps         []string     `json:"added_caps,omitempty"`
 	Reason            string       `json:"reason"`
+	ApprovalSource    string       `json:"approval_source,omitempty"`
 	MalwareAdvisories []string     `json:"malware_advisories,omitempty"`
 	MalwareOmitted    int          `json:"malware_advisories_omitted,omitempty"`
 	MalwareOnRecord   []string     `json:"malware_advisories_on_record,omitempty"`

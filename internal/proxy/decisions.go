@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/policy"
 	"github.com/akhilkinnera01/douse/internal/store"
@@ -250,10 +251,10 @@ type commitHooks struct {
 // OSV then refuses it (store.ErrMalwareOnRecord), and the verdict, already in
 // the audit log, is replaced by the malware quarantine, which is logged after
 // it.
-func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval *model.ApprovalRecord, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) (model.PolicyDecision, error) {
+func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval approvals.Resolution, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) (model.PolicyDecision, error) {
 	pkg, version := next.Package, next.Version
 	evalStart := time.Now()
-	decision, kept := s.evaluateTarget(ctx, delta, next, prev, approval)
+	decision, kept := s.evaluateTarget(ctx, delta, next, prev, approval.Approval)
 	addElapsedNs(&s.telemetry.policyEvalNs, evalStart)
 	if s.hooks.beforeCommit != nil {
 		s.hooks.beforeCommit(pkg, version)
@@ -286,6 +287,7 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	if !kept && delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(pkg, version) {
 		decision, kept = s.keptMalwareQuarantine(delta, next), true
 	}
+	decision = withApprovalNotes(decision, approval)
 	if !kept && prev != nil && s.hasMalwareMark(pkg, prev.Version) {
 		// The walk passes over a marked release, so the baseline got its
 		// mark after the walk picked it. The verdict was reached against
@@ -317,7 +319,7 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	if errors.Is(err, store.ErrMalwareOnRecord) {
 		s.logger.Warn("a malware advisory was recorded for the version while its verdict was committed; refusing the verdict", "pkg", pkg, "version", version, "decision", decision.Decision)
 		s.markMalwareQuarantined(pkg, version, next.SHA512)
-		decision = s.keptMalwareQuarantine(delta, next)
+		decision = withApprovalNotes(s.keptMalwareQuarantine(delta, next), approval)
 		auditRetryStart := time.Now()
 		err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit)
 		addElapsedNs(&s.telemetry.storeAuditWriteNs, auditRetryStart)
@@ -334,6 +336,15 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	}
 	s.updateQuarantineState(pkg, version, next.SHA512, decision)
 	return decision, nil
+}
+
+// withApprovalNotes adds to the reason of decision what the project
+// approvals of the release say about it: why none of them covers the
+// release, or that the one that covers it does not lift a quarantine (see
+// approvals.Resolution.NotesFor).
+func withApprovalNotes(decision model.PolicyDecision, approval approvals.Resolution) model.PolicyDecision {
+	decision.Reason = approvals.WithNotes(decision.Reason, approval.NotesFor(decision.Decision))
+	return decision
 }
 
 // recordDurableDecision writes the verdict for pkg@version to decisions.json.
@@ -381,6 +392,7 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 		BaselineSource: baselineSource,
 		Quarantined:    quarantined,
 		Reason:         decision.Reason,
+		ApprovalSource: decision.ApprovalSource,
 		TrustRules:     rules,
 	}
 	var err error
@@ -422,15 +434,21 @@ func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 	if targetSHA == "" {
 		targetSHA = entry.sha512
 	}
-	if approval, err := s.cfg.Store.GetApproval(pkg, version); err == nil && approval != nil {
-		if !approval.IsExpired(time.Now()) && targetSHA != "" && approval.SHA512 == targetSHA &&
-			(approval.Version == "" || approval.Version == version) {
-			// Do not delete from s.quarantined: if the approval later expires or is
-			// revoked, packument dist-tags.latest fallback re-engages immediately.
-			return false
+	// Do not delete from s.quarantined: if the approval later expires or is
+	// revoked, packument dist-tags.latest fallback re-engages immediately.
+	return !s.approvals.Approves(pkg, version, targetSHA)
+}
+
+// localApproval reads the approvals of the local ledger in st, where a
+// release without one has none rather than an error.
+func localApproval(st *store.Store) approvals.LocalLookup {
+	return func(pkg, version string) (*model.ApprovalRecord, error) {
+		rec, err := st.GetApproval(pkg, version)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
 		}
+		return rec, err
 	}
-	return true
 }
 
 // updateQuarantineState applies the verdict for pkg@version to the
@@ -585,6 +603,7 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 		UnimportedDependencies:    decision.Delta.UnimportedDependencies,
 		UnverifiedDependencies:    decision.Delta.UnverifiedDependencies,
 		Reason:                    decision.Reason,
+		ApprovalSource:            decision.ApprovalSource,
 		MalwareAdvisories:         decision.Delta.MalwareAdvisories,
 		MalwareOmitted:            decision.Delta.MalwareOmitted,
 		MalwareOnRecord:           decision.Delta.MalwareOnRecord,
