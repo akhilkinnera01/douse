@@ -902,7 +902,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		}
 		if upMeta.etag == "" {
 			upMeta.etag = upMeta.diskETag
-		} else if isAnonPublicAbbrev && upMeta.etag != upMeta.diskETag {
+		} else if isAnonPublicAbbrev && !sameEntityTag(upMeta.etag, upMeta.diskETag) {
 			persistAbbrevETag = upMeta.etag
 		}
 	} else if isAnonPublicAbbrev && upMeta.etag != "" && len(rawBody) > 0 {
