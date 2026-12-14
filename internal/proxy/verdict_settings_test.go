@@ -62,8 +62,9 @@ func newVerdictFixture(t *testing.T, pkg string) *verdictFixture {
 }
 
 // server opens the fixture's data directory under the given policy. With
-// osvOn false it runs without OSV, like --osv=false.
-func (f *verdictFixture) server(t *testing.T, profile policy.Profile, osvOn bool, mutate func(*policy.Options)) *Server {
+// osvOn false it runs without OSV, like --osv=false. Each tweak changes the
+// proxy configuration before the server is built.
+func (f *verdictFixture) server(t *testing.T, profile policy.Profile, osvOn bool, mutate func(*policy.Options), tweaks ...func(*Config)) *Server {
 	t.Helper()
 	st, err := store.New(f.dataDir)
 	if err != nil {
@@ -81,14 +82,18 @@ func (f *verdictFixture) server(t *testing.T, profile policy.Profile, osvOn bool
 	if mutate != nil {
 		mutate(&opts)
 	}
-	srv, err := NewServer(Config{
+	cfg := Config{
 		UpstreamURL:          f.upstream.URL,
 		Store:                st,
 		Engine:               policy.NewEngine(opts),
 		OSVClient:            client,
 		AllowPrivateUpstream: true,
 		TrackRunSummary:      true,
-	})
+	}
+	for _, tweak := range tweaks {
+		tweak(&cfg)
+	}
+	srv, err := NewServer(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

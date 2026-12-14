@@ -969,6 +969,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file string) {
 	s.telemetry.tarballRequests.Add(1)
 	attemptSeq := s.nextRunAttemptSeq()
+	s.recordTarballRequest(pkg, file, "")
 	authScope := s.authScopeForRequest(r.Header)
 	meta, err := s.getOrFetchPackument(r.Context(), pkg, r.Header)
 	if err != nil {
@@ -998,6 +999,7 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		return
 	}
 
+	s.recordTarballRequest(pkg, "", vm.version)
 	tarballID := artifactIdentity{
 		registry:    s.upstreamOrigin,
 		authScope:   authScope,

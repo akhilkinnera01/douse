@@ -281,6 +281,12 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 		rec.Coverage.InstalledUnobserved != 1 {
 		t.Fatalf("warm npm cache hit must be reported as unobserved, got %+v", rec.Coverage)
 	}
+	// No tarball request reached Douse, so npm supplied the artifact itself,
+	// and the verdict Douse recorded for these bytes in run 2 is current.
+	if rec.Coverage.InstalledNPMFulfilled != 1 || rec.Coverage.InstalledOtherRegistry != 0 || rec.Coverage.InstalledUnattributed != 0 ||
+		rec.Coverage.NPMFulfilledVerdictCurrent != 1 || rec.Coverage.PolicyDigest == "" {
+		t.Fatalf("warm npm cache hit must count as npm-fulfilled with a current verdict, got %+v", rec.Coverage)
+	}
 
 	// 4. Tampered integrity in node_modules/.package-lock.json must be unobserved
 	//    even when Douse served clean-cov@1.0.0 with a different digest.
@@ -292,6 +298,10 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 		t.Fatalf("mismatched digest in installed tree must be unobserved, got %+v", rec.Coverage)
 	}
+	// Douse saw a request for the version, but not for these bytes.
+	if rec.Coverage.InstalledUnattributed != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+		t.Fatalf("mismatched digest after a request must be unattributed, not npm-fulfilled, got %+v", rec.Coverage)
+	}
 
 	// 5. Scoped/non-public registry resolved URL must be reported as unobserved.
 	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "https://npm.pkg.github.com/clean-cov/-/clean-cov-1.0.0.tgz")
@@ -300,6 +310,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 	}
 	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 		t.Fatalf("non-public registry entry must be unobserved, got %+v", rec.Coverage)
+	}
+	if rec.Coverage.InstalledOtherRegistry != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+		t.Fatalf("non-public registry entry must count as other_registry, got %+v", rec.Coverage)
 	}
 
 	// 5b. Different registry origin with identical (pkg, version, digest):
@@ -311,6 +324,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 	}
 	if rec.Coverage.InstalledArtifacts != 1 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 		t.Fatalf("mismatched registry origin must be unobserved, got %+v", rec.Coverage)
+	}
+	if rec.Coverage.InstalledOtherRegistry != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+		t.Fatalf("mismatched registry origin must count as other_registry, got %+v", rec.Coverage)
 	}
 
 	// 5c. Registry-aware deduplication: identical (pkg, version, digest) installed
@@ -338,6 +354,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 		if rec.Coverage.InstalledInstances != 2 || rec.Coverage.InstalledArtifacts != 2 ||
 			rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledUnobserved != 1 {
 			t.Fatalf("expected 2 instances / 2 artifacts (1 warm_cas + 1 unobserved), got %+v", rec.Coverage)
+		}
+		if rec.Coverage.InstalledOtherRegistry != 1 {
+			t.Fatalf("the private registry copy must count as other_registry, got %+v", rec.Coverage)
 		}
 	})
 
@@ -378,6 +397,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 		if rec.Coverage.InstalledArtifacts != 1 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 			t.Fatalf("ambiguous omitted-resolved provenance must be unobserved, got %+v", rec.Coverage)
 		}
+		if rec.Coverage.InstalledUnattributed != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+			t.Fatalf("ambiguous omitted-resolved provenance must be unattributed, got %+v", rec.Coverage)
+		}
 	})
 
 	// 5f. Conflicting auth contexts for identical (registry, pkg, version, digest):
@@ -395,6 +417,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 		}
 		if rec.Coverage.InstalledArtifacts != 1 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 			t.Fatalf("multi-auth provenance must be conservatively reported unobserved, got %+v", rec.Coverage)
+		}
+		if rec.Coverage.InstalledUnattributed != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+			t.Fatalf("multi-auth provenance must be unattributed, not npm-fulfilled, got %+v", rec.Coverage)
 		}
 	})
 
