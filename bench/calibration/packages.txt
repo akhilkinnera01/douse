@@ -1,8 +1,9 @@
-# Curated 160-package real-world production npm calibration corpus.
+# Curated 185-package real-world production npm calibration corpus.
 # Covers HTTP clients, bundlers, frameworks, AI/MCP SDKs, CLIs, linters,
 # test runners, databases, ORMs, crypto, parsers, queues, and utilities.
-# With --pairs 5, this evaluates ~750-800 real consecutive stable release
-# transitions with zero JavaScript execution.
+# With --pairs 5, this requests up to 925 real consecutive stable release
+# transitions (905 were evaluated in the v0.8.0 run) with zero JavaScript
+# execution.
 
 # Core utilities & data structures
 lodash

@@ -73,7 +73,7 @@ func TestPutDecisionBatchDirtyKeyInheritsPersistenceError(t *testing.T) {
 	//   reqB: identical record for dirty-pkg@1.0.0 (hits dirty key!)
 	//   reqC: identical record for already-durable@1.0.0 (already on disk, untouched)
 	// First leader call pauses at testBeforeDecisionBatch until all 3 callers
-	// are queued in s.decisionQueue.
+	// are queued in s.decisionGroup.queue.
 	var batchCalls atomic.Int32
 	gate := make(chan struct{})
 	s.testBeforeDecisionBatch = func() {
@@ -107,10 +107,10 @@ func TestPutDecisionBatchDirtyKeyInheritsPersistenceError(t *testing.T) {
 	// Wait until reqA is leader (in testBeforeDecisionBatch, queue has reqA).
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		s.decisionBatchMu.Lock()
-		n := len(s.decisionQueue)
-		flushing := s.decisionFlushing
-		s.decisionBatchMu.Unlock()
+		s.decisionGroup.mu.Lock()
+		n := len(s.decisionGroup.queue)
+		flushing := s.decisionGroup.flushing
+		s.decisionGroup.mu.Unlock()
 		if flushing && n == 1 {
 			break
 		}
@@ -125,9 +125,9 @@ func TestPutDecisionBatchDirtyKeyInheritsPersistenceError(t *testing.T) {
 	go func() { errChC <- s.PutDecision(cleanRec) }()
 	deadline = time.Now().Add(3 * time.Second)
 	for {
-		s.decisionBatchMu.Lock()
-		n := len(s.decisionQueue)
-		s.decisionBatchMu.Unlock()
+		s.decisionGroup.mu.Lock()
+		n := len(s.decisionGroup.queue)
+		s.decisionGroup.mu.Unlock()
 		if n == 3 {
 			break
 		}
@@ -148,7 +148,7 @@ func TestPutDecisionBatchDirtyKeyInheritsPersistenceError(t *testing.T) {
 		t.Fatalf("reqA err = %v, want %v", errA, injectedErr)
 	}
 	if !errors.Is(errB, injectedErr) {
-		t.Fatalf("reqB (same dirty key) err = %v, want %v — uncommitted mutation must NOT be skipped as no-op", errB, injectedErr)
+		t.Fatalf("reqB (same dirty key) err = %v, want %v: uncommitted mutation must NOT be skipped as no-op", errB, injectedErr)
 	}
 	if errC != nil {
 		t.Fatalf("reqC (untouched already-durable key) err = %v, want nil", errC)
@@ -337,10 +337,10 @@ func TestAppendAuditBatchDurabilityRotationAndSyncFailure(t *testing.T) {
 
 		deadline := time.Now().Add(3 * time.Second)
 		for {
-			s1.auditBatchMu.Lock()
-			n := len(s1.auditQueue)
-			flushing := s1.auditFlushing
-			s1.auditBatchMu.Unlock()
+			s1.auditGroup.mu.Lock()
+			n := len(s1.auditGroup.queue)
+			flushing := s1.auditGroup.flushing
+			s1.auditGroup.mu.Unlock()
 			if flushing && n == workers {
 				break
 			}
@@ -427,10 +427,10 @@ func TestAppendAuditBatchDurabilityRotationAndSyncFailure(t *testing.T) {
 		}
 		deadline := time.Now().Add(3 * time.Second)
 		for {
-			s.auditBatchMu.Lock()
-			q := len(s.auditQueue)
-			f := s.auditFlushing
-			s.auditBatchMu.Unlock()
+			s.auditGroup.mu.Lock()
+			q := len(s.auditGroup.queue)
+			f := s.auditGroup.flushing
+			s.auditGroup.mu.Unlock()
 			if f && q == n {
 				break
 			}
@@ -488,10 +488,10 @@ func TestAppendAuditBatchDurabilityRotationAndSyncFailure(t *testing.T) {
 		}()
 		deadline := time.Now().Add(3 * time.Second)
 		for {
-			s.auditBatchMu.Lock()
-			q := len(s.auditQueue)
-			f := s.auditFlushing
-			s.auditBatchMu.Unlock()
+			s.auditGroup.mu.Lock()
+			q := len(s.auditGroup.queue)
+			f := s.auditGroup.flushing
+			s.auditGroup.mu.Unlock()
 			if f && q == 2 {
 				break
 			}
@@ -722,5 +722,220 @@ func TestPutFingerprintCrossProcessQuotaEnforcement(t *testing.T) {
 	}
 	if reconciled, _, ok := readFingerprintUsageFile(usagePath); !ok || reconciled != diskFingerprintBytes(t, dir) {
 		t.Fatalf("reconciled usage file = (%d, ok=%v), want exact disk bytes %d", reconciled, ok, diskFingerprintBytes(t, dir))
+	}
+}
+
+// waitForQueue waits until a writer leads g and n writes are queued in g.
+func waitForQueue[R batchRequest](t *testing.T, g *groupCommit[R], n int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		g.mu.Lock()
+		got := len(g.queue)
+		flushing := g.flushing
+		g.mu.Unlock()
+		if flushing && got == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d queued writes (got %d)", n, got)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// receiveWithin returns the next value from ch, failing the test if none
+// arrives in time.
+func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	var zero T
+	return zero
+}
+
+func admittedDecision(pkg string) model.DecisionRecord {
+	return model.DecisionRecord{
+		Package: pkg,
+		Version: "1.0.0",
+		SHA512:  SHA512Hex([]byte(pkg)),
+		State:   model.TrustAdmitted,
+		Reason:  "admitted",
+	}
+}
+
+// TestPutDecisionBatchPanicReleasesQueuedWriters replays a batch that panics
+// while it writes decisions.json, as a bug in that path would. Before the fix
+// the flushing flag stayed set, so the writer queued in that batch never got
+// a result and every later PutDecision waited forever.
+func TestPutDecisionBatchPanicReleasesQueuedWriters(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batches atomic.Int32
+	gate := make(chan struct{})
+	s.testBeforeDecisionBatch = func() {
+		if batches.Add(1) == 1 {
+			<-gate
+		}
+	}
+	var panicWrites atomic.Bool
+	panicWrites.Store(true)
+	s.testWriteDecisionsHook = func(path string, data []byte, perm os.FileMode) error {
+		if panicWrites.Load() {
+			panic("injected panic while writing decisions.json")
+		}
+		return writeFileAtomic(path, data, perm)
+	}
+
+	leaderPanic := make(chan any, 1)
+	go func() {
+		defer func() { leaderPanic <- recover() }()
+		_ = s.PutDecision(admittedDecision("leader-pkg"))
+	}()
+	waitForQueue(t, &s.decisionGroup, 1)
+	waiterErr := make(chan error, 1)
+	go func() { waiterErr <- s.PutDecision(admittedDecision("waiter-pkg")) }()
+	waitForQueue(t, &s.decisionGroup, 2)
+	close(gate)
+
+	if p := receiveWithin(t, leaderPanic, "the leader"); p == nil {
+		t.Fatal("the leader returned normally, want the injected panic")
+	}
+	if err := receiveWithin(t, waiterErr, "the writer queued in the batch that panicked"); !errors.Is(err, errBatchPanicked) {
+		t.Fatalf("queued writer err = %v, want %v", err, errBatchPanicked)
+	}
+
+	panicWrites.Store(false)
+	laterErr := make(chan error, 1)
+	go func() { laterErr <- s.PutDecision(admittedDecision("later-pkg")) }()
+	if err := receiveWithin(t, laterErr, "a PutDecision after the panic"); err != nil {
+		t.Fatalf("PutDecision after the panic: %v", err)
+	}
+	// decisions.json never took the batch that panicked, so the cache must
+	// not keep its records either.
+	for _, pkg := range []string{"leader-pkg", "waiter-pkg"} {
+		if got, err := s.GetDecision(pkg, "1.0.0"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("GetDecision(%s) = (%+v, %v), want ErrNotFound", pkg, got, err)
+		}
+	}
+	if _, err := s.GetDecision("later-pkg", "1.0.0"); err != nil {
+		t.Fatalf("GetDecision(later-pkg): %v", err)
+	}
+}
+
+// TestPutDecisionLeaderReturnsAfterItsOwnBatch checks that the writer that
+// leads a batch returns once that batch is written, and that a writer queued
+// meanwhile leads the next one. Before the fix the leader went on to write
+// every batch queued behind its own, so its caller waited for other writes.
+func TestPutDecisionLeaderReturnsAfterItsOwnBatch(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstWrite := make(chan struct{})
+	finishFirstWrite := make(chan struct{})
+	var writes atomic.Int32
+	s.testWriteDecisionsHook = func(path string, data []byte, perm os.FileMode) error {
+		if writes.Add(1) == 1 {
+			close(firstWrite)
+			<-finishFirstWrite
+		}
+		return writeFileAtomic(path, data, perm)
+	}
+	secondBatch := make(chan struct{})
+	gate := make(chan struct{})
+	var openGate sync.Once
+	t.Cleanup(func() { openGate.Do(func() { close(gate) }) })
+	var batches atomic.Int32
+	s.testBeforeDecisionBatch = func() {
+		if batches.Add(1) == 2 {
+			close(secondBatch)
+			<-gate
+		}
+	}
+
+	leaderErr := make(chan error, 1)
+	go func() { leaderErr <- s.PutDecision(admittedDecision("leader-pkg")) }()
+	receiveWithin(t, firstWrite, "the first batch to write")
+	waiterErr := make(chan error, 1)
+	go func() { waiterErr <- s.PutDecision(admittedDecision("waiter-pkg")) }()
+	waitForQueue(t, &s.decisionGroup, 1)
+	close(finishFirstWrite)
+
+	if err := receiveWithin(t, leaderErr, "the leader while the next batch waits"); err != nil {
+		t.Fatalf("leader PutDecision: %v", err)
+	}
+	receiveWithin(t, secondBatch, "the queued writer to lead the next batch")
+	openGate.Do(func() { close(gate) })
+	if err := receiveWithin(t, waiterErr, "the queued writer"); err != nil {
+		t.Fatalf("queued PutDecision: %v", err)
+	}
+	for _, pkg := range []string{"leader-pkg", "waiter-pkg"} {
+		if _, err := s.GetDecision(pkg, "1.0.0"); err != nil {
+			t.Fatalf("GetDecision(%s): %v", pkg, err)
+		}
+	}
+}
+
+// TestAppendAuditBatchPanicReleasesQueuedWriters replays a batch that panics
+// while it syncs audit.jsonl: the writes in it fail, and later appends go on.
+func TestAppendAuditBatchPanicReleasesQueuedWriters(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batches atomic.Int32
+	gate := make(chan struct{})
+	s.testBeforeAuditBatch = func() {
+		if batches.Add(1) == 1 {
+			<-gate
+		}
+	}
+	var panicSyncs atomic.Bool
+	panicSyncs.Store(true)
+	s.testAuditSyncHook = func(f *os.File) error {
+		if panicSyncs.Load() {
+			panic("injected panic while syncing audit.jsonl")
+		}
+		return f.Sync()
+	}
+	event := func(pkg string) model.AuditEvent {
+		return model.AuditEvent{Package: pkg, NewVersion: "1.0.0", Decision: model.DecisionAllowFastLane}
+	}
+
+	leaderPanic := make(chan any, 1)
+	go func() {
+		defer func() { leaderPanic <- recover() }()
+		_ = s.AppendAudit(event("leader-pkg"))
+	}()
+	waitForQueue(t, &s.auditGroup, 1)
+	waiterErr := make(chan error, 1)
+	go func() { waiterErr <- s.AppendAudit(event("waiter-pkg")) }()
+	waitForQueue(t, &s.auditGroup, 2)
+	close(gate)
+
+	if p := receiveWithin(t, leaderPanic, "the leader"); p == nil {
+		t.Fatal("the leader returned normally, want the injected panic")
+	}
+	if err := receiveWithin(t, waiterErr, "the writer queued in the batch that panicked"); !errors.Is(err, errBatchPanicked) {
+		t.Fatalf("queued writer err = %v, want %v", err, errBatchPanicked)
+	}
+
+	panicSyncs.Store(false)
+	laterErr := make(chan error, 1)
+	go func() { laterErr <- s.AppendAudit(event("later-pkg")) }()
+	if err := receiveWithin(t, laterErr, "an AppendAudit after the panic"); err != nil {
+		t.Fatalf("AppendAudit after the panic: %v", err)
+	}
+	// The panic came after the batch was written, so the log holds its two
+	// events, and the later event chains onto them.
+	if res, err := s.VerifyAuditChain(); err != nil || !res.Valid || res.TotalEvents != 3 {
+		t.Fatalf("VerifyAuditChain() = (%+v, %v), want a valid chain of 3 events", res, err)
 	}
 }

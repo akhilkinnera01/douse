@@ -116,6 +116,7 @@ func (s *Store) ClearMalwareAdvisories(pkg, version string, event func(rec model
 	cleared := recCopy
 	cleared.MalwareAdvisories, cleared.MalwareOmitted = nil, 0
 	cleared.Reason = ev.Reason
+	boundDecisionReason(&cleared)
 	cleared.UpdatedAt = time.Now().UTC()
 	decisions[key] = cleared
 	if err := s.persistDecisionsLocked(path, []string{key}, []string{pkg}); err != nil {
@@ -155,49 +156,14 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 		rec.UpdatedAt = time.Now().UTC()
 	}
 	rec.MalwareAdvisories = slices.Clone(rec.MalwareAdvisories)
+	boundDecisionReason(&rec)
 
 	req := &pendingDecisionWrite{
 		rec:  rec,
 		mode: mode,
 		done: make(chan error, 1),
 	}
-	s.decisionBatchMu.Lock()
-	s.decisionQueue = append(s.decisionQueue, req)
-	if s.decisionFlushing {
-		s.decisionBatchMu.Unlock()
-		return <-req.done
-	}
-	s.decisionFlushing = true
-	s.decisionBatchMu.Unlock()
-
-	for {
-		s.decisionBatchMu.Lock()
-		if len(s.decisionQueue) == 0 {
-			s.decisionFlushing = false
-			s.decisionBatchMu.Unlock()
-			break
-		}
-		hook := s.testBeforeDecisionBatch
-		s.decisionBatchMu.Unlock()
-		if hook != nil {
-			hook()
-		}
-		s.decisionBatchMu.Lock()
-		if len(s.decisionQueue) == 0 {
-			s.decisionFlushing = false
-			s.decisionBatchMu.Unlock()
-			break
-		}
-		batch := s.decisionQueue
-		s.decisionQueue = nil
-		s.decisionBatchMu.Unlock()
-
-		errs := s.putDecisionBatch(batch)
-		for i, item := range batch {
-			item.done <- errs[i]
-		}
-	}
-	return <-req.done
+	return s.decisionGroup.commit(req, s.testBeforeDecisionBatch, s.putDecisionBatch)
 }
 
 func (s *Store) putDecisionBatch(batch []*pendingDecisionWrite) []error {
@@ -224,6 +190,15 @@ func (s *Store) putDecisionBatch(batch []*pendingDecisionWrite) []error {
 		}
 		return errs
 	}
+	// The loop below changes the cache before decisions.json is written. If
+	// the batch panics, drop the cache, so that the next reader loads the
+	// file rather than records that the file may not hold.
+	finished := false
+	defer func() {
+		if !finished {
+			s.invalidateDecisionsCacheLocked()
+		}
+	}()
 
 	var modifiedKeys []string
 	var modifiedPkgs []string
@@ -278,20 +253,25 @@ func (s *Store) putDecisionBatch(batch []*pendingDecisionWrite) []error {
 		modifiedIdx = append(modifiedIdx, i)
 	}
 
-	if len(modifiedKeys) == 0 {
-		return errs
-	}
-	if err := s.persistDecisionsLocked(path, modifiedKeys, modifiedPkgs); err != nil {
-		for _, idx := range modifiedIdx {
-			errs[idx] = err
+	if len(modifiedKeys) > 0 {
+		if err := s.persistDecisionsLocked(path, modifiedKeys, modifiedPkgs); err != nil {
+			for _, idx := range modifiedIdx {
+				errs[idx] = err
+			}
 		}
 	}
+	finished = true
 	return errs
 }
 
-// RestoreMissingMalwareDecisions inserts the marks reconstructed from the audit
-// log in one ledger write. It returns records another writer installed first,
-// so the caller can use those decisions in its startup snapshot.
+// RestoreMissingMalwareDecisions writes the marks reconstructed from the audit
+// log in one ledger write. A mark's UpdatedAt is when the audit log recorded
+// it. A mark goes in for a version that decisions.json has no record for, and
+// in place of a record without a malware advisory that was written before
+// that time: such a record predates a verdict that decisions.json did not
+// take. Every other record stays, and it returns those it kept, such as
+// records another writer installed first, so the caller can use those
+// decisions in its startup snapshot.
 func (s *Store) RestoreMissingMalwareDecisions(rebuilt map[string]model.DecisionRecord) ([]model.DecisionRecord, error) {
 	if len(rebuilt) == 0 {
 		return nil, nil
@@ -314,7 +294,7 @@ func (s *Store) RestoreMissingMalwareDecisions(rebuilt map[string]model.Decision
 	now := time.Now().UTC()
 	for _, rec := range rebuilt {
 		key := pkgVersionKey(rec.Package, rec.Version)
-		if existing, ok := decisions[key]; ok {
+		if existing, ok := decisions[key]; ok && (existing.HasMalwareAdvisory() || existing.UpdatedAt.IsZero() || !existing.UpdatedAt.Before(rec.UpdatedAt)) {
 			current = append(current, cloneDecisionRecord(existing))
 			continue
 		}
@@ -323,6 +303,7 @@ func (s *Store) RestoreMissingMalwareDecisions(rebuilt map[string]model.Decision
 		}
 		rec = cloneDecisionRecord(rec)
 		rec.UpdatedAt = now
+		boundDecisionReason(&rec)
 		decisions[key] = rec
 		modifiedKeys = append(modifiedKeys, key)
 		modifiedPkgs = append(modifiedPkgs, rec.Package)
@@ -404,7 +385,7 @@ func (s *Store) ListDecisions() ([]model.DecisionRecord, error) {
 		if out[i].Package != out[j].Package {
 			return out[i].Package < out[j].Package
 		}
-		return compareSemver(out[i].Version, out[j].Version) < 0
+		return compareVersions(out[i].Version, out[j].Version) < 0
 	})
 	return out, nil
 }
@@ -460,7 +441,9 @@ func (s *Store) PurgeBootstrapQuarantines() (int, error) {
 			// Preserve genuine escalation, blocklist and malware quarantines;
 			// purge legacy capability-presence bootstrap rejections
 			// (SECRET_PATHS, NATIVE_BINARY, INSTALL_HOOK, missing anchor).
-			if rec.HasMalwareAdvisory() ||
+			// A reason cut to MaxReasonBytes may have lost the words that
+			// tell them apart, so its quarantine stays.
+			if rec.HasMalwareAdvisory() || isTruncatedText(rec.Reason) ||
 				strings.Contains(rec.Reason, "matches policy blocklist") ||
 				strings.Contains(rec.Reason, "unreviewed capability escalation") ||
 				strings.Contains(rec.Reason, "suspicious static egress") ||
@@ -511,7 +494,7 @@ func buildMalwareByPkg(decisions map[string]model.DecisionRecord) map[string][]s
 		}
 	}
 	for _, vers := range byPkg {
-		sort.Slice(vers, func(i, j int) bool { return compareSemver(vers[i], vers[j]) < 0 })
+		slices.SortFunc(vers, compareVersions)
 	}
 	return byPkg
 }
@@ -555,7 +538,7 @@ func (s *Store) refreshMalwarePackagesLocked(modifiedKeys, pkgs []string) {
 	}
 	for p := range need {
 		if vers := s.decisionsMalwareByPkg[p]; len(vers) > 1 {
-			sort.Slice(vers, func(i, j int) bool { return compareSemver(vers[i], vers[j]) < 0 })
+			slices.SortFunc(vers, compareVersions)
 		}
 	}
 }
@@ -636,7 +619,7 @@ func (s *Store) persistDecisionsLocked(path string, modifiedKeys, modifiedPkgs [
 		data = append(data, '}')
 	}
 
-	writeFn := writeFileAtomic
+	writeFn := s.writeFileDurable
 	if s.testWriteDecisionsHook != nil {
 		writeFn = s.testWriteDecisionsHook
 	}
@@ -721,8 +704,12 @@ func (s *Store) withDecisionsRead(fn func(decisions map[string]model.DecisionRec
 	return nil
 }
 
-// decodeDecisions decodes the contents of decisions.json and reads the
-// malware advisories of legacy records back from their reasons.
+// decodeDecisions decodes the contents of decisions.json, reads the malware
+// advisories of legacy records back from their reasons and cuts reasons
+// written before they were bounded to MaxReasonBytes, so the next write of
+// the file stores them cut. A reason of a predecessor rejected before then
+// stays whole: PurgeBootstrapQuarantines reads it to decide whether the
+// rejection stands.
 func decodeDecisions(data []byte) (map[string]model.DecisionRecord, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return make(map[string]model.DecisionRecord), nil
@@ -735,11 +722,14 @@ func decodeDecisions(data []byte) (map[string]model.DecisionRecord, error) {
 		decisions = make(map[string]model.DecisionRecord)
 	}
 	for key, rec := range decisions {
-		if rec.State != model.TrustQuarantined || rec.HasMalwareAdvisory() {
-			continue
+		if rec.State == model.TrustQuarantined && !rec.HasMalwareAdvisory() {
+			if ids, omitted, ok := legacyMalwareAdvisories(rec.Reason); ok {
+				rec.MalwareAdvisories, rec.MalwareOmitted = ids, omitted
+				decisions[key] = rec
+			}
 		}
-		if ids, omitted, ok := legacyMalwareAdvisories(rec.Reason); ok {
-			rec.MalwareAdvisories, rec.MalwareOmitted = ids, omitted
+		if len(rec.Reason) > MaxReasonBytes && !strings.HasPrefix(rec.Reason, legacyRejectedPrefix) {
+			boundDecisionReason(&rec)
 			decisions[key] = rec
 		}
 	}

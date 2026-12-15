@@ -161,9 +161,9 @@ func TestB1_PackumentCacheHitETag304AndEpochInvalidation(t *testing.T) {
 		t.Fatalf("store.New: %v", err)
 	}
 	srv, err := NewServer(Config{
-		UpstreamURL:   upstream.URL,
-		Store:         st,
-		PackumentTTL:  60 * time.Millisecond,
+		UpstreamURL:          upstream.URL,
+		Store:                st,
+		PackumentTTL:         60 * time.Millisecond,
 		AllowPrivateUpstream: true,
 	})
 	if err != nil {
@@ -254,10 +254,10 @@ func TestB1_PackumentRespectsMemBudget(t *testing.T) {
 		t.Fatalf("store.New: %v", err)
 	}
 	srv, err := NewServer(Config{
-		UpstreamURL:       upstream.URL,
-		Store:             st,
-		MaxInFlightBytes:  2 << 20, // 2 MiB
-		MaxPackumentBytes: 1 << 20, // 1 MiB
+		UpstreamURL:          upstream.URL,
+		Store:                st,
+		MaxInFlightBytes:     2 << 20, // 2 MiB
+		MaxPackumentBytes:    1 << 20, // 1 MiB
 		AllowPrivateUpstream: true,
 	})
 	if err != nil {

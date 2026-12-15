@@ -8,21 +8,52 @@ on:
 permissions:
   contents: read
 
+# A manual run waits for the nightly run instead of starting a second one.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   nightly-fuzz:
+    name: nightly-fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # One target finding a crash must not stop the others.
+      fail-fast: false
+      matrix:
+        # Execution-bounded budgets (a fixed input count per target) work
+        # around golang/go#75804 and #82362. Each takes a few minutes.
+        include:
+          - { target: FuzzExtractTokens, package: ./internal/lexer, execs: 2000000x }
+          - { target: FuzzInspectBytes, package: ./internal/tarball, execs: 2000000x }
+          - { target: FuzzSummarize, package: ./internal/flowdiff, execs: 1000000x }
+          - { target: FuzzDiffArtifacts, package: ./internal/mcpdiff, execs: 2000000x }
+          - { target: FuzzCapabilityExtraction, package: ./internal/capability, execs: 1000000x }
+          - { target: FuzzPackumentRewrite, package: ./internal/proxy, execs: 1000000x }
+          - { target: FuzzDecodePackumentSecurityMeta, package: ./internal/proxy, execs: 1000000x }
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache: false
-      - name: Extended execution-bounded fuzzing (all 7 targets)
-        run: |
-          go test -fuzz=FuzzExtractTokens -fuzztime=500000x -fuzzminimizetime=500x ./internal/lexer
-          go test -fuzz=FuzzInspectBytes -fuzztime=500000x -fuzzminimizetime=500x ./internal/tarball
-          go test -run=^$ -fuzz=FuzzSummarize -fuzztime=250000x -fuzzminimizetime=500x ./internal/flowdiff
-          go test -fuzz=FuzzDiffArtifacts -fuzztime=500000x -fuzzminimizetime=500x ./internal/mcpdiff
-          go test -fuzz=FuzzCapabilityExtraction -fuzztime=250000x -fuzzminimizetime=500x ./internal/capability
-          go test -run=^$ -fuzz=FuzzPackumentRewrite -fuzztime=250000x -fuzzminimizetime=500x ./internal/proxy
-          go test -run=^$ -fuzz=FuzzDecodePackumentSecurityMeta -fuzztime=250000x -fuzzminimizetime=500x ./internal/proxy
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+          PACKAGE: ${{ matrix.package }}
+          EXECS: ${{ matrix.execs }}
+        run: go test -run='^$' -fuzz="^${TARGET}\$" -fuzztime="$EXECS" -fuzzminimizetime=500x "$PACKAGE"
+      # A failing fuzz run writes the input that broke it to the package's
+      # testdata/fuzz directory. Keep it so the failure can be reproduced.
+      - name: Upload the inputs from a failed fuzz run
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-failure-${{ matrix.target }}
+          path: ${{ matrix.package }}/testdata/fuzz/
+          if-no-files-found: ignore
+          retention-days: 30

@@ -388,8 +388,8 @@ func TestA3_BootstrapStateMachine_EstablishedCapabilitiesAndOSVMalware(t *testin
 
 	mkNative := func(pkg, ver string) []byte {
 		return buildTestTarball(t, pkg, ver, map[string]string{"install": "node install.js"}, map[string]string{
-			"index.js":      "module.exports = require('./addon.node');\n",
-			"addon.node":    "\x7fELF\x02\x01\x01\x00native-addon-payload",
+			"index.js":   "module.exports = require('./addon.node');\n",
+			"addon.node": "\x7fELF\x02\x01\x01\x00native-addon-payload",
 		})
 	}
 	sharp1 := mkNative("sharp-like", "0.33.3")
@@ -405,15 +405,15 @@ func TestA3_BootstrapStateMachine_EstablishedCapabilitiesAndOSVMalware(t *testin
 	mal3 := mkNative("osv-mal-pkg", "1.0.2")
 
 	tarballs := map[string][]byte{
-		"/sharp-like/-/sharp-like-0.33.3.tgz":             sharp1,
-		"/sharp-like/-/sharp-like-0.33.4.tgz":             sharp2,
-		"/sharp-like/-/sharp-like-0.33.5.tgz":             sharp3,
+		"/sharp-like/-/sharp-like-0.33.3.tgz":              sharp1,
+		"/sharp-like/-/sharp-like-0.33.4.tgz":              sharp2,
+		"/sharp-like/-/sharp-like-0.33.5.tgz":              sharp3,
 		"/fresh-evil-native/-/fresh-evil-native-1.0.0.tgz": fresh1,
 		"/fresh-evil-native/-/fresh-evil-native-1.0.1.tgz": fresh2,
 		"/fresh-evil-native/-/fresh-evil-native-1.0.2.tgz": fresh3,
-		"/osv-mal-pkg/-/osv-mal-pkg-1.0.0.tgz":            mal1,
-		"/osv-mal-pkg/-/osv-mal-pkg-1.0.1.tgz":            mal2,
-		"/osv-mal-pkg/-/osv-mal-pkg-1.0.2.tgz":            mal3,
+		"/osv-mal-pkg/-/osv-mal-pkg-1.0.0.tgz":             mal1,
+		"/osv-mal-pkg/-/osv-mal-pkg-1.0.1.tgz":             mal2,
+		"/osv-mal-pkg/-/osv-mal-pkg-1.0.2.tgz":             mal3,
 	}
 
 	var reg *httptest.Server

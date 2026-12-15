@@ -485,12 +485,11 @@ async function runWorkload(w) {
     `[bench93]    canonical graph: ${expectedGraph.count} installed packages, sha256=${expectedGraph.sha256.slice(0, 16)}...`
   );
 
-  // Prime Douse warm CAS using an empty npm cache against the exact canonical lockfile.
+  // Prime Douse warm CAS against the exact canonical lockfile. douse run gives
+  // npm an empty cache of its own and refuses a --cache flag.
   console.error(`[bench93] 2. Priming Douse warm CAS via npm ci (empty npm cache)...`);
   const casSeedWork = path.join(root, "seed-cas-work");
-  const casSeedNpmCache = path.join(root, "seed-cas-empty-npm");
   fs.mkdirSync(casSeedWork, { recursive: true });
-  fs.mkdirSync(casSeedNpmCache, { recursive: true });
   fs.writeFileSync(path.join(casSeedWork, "package.json"), pkgJSON);
   fs.writeFileSync(path.join(casSeedWork, "package-lock.json"), canonicalLock);
   const casSeed = execMeasured(
@@ -509,8 +508,6 @@ async function runWorkload(w) {
       "--no-audit",
       "--no-fund",
       "--ignore-scripts",
-      "--cache",
-      casSeedNpmCache,
     ],
     { cwd: casSeedWork, env: cleanEnv() }
   );
@@ -522,15 +519,12 @@ async function runWorkload(w) {
     throw new Error(`CAS seed graph mismatch: got ${casSeedGraph.sha256}, want ${expectedGraph.sha256}`);
   }
   fs.rmSync(casSeedWork, { recursive: true, force: true });
-  fs.rmSync(casSeedNpmCache, { recursive: true, force: true });
 
   // Also produce the Douse-normalized omitted-resolved lockfile for the warm-npm
   // omitted-resolved comparison row (using a copy of warm CAS so priming is fast).
   console.error(`[bench93] 3. Generating Douse-normalized omitted-resolved lockfile...`);
   const omittedCas = path.join(root, "seed-omitted-cas");
-  const omittedNpm = path.join(root, "seed-omitted-npm");
   fs.cpSync(seedWarmCas, omittedCas, { recursive: true });
-  fs.mkdirSync(omittedNpm, { recursive: true });
   fs.writeFileSync(path.join(seedOmittedDir, "package.json"), pkgJSON);
   const omittedSeed = execMeasured(
     DOUSE_BIN,
@@ -548,8 +542,6 @@ async function runWorkload(w) {
       "--no-audit",
       "--no-fund",
       "--ignore-scripts",
-      "--cache",
-      omittedNpm,
     ],
     { cwd: seedOmittedDir, env: cleanEnv() }
   );
@@ -562,7 +554,6 @@ async function runWorkload(w) {
   }
   const omittedResolvedLock = fs.readFileSync(path.join(seedOmittedDir, "package-lock.json"), "utf8");
   fs.rmSync(omittedCas, { recursive: true, force: true });
-  fs.rmSync(omittedNpm, { recursive: true, force: true });
 
   // Start persistent `douse start` daemon with a copy of warm CAS for comparison.
   fs.cpSync(seedWarmCas, daemonCasDir, { recursive: true });
@@ -646,23 +637,21 @@ async function runWorkload(w) {
     }
 
     const npmSubcmd = isRepeatExistingNM ? "install" : "ci";
-    const baseNpmArgs = [
-      npmSubcmd,
-      "--no-audit",
-      "--no-fund",
-      "--ignore-scripts",
-      "--cache",
-      npmCache,
-    ];
+    const baseNpmArgs = [npmSubcmd, "--no-audit", "--no-fund", "--ignore-scripts"];
+    // Plain npm, and npm against a douse start daemon, use the cache directory
+    // for the mode. douse run refuses a --cache flag and gives npm an empty
+    // cache of its own, so a "warm_npm" douse run mode starts from an empty npm
+    // cache too.
+    const plainNpmArgs = [...baseNpmArgs, "--cache", npmCache];
 
     let cmd, args, env;
     if (mode.startsWith("npm_")) {
       cmd = "npm";
-      args = baseNpmArgs;
+      args = plainNpmArgs;
       env = cleanEnv();
     } else if (mode === "douse_start_cold_npm_warm_cas_ci") {
       cmd = "npm";
-      args = baseNpmArgs;
+      args = plainNpmArgs;
       env = cleanEnv({ NPM_CONFIG_REGISTRY: daemon.url });
     } else {
       cmd = DOUSE_BIN;
@@ -762,7 +751,8 @@ async function main() {
       `verifying matching lockfile-derived SHA-256 digests of the sorted (path, package, version, integrity) records in ` +
       `node_modules/.package-lock.json on every run (recorded package identity verification, not filesystem content hashing). ` +
       `All douse run invocations include the three parallel npm-native pre-run configuration probes. ` +
-      `Warm npm cache and warm Douse CAS directories are copied cleanly before each iteration to prevent cross-iteration drift.`,
+      `Warm npm cache and warm Douse CAS directories are copied cleanly before each iteration to prevent cross-iteration drift. ` +
+      `douse run gives npm an empty cache of its own on every run, so the douse_warm_npm modes start from an empty npm cache like the douse_cold_npm modes.`,
     environment: readRunnerMetadata(),
     workloads: [],
   };
