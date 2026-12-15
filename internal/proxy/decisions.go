@@ -32,9 +32,10 @@ var tarballStreamBufPool = sync.Pool{
 // malware mark stays until OSV answers for the version without an advisory;
 // see evaluateTarget and updateQuarantineState. A restart rebuilds it from the
 // malware advisories on record in decisions.json, which every write keeps, or
-// from the retained audit log when its decision record is missing. A commit rebuilds
-// a mark that decisions.json lists and this process lacks (markFromRecord),
-// such as one that another douse on the same data directory recorded.
+// from the retained audit log when its decision record is missing or was
+// written before the audit log recorded the mark. A commit rebuilds a mark
+// that decisions.json lists and this process lacks (markFromRecord), such as
+// one that another douse on the same data directory recorded.
 type quarantineEntry struct {
 	sha512  string
 	malware bool
@@ -49,16 +50,28 @@ func (s *Server) seedQuarantineState() error {
 	if err != nil {
 		return err
 	}
-	// The server has not started serving yet. Existing records are authoritative,
-	// including records whose advisory was explicitly cleared.
+	// The server has not started serving yet. A record is authoritative for
+	// the events logged before it was written, including a record whose
+	// advisory was explicitly cleared, and a record with an advisory marks its
+	// version already. A malware mark that the audit log recorded after a
+	// record without an advisory was written is one that decisions.json did
+	// not take (see decideTarget): the replay starts from that record as from
+	// a cleared mark, and rebuilds the mark from the events after it.
 	recorded := make(map[string]bool, len(decisions))
+	writtenAt := map[string]time.Time{}
+	cleared := map[string]bool{}
 	for _, rec := range decisions {
-		recorded[rec.Package+"@"+rec.Version] = true
+		key := rec.Package + "@" + rec.Version
+		if rec.HasMalwareAdvisory() || rec.UpdatedAt.IsZero() {
+			recorded[key] = true
+		} else {
+			writtenAt[key] = rec.UpdatedAt
+			cleared[key] = true
+		}
 		s.seedDecision(rec)
 	}
 
 	rebuilt := map[string]model.DecisionRecord{}
-	cleared := map[string]bool{}
 	legacy := map[string]quarantineEntry{}
 	err = s.cfg.Store.WalkAudit(func(ev model.AuditEvent) {
 		if ev.Package == "" || ev.NewVersion == "" {
@@ -66,6 +79,9 @@ func (s *Server) seedQuarantineState() error {
 		}
 		key := ev.Package + "@" + ev.NewVersion
 		if recorded[key] {
+			return
+		}
+		if at, ok := writtenAt[key]; ok && !ev.Timestamp.After(at) {
 			return
 		}
 		clears := ev.Decision == model.DecisionMalwareMarkCleared ||
@@ -150,7 +166,9 @@ func auditKeepsMalwareMark(ev model.AuditEvent, marked, cleared bool) bool {
 // that QUARANTINE event ev leaves its version with, given the record rebuilt
 // from the events before it (empty if none). Its advisories are those OSV
 // listed in ev, else those ev lists as on record, else the ones rebuilt
-// before, else as many as ev counts as not listed, at least one.
+// before, else as many as ev counts as not listed, at least one. Its
+// UpdatedAt is ev's time, which the store compares with the time of a record
+// that decisions.json holds for the version (RestoreMissingMalwareDecisions).
 func rebuiltMalwareRecord(ev model.AuditEvent, prev model.DecisionRecord) model.DecisionRecord {
 	ids, omitted := prev.MalwareAdvisories, prev.MalwareOmitted
 	switch {
@@ -170,6 +188,7 @@ func rebuiltMalwareRecord(ev model.AuditEvent, prev model.DecisionRecord) model.
 		Reason:            fmt.Sprintf("%s %s recorded in the audit log, restored missing decision", malwareAdvisoryReason, policy.FormatAdvisoryIDs(ids, omitted)),
 		MalwareAdvisories: ids,
 		MalwareOmitted:    omitted,
+		UpdatedAt:         ev.Timestamp,
 	}
 }
 
@@ -243,7 +262,9 @@ type commitHooks struct {
 // walk of the retry passes over that baseline. The verdict is recorded under
 // next.SHA512, the digest of the requested version's tarball. With FailMode
 // closed, a failed audit write, or a decisions.json that cannot be read for
-// those checks, is returned as a 500 and nothing else is written.
+// those checks, is returned as a 500 and nothing else is written. A verdict
+// that decisions.json does not take is returned as a 500 too, after its audit
+// event; a quarantine it reached still holds in this process.
 //
 // Another douse can still record an advisory after that check and before
 // the durable write. The write of a verdict reached without an answer from
@@ -331,6 +352,19 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 			}
 		}
 		return decision, nil
+	}
+	if err != nil && s.cfg.FailMode == FailClosed {
+		// The audit log has the verdict and decisions.json does not, so a
+		// restart would not know it. Refuse the request, as for a failed
+		// audit write. A quarantine still holds in this process, and nothing
+		// that the verdict would lift is lifted.
+		if decision.Decision == model.DecisionQuarantine {
+			s.updateQuarantineState(pkg, version, next.SHA512, decision)
+		}
+		return model.PolicyDecision{}, &httpStatusError{
+			code: http.StatusInternalServerError,
+			msg:  fmt.Sprintf("durable decision write failed (fail-closed): %v", err),
+		}
 	}
 	s.updateQuarantineState(pkg, version, next.SHA512, decision)
 	return decision, nil

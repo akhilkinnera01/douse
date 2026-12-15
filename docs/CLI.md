@@ -138,7 +138,7 @@ only mapping that keeps a private package name on its intended registry.
 | `--osv` | `true` | Enable OSV advisory lookups (`MAL-*` malware quarantine and CVE context) |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials) |
 | `--osv-fail-mode` | `open` | Behavior on OSV lookup failure (`open` records `unavailable`; `closed` returns HTTP `503`) |
-| `--fail-mode` | `closed` | Predecessor fetch failure policy (`closed` or `open`) |
+| `--fail-mode` | `closed` | What to do when a check that a verdict depends on cannot complete: `closed` refuses the request, `open` carries on without the check (see **Fail mode** below) |
 | `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors and for dependencies an upgrade adds, where a dependency with no publish time counts as younger than 72h (set `false` for private registries lacking a `time` map; such a dependency then only warns) |
 | `--max-cache-mb` | `1024` | CAS tarball disk quota in MiB (`<= 0` disables) |
 | `--max-audit-mb` | `10` | `audit.jsonl` rotation threshold in MiB (`<= 0` disables) |
@@ -159,6 +159,21 @@ only mapping that keeps a private package name on its intended registry.
 | `--allow-private-upstream` | `false` | Allow private/RFC1918 upstream registry targets |
 | `--allowed-tarball-hosts` | `""` | Comma-separated extra allowed tarball CDN hostnames/wildcards |
 | `--log-format` | `text` | Structured log format (`text` or `json`) |
+
+**Fail mode.** `--fail-mode` decides what Douse does when a check that a verdict depends on cannot be completed, and `--osv-fail-mode` decides it for OSV lookups. `closed`, the default, refuses the request, or at startup refuses to start. `open` carries on without the check, so a package can be served that `closed` would have refused:
+
+| Check that cannot be completed | `closed` | `open` |
+|---|---|---|
+| Fetch or inspection of a release that the baseline walk needs (the predecessor, or an older release that it is checked against) | The request fails with `503`, except that a young predecessor whose older release cannot be fetched is passed over | The walk passes over the release, and the version may be evaluated with no baseline (`baseline_source: none`) |
+| The tarball's `package.json` names the requested package and version | `502` | The tarball is evaluated anyway |
+| A predecessor's `package.json` names that predecessor | The predecessor is not used as a baseline | The predecessor can be the baseline |
+| The packument gives `dist.integrity` or `dist.shasum` for the version | `502` | The tarball is accepted under the SHA-512 of the bytes received |
+| Packument of a registry dependency that the version adds | `503` | The dependency is listed in `unverified_dependencies` |
+| Write to `audit.jsonl` | `500` | Logged; the verdict stands |
+| Write to `decisions.json` | `500`, after the audit event; a quarantine still holds in the process, and a restart rebuilds a malware mark from the audit log | Logged; the verdict stands |
+| Read of `decisions.json` for the malware marks on record (tarball or packument) | `500` | Douse goes on with the marks that it holds |
+| Hash chain of `audit.jsonl` at startup | Verified; Douse does not start if it is broken | Not verified |
+| Decision state at startup | Douse does not start | Douse starts with what it could load |
 
 ---
 

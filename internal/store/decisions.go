@@ -291,9 +291,14 @@ func (s *Store) putDecisionBatch(batch []*pendingDecisionWrite) []error {
 	return errs
 }
 
-// RestoreMissingMalwareDecisions inserts the marks reconstructed from the audit
-// log in one ledger write. It returns records another writer installed first,
-// so the caller can use those decisions in its startup snapshot.
+// RestoreMissingMalwareDecisions writes the marks reconstructed from the audit
+// log in one ledger write. A mark's UpdatedAt is when the audit log recorded
+// it. A mark goes in for a version that decisions.json has no record for, and
+// in place of a record without a malware advisory that was written before
+// that time: such a record predates a verdict that decisions.json did not
+// take. Every other record stays, and it returns those it kept, such as
+// records another writer installed first, so the caller can use those
+// decisions in its startup snapshot.
 func (s *Store) RestoreMissingMalwareDecisions(rebuilt map[string]model.DecisionRecord) ([]model.DecisionRecord, error) {
 	if len(rebuilt) == 0 {
 		return nil, nil
@@ -316,7 +321,7 @@ func (s *Store) RestoreMissingMalwareDecisions(rebuilt map[string]model.Decision
 	now := time.Now().UTC()
 	for _, rec := range rebuilt {
 		key := pkgVersionKey(rec.Package, rec.Version)
-		if existing, ok := decisions[key]; ok {
+		if existing, ok := decisions[key]; ok && (existing.HasMalwareAdvisory() || existing.UpdatedAt.IsZero() || !existing.UpdatedAt.Before(rec.UpdatedAt)) {
 			current = append(current, cloneDecisionRecord(existing))
 			continue
 		}
