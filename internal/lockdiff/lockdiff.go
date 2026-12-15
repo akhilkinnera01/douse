@@ -1070,6 +1070,32 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 	return rep, nil
 }
 
+// withBlocklist adds the policy blocklist to the lockfile-level findings on
+// c. An entry names releases by name and version and quarantines them in
+// every profile, so like those findings it needs no tarball: it decides a
+// change that is not inspected (every change offline, and a release from
+// outside the registry), and one whose tarball cannot be fetched is still a
+// blocked release rather than an operational error.
+func withBlocklist(c Change, engine *policy.Engine, quarantine bool, reasons []string) (bool, []string) {
+	pattern, blocked := engine.BlockedBy(c.Package, c.NextVersion)
+	if !blocked {
+		return quarantine, reasons
+	}
+	return true, append([]string{policy.BlocklistReason(pattern)}, reasons...)
+}
+
+// uninspectedVerdict decides a change whose tarball is not inspected from its
+// lockfile-level findings and the blocklist alone.
+func uninspectedVerdict(quarantine, warn bool, reasons []string) (model.DecisionKind, string) {
+	switch {
+	case quarantine:
+		return model.DecisionQuarantine, strings.Join(reasons, "; ")
+	case warn:
+		return model.DecisionAllowWarn, strings.Join(reasons, "; ")
+	}
+	return model.DecisionAllowFastLane, "offline metadata check: no lockfile-level violations"
+}
+
 func decisionRank(d model.DecisionKind) int {
 	switch d {
 	case model.DecisionQuarantine:
@@ -1112,6 +1138,8 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 	}
 	approval := headApproval(c, opts)
 
+	lockQuarantine, lockReasons = withBlocklist(c, opts.Engine, lockQuarantine, lockReasons)
+
 	if opts.Offline || c.NonRegistry {
 		// Offline, nothing is inspected, and a project approval of the
 		// digest the lockfile pins is what allows the release, unless the
@@ -1123,16 +1151,10 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		approved := approvedBy(opts.Engine)
 		if approved {
 			lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(withoutApprovedScript(c), opts.Profile)
+			lockQuarantine, lockReasons = withBlocklist(c, opts.Engine, lockQuarantine, lockReasons)
 		}
-		dec := model.DecisionAllowFastLane
-		reason := "offline metadata check: no lockfile-level violations"
-		if lockQuarantine {
-			dec = model.DecisionQuarantine
-			reason = strings.Join(lockReasons, "; ")
-		} else if lockWarn {
-			dec = model.DecisionAllowWarn
-			reason = strings.Join(lockReasons, "; ")
-		} else if approved {
+		dec, reason := uninspectedVerdict(lockQuarantine, lockWarn, lockReasons)
+		if dec == model.DecisionAllowFastLane && approved {
 			dec = model.DecisionAllowApproved
 			reason = policy.ApprovedReason(approval.Approval, c.NextSHA512)
 		}
@@ -1151,15 +1173,9 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 				cmpChange = withoutApprovedScript(c)
 			}
 			cmpQ, cmpW, cmpReasons := recomputeLockFlags(cmpChange, opts.CompareProfile)
-			item.CompareDecision = model.DecisionAllowFastLane
-			item.CompareReason = "offline metadata check: no lockfile-level violations"
-			if cmpQ {
-				item.CompareDecision = model.DecisionQuarantine
-				item.CompareReason = strings.Join(cmpReasons, "; ")
-			} else if cmpW {
-				item.CompareDecision = model.DecisionAllowWarn
-				item.CompareReason = strings.Join(cmpReasons, "; ")
-			} else if cmpApproved {
+			cmpQ, cmpReasons = withBlocklist(c, opts.CompareEngine, cmpQ, cmpReasons)
+			item.CompareDecision, item.CompareReason = uninspectedVerdict(cmpQ, cmpW, cmpReasons)
+			if item.CompareDecision == model.DecisionAllowFastLane && cmpApproved {
 				item.CompareDecision = model.DecisionAllowApproved
 				item.CompareReason = policy.ApprovedReason(approval.Approval, c.NextSHA512)
 			}

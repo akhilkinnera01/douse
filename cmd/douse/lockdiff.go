@@ -32,7 +32,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	_ = fs.String("policy-ref", "", policyRefFlagUsage)
 	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
-	allowYoungPlatformBin := fs.Bool("allow-young-platform-binary", false, "allow platform-binary recompiles published less than 72h ago in balanced mode")
+	_ = fs.Bool("allow-young-platform-binary", false, "allow platform-binary recompiles published less than 72h ago in balanced mode")
 	flowDiffFlag := fs.String("flow-diff", "", "flow diff mode (off|shadow|warn|enforce); overrides the policy file")
 	registry := fs.String("registry", "https://registry.npmjs.org", "upstream npm registry URL for tarball fetches and host allowlist")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
@@ -146,7 +146,11 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		}
 		osvClient = osv.NewClient(osv.Options{BaseURL: validOSVURL})
 	}
-	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
+	polSettings, err := readPolicySettings(fs, *profile, *policyPath)
+	if err != nil {
+		return operationalExitError(err)
+	}
+	engine, err := newPolicyEngine(polSettings, osvClient)
 	if err != nil {
 		return operationalExitError(err)
 	}
@@ -161,10 +165,10 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		effectiveFlow = mode
 	}
 
-	parsedProfile, err := policy.ParseProfile(*profile)
-	if err != nil {
-		return operationalExitError(err)
-	}
+	// The profile in force is the engine's: a policy file's profile applies
+	// unless --profile was given, and the lockfile-level rules below follow
+	// it too.
+	parsedProfile := engine.Profile()
 
 	var (
 		parsedCompare policy.Profile
@@ -175,16 +179,17 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return operationalExitError(err)
 		}
-		cmpOpts, err := policy.OptionsForProfile(parsedCompare)
+		// The preview shows what this check would decide with --profile set
+		// to the compared profile: the policy file still applies, with that
+		// profile in place of its own.
+		cmpSettings := polSettings
+		cmpSettings.profile = string(parsedCompare)
+		cmpSettings.explicitProfile = true
+		compareEngine, err = newPolicyEngine(cmpSettings, osvClient)
 		if err != nil {
 			return operationalExitError(err)
 		}
-		cmpOpts.FlowDiff = effectiveFlow
-		cmpOpts.OSVClient = osvClient
-		if parsedCompare == policy.ProfileBalanced && *allowYoungPlatformBin {
-			cmpOpts.AllowYoungPlatformBinaryRecompile = true
-		}
-		compareEngine = policy.NewEngine(cmpOpts)
+		compareEngine = compareEngine.WithFlowDiff(effectiveFlow)
 	}
 
 	rep, err := lockdiff.Evaluate(context.Background(), baseLF, headLF, lockdiff.Options{

@@ -8,6 +8,8 @@ Douse works out of the box with the `balanced` profile and zero config files. Wh
 
 Select a built-in profile with `--profile <name>` or `"profile"` inside a JSON policy file.
 
+With both, an explicit `--profile` replaces the file's profile and the three switches a profile sets (`quarantine_on_any_added_capability`, `quarantine_brand_new_with_any_cap`, `quarantine_platform_binary_recompile`), and keeps the file's other settings. Without `--profile`, the file's profile is the one in force: `douse lockdiff` applies it to its lockfile-level rules (under `strict`, a missing integrity hash or an install script added to an existing package quarantines), and `lockdiff` and the `douse run` summary report it.
+
 | Profile | Behavior | Recommended use |
 |---|---|---|
 | `balanced` *(default)* | Allows zero-delta updates on the fast lane; quarantines behavioral coupling (secret/env + net/exec), new install hooks (`preinstall`/`install`/`postinstall`), `binding.gyp`, `DOWNLOAD_EXEC`, `OBFUSCATION + CODE_EXEC`, MCP rug-pull diffs, slopsquatting, young (`<72h`) platform-binary recompiles, blocklists, and OSV `MAL-*` advisories; allows non-coupled single-capability additions with `ALLOW_WARN`. | Everyday developer workstations and initial CI rollouts |
@@ -44,7 +46,7 @@ The `--policy` path is relative to the current directory and names the file in t
 | JSON key | Type | Default (`balanced`) | Description |
 |---|---|---|---|
 | `profile` | `string` | `"balanced"` | Base profile: `"balanced"`, `"strict"`, or `"audit-only"`. Applied first; remaining fields in the file override the base profile. |
-| `blocked_packages` | `string[]` | `[]` | Exact package names (`"evil-pkg"`), version pins (`"event-stream@3.3.6"`), or prefix wildcards (`"@bad-org/*"`). Always quarantines ahead of approvals and `audit-only`. |
+| `blocked_packages` | `string[]` | `[]` | Exact package names (`"evil-pkg"`), version pins (`"event-stream@3.3.6"`), or prefix wildcards (`"@bad-org/*"`). Always quarantines ahead of approvals and `audit-only`, including in an offline `douse lockdiff` and for a release whose tarball cannot be fetched, since it needs no tarball. |
 | `deny_capabilities` | `string[]` | `[]` | Capabilities that trigger quarantine whenever the requested version has them, even when inherited from a predecessor. An exact SHA-512 approval still admits that version, and `audit-only` turns the quarantine into a warning. See [Capability Names](#capability-names). |
 | `quarantine_on_any_added_capability` | `bool` | `false` (`true` in `strict`) | Quarantine whenever `delta.Added != 0`, or a release adds a registry dependency that no code imports, instead of emitting `ALLOW_WARN`. |
 | `quarantine_brand_new_with_any_cap` | `bool` | `false` (`true` in `strict`) | Quarantine any brand-new package (no aged predecessor) that declares any tracked capability. |

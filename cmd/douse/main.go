@@ -645,7 +645,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, *failOnQuarantine)
 	summaryCtx := runSummaryContext{
 		NPMCommand:       runPlan.isNPM,
-		Profile:          strings.ToLower(strings.TrimSpace(*profile)),
+		Profile:          string(engine.Profile()),
 		FlowDiff:         string(engine.FlowDiffMode()),
 		OSVEnabled:       *enableOSV,
 		FailMode:         string(effectiveFailMode),
@@ -1501,44 +1501,70 @@ func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
 }
 
 func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClient *osv.Client) (*policy.Engine, error) {
-	explicitProfile := false
-	explicitAllowYoungBin := false
-	allowYoungBinVal := false
+	s, err := readPolicySettings(fs, profileName, policyPath)
+	if err != nil {
+		return nil, err
+	}
+	return newPolicyEngine(s, osvClient)
+}
+
+// policySettings are the command-line settings a policy engine is built from.
+type policySettings struct {
+	profile string
+	// explicitProfile is set when --profile was given: it then replaces the
+	// policy file's profile.
+	explicitProfile bool
+	policyData      []byte
+	policySource    *policy.Source
+	// allowYoungBin is --allow-young-platform-binary, when it was given.
+	allowYoungBin *bool
+}
+
+func readPolicySettings(fs *flag.FlagSet, profileName, policyPath string) (policySettings, error) {
+	s := policySettings{profile: profileName}
 	if fs != nil {
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
 			case "profile":
-				explicitProfile = true
+				s.explicitProfile = true
 			case "allow-young-platform-binary":
-				explicitAllowYoungBin = true
-				allowYoungBinVal = strings.EqualFold(f.Value.String(), "true")
+				allow := strings.EqualFold(f.Value.String(), "true")
+				s.allowYoungBin = &allow
 			}
 		})
 	}
-
 	pin, err := policyPinFlags(fs, policyPath)
 	if err != nil {
-		return nil, err
+		return s, err
 	}
-	opts, err := policy.OptionsForProfile(policy.Profile(profileName))
+	if strings.TrimSpace(policyPath) != "" {
+		data, src, err := readPolicySource(policyPath, pin)
+		if err != nil {
+			return s, err
+		}
+		s.policyData = data
+		s.policySource = &src
+	}
+	return s, nil
+}
+
+func newPolicyEngine(s policySettings, osvClient *osv.Client) (*policy.Engine, error) {
+	opts, err := policy.OptionsForProfile(policy.Profile(s.profile))
 	if err != nil {
 		return nil, err
 	}
 	opts.OSVClient = osvClient
-	if strings.TrimSpace(policyPath) != "" {
-		data, src, err := readPolicySource(policyPath, pin)
+	if s.policySource != nil {
+		opts, err = policy.ParsePolicyFile(s.policyData, s.policySource.String(), opts)
 		if err != nil {
 			return nil, err
 		}
-		opts, err = policy.ParsePolicyFile(data, src.String(), opts)
-		if err != nil {
-			return nil, err
-		}
+		src := *s.policySource
 		opts.Source = &src
-		if explicitProfile {
+		if s.explicitProfile {
 			// Explicit CLI --profile takes precedence over the policy file's default profile
 			// while preserving blocklists, deny_capabilities, and slopsquat settings.
-			profOpts, err := policy.OptionsForProfile(policy.Profile(profileName))
+			profOpts, err := policy.OptionsForProfile(policy.Profile(s.profile))
 			if err != nil {
 				return nil, err
 			}
@@ -1550,8 +1576,8 @@ func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClie
 		}
 		opts.OSVClient = osvClient
 	}
-	if explicitAllowYoungBin {
-		opts.AllowYoungPlatformBinaryRecompile = allowYoungBinVal
+	if s.allowYoungBin != nil {
+		opts.AllowYoungPlatformBinaryRecompile = *s.allowYoungBin
 	}
 	return policy.NewEngine(opts), nil
 }

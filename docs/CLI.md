@@ -291,9 +291,9 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 | `--base` | `""` | Git ref for the base lockfile (e.g., `origin/main` or `HEAD~1`) |
 | `--head` | `""` | Optional Git ref for the head lockfile (defaults to working tree; requires `--base`) |
 | `--lockfile` | `package-lock.json` | Lockfile path when using `--base` |
-| `--offline` | `false` | Inspect lockfile metadata only without downloading tarballs |
+| `--offline` | `false` | Inspect lockfile metadata only without downloading tarballs. The policy blocklist still applies, since it names releases by name and version |
 | `--profile` | `balanced` | Guardrail profile (`balanced`, `strict`, `audit-only`) |
-| `--compare-profile` | `""` | Optional second profile to dry-run for impact comparison (`balanced`, `strict`, `audit-only`) without extra downloads |
+| `--compare-profile` | `""` | Optional second profile to dry-run for impact comparison (`balanced`, `strict`, `audit-only`) without extra downloads. The preview shows what the same check would decide with `--profile` set to that profile: the `--policy` file still applies |
 | `--policy` | `""` | Optional JSON policy file path. The report names it with its SHA-256 (`policy` in JSON) |
 | `--policy-ref` | `""` (off) | Git revision to read the `--policy` file from instead of the working tree, such as the `--base` ref or a commit of a central policy repository, so that the change under review cannot loosen the policy it is checked with. A revision without the file exits `2`. See [Pinning the policy file](CONFIGURATION.md#pinning-the-policy-file) |
 | `--policy-sha256` | `""` (off) | SHA-256 the `--policy` file must have, as 64 hexadecimal digits. A file with another digest, read from disk or from `--policy-ref`, exits `2` before it is parsed |
