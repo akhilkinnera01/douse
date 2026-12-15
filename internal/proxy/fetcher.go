@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,6 +41,7 @@ func (s *Server) sweepLoop() {
 			return
 		case <-ticker.C:
 			s.sweepExpiredPackuments()
+			s.flushAuditRepeats(false)
 		}
 	}
 }
@@ -108,8 +110,9 @@ func (s *Server) tryServeFromCAS(
 		return tarballEvalResult{}, false, err
 	}
 	// Re-analyze if cached fingerprint was produced by an older analyzer revision
-	// or built with flow_diff off while flow_diff is now active.
-	if !s.fingerprintUsable(fp) {
+	// or built with flow_diff off while flow_diff is now active, or if it lacks
+	// the tarball's install manifest that the registry's is reconciled with.
+	if !s.fingerprintUsable(fp) || fp.InstallManifest == nil {
 		return tarballEvalResult{}, false, nil
 	}
 
@@ -202,6 +205,7 @@ func (s *Server) tryServeFromCAS(
 	fpCopy.Version = vm.version
 	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
+	reconcileRegistryManifest(&delta, vm.manifest, &fpCopy)
 	s.enrichWarnedFlowBaseline(&delta, fpCopy, prevFP, meta)
 	setStage("checking dependency history")
 	depHistStart := time.Now()
@@ -442,7 +446,7 @@ func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Resul
 }
 
 func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.Result, skipFlow bool) (model.Fingerprint, error) {
-	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
+	fp, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{
 		Package:              pkg,
 		Version:              ver,
 		SHA512:               sha512Hex,
@@ -461,8 +465,14 @@ func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.R
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		PeerDependencies:     res.PackageJSON.PeerDependencies,
 		SkipFlow:             skipFlow,
 	})
+	if err != nil {
+		return fp, err
+	}
+	fp.InstallManifest = installManifestFromPackageJSON(res.PackageJSON)
+	return fp, nil
 }
 
 func (s *Server) fetchAndEvaluateTarball(
@@ -607,6 +617,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		baselineOSV = ""
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
+	reconcileRegistryManifest(&delta, vm.manifest, &fp)
 	s.enrichWarnedFlowBaseline(&delta, fp, prevFP, meta)
 	setStage("checking dependency history")
 	depHistStart := time.Now()
@@ -867,9 +878,19 @@ func (s *Server) canUseDiskPackumentCache(h http.Header) bool {
 		s.authScopeForRequest(h) == "anon"
 }
 
-func packumentMetaFromCached(c *store.CachedPackumentMeta) *packumentMeta {
+// packumentMetaFromCached rebuilds packument metadata from its disk cache
+// entry. It fails when a version refers to an install manifest the entry
+// does not hold, so that the caller refetches the packument rather than
+// deciding without it.
+func packumentMetaFromCached(c *store.CachedPackumentMeta) (*packumentMeta, error) {
 	if c == nil {
-		return nil
+		return nil, nil
+	}
+	manifests := make([]string, len(c.Manifests))
+	var manifestBytes int64
+	for i, raw := range c.Manifests {
+		manifests[i] = string(raw)
+		manifestBytes += int64(len(raw))
 	}
 	distTags := make(map[string]string, len(c.DistTags))
 	for k, v := range c.DistTags {
@@ -881,6 +902,13 @@ func packumentMetaFromCached(c *store.CachedPackumentMeta) *packumentMeta {
 		if cv.PublishedAt != 0 {
 			pub = time.Unix(0, cv.PublishedAt).UTC()
 		}
+		manifest := ""
+		if cv.Manifest != 0 {
+			if cv.Manifest < 0 || cv.Manifest > len(manifests) {
+				return nil, fmt.Errorf("proxy: cached packument %s: version %s refers to missing install manifest %d", c.Package, cv.Version, cv.Manifest)
+			}
+			manifest = manifests[cv.Manifest-1]
+		}
 		versions[cv.Version] = versionMeta{
 			version:     cv.Version,
 			tarballURL:  cv.TarballURL,
@@ -888,23 +916,36 @@ func packumentMetaFromCached(c *store.CachedPackumentMeta) *packumentMeta {
 			integrity:   cv.Integrity,
 			shasum:      cv.Shasum,
 			publishedAt: pub,
+			manifest:    manifest,
 		}
 	}
 	return &packumentMeta{
-		name:       c.Package,
-		distTags:   distTags,
-		versions:   versions,
-		hasTimeMap: c.HasTimeMap,
-		fetchedAt:  time.Now(),
-	}
+		name:          c.Package,
+		distTags:      distTags,
+		versions:      versions,
+		hasTimeMap:    c.HasTimeMap,
+		fetchedAt:     time.Now(),
+		manifestBytes: manifestBytes,
+	}, nil
 }
 
 func cachedFromPackumentMeta(origin, etag string, upstreamBytes int64, meta *packumentMeta) store.CachedPackumentMeta {
 	versions := make([]store.CachedPackumentVersion, 0, len(meta.versions))
+	var manifests []json.RawMessage
+	manifestIndex := make(map[string]int)
 	for _, vm := range meta.versions {
 		var pub int64
 		if !vm.publishedAt.IsZero() {
 			pub = vm.publishedAt.UTC().UnixNano()
+		}
+		manifest := 0
+		if vm.manifest != "" {
+			manifest = manifestIndex[vm.manifest]
+			if manifest == 0 {
+				manifests = append(manifests, json.RawMessage(vm.manifest))
+				manifest = len(manifests)
+				manifestIndex[vm.manifest] = manifest
+			}
 		}
 		versions = append(versions, store.CachedPackumentVersion{
 			Version:     vm.version,
@@ -913,6 +954,7 @@ func cachedFromPackumentMeta(origin, etag string, upstreamBytes int64, meta *pac
 			Integrity:   vm.integrity,
 			Shasum:      vm.shasum,
 			PublishedAt: pub,
+			Manifest:    manifest,
 		})
 	}
 	distTags := make(map[string]string, len(meta.distTags))
@@ -933,6 +975,7 @@ func cachedFromPackumentMeta(origin, etag string, upstreamBytes int64, meta *pac
 		HasTimeMap:     meta.hasTimeMap,
 		DistTags:       distTags,
 		Versions:       versions,
+		Manifests:      manifests,
 	}
 }
 
@@ -1048,12 +1091,12 @@ func estimatePackumentBytes(meta *packumentMeta) int64 {
 	if meta == nil {
 		return 0
 	}
-	var total int64 = 128 + int64(len(meta.name))
+	var total int64 = 128 + int64(len(meta.name)) + meta.manifestBytes
 	for k, v := range meta.distTags {
 		total += int64(len(k) + len(v) + 32)
 	}
 	for k, vm := range meta.versions {
-		total += int64(len(k) + len(vm.version) + len(vm.tarballURL) + len(vm.integrity) + len(vm.shasum) + 96)
+		total += int64(len(k) + len(vm.version) + len(vm.tarballURL) + len(vm.integrity) + len(vm.shasum) + 112)
 	}
 	return total
 }
@@ -1256,10 +1299,14 @@ func (s *Server) fetchSecurityPackumentStream(
 			}
 		}
 		diskEntry, diskErr := s.cfg.Store.GetPackumentMeta(s.upstreamOrigin, pkg, maxBytes, readCap)
+		var meta *packumentMeta
+		if diskErr == nil {
+			meta, diskErr = packumentMetaFromCached(diskEntry)
+		}
 		if diskErr != nil {
-			// File was evicted or invalidated between header peek and 304:
-			// release all reservations cleanly and fall back once to an
-			// unconditional 200 OK upstream fetch.
+			// File was evicted, invalidated or unreadable between header
+			// peek and 304: release all reservations cleanly and fall back
+			// once to an unconditional 200 OK upstream fetch.
 			if heldRelease != nil {
 				heldRelease()
 				heldRelease = nil
@@ -1267,7 +1314,6 @@ func (s *Server) fetchSecurityPackumentStream(
 			return s.fetchSecurityPackumentStream(ctx, pkg, targetURL, inHeaders, maxBytes, false)
 		}
 		s.telemetry.packumentRevalidated.Add(1)
-		meta := packumentMetaFromCached(diskEntry)
 		if respETag := strings.TrimSpace(resp.Header.Get("ETag")); allowDisk && respETag != "" && respETag != diskEntry.ETag {
 			updated := *diskEntry
 			updated.ETag = respETag
@@ -1292,7 +1338,7 @@ func (s *Server) fetchSecurityPackumentStream(
 	}
 
 	var secBytes atomic.Int64
-	doc, err := DecodePackumentSecurityMeta(&countingReader{r: resp.Body, counter: &secBytes}, maxBytes)
+	doc, err := decodePackumentSecurityMeta(&countingReader{r: resp.Body, counter: &secBytes}, maxBytes, true)
 	upstreamBytes := secBytes.Load()
 	if upstreamBytes > 0 {
 		s.telemetry.securityPackumentBytes.Add(upstreamBytes)
