@@ -186,9 +186,17 @@ was evaluated or quarantined. For `npx`, the audit currently reads the project
 prefix, not npx's own cache directory.
 
 When no package tarball passed through the proxy and nothing was refused or
-quarantined, the summary ends with one of two notices: `npm made no registry
-requests. Douse inspected no downloads on this run.`, or, when npm fetched only
-metadata, `No package tarballs were downloaded through Douse on this run`.
+quarantined, the summary ends with one of four notices depending on the wrapped
+command and whether any metadata requests reached Douse: for `npm` or `npx`
+with no requests, `npm made no registry requests. Douse inspected no downloads
+on this run.`; for another command with no requests, `The command made no
+registry requests through Douse, so Douse checked no package on this run. Yarn
+2 and later ignore NPM_CONFIG_REGISTRY, and package managers take the packages
+they already have from their own caches.`; for `npm` or `npx` with metadata
+requests only, `No package tarballs were downloaded through Douse on this run
+(metadata requests only).`; and for another command with metadata requests only,
+`No package tarballs were downloaded through Douse on this run (metadata
+requests only; package-manager cache may have satisfied archives).`.
 None of these lines changes the exit code. With `--log-format json`, Douse
 emits a single `run_summary` event with the same counts instead, without the
 notice text.
