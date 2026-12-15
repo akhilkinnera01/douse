@@ -171,19 +171,44 @@ legacy lockfile containing a dead `127.0.0.1:<port>` entry:
 Never bulk-strip `resolved` URLs from a mixed lockfile: that can discard the
 only mapping that keeps a private package name on its intended registry.
 
-**Run summary and coverage.** After the wrapped command exits, `douse run`
-prints a summary on stderr. The first line counts requests and decisions, and
-the second names the version, profile, flow diff mode, OSV state and fail mode.
+**Run summary and inspection coverage.** After the wrapped command exits,
+`douse run` prints a summary on stderr. The first line counts requests and
+decisions, and the second names the version, profile, flow diff mode, OSV state
+and fail mode.
 
-The coverage line compares `node_modules/.package-lock.json` in npm's resolved
-prefix with the packages that passed through the proxy (global installs are
-skipped). `evaluated_current_policy` counts the packages Douse judged on this
-run, and `unobserved` counts installed packages that did not pass through it,
-for example because npm took them from its cache or an existing `node_modules`,
-or because a scoped registry served them. Without that file (pnpm and Yarn do
-not write it), the line shows the proxy's own counts, and only when something
-was evaluated or quarantined. For `npx`, the audit currently reads the project
-prefix, not npx's own cache directory.
+The coverage lines compare the artifacts recorded in
+`node_modules/.package-lock.json` in npm's resolved prefix with the tarball
+requests this Douse process answered (global installs are skipped; without that
+file, as with pnpm and Yarn, the line shows the proxy's own counts when
+something was evaluated or quarantined; for `npx`, the audit currently reads
+the project prefix, not npx's own cache directory):
+- `evaluated_current_policy` counts the artifacts Douse judged in this run,
+  under this run's policy, approvals and OSV answer: `fresh` (downloaded and
+  inspected) or `warm_cas` (served from the data directory after its SHA-512
+  was checked again; the cached fingerprint is reused unless an older analyzer
+  revision produced it, and the policy, approvals, predecessor checks and OSV
+  lookups run again).
+- `prior_verdict_reused` is always `0`: Douse never serves an artifact on an
+  earlier verdict.
+- `unobserved` counts the rest, split into `npm_fulfilled` (no tarball request
+  for the version reached Douse, for example because npm kept it in an existing
+  `node_modules`; `douse run` gives npm an empty cache of its own),
+  `other_registry` (the lockfile entry belongs to another registry) and
+  `unattributed` (ambiguous provenance, or Douse saw a request for the version
+  that it cannot tie to these bytes).
+
+For `npm_fulfilled` artifacts, a second line says what Douse's records say
+about the same bytes: `current` (let through under this run's settings and
+analyzer, with an OSV answer when OSV is on, and refused by nothing on record
+since), `stale` (let through under other verdict settings, meaning the policy,
+`--fail-mode` or `--require-publish-timestamps`, another analyzer or admission
+rules, without an OSV answer, from a lockfile seed, on an approval that is
+gone, or before Douse recorded these settings; or refused and approved since),
+`refused` (quarantined, revoked, carrying a malware advisory on record, or on
+this run's blocklist) or `none` (never judged). OSV is not asked about these
+artifacts again, so an advisory published after the verdict is not seen;
+`douse scan` checks a lockfile against OSV. A `refused` artifact prints a
+warning, and none of this changes the exit code.
 
 When no package tarball passed through the proxy and nothing was refused or
 quarantined, the summary ends with one of four notices depending on the wrapped
@@ -197,9 +222,12 @@ requests only, `No package tarballs were downloaded through Douse on this run
 (metadata requests only).`; and for another command with metadata requests only,
 `No package tarballs were downloaded through Douse on this run (metadata
 requests only; package-manager cache may have satisfied archives).`.
-None of these lines changes the exit code. With `--log-format json`, Douse
-emits a single `run_summary` event with the same counts instead, without the
-notice text.
+With `--log-format json`, `coverage` in the `run_summary` event carries these
+counts, up to 10 artifacts whose verdict is not current in
+`npm_fulfilled_not_current_sample`, and the digest of this run's verdict
+settings in `policy_digest`, without the notice text. Measured coverage for
+each cache and lockfile state is in
+[ISSUE93_REPEAT_INSTALLS.md](research/ISSUE93_REPEAT_INSTALLS.md).
 
 | Flag | Default | Description |
 |---|---|---|
@@ -272,6 +300,13 @@ Supports all proxy, policy, OSV, audit-webhook, and resource-limit flags from `d
 | `--public-base-url` | `""` | Fixed public origin URL (e.g., `https://douse.internal`) used when rewriting packument tarball URLs |
 | `--trust-proxy-headers` | `false` | Trust `X-Forwarded-Proto` from a reverse proxy |
 | `--verify-warm-cache-auth` | `false` | Verify upstream archive entitlement on every warm CAS hit, including unauthenticated requests |
+
+The daemon judges what npm asks it for and nothing else. An install that npm
+serves from its own cache or from an existing `node_modules` sends the daemon
+no request, and the daemon writes no per-install coverage summary, so nothing
+reports what it did not see. `douse run` reports it (see **Run summary and
+inspection coverage** under `douse run`), and `douse scan` checks a lockfile
+against OSV.
 
 Douse refuses requests that a web page could make. Package managers send neither `Origin` nor `Sec-Fetch-Site`, so a request with `Origin`, or with a `Sec-Fetch-Site` value other than `none` (an address typed into the browser), gets `403` whatever the listen address. On a loopback `--addr` (the default), douse also answers only requests whose `Host` is `localhost`, a loopback IP address such as `127.0.0.1` or `[::1]`, or the host of `--public-base-url`, so a page that rebinds its own DNS name to `127.0.0.1` gets `403` too. Point package managers at `http://127.0.0.1:4873/` or `http://localhost:4873/`, not `http://0.0.0.0:4873/`. On any other `--addr`, such as `0.0.0.0:4873` in the container image, douse cannot know the names its clients use and accepts any `Host`. Refused requests are counted in the `refused_requests` metric (`douse_refused_requests_total`) and logged at most once every 10 seconds. `douse run` applies the same checks to its loopback listener.
 

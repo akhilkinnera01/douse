@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/douse/internal/approvals"
+	"github.com/akhilkinnera01/douse/internal/capability"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/policy"
 	"github.com/akhilkinnera01/douse/internal/store"
@@ -428,6 +429,12 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 		Reason:         decision.Reason,
 		ApprovalSource: decision.ApprovalSource,
 		TrustRules:     rules,
+		PolicyDigest:   s.verdictDigest,
+		// Every verdict judges a fingerprint of this analyzer revision: a
+		// cold fetch analyzes with it, and a warm hit re-analyzes a cached
+		// fingerprint of any other revision (fingerprintUsable).
+		AnalyzerVersion: capability.AnalyzerVersion,
+		OSVStatus:       decision.Delta.OSVStatus,
 	}
 	var err error
 	if answered || len(decision.Delta.MalwareAdvisories) > 0 || decision.Delta.MalwareOmitted > 0 {

@@ -1326,7 +1326,9 @@ func (s *Server) fetchSecurityPackumentStream(
 			return s.fetchSecurityPackumentStream(ctx, pkg, targetURL, inHeaders, maxBytes, false)
 		}
 		s.telemetry.packumentRevalidated.Add(1)
-		if respETag := strings.TrimSpace(resp.Header.Get("ETag")); allowDisk && respETag != "" && respETag != diskEntry.ETag {
+		// Store a new tag only when it names another representation: the
+		// registry answers a weak tag with its strong form, which is the same.
+		if respETag := strings.TrimSpace(resp.Header.Get("ETag")); allowDisk && respETag != "" && !sameEntityTag(respETag, diskEntry.ETag) {
 			updated := *diskEntry
 			updated.ETag = respETag
 			updated.FetchedAt = time.Now().UTC()

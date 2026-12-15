@@ -242,6 +242,7 @@ type Server struct {
 	metrics             metricsCounters
 	telemetry           proxyTelemetryCounters
 	runTracker          *runSummaryTracker
+	verdictDigest       string // see verdictSettingsDigest
 	lockBindingsMu      sync.RWMutex
 	packLockBindings    map[[32]byte]struct{} // session-local public packument bindings (hashed, bounded)
 	tarballLockBindings map[[32]byte]struct{} // session-local served public tarball bindings (hashed, bounded)
@@ -401,6 +402,7 @@ func NewServer(cfg Config) (*Server, error) {
 		quarantined:    make(map[string]quarantineEntry),
 		approvals:      approvals.Resolver{Local: localApproval(cfg.Store), Project: cfg.Approvals},
 		auditRepeats:   newAuditRepeatTracker(auditRepeatWindow),
+		verdictDigest:  verdictSettingsDigest(cfg.Engine, cfg.FailMode, cfg.AllowMissingPublishTimestamps),
 	}
 	if cfg.TrackRunSummary {
 		s.runTracker = newRunSummaryTracker()
@@ -941,7 +943,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		}
 		if upMeta.etag == "" {
 			upMeta.etag = upMeta.diskETag
-		} else if isAnonPublicAbbrev && upMeta.etag != upMeta.diskETag {
+		} else if isAnonPublicAbbrev && !sameEntityTag(upMeta.etag, upMeta.diskETag) {
 			persistAbbrevETag = upMeta.etag
 		}
 	} else if isAnonPublicAbbrev && upMeta.etag != "" && len(rawBody) > 0 {
@@ -1011,6 +1013,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file string) {
 	s.telemetry.tarballRequests.Add(1)
 	attemptSeq := s.nextRunAttemptSeq()
+	s.recordTarballRequest(pkg, file, "")
 	authScope := s.authScopeForRequest(r.Header)
 	meta, err := s.getOrFetchPackument(r.Context(), pkg, r.Header)
 	if err != nil {
@@ -1040,6 +1043,7 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		return
 	}
 
+	s.recordTarballRequest(pkg, "", vm.version)
 	tarballID := artifactIdentity{
 		registry:    s.upstreamOrigin,
 		authScope:   authScope,
