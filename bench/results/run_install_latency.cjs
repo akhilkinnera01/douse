@@ -3,21 +3,23 @@ const fs = require("fs");
 const path = require("path");
 
 const DOUSE_BIN = path.resolve(process.env.DOUSE_BIN || "./bin/douse");
-const OUT_JSON = process.env.OUT_JSON || "bench/results/analyzer21_install_latency.json";
+const OUT_JSON = process.env.OUT_JSON || "bench/results/analyzer22_install_latency.json";
 const ITERS = Number(process.env.ITERS || 7);
 if (!Number.isInteger(ITERS) || ITERS < 1) throw new Error("ITERS must be a positive integer");
 
 const workloads = [
   { name: "small_zod", label: "Small (zod@3.24.2)", pkgs: ["zod@3.24.2"] },
   { name: "medium_toolchain", label: "Toolchain (esbuild + typescript)", pkgs: ["esbuild@0.28.2", "typescript@5.8.3"] },
-  { name: "web_vite_react", label: "Web App (vite + react)", pkgs: ["vite@6.3.5", "react@19.1.0"] },
+  { name: "web_vite_react", label: "Web App (vite + react)", pkgs: ["vite@6.3.5", "react@19.1.0"], overrides: { rollup: "4.40.0" } },
 ];
 
-function runInstall(mode, pkgs, warmNpmCache, warmDouseDir) {
+function runInstall(mode, pkgs, warmNpmCache, warmDouseDir, overrides) {
   const work = fs.mkdtempSync("/tmp/douse-lat-");
   const npmCache = mode === "npm_warm_cache" ? warmNpmCache : path.join(work, "npm-cache");
   fs.mkdirSync(npmCache, { recursive: true });
-  fs.writeFileSync(path.join(work, "package.json"), JSON.stringify({ name: "bench", version: "1.0.0", private: true }));
+  const pkgJson = { name: "bench", version: "1.0.0", private: true };
+  if (overrides && Object.keys(overrides).length > 0) pkgJson.overrides = overrides;
+  fs.writeFileSync(path.join(work, "package.json"), JSON.stringify(pkgJson));
   const dataDir = mode === "douse_warm_cas" ? warmDouseDir : path.join(work, "douse-data");
   fs.mkdirSync(dataDir, { recursive: true });
 
@@ -92,17 +94,17 @@ for (const w of workloads) {
   console.error(`[latency] Running ${w.name} (${ITERS} interleaved iterations x 4 modes)...`);
   const warmNpm = fs.mkdtempSync("/tmp/douse-warm-npm-");
   const warmCas = fs.mkdtempSync("/tmp/douse-warm-cas-");
-  const seedNpm = runInstall("npm_warm_cache", w.pkgs, warmNpm, warmCas);
-  const seedCas = runInstall("douse_warm_cas", w.pkgs, warmNpm, warmCas);
+  const seedNpm = runInstall("npm_warm_cache", w.pkgs, warmNpm, warmCas, w.overrides);
+  const seedCas = runInstall("douse_warm_cas", w.pkgs, warmNpm, warmCas, w.overrides);
   console.error(`  seeds: npm_warm=${seedNpm.ms}ms (${seedNpm.packages} pkgs) douse_warm=${seedCas.ms}ms`);
 
   const npmCold = [], npmWarm = [], douseCold = [], douseWarm = [];
   let pkgCount = seedNpm.packages;
   for (let i = 0; i < ITERS; i++) {
-    const rNC = runInstall("npm_cold_cache", w.pkgs, warmNpm, warmCas);
-    const rNW = runInstall("npm_warm_cache", w.pkgs, warmNpm, warmCas);
-    const rDC = runInstall("douse_cold_cas", w.pkgs, warmNpm, warmCas);
-    const rDW = runInstall("douse_warm_cas", w.pkgs, warmNpm, warmCas);
+    const rNC = runInstall("npm_cold_cache", w.pkgs, warmNpm, warmCas, w.overrides);
+    const rNW = runInstall("npm_warm_cache", w.pkgs, warmNpm, warmCas, w.overrides);
+    const rDC = runInstall("douse_cold_cas", w.pkgs, warmNpm, warmCas, w.overrides);
+    const rDW = runInstall("douse_warm_cas", w.pkgs, warmNpm, warmCas, w.overrides);
     npmCold.push(rNC.ms);
     npmWarm.push(rNW.ms);
     douseCold.push(rDC.ms);

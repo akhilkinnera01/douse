@@ -24,7 +24,12 @@ docker build -t "${IMG_NAME}" "${SCRIPT_DIR}"
 
 echo "[3/4] Stage A: Fetching pinned corpus into ephemeral Docker volume (${VOL_NAME})..."
 docker volume create "${VOL_NAME}" >/dev/null
+STAGE_A_ENV=()
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  STAGE_A_ENV=(-e GITHUB_TOKEN)
+fi
 docker run --rm \
+  "${STAGE_A_ENV[@]+"${STAGE_A_ENV[@]}"}" \
   --cap-drop=ALL \
   --security-opt=no-new-privileges:true \
   --pids-limit=256 \

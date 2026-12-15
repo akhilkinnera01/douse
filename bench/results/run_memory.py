@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -13,11 +14,26 @@ ROOT = HERE.parent.parent
 BASELINE = "9aa9fd74afae98b7d48aa8659e1eefb9da931680"
 
 
+def detect_candidate_meta():
+    analyzer = 22
+    analyzer_src = (ROOT / "internal/capability/analyzer.go").read_text(encoding="utf-8")
+    m = re.search(r"^const\s+AnalyzerVersion\s*=\s*(\d+)", analyzer_src, re.MULTILINE)
+    if m:
+        analyzer = int(m.group(1))
+    version = "unknown"
+    main_src = (ROOT / "cmd/douse/main.go").read_text(encoding="utf-8")
+    m = re.search(r'^var\s+version\s*=\s*"([^"]+)"', main_src, re.MULTILINE)
+    if m:
+        version = m.group(1)
+    return version, analyzer
+
+
 def run(*args, **kwargs):
     subprocess.run(args, check=True, **kwargs)
 
 
 def main():
+    candidate_version, analyzer_version = detect_candidate_meta()
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
         old = tmp / "baseline"
@@ -48,6 +64,8 @@ def main():
             fixtures = json.loads(manifest.read_text())
             report = {
                 "baseline_commit": BASELINE,
+                "candidate_version": candidate_version,
+                "analyzer_version": analyzer_version,
                 "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
                 "go_version": subprocess.check_output(["go", "version"], text=True).strip(),
                 "fixture_count": len(fixtures["fixtures"]),
@@ -69,7 +87,8 @@ def main():
         finally:
             registry.terminate()
             registry.wait()
-        (HERE / "analyzer21_memory_streaming.json").write_text(json.dumps(report, indent=2) + "\n")
+        out_path = Path(os.environ.get("DOUSE_MEMORY_OUT") or (HERE / f"analyzer{analyzer_version}_memory_streaming.json"))
+        out_path.write_text(json.dumps(report, indent=2) + "\n")
 
 
 if __name__ == "__main__":

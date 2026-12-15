@@ -11,8 +11,8 @@
 <text x="700" y="133" font-size="15" class="val">83/100  ·  83%</text>
 <text x="30" y="162" font-size="15" class="muted">Douse strict</text>
 <rect x="240" y="150" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="150" width="396.00" height="12" rx="3" fill="#93b9fa"/>
-<text x="700" y="162" font-size="15" class="val">90/100  ·  90%</text>
+<rect x="240" y="150" width="404.80" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="162" font-size="15" class="val">92/100  ·  92%</text>
 <text x="30" y="191" font-size="15" class="muted">GuardDog all rules</text>
 <rect x="240" y="179" width="440" height="12" rx="3" fill="#2d3139"/>
 <rect x="240" y="179" width="343.20" height="12" rx="3" fill="#ffac83"/>

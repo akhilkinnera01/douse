@@ -35,8 +35,15 @@ def raw(name):
 
 def runner(data):
     r = data["runner"]
-    commit = r.get("source_commit")
-    measured = f"Measured at commit `{commit[:12]}`. " if commit else ""
+    head = []
+    if r.get("douse"):
+        az = r.get("analyzer_version")
+        head.append(f"`{r['douse']}`" + (f" (Analyzer {az})" if az else ""))
+    if r.get("source_commit"):
+        head.append(f"commit `{r['source_commit'][:12]}`")
+    if r.get("timestamp_utc"):
+        head.append(f"measured {r['timestamp_utc'][:10]}")
+    measured = ("Measured on " + ", ".join(head) + ". ") if head else ""
     return (f"{measured}{r['os']} {r['arch']}, {r['cpu']} ({r['logical_cpus']} logical CPUs), "
             f"{r['go']}. [Measurement run {r['run_id']}]"
             f"(https://github.com/akhilkinnera01/douse/actions/runs/{r['run_id']})")
@@ -69,7 +76,7 @@ def chart(name, title, subtitle, groups, unit, maximum=None):
 
 
 def detection():
-    name = "analyzer21_datadog_eval"
+    name = "analyzer22_datadog_eval"
     data = load(name)
     lock = data["corpus_lock"]
     malware, benign = data["malware_details"], data["benign_details"]
@@ -109,20 +116,20 @@ def detection():
               table(["Scanner", "Benign flagged", "Malware flagged", "Median / p95 (ms)"],
                     [[k.replace("_", " "), f"{v['benign_fp']}/{v['benign_n']}", f"{v['malicious_tp']}/{v['malicious_n']}",
                       f"{v['p50_ms']:.1f} / {v['p95_ms']:.1f}"] for k, v in data["symmetric_single_version_baseline"].items() if isinstance(v, dict)]),
-              f"Scanner version {data['versions']['guarddog']} (GuardDog). Per-sample decisions, errors, timings, source paths and archive digests are included in {raw(name)}."]
+              f"Scanner version {data['versions']['guarddog']} (GuardDog). {runner(data)}. Per-sample decisions, errors, timings, source paths and archive digests are included in {raw(name)}."]
     rt = data["author_redteam_regression_suite"]
     report += ["### Synthetic regression fixtures",
                f"The author-built regression suite quarantined {rt['douse_balanced_detected']}/{rt['total']} in balanced and {rt['douse_strict_detected']}/{rt['total']} in strict. "
                f"GuardDog flagged {rt['guarddog_all_detected']}/{rt['total']} with all rules. The proxy replay below uses synthetic incident reconstructions and benign controls."]
     replay = []
     for mode in ("balanced", "strict", "enforce"):
-        file = "analyzer21_replay_" + mode
+        file = "analyzer22_replay_" + mode
         r = load(file)
         require(r["all_passed"] and r["error_count"] == 0 and all(x["passed"] for x in r["cases"]), file)
         replay.append([mode, f"{r['incident_detected']}/{r['incident_total']}", f"{r['benign_allowed']}/{r['benign_total']}", raw(file)])
     report.append(table(["Replay", "Reconstructions blocked", "Controls allowed", "Evidence"], replay))
-    b = load("analyzer21_bench")
-    report.append(f"Offline fixtures detected {b['MaliciousDetected']}/{b['TotalMalicious']} and flagged {b['BenignFalsePositives']}/{b['TotalBenign']} benign cases. {raw('analyzer21_bench')}")
+    b = load("analyzer22_bench")
+    report.append(f"Offline fixtures detected {b['MaliciousDetected']}/{b['TotalMalicious']} and flagged {b['BenignFalsePositives']}/{b['TotalBenign']} benign cases. {runner(b)}. {raw('analyzer22_bench')}")
     return report
 
 
@@ -149,7 +156,7 @@ def some(n):
 
 
 def labeled_pairs():
-    name = "analyzer21_labeled_pairs"
+    name = "analyzer22_labeled_pairs"
     data = load(name)
     pairs_dir = ROOT / "bench/pairs"
     manifest = tsv(pairs_dir / "pairs.tsv")
@@ -219,7 +226,9 @@ def labeled_pairs():
     require(all(any(d["cohort"] == "benign" and d["id"] == r["id"] for d in disagreements) for r in review if r["class"] == "suspicious"),
             "a suspicious pair has no disagreement row")
     reason_kinds = [("native or WebAssembly binary", "Changed native or WebAssembly binary"), ("install lifecycle", "New or changed install script"),
-                    ("strict policy: newly added capability", "Capability added (strict only)"), ("MCP rug-pull", "MCP tool description change"),
+                    ("strict policy: newly added capability", "Capability added (strict only)"),
+                    ("strict policy: new registry dependency without a static import", "New dependency without static import (strict only)"),
+                    ("MCP rug-pull", "MCP tool description change"),
                     ("intra-file capability shadowing coupling", "New coupling of capabilities in one file")]
     review_rows = []
     for prefix, label in reason_kinds:
@@ -310,7 +319,7 @@ def labeled_pairs():
 
 
 def latency():
-    name = "analyzer21_install_latency"
+    name = "analyzer22_install_latency"
     d = load(name)
     series = [("npm_cold_cache", "npm cold"), ("npm_warm_cache", "npm warm"),
               ("douse_cold_cas", "Douse cold CAS"), ("douse_warm_cas", "Douse warm CAS")]
@@ -333,7 +342,7 @@ def latency():
 
 
 def memory():
-    name = "analyzer21_memory_streaming"
+    name = "analyzer22_memory_streaming"
     d = load(name)
     groups, rows = [], []
     for kind, limit in [("lockdiff", 384), ("proxy", 512)]:
@@ -359,7 +368,7 @@ def memory():
 
 
 def throughput():
-    name = "analyzer21_throughput"
+    name = "analyzer22_throughput"
     d = load(name)
     rows, bars, sat = [], [], []
     for r in d["concurrency_sweep"] + d["budget_saturation"]:
@@ -390,8 +399,11 @@ def ecosystem():
     def counts(c):
         return " / ".join(str(c[k]) for k in decisions)
     profiles = {}
+    first_eco = None
     for profile in ("balanced", "strict"):
-        d = load("analyzer21_ecosystem_" + profile)
+        d = load("analyzer22_ecosystem_" + profile)
+        if first_eco is None:
+            first_eco = d
         cats = {g["name"]: Counter() for g in manifest}
         for pair in d["pairs"]:
             verdict = pair["decision"]
@@ -418,7 +430,7 @@ def ecosystem():
                   maximum=max(g["All categories"].total() for g in groups.values())),
             table(["Scope", "Balanced · allow / warn / quarantine / error", "Strict · allow / warn / quarantine / error"], rows),
             "The six-category subtotal excludes native binaries and WebAssembly. These registry pairs are unlabeled. Decision counts measure policy behavior. Offline calibration omits publication timestamps used by the live native-binary age check. Changed WebAssembly digests can require review.",
-            f"{raw('ecosystem_packages')} · {raw('analyzer21_ecosystem_balanced')} · {raw('analyzer21_ecosystem_strict')}"]
+            f"{runner(first_eco)}. {raw('ecosystem_packages')} · {raw('analyzer22_ecosystem_balanced')} · {raw('analyzer22_ecosystem_strict')}"]
 
 
 def matrix_runs(name, data):
@@ -442,8 +454,11 @@ def repeat_coverage(c):
     if c["tool"] == "npm":
         return "no Douse"
     if c["tool"] == "scan":
-        o = c["osv_stub_median"]
-        return f"OSV: {o['querybatch']:.0f} batch request, {o['querybatch_queries']:.0f} packages"
+        o = c.get("osv_stub_median")
+        if o:
+            return f"OSV: {o['querybatch']:.0f} batch request, {o['querybatch_queries']:.0f} packages"
+        s = c["raw_runs"][-1].get("scan") or {}
+        return f"live api.osv.dev: {s.get('total_packages', 0)} packages checked ({s.get('osv_status', 'checked')})"
     if c["tool"] == "start":
         n = c["daemon_telemetry_median"].get("tarball_requests", 0)
         return f"{n:.0f} tarball requests reached the daemon"
@@ -490,9 +505,10 @@ def osv_requests(c):
 
 
 def repeat_installs():
-    name = "repeat_install_matrix"
+    name = "analyzer22_repeat_install_live_osv"
     d = matrix_file(name)
     env = d["environment"]
+    hist_base = matrix_file("repeat_install_matrix")
     chart_cells = [
         ("npm.ci.lock.npm_cold", "npm ci, empty npm cache", 0),
         ("npm.ci.lock.npm_warm", "npm ci, warm npm cache", 0),
@@ -544,7 +560,7 @@ def repeat_installs():
 
     combined = matrix_file("repeat_install_matrix_combined")
     combined_rows = []
-    for w, wc in zip(d["workloads"], combined["workloads"]):
+    for w, wc in zip(hist_base["workloads"], combined["workloads"]):
         require(w["name"] == wc["name"], "combined workloads")
         for key, label in [("npm.ci.lock.npm_warm", "plain npm ci, warm npm cache"),
                            ("run.ci.lock.npm_warm.cas_warm", "douse run npm ci, both caches restored"),
@@ -579,27 +595,27 @@ def repeat_installs():
             table(["Workload", "State", "Runs", "Median (s)", "Observed range (s)", "Douse coverage (last run)"], rows),
             "Coverage comes from the run summary: artifacts Douse judged in the run (from the network or from its data directory, "
             "with policy, approvals, predecessor checks and OSV run again), and artifacts npm supplied from its own cache or an "
-            "existing node_modules, with what Douse's records say about the same bytes. A warm npm cache keeps every tarball of "
-            "a canonical lockfile away from Douse. "
+            "existing node_modules, with what Douse's records say about the same bytes. Under `douse run`, npm receives an isolated "
+            "empty cache on each run so restored npm caches no longer bypass inspection (an existing `node_modules` still does); "
+            "under `douse start`, a warm npm cache still serves every tarball of a canonical lockfile locally. "
             "[Coverage semantics, every state and the assurance in each mode](research/ISSUE93_REPEAT_INSTALLS.md).",
-            f"Where: {env['runner_label']} Node {env['node_version']}, npm {env['npm_version']}, {env['douse_build']['go_version']}, "
-            f"source commit `{env['source']['commit'][:12]}`. {osv_note(env)} {raw(name)}",
-            "### Packument revalidation",
-            "Before and after Douse stopped rewriting a cached packument when a 304 repeats its ETag in strong form, for npm ci "
+            f"Where: {env['runner_label']}. Node {env['node_version']}, npm {env['npm_version']}, {env['douse_build']['go_version']}, "
+            f"`{env['douse_version']}` (Analyzer 22), commit `{env['source']['commit'][:12]}`, measured {env['timestamp_utc'][:10]}. {osv_note(env)} {raw(name)}",
+            "### Historical optimization A/B comparisons (pre-v1.2.0)",
+            "Packument revalidation: before and after Douse stopped rewriting a cached packument when a 304 repeats its ETag in strong form, for npm ci "
             "with an empty npm cache and a restored data directory whose entries were stored from full answers, as in a CI cache "
             "saved after the first run "
             f"({ab['workloads'][0]['iterations']} interleaved runs each; Douse CPU is user plus system time of the Douse process).",
             table(["Workload", "Mode", "Median wall (s) before / after", "Douse CPU (ms) before / after", "Go allocations (MiB) before / after"], ab_rows),
             f"Before: `{ab['environment']['compare']['source']['commit'][:12]}`. After: `{ab['environment']['source']['commit'][:12]}`. "
             f"{osv_note(ab['environment'])} {raw('repeat_install_etag_ab')}",
-            "### Empty-cache and OSV-batching runs (merged in v1.2.0)",
-            "Measured on a pre-release merge combining `fix/run-npx-cache` (which gives npm an empty cache of its own on "
-            "every `douse run`) and OSV microbatching (`#108`); both are merged in `v1.2.0`. With an empty npm cache per run, a restored npm cache no longer keeps archives away from Douse; "
+            "Empty-cache and OSV-batching A/B (both merged in `v1.2.0`): pre-release merge combining `fix/run-npx-cache` (which gives npm an empty cache of its own on "
+            "every `douse run`) and OSV microbatching (`#108`) vs the pre-merge baseline (`repeat_install_matrix.json`). With an empty npm cache per run, a restored npm cache no longer keeps archives away from Douse; "
             "an existing `node_modules` still does. Times move between result files with the registry's latency, so compare each "
             "Douse row with the plain npm row of the same file.",
-            table(["Workload", "State", "Median (s)", "Douse coverage", "With both branches: median (s)", "Douse coverage"], combined_rows),
+            table(["Workload", "State", "Pre-merge median (s)", "Pre-merge coverage", "With both branches: median (s)", "Douse coverage"], combined_rows),
             f"{combined_source}. "
-            f"{osv_note(combined['environment'])} {raw('repeat_install_matrix_combined')}",
+            f"{osv_note(combined['environment'])} {raw('repeat_install_matrix')} · {raw('repeat_install_matrix_combined')}",
             "OSV lookups with a stub that waits before each answer, this tree against the same merge, as a stand-in for live OSV "
             f"round trips ({latency['workloads'][0]['iterations']} interleaved runs each; plain npm does not depend on the build, so it ran "
             "once per round). perf/osv-microbatching-v2 batches lookups only "
@@ -614,8 +630,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    dd = load("analyzer22_datadog_eval")
+    r = dd["runner"]
     parts = ["<!-- Generated by bench/results/generate_charts.py -->", "# Douse benchmarks",
-             f"Pre-release `{load('analyzer21_datadog_eval')['versions']['douse']}` builds (Analyzer 21, measured prior to the final `v1.2.0` `AnalyzerVersion = 22` cutover and the 2026-12-15 history rewrite). This report combines a pinned scanner evaluation, synthetic fixtures and live npm measurements. Each section links its source data, runner metadata and recorded timestamp or commit."]
+             f"Measured on `{dd['versions']['douse']}` (`AnalyzerVersion = {r['analyzer_version']}`, commit `{r['source_commit'][:12]}`, {r['timestamp_utc'][:10]}) on GitHub Actions `ubuntu-24.04` ([run {r['run_id']}](https://github.com/akhilkinnera01/douse/actions/runs/{r['run_id']})). This report combines a pinned air-gapped scanner evaluation, 211 pre-registered labeled release pairs, synthetic proxy replay fixtures, and live npm and OSV measurements. Each section links its source data, runner metadata, commit, and measurement date."]
     for heading, build in [("Detection", detection), ("Labeled release pairs", labeled_pairs),
                            ("Install latency", latency), ("Repeat installs", repeat_installs),
                            ("Memory", memory), ("Throughput", throughput), ("Ecosystem compatibility", ecosystem)]:

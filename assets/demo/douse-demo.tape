@@ -8,29 +8,34 @@ Require npm
 
 Set Shell "bash"
 Set FontFamily "JetBrains Mono"
-Set FontSize 14
-Set Width 920
-Set Height 490
+Set FontSize 13
+Set Width 980
+Set Height 520
 Set Padding 20
-Set TypingSpeed 45ms
+Set WindowBar Colorful
+Set BorderRadius 10
+Set TypingSpeed 40ms
 Set Framerate 24
 
 Set Theme { "name": "Douse Obsidian", "background": "#111111", "foreground": "#F4F4F5", "cursor": "#5EEAD4", "selectionBackground": "#27272A", "black": "#18181B", "red": "#FF694D", "green": "#5EEAD4", "yellow": "#FBBF24", "blue": "#60A5FA", "magenta": "#C084FC", "cyan": "#5EEAD4", "white": "#F4F4F5", "brightBlack": "#94A3B8", "brightRed": "#FF694D", "brightGreen": "#5EEAD4", "brightWhite": "#FFFFFF" }
 
 Hide
-Type "TMPDIR=$(mktemp -d) && DOUSE_DEMO_DATA=\"$TMPDIR/.douse\" && cd \"$TMPDIR\" && printf '{\"name\":\"demo\",\"version\":\"1.0.0\",\"private\":true}\n' > package.json && clear"
+Type `TMPDIR=$(mktemp -d) && export HOME="$TMPDIR" && cd "$TMPDIR" && printf '{"name":"demo","version":"1.0.0","private":true}\n' > package.json && export PS1='$ ' && clear`
 Enter
 Sleep 500ms
 Show
 
-Type "douse run --data-dir \"$DOUSE_DEMO_DATA\" -- npm install --no-audit --no-fund zod@3.24.2"
+Type "douse run -- npm install --no-audit --no-fund zod@3.24.2"
 Enter
-Sleep 4s
+Wait+Screen@30s /fail-mode=closed/
+Sleep 1500ms
 
-Type "douse replay --flow-diff enforce"
+Type "douse replay --flow-diff enforce | head -n 7"
 Enter
-Sleep 4s
+Wait+Screen@20s /Audit Hash Chain:/
+Sleep 2s
 
-Type "douse audit --verify --data-dir \"$DOUSE_DEMO_DATA\""
+Type "douse audit --verify"
 Enter
-Sleep 3s
+Wait+Screen@15s /Audit chain valid:/
+Sleep 3500ms

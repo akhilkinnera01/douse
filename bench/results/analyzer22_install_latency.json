@@ -1,0 +1,254 @@
+{
+  "methodology": "7 interleaved runs per mode with a fresh install directory and identical npm flags. Each workload has separate primed npm and Douse stores. Douse runs use the empty npm cache that douse run creates for each run. Times include process startup and registry access.",
+  "environment": {
+    "node": "v24.22.3",
+    "npm": "11.19.1",
+    "douse": "douse v1.2.1",
+    "os": "linux/x64",
+    "timestamp_utc": "2026-12-15T19:48:13.936Z"
+  },
+  "workloads": [
+    {
+      "name": "small_zod",
+      "label": "Small (zod@3.24.2)",
+      "packages_requested": [
+        "zod@3.24.2"
+      ],
+      "resolved_package_count": 1,
+      "iterations": 7,
+      "npm_cold_cache": {
+        "n": 7,
+        "samples_ms": [
+          337,
+          331.5,
+          330.6,
+          342.9,
+          340.6,
+          335.9,
+          343.3
+        ],
+        "min_ms": 330.6,
+        "median_ms": 337,
+        "max_ms": 343.3,
+        "mean_ms": 337.4
+      },
+      "npm_warm_cache": {
+        "n": 7,
+        "samples_ms": [
+          221.3,
+          229.5,
+          229.7,
+          220.4,
+          228.6,
+          227.5,
+          234.4
+        ],
+        "min_ms": 220.4,
+        "median_ms": 228.6,
+        "max_ms": 234.4,
+        "mean_ms": 227.3
+      },
+      "douse_cold_cas": {
+        "n": 7,
+        "samples_ms": [
+          703,
+          681,
+          681,
+          707.9,
+          682.2,
+          711.1,
+          719.2
+        ],
+        "min_ms": 681,
+        "median_ms": 703,
+        "max_ms": 719.2,
+        "mean_ms": 697.9
+      },
+      "douse_warm_cas": {
+        "n": 7,
+        "samples_ms": [
+          649.1,
+          654.4,
+          651.1,
+          688.1,
+          629.8,
+          751,
+          668.1
+        ],
+        "min_ms": 629.8,
+        "median_ms": 654.4,
+        "max_ms": 751,
+        "mean_ms": 670.2
+      },
+      "cold_vs_npm_cold_median_pct": 108.6,
+      "warm_cas_vs_npm_cold_median_pct": 94.2,
+      "warm_cas_vs_npm_warm_median_pct": 186.3
+    },
+    {
+      "name": "medium_toolchain",
+      "label": "Toolchain (esbuild + typescript)",
+      "packages_requested": [
+        "esbuild@0.28.2",
+        "typescript@5.8.3"
+      ],
+      "resolved_package_count": 28,
+      "iterations": 7,
+      "npm_cold_cache": {
+        "n": 7,
+        "samples_ms": [
+          966.8,
+          1056.5,
+          1006.6,
+          1027,
+          1027,
+          1230.2,
+          1026.9
+        ],
+        "min_ms": 966.8,
+        "median_ms": 1027,
+        "max_ms": 1230.2,
+        "mean_ms": 1048.7
+      },
+      "npm_warm_cache": {
+        "n": 7,
+        "samples_ms": [
+          527.9,
+          527,
+          523.7,
+          526,
+          530.8,
+          532.7,
+          533.2
+        ],
+        "min_ms": 523.7,
+        "median_ms": 527.9,
+        "max_ms": 533.2,
+        "mean_ms": 528.8
+      },
+      "douse_cold_cas": {
+        "n": 7,
+        "samples_ms": [
+          3956.6,
+          3964.9,
+          3999.9,
+          4015.8,
+          4046.5,
+          4078.9,
+          4163.3
+        ],
+        "min_ms": 3956.6,
+        "median_ms": 4015.8,
+        "max_ms": 4163.3,
+        "mean_ms": 4032.3
+      },
+      "douse_warm_cas": {
+        "n": 7,
+        "samples_ms": [
+          1437.3,
+          1429.7,
+          1512.7,
+          1473.3,
+          1458,
+          1488.3,
+          1490.7
+        ],
+        "min_ms": 1429.7,
+        "median_ms": 1473.3,
+        "max_ms": 1512.7,
+        "mean_ms": 1470
+      },
+      "cold_vs_npm_cold_median_pct": 291,
+      "warm_cas_vs_npm_cold_median_pct": 43.5,
+      "warm_cas_vs_npm_warm_median_pct": 179.1
+    },
+    {
+      "name": "web_vite_react",
+      "label": "Web App (vite + react)",
+      "packages_requested": [
+        "vite@6.3.5",
+        "react@19.1.0"
+      ],
+      "resolved_package_count": 59,
+      "iterations": 7,
+      "npm_cold_cache": {
+        "n": 7,
+        "samples_ms": [
+          2585.5,
+          2505.5,
+          2538.7,
+          2692.9,
+          2618.7,
+          2754.1,
+          2523.5
+        ],
+        "min_ms": 2505.5,
+        "median_ms": 2585.5,
+        "max_ms": 2754.1,
+        "mean_ms": 2602.7
+      },
+      "npm_warm_cache": {
+        "n": 7,
+        "samples_ms": [
+          928,
+          928.6,
+          937.1,
+          939.2,
+          929.9,
+          938.4,
+          923.2
+        ],
+        "min_ms": 923.2,
+        "median_ms": 929.9,
+        "max_ms": 939.2,
+        "mean_ms": 932.1
+      },
+      "douse_cold_cas": {
+        "n": 7,
+        "samples_ms": [
+          4309.3,
+          4221.1,
+          4403,
+          5753.3,
+          4268.7,
+          4505.2,
+          4347.7
+        ],
+        "min_ms": 4221.1,
+        "median_ms": 4347.7,
+        "max_ms": 5753.3,
+        "mean_ms": 4544
+      },
+      "douse_warm_cas": {
+        "n": 7,
+        "samples_ms": [
+          3475,
+          3376.3,
+          3785.1,
+          3616.9,
+          3948.3,
+          4009.9,
+          3753.7
+        ],
+        "min_ms": 3376.3,
+        "median_ms": 3753.7,
+        "max_ms": 4009.9,
+        "mean_ms": 3709.3
+      },
+      "cold_vs_npm_cold_median_pct": 68.2,
+      "warm_cas_vs_npm_cold_median_pct": 45.2,
+      "warm_cas_vs_npm_warm_median_pct": 303.7
+    }
+  ],
+  "runner": {
+    "source_commit": "82c62a3975f56780e2361eb4e8ff251363c20857",
+    "run_id": "49631550467",
+    "os": "Ubuntu 24.04.5 LTS",
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) 6975P-C",
+    "logical_cpus": 4,
+    "go": "go version go1.26.12 linux/amd64",
+    "douse": "douse v1.2.1",
+    "analyzer_version": 22,
+    "timestamp_utc": "2026-12-15T19:50:54Z"
+  }
+}
