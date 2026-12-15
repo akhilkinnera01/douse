@@ -1,6 +1,6 @@
 # `douse` Engineering Case Studies
 
-Real failures, independent security audit findings, concrete code fixes, and verified Docker benchmark proof collected while hardening `douse` from `v0.2.0` through `v1.2.0`.
+Real failures, internal security review findings, concrete code fixes, and verified Docker benchmark proof collected while hardening `douse` from `v0.2.0` through `v1.2.0`.
 
 ---
 
@@ -12,7 +12,7 @@ Synthetic fixtures cannot capture multi-megabyte production npm packages (`@anth
 ### Iterative Real-World Discovery & Resolution
 1. **`v0.3.0` Live `npm install` (`function-bind@1.1.2`):** Live `douse run --profile strict -- npm install lodash zod axios` quarantined `function-bind@1.1.2` (~100M weekly downloads) because it added `"prepublish"`. Per the npm 5+ spec, `prepublish` never executes on registry tarball installs. Removing `prepublish` eliminated the false positive while keeping `preinstall`, `install`, and `postinstall` strictly gated. Also split global `Store.mu` into per-subsystem `RWMutex`es after observing `zod@4.6.7` waiting ~7.8s behind CAS disk walks.
 2. **`v0.4.0` `N = 60` Calibration (`uuid@14.0.1` & `uuid@14.0.3`):** Quarantined `uuid` (~160M weekly downloads) at `3.3%` FPR because `uuid` migrated `"prepare"` from `husky` to `lefthook`. Per `npm/arborist`, `prepare` never runs on published registry tarballs (only local repos or git URLs, which `douse` independently blocks via `NonRegistryDeps`).
-3. **`v0.8.0` `N = 905` Production Calibration (`160` packages × `5` consecutive pairs):** Scaling calibration 15× surfaced three subtle bugs that `N = 60` had never hit:
+3. **`v0.8.0` `N = 905` Production Calibration (`185` packages × `5` consecutive pairs, `20` of `925` candidate pairs not evaluated):** Scaling calibration 15× surfaced three subtle bugs that `N = 60` had never hit:
    - **Rollup/Vite/esbuild 8-char Base64URL chunk hashes (`tsx`, `vitest`, `playwright-core`):** `normalizeCoupledFilePath` split on the first `.` and only matched hex hashes, triggering `CG-03` on every release (`base.CYbb9pQW.js -> base.CzXt2BO_.js`, `register-loq3nxmB.mjs -> register-C4vWVmug.mjs`).
    - **TypeScript `.d.ts` ambient declarations (`ioredis`):** `RedisCommander.d.ts` interface declarations of `eval(...)` emitted runtime `CODE_EXEC`.
    - **Scalar parser `String.fromCharCode(code)` calls (`minimatch`, `valibot`, `query-string`, `content-type`, `ioredis`, `mysql2`, `nuxt`, `sinon`):** Overly broad `isDynamicCharCodeUse` flagged ordinary UTF-8/MIME/glob decoders as `CapDynamicReflection`.
@@ -23,10 +23,10 @@ Synthetic fixtures cannot capture multi-megabyte production npm packages (`@anth
 
 ---
 
-## Case Study 2: Closing Independent Security Audit Findings (`v0.5.0`–`v0.7.0`, `CG-01`–`CG-15`)
+## Case Study 2: Closing Internal Security Review Findings (`v0.5.0`–`v0.7.0`, `CG-01`–`CG-15`)
 
-### Audit Findings
-Structured security design reviews of `v0.4.0` uncovered structural trust, detection, and systems-level flaws beyond simple signature gaps:
+### Review Findings
+Internal security design reviews of `v0.4.0` uncovered structural trust, detection, and systems-level flaws beyond simple signature gaps:
 1. **Trust & Baseline Laundering (`CG-01`, `CG-02`, `CG-05`, `CG-15`):** Cold-cache predecessor fetches could launder a malicious `v1.0.1` into `v1.0.2`'s baseline; `GetPrevFingerprint` could pick a *newer* version during rollbacks; `audit.jsonl` read errors could silently reset the hash chain; quarantine state was lost on audit rotation.
 2. **Sparse Dynamic Reflection Bypass (Review `#2`):** A 10-line payload using sparse `String.fromCharCode` + computed `globalThis[d([...])]` bypassed `v0.4.0` with `ALLOW_FAST_LANE`.
 3. **Structural Delta & MCP Schema Gaps (`CG-03`, `CG-04`, `CG-07`, `CG-11`):** `FileCouplingAdded` only checked `0 -> >=1` instead of full coupled-file set diff; non-registry URL/git deps collapsed into `CapInstallHook | CapNetEgress`; MCP diffs missed schema annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`) and sensitive input params.
@@ -49,13 +49,15 @@ To ensure zero host contamination and complete external reproducibility (`CG-17`
 
 ### Verified `v0.8.0` Results (`N = 20` Benign + `N = 100` Real Datadog Malware)
 
-The balanced and strict profiles quarantined 87/100 and 92/100 standalone malware archives, respectively. In a separate evaluation of 20 benign upgrades with real predecessors, balanced quarantined 0 and strict quarantined 2. The historical report details the single-version controls and confidence intervals. [v0.8.0 evaluation](WHITEPAPER.md)
+The balanced and strict profiles quarantined 87/100 and 92/100 standalone malware archives, respectively. In a separate evaluation of 20 benign upgrades with real predecessors, balanced quarantined 0 and strict quarantined 2. Those 20 pairs are a convenience sample of hand-picked packages; a later evaluation on independently labeled release pairs is in [Labeled release pairs](research/LABELED_RELEASE_PAIRS.md). The historical report details the single-version controls and confidence intervals. [v0.8.0 evaluation](WHITEPAPER.md)
+
+With analyzer 21, the same harness quarantines 83/100 (balanced) and 90/100 (strict). The historical report lists the six samples that moved. [Current results](BENCHMARKS.md)
 
 
 ### Honest Takeaway
-- Comparing the single-version row (`70%` FPR) against the delta row (`0%` FPR) demonstrates empirically that **historical $\Delta\text{Cap}^+$ diffing**—not relaxed detection—drives `douse`'s low false-positive rate.
+- Comparing the single-version row (`70%` FPR) against the delta row (`0%` FPR) demonstrates empirically that **historical $\Delta\text{Cap}^+$ diffing**, not relaxed detection, drives `douse`'s low false-positive rate.
 - On the 100 real Datadog samples, 7 of `douse strict`'s 8 misses also produced zero findings in GuardDog `all rules` (zero-code transitive wrappers/placeholders), while 1 (`@wizloft/harness`) triggered GuardDog non-threat capability rules.
-- Running `douse` inline as the zero-wait registry proxy paired with `npm config set ignore-scripts true`, frozen lockfiles, and offline deep scanners provides the strongest defense-in-depth posture.
+- Running `douse` inline as the registry proxy paired with `npm config set ignore-scripts true`, frozen lockfiles, and offline deep scanners provides the strongest defense-in-depth posture.
 
 ---
 
@@ -78,7 +80,7 @@ Under concurrent large-package installations and online `lockdiff` PR reviews (`
 
 The original proxy trial recorded eight failed cold downloads. Its memory and latency figures have been withdrawn. The corrected comparison checks every response, uses a separate fixture registry and runs each version and heap limit in a fresh process. [Measured RSS and workload details](BENCHMARKS.md#memory)
 
-All five regression corpora (`bench`, `replay` balanced/strict/enforce) produced 100% identical security decisions before and after the change, and dedicated cleanup tests verify zero leaked temp files or budget slots under corrupted downloads, TCP drops, SRI mismatches, cancellation, and budget exhaustion.
+All four regression corpora (`bench`, `replay` balanced/strict/enforce) produced 100% identical security decisions before and after the change, and dedicated cleanup tests verify zero leaked temp files or budget slots under corrupted downloads, TCP drops, SRI mismatches, cancellation, and budget exhaustion.
 
 ---
 

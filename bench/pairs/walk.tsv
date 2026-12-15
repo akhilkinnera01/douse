@@ -1,0 +1,2520 @@
+# Selection walk for douse-pairs-v1, in SHA-256 order of "douse-pairs-v1/<name>". Walked 2026-12-14T15:00:10Z to 2026-12-14T15:02:00Z.
+# Stopped: packument cap of 2500 reached. Packuments fetched: 2500. Selected pairs: 211.
+# Bucket fill: random 150/150, major 20/20, install-script 20/20, native 20/20, module-format 20/20, bundled 4/20, new-dependency 20/20, long-tail 20/20, popular 20/20.
+# Shortfall: bundled 16.
+rank	package	outcome	detail	buckets
+1	svelte-feather-icons	selected	4.1.0 -> 4.2.0	random
+2	@uploadcare/image-shrink	selected	6.24.0 -> 6.25.0	random
+3	@mdpdf/mdpdf-linux-x64-musl	selected	0.1.6 -> 0.1.7	random,native
+4	react-storybook-addon-props-combinations	eligible	no bucket had room	
+5	@dominevo/addon-decoder-nodeav	excluded	E3 fewer than two stable releases before the cutoff	
+6	is-whitespace-character	selected	2.0.0 -> 2.0.1	random,popular
+7	@neko-makura/railid-darwin-x64	excluded	E3 fewer than two stable releases before the cutoff	
+8	theredoc	excluded	E3 fewer than two stable releases before the cutoff	
+9	@ziloen/remark-math	selected	0.1.1 -> 0.1.2	random
+10	@applitools/utils	selected	1.15.2 -> 1.15.3	random
+11	@stll/text-normalize	selected	0.5.1 -> 0.5.2	random
+12	ansi-regex	excluded	E1 development corpus	
+13	@svg-use/rollup	selected	1.0.0 -> 1.1.0	random
+14	express-enforces-ssl	selected	1.0.0 -> 1.1.0	random
+15	cpf	selected	2.0.1 -> 3.0.0	random,major,module-format
+16	antlr4ts	excluded	E3 fewer than two stable releases before the cutoff	
+17	double-bits	eligible	no bucket had room	
+18	json-promise	selected	1.0.8 -> 1.1.8	random
+19	@csstools/postcss-logical-float-and-clear	selected	3.0.0 -> 4.0.0	random,major,module-format,popular
+20	string.prototype.replaceall	selected	1.0.10 -> 1.0.11	random
+21	collect-all	selected	1.0.3 -> 1.0.4	random
+22	dsh-oh-my-token	excluded	E3 fewer than two stable releases before the cutoff	
+23	@ipregistry/client	eligible	no bucket had room	
+24	vue-cli-plugin-compression	selected	1.2.0 -> 2.0.0	random,major
+25	@dominevo/addon-terminal	excluded	E3 fewer than two stable releases before the cutoff	
+26	@touchtech/web-model-renderer	selected	2.3.0 -> 2.3.1	random,long-tail
+27	react-native-screen-choreography	selected	0.8.4 -> 0.8.5	random
+28	@shopify/shopify-app-express	selected	8.0.2 -> 8.0.3	random
+29	git0	selected	0.3.59 -> 0.3.60	random,long-tail
+30	shamsi-date-converter	selected	1.0.4 -> 1.0.5	random
+31	@appweaver/bullmq	selected	2.1.2 -> 2.2.0	random,long-tail
+32	vitest-fail-on-console	selected	0.10.0 -> 0.10.1	random
+33	@stdlib/buffer-from-string	selected	0.2.2 -> 0.2.3	random,native
+34	@lowdefy/nunjucks	selected	7.1.0 -> 7.2.0	random
+35	wayfarer	selected	7.0.0 -> 7.0.1	random,new-dependency
+36	@plannotator/webtui	excluded	E3 fewer than two stable releases before the cutoff	
+37	@crossbind/port-zstd-wasm	excluded	E3 fewer than two stable releases before the cutoff	
+38	tsds-validate	selected	1.7.9 -> 1.7.10	random
+39	sax-stream	selected	1.2.3 -> 1.3.0	random
+40	@smui-extra/bottom-app-bar	selected	9.0.2 -> 9.0.6	random
+41	yamprint	selected	0.8.3 -> 0.8.4	random
+42	@hoangcung1804npm/optio-aperiam-minus	excluded	E3 fewer than two stable releases before the cutoff	
+43	stylelint-config-vaadin	selected	0.2.10 -> 0.3.0	random
+44	@osjwnpm/itaque-eligendi-omnis	excluded	E3 fewer than two stable releases before the cutoff	
+45	animate.less	excluded	E3 fewer than two stable releases before the cutoff	
+46	mm_logger	selected	1.0.0 -> 1.0.1	random,new-dependency
+47	vue-apexsankey	selected	1.1.0 -> 1.1.1	random,long-tail
+48	brevo-saas-kit	selected	1.0.2 -> 1.0.3	random,long-tail
+49	@marsidev/react-turnstile	selected	1.6.2 -> 1.6.3	random,popular
+50	superpipe	selected	0.18.0 -> 0.20.0	random
+51	atomically	selected	2.1.0 -> 2.1.1	random,popular
+52	@dashevo/x11-hash-js	selected	1.0.1 -> 1.0.2	random
+53	@anvilco/react-signature-frame	selected	1.9.0 -> 1.9.2	random
+54	react-date-picker	selected	12.0.2 -> 12.1.0	random
+55	eslint-plugin-wdio	selected	10.0.1 -> 10.1.0	random
+56	@peculiar/json-schema	selected	2.0.0 -> 3.0.0	random,major,module-format,popular
+57	@capgo/capacitor-android-kiosk	eligible	no bucket had room	
+58	npm-run-all	selected	4.1.4 -> 4.1.5	random,new-dependency,popular
+59	tinygradient	selected	2.0.0 -> 2.0.1	random,popular
+60	json-2-csv	selected	5.5.12 -> 5.6.0	random,popular
+61	@fontsource/pt-sans	selected	5.2.8 -> 5.3.0	random
+62	up	selected	1.0.1 -> 1.0.2	random
+63	weather-icons	excluded	E3 fewer than two stable releases before the cutoff	
+64	rc-mentions	selected	2.19.1 -> 2.20.0	random,popular
+65	@ws-kit/pubsub	selected	0.10.1 -> 0.10.2	random
+66	liquidless-naughtystrings	excluded	E3 fewer than two stable releases before the cutoff	
+67	@documonster/mcp	selected	0.21.0 -> 0.21.1	random
+68	promise-mysql	selected	5.1.0 -> 5.2.0	random
+69	@fluxfiles/node	selected	0.1.35 -> 1.0.0	random,major,long-tail
+70	remark-validate-links	selected	13.0.2 -> 13.1.0	random
+71	@graphysdk/theme-gamma	excluded	E3 fewer than two stable releases before the cutoff	
+72	free-email-domains	selected	1.15.21 -> 1.15.22	random,install-script,popular
+73	openapi-typescript	selected	7.12.0 -> 7.13.0	random,popular
+74	ag-grid-vue3	selected	36.1.0 -> 36.2.0	random
+75	@aljazmc/formatero	selected	0.5.0 -> 0.6.0	random,new-dependency,long-tail
+76	eslint-formatter-gha	selected	1.6.0 -> 2.0.1	random,major
+77	@x18n/cli	selected	0.1.4 -> 0.1.5	random
+78	@opentuah/core-win32-x64	selected	0.1.96 -> 0.1.97	native,long-tail
+79	broccoli-filter	selected	1.2.4 -> 1.3.0	random
+80	clerobee	selected	1.0.7 -> 1.0.8	random,long-tail
+81	eml-parser	selected	2.1.0 -> 2.1.1	random
+82	dfa	selected	1.2.0 -> 2.0.0	random,major,module-format,popular
+83	rc-rate	selected	2.13.0 -> 2.13.1	random,popular
+84	cypress-image-diff-html-report	selected	2.1.3 -> 2.2.0	random
+85	poker-calculations	selected	4.0.2 -> 4.0.3	native,long-tail
+86	mima-kit	selected	0.1.2 -> 0.1.3	random,long-tail
+87	@standard-schema/spec	selected	1.0.0 -> 1.1.0	random,popular
+88	modern-async	selected	2.0.3 -> 2.0.4	random
+89	errsole-sqlite	selected	3.0.2 -> 3.0.3	random
+90	@storybook/angular-vite	selected	10.6.4 -> 10.6.5	random
+91	@abp/sweetalert2	selected	10.6.2 -> 10.7.0	random
+92	html-webpack-exclude-assets-plugin	selected	0.0.6 -> 0.0.7	random
+93	cli-logger	selected	0.5.39 -> 0.5.40	random
+94	ts-migrate-mongoose	selected	5.3.2 -> 5.3.3	random
+95	@loglayer/log-level-manager	selected	2.2.0 -> 2.3.0	random
+96	@reddb-io/cli	selected	1.27.4 -> 1.27.5	random,native
+97	node-red-contrib-dashboard-average-bars	selected	0.0.5 -> 0.0.6	random
+98	path-array	selected	1.0.0 -> 1.0.1	random
+99	korea-forge	excluded	E3 fewer than two stable releases before the cutoff	
+100	pelias-logger	selected	1.6.0 -> 2.0.0	random,major
+101	postcss-hexrgba	selected	2.0.1 -> 2.1.0	random
+102	express-asyncify	selected	3.0.2 -> 3.1.0	random,module-format
+103	mysql2	excluded	E1 development corpus	
+104	@node-dlc/logger	selected	1.2.0 -> 1.2.1	random
+105	@surrealdb/node-native	selected	3.3.4 -> 3.3.5	native
+106	markdown-to-text	selected	0.1.0 -> 0.1.1	random
+107	planer	selected	1.1.1 -> 1.2.0	random
+108	fbt	selected	1.0.0 -> 1.0.2	random
+109	rebol3-polycall	excluded	E3 fewer than two stable releases before the cutoff	
+110	querystringify	selected	2.1.1 -> 2.2.0	random,popular
+111	read-env	selected	1.3.0 -> 2.0.0	random,major,module-format,new-dependency
+112	@poppinss/multiparty	selected	2.0.1 -> 3.0.0	random,major
+113	pngquant-bin	selected	8.0.1 -> 9.0.0	random,major,install-script
+114	hermes-lcars-ui	excluded	E3 fewer than two stable releases before the cutoff	
+115	sc-jsonwebtoken	selected	7.4.1 -> 7.4.2	random
+116	babel-dead-code-elimination	selected	1.0.12 -> 2.0.0	random,major,module-format,popular
+117	validate.io-object	selected	1.0.3 -> 1.0.4	random
+118	@naskot/node-hmac-auth-core	excluded	E3 fewer than two stable releases before the cutoff	
+119	@use-voltra/android-server	selected	2.3.2 -> 2.4.0	random
+120	image-downloader	selected	4.3.0 -> 4.3.1	random
+121	jszip-cli	selected	1.4.23 -> 1.4.24	random
+122	@dayme/scriptc-raylib	selected	0.1.10 -> 0.1.11	install-script,long-tail
+123	@iyowei/codd-cli	excluded	E3 fewer than two stable releases before the cutoff	
+124	worker-mailer	selected	1.2.1 -> 1.3.0	random
+125	wasi-js	selected	1.7.2 -> 1.7.3	install-script
+126	random-number-csprng	selected	1.0.1 -> 1.0.2	random
+127	@querypanel/node-sdk	selected	1.3.5 -> 1.3.6	random,native
+128	postmark-cli	selected	1.6.18 -> 1.6.19	random
+129	sails-env-switch	excluded	E3 fewer than two stable releases before the cutoff	
+130	@fontsource/patrick-hand	selected	5.2.8 -> 5.3.0	random
+131	testem	selected	3.21.4 -> 3.21.5	random
+132	mdast-util-mdx-jsx	selected	3.1.3 -> 3.2.0	random,popular
+133	@neodx/log	selected	1.1.0 -> 1.1.1	random
+134	@mediabunny/ac3	eligible	no bucket had room	
+135	sails-disk	selected	2.1.1 -> 2.1.2	random
+136	@blabbing/signals	excluded	E3 fewer than two stable releases before the cutoff	
+137	palbase	selected	0.36.0 -> 0.36.1	random
+138	dot-object	selected	2.1.4 -> 2.1.5	random
+139	@sideway/address	selected	4.1.5 -> 5.0.0	random,major,module-format,popular
+140	@stacksjs/bun-queue	selected	0.1.7 -> 0.1.8	random
+141	@conform-to/dom	selected	1.21.2 -> 1.21.3	random
+142	@napi-rs/lzma-freebsd-x64	selected	1.5.0 -> 1.5.1	native
+143	@aws-amplify/amplify-category-predictions	selected	5.5.26 -> 5.5.27	random
+144	typera-express	selected	2.4.3 -> 2.4.4	random,long-tail
+145	bezzie	selected	1.4.1 -> 1.4.2	random,long-tail
+146	overmind-graphql	selected	8.2.0 -> 8.2.1	random,long-tail
+147	measury	selected	0.1.4 -> 0.1.5	random
+148	lifecycle-audit	excluded	E3 fewer than two stable releases before the cutoff	
+149	@esm2cjs/execa	excluded	E3 fewer than two stable releases before the cutoff	
+150	@storybook/linter-config	selected	3.1.2 -> 4.0.0	random,major,new-dependency
+151	typegraphql-prisma	selected	0.27.2 -> 0.28.0	random
+152	navi	selected	0.14.0 -> 0.15.0	random
+153	mongobackup	selected	0.3.4 -> 0.3.5	random,long-tail
+154	rn-fetch-blob	selected	0.11.2 -> 0.12.0	random
+155	overmind-vue	selected	28.2.0 -> 28.2.1	random
+156	@tapedb/tapedb	excluded	E3 fewer than two stable releases before the cutoff	
+157	linq-to-typescript	eligible	no bucket had room	
+158	react-polyglot	selected	0.7.1 -> 0.7.2	random
+159	eslint-plugin-rxjs	selected	5.0.2 -> 5.0.3	random
+160	@dprint/sql	selected	0.4.0 -> 0.4.1	random
+161	borc	selected	2.1.2 -> 3.0.0	random,major
+162	@criblinc/docker-names	selected	1.2.1 -> 1.2.2	random
+163	@secretlint/config-loader	selected	13.0.7 -> 13.1.0	random,popular
+164	@web/dev-server-import-maps	selected	0.2.1 -> 0.3.0	random
+165	amplify-codegen	selected	4.10.3 -> 4.10.4	random
+166	@lickle/lock-darwin-arm64	excluded	E3 fewer than two stable releases before the cutoff	
+167	boxednode	selected	3.0.0 -> 3.0.1	native
+168	error-overlay-webpack-plugin	selected	1.1.0 -> 1.1.1	random
+169	@yzfe/svgicon-viewer	selected	1.3.2 -> 1.3.3	random,long-tail
+170	@tanstack/react-pacer-devtools	selected	0.9.1 -> 0.14.0	random,module-format
+171	@lvcabral/upng	excluded	E3 fewer than two stable releases before the cutoff	
+172	create-heximon	eligible	no bucket had room	
+173	ipt	selected	3.1.1 -> 3.2.0	random
+174	@mikro-orm/core	selected	7.2.5 -> 7.2.6	random,popular
+175	@releasekit/release	selected	0.42.0 -> 0.42.1	random
+176	expect-more-jest	selected	5.4.2 -> 5.5.0	random
+177	@tsparticles/plugin-easing-sine	selected	4.4.0 -> 4.5.0	random
+178	@oxc-parser/binding-win32-arm64-msvc	selected	0.155.0 -> 0.156.0	random,native
+179	@dcl/crypto	selected	3.8.0 -> 3.9.0	random
+180	@origin-space/image-cropper	selected	0.1.8 -> 0.1.9	random
+181	host-validation-middleware	selected	0.1.3 -> 0.1.4	random
+182	rodal	selected	2.0.1 -> 2.1.0	random
+183	gif.js.optimized	selected	1.0.0 -> 1.0.1	random
+184	@aws-solutions-constructs/aws-openapigateway-lambda	selected	2.104.0 -> 2.105.0	random
+185	@leanup/cli-svelte	selected	1.3.53 -> 1.3.54	random
+186	react-values	selected	0.3.2 -> 0.3.3	random
+187	@winlinux/krb-session-key	selected	1.0.0 -> 1.1.0	install-script,native,long-tail
+188	condense-newlines	selected	0.2.0 -> 0.2.1	random,new-dependency
+189	non-error	excluded	E3 fewer than two stable releases before the cutoff	
+190	quickjs-emscripten-core	eligible	no bucket had room	
+191	xlsx-chart	selected	0.4.2 -> 0.4.3	random
+192	prompt-confirm	selected	2.0.3 -> 2.0.4	random
+193	@angular/cli	selected	22.2.4 -> 22.2.5	random
+194	locate-character	selected	2.0.5 -> 3.0.0	random,major,module-format
+195	react-component-export-image	selected	1.0.5 -> 1.0.6	random
+196	r1csfile	eligible	no bucket had room	
+197	postcss-header	eligible	no bucket had room	
+198	octwin-cli	selected	0.9.3 -> 0.9.4	long-tail
+199	@letoribo/mcp-graphql-enhanced	eligible	no bucket had room	
+200	@ai-sdk/openai	eligible	no bucket had room	
+201	@fontsource/permanent-marker	eligible	no bucket had room	
+202	motion-v	eligible	no bucket had room	
+203	@neuledge/id	selected	1.1.0 -> 1.2.0	long-tail
+204	keyframe-store	eligible	no bucket had room	
+205	@tokenlens/fetch	selected	0.1.0 -> 1.3.0	major
+206	@indoorequal/vue-maplibre-gl	selected	8.4.2 -> 9.0.1	major
+207	@agendajs/mongo-backend	eligible	no bucket had room	
+208	bytebuffer	eligible	no bucket had room	
+209	vue-facing-decorator	eligible	no bucket had room	
+210	@qualithm/rqlite-client	eligible	no bucket had room	
+211	svelte-intlayer	eligible	no bucket had room	
+212	countdown	eligible	no bucket had room	
+213	country-data-list	eligible	no bucket had room	
+214	@fontsource/caveat-brush	eligible	no bucket had room	
+215	react-linkify-it	selected	1.0.8 -> 2.0.0	major
+216	schema-stream	eligible	no bucket had room	
+217	ng-router-loader	selected	2.0.0 -> 2.1.0	new-dependency
+218	bundle-stats	eligible	no bucket had room	
+219	parse-github-url	eligible	no bucket had room	
+220	chart2music	eligible	no bucket had room	
+221	eslint-config-vtex-react	eligible	no bucket had room	
+222	@vaadin/vaadin-icon	eligible	no bucket had room	
+223	@rolldown/binding-win32-arm64-msvc	selected	1.2.15 -> 1.2.16	native
+224	@crvouga/mockingbird-service-s3	selected	3.10.0 -> 4.0.0	major
+225	forge-orm	eligible	no bucket had room	
+226	@xbbg/core-win32-x64	selected	1.6.1 -> 1.7.0	native
+227	@zukhruf/testing	eligible	no bucket had room	
+228	babel-preset-vite	eligible	no bucket had room	
+229	@h8io/psi	excluded	E3 fewer than two stable releases before the cutoff	
+230	@hpcc-js/wasm-zstd	eligible	no bucket had room	
+231	standardicon	excluded	E3 fewer than two stable releases before the cutoff	
+232	cppzst	selected	2.0.11 -> 2.0.12	install-script,native
+233	imagescript	eligible	no bucket had room	
+234	@mcp-abap-adt/auth-broker	eligible	no bucket had room	
+235	@sagepilot-ai/react-native-camera-addon	eligible	no bucket had room	
+236	tunneld	selected	0.1.74 -> 0.1.77	native
+237	@rive-app/webgl2	eligible	no bucket had room	
+238	@wasm-audio-decoders/flac	eligible	no bucket had room	
+239	yarn-plugin-hooker	eligible	no bucket had room	
+240	@tigerdata/timecalc	selected	0.0.1 -> 0.4.0	native
+241	postcss-values-parser	eligible	no bucket had room	
+242	rollup-plugin-critical	eligible	no bucket had room	
+243	@putout/cli-cache	eligible	no bucket had room	
+244	svelte-vertical-timeline	eligible	no bucket had room	
+245	docker-composer-manager	eligible	no bucket had room	
+246	spoint	selected	0.1.693 -> 0.1.694	install-script
+247	kysely-replication	selected	0.3.0 -> 0.4.0	module-format
+248	v8n	eligible	no bucket had room	
+249	@syncular/server-hono	eligible	no bucket had room	
+250	vitepress	eligible	no bucket had room	
+251	@rabbit-company/argon2id	eligible	no bucket had room	
+252	virtua	eligible	no bucket had room	
+253	@fontsource/archivo-black	eligible	no bucket had room	
+254	crypto-es	eligible	no bucket had room	
+255	@math.gl/types	eligible	no bucket had room	
+256	@reatom/core	eligible	no bucket had room	
+257	@sailplane/logger	selected	5.0.1 -> 6.0.0	module-format
+258	negotiate	eligible	no bucket had room	
+259	@williamthorsen/toolbelt.packaging	selected	0.6.4 -> 0.7.0	new-dependency
+260	@nanostores/async	eligible	no bucket had room	
+261	@nuxtjs/i18n	selected	10.5.0 -> 10.6.0	new-dependency
+262	@tanstack/react-table	eligible	no bucket had room	
+263	libxslt-next	selected	1.0.10 -> 1.0.11	install-script,native
+264	@graphysdk/viz-engine	excluded	E3 fewer than two stable releases before the cutoff	
+265	promiseq	eligible	no bucket had room	
+266	@csstools/postcss-color-function-display-p3-linear	eligible	no bucket had room	
+267	postcss-gradient-transparency-fix	eligible	no bucket had room	
+268	string-replace-async	eligible	no bucket had room	
+269	file-name	excluded	E3 fewer than two stable releases before the cutoff	
+270	@tanstack/router-ssr-query-core	eligible	no bucket had room	
+271	@lightningchart/lcjs	eligible	no bucket had room	
+272	ink-chart	eligible	no bucket had room	
+273	@web/test-runner	eligible	no bucket had room	
+274	@number-flow/react	eligible	no bucket had room	
+275	file-matcher	eligible	no bucket had room	
+276	ascii-art	eligible	no bucket had room	
+277	@oxc-parser/binding-linux-s390x-gnu	selected	0.155.0 -> 0.156.0	native
+278	@auth/nextjs	excluded	E3 fewer than two stable releases before the cutoff	
+279	qrencode_mini	selected	0.0.0 -> 0.0.1	install-script,native
+280	@inquirer/testing	eligible	no bucket had room	
+281	@js-preview/excel	eligible	no bucket had room	
+282	@visulima/packem	eligible	no bucket had room	
+283	vue-currency-input	eligible	no bucket had room	
+284	mcp-server-code-runner	eligible	no bucket had room	
+285	@agimon-ai/po-config	excluded	E3 fewer than two stable releases before the cutoff	
+286	use-query-string	eligible	no bucket had room	
+287	eslint-plugin-no-jquery	eligible	no bucket had room	
+288	@varlock/azure-key-vault-plugin	eligible	no bucket had room	
+289	write-data	eligible	no bucket had room	
+290	css-jss	eligible	no bucket had room	
+291	express-logging-json	eligible	no bucket had room	
+292	github-repository-provider	eligible	no bucket had room	
+293	barejs	eligible	no bucket had room	
+294	passport-http-header-token	eligible	no bucket had room	
+295	@emiplegiaqmnpm/magni-doloremque-facilis	excluded	E3 fewer than two stable releases before the cutoff	
+296	@bernierllc/crypto-utils	eligible	no bucket had room	
+297	@fontsource/pinyon-script	eligible	no bucket had room	
+298	@vuesion/storybook-theme-switcher	excluded	E3 fewer than two stable releases before the cutoff	
+299	@i18n-works/unplugin	excluded	E3 fewer than two stable releases before the cutoff	
+300	slick	eligible	no bucket had room	
+301	@opentui/core-win32-arm64	selected	0.8.0 -> 0.8.1	native
+302	multiple-redis	eligible	no bucket had room	
+303	postcss-prefix-custom-properties	excluded	E3 fewer than two stable releases before the cutoff	
+304	payload-plugin-widgets	eligible	no bucket had room	
+305	babel-plugin-webpack-loaders	eligible	no bucket had room	
+306	jslint	eligible	no bucket had room	
+307	westminster-svg	selected	1.1.2 -> 2.0.0	module-format,new-dependency
+308	@aws-cdk/aws-iot-alpha	excluded	E3 fewer than two stable releases before the cutoff	
+309	@node-loaders/resolve	selected	1.0.1 -> 2.0.0	new-dependency
+310	prettier-sql	eligible	no bucket had room	
+311	react-datawrapper-chart	eligible	no bucket had room	
+312	diff	eligible	no bucket had room	
+313	mobx-solid	eligible	no bucket had room	
+314	html-minifier	eligible	no bucket had room	
+315	@oxc-transform/binding-linux-s390x-gnu	eligible	no bucket had room	
+316	git-url-parse	eligible	no bucket had room	
+317	@d11/react-native-fast-image	eligible	no bucket had room	
+318	node-ts-cache	eligible	no bucket had room	
+319	@application-kit/typeorm	eligible	no bucket had room	
+320	levelrail-cli	eligible	no bucket had room	
+321	make-symlinks	eligible	no bucket had room	
+322	json2csv	excluded	E5 5.0.7 is deprecated	
+323	aws-cdk	excluded	E5 3.0.0 is deprecated	
+324	vertica	eligible	no bucket had room	
+325	@ladjs/graceful	eligible	no bucket had room	
+326	@telamonjs/queue	excluded	E3 fewer than two stable releases before the cutoff	
+327	@quartz-community/ox-hugo	eligible	no bucket had room	
+328	react-native-svg-icon	eligible	no bucket had room	
+329	@typesql/cli	eligible	no bucket had room	
+330	@dominevo/addon-mqtt-broker	excluded	E3 fewer than two stable releases before the cutoff	
+331	@mcp-z/email	eligible	no bucket had room	
+332	@neplex/vectorizer-wasm32-wasi	excluded	E3 fewer than two stable releases before the cutoff	
+333	ml-hash-table	selected	0.2.1 -> 1.0.0	module-format
+334	webix	eligible	no bucket had room	
+335	postinstall-bundle	eligible	no bucket had room	
+336	@nuxt/content	eligible	no bucket had room	
+337	@capgo/capacitor-audio-recorder	eligible	no bucket had room	
+338	@songkeys/nestjs-redis	selected	11.0.0 -> 12.0.0	module-format
+339	clear-safe-router	excluded	E3 fewer than two stable releases before the cutoff	
+340	wait-on	eligible	no bucket had room	
+341	dsh-developer-tools	excluded	E3 fewer than two stable releases before the cutoff	
+342	omerman-apollo-link-debounce	excluded	E3 fewer than two stable releases before the cutoff	
+343	@xdanangelxoqenpm/quo-tempora-praesentium	excluded	E3 fewer than two stable releases before the cutoff	
+344	sveaflet	eligible	no bucket had room	
+345	js-shortid	eligible	no bucket had room	
+346	graphile-history	eligible	no bucket had room	
+347	env-var	eligible	no bucket had room	
+348	is-regular-file	eligible	no bucket had room	
+349	installtime-audit	excluded	E3 fewer than two stable releases before the cutoff	
+350	react-echarts	eligible	no bucket had room	
+351	grunt-text-replace	eligible	no bucket had room	
+352	rollup-plugin-lib-style	eligible	no bucket had room	
+353	@native-bindings/imagemagick6	selected	1.1.22 -> 2.0.0	install-script
+354	rollup-plugin-screeps	eligible	no bucket had room	
+355	express-recaptcha	eligible	no bucket had room	
+356	@cosyte/mllp	eligible	no bucket had room	
+357	rough-viz	eligible	no bucket had room	
+358	ansi-colors	eligible	no bucket had room	
+359	react-focus-lock	eligible	no bucket had room	
+360	@firecrawl/anydoc-darwin-arm64	eligible	no bucket had room	
+361	remote-origin-url	eligible	no bucket had room	
+362	vite-awesome-svg-loader	eligible	no bucket had room	
+363	ngx-page-scroll-core	selected	16.0.0 -> 17.0.0	module-format
+364	astro-mermaid	eligible	no bucket had room	
+365	webpack-retry-chunk-load-plugin	eligible	no bucket had room	
+366	jest-dynamodb-local-docker	eligible	no bucket had room	
+367	gpu-time	eligible	no bucket had room	
+368	@nodable/compact-builder	eligible	no bucket had room	
+369	jest-extended	eligible	no bucket had room	
+370	string-hash	eligible	no bucket had room	
+371	antlr4	selected	4.13.1 -> 4.13.2	module-format
+372	@quiltdata/benchling-webhook	eligible	no bucket had room	
+373	@stdlib/napi-argv-int32	eligible	no bucket had room	
+374	@kaliber/firebase-queue	eligible	no bucket had room	
+375	list-to-array	eligible	no bucket had room	
+376	@azure/keyvault-secrets	eligible	no bucket had room	
+377	eslint-import-resolver-webpack	eligible	no bucket had room	
+378	media-query-parser	eligible	no bucket had room	
+379	color-harmony	eligible	no bucket had room	
+380	@capgo/background-geolocation	eligible	no bucket had room	
+381	aws-sdk-js-codemod	eligible	no bucket had room	
+382	mdast-util-mdx	selected	2.0.1 -> 3.0.0	module-format
+383	city-near-me	selected	1.0.0 -> 1.0.1	new-dependency
+384	postcss-px-to-viewport	eligible	no bucket had room	
+385	@browser-bunyan/console-formatted-stream	selected	1.6.4 -> 1.8.0	module-format
+386	electron-serve	eligible	no bucket had room	
+387	buffer-to-arraybuffer	eligible	no bucket had room	
+388	redis-leader	excluded	E3 fewer than two stable releases before the cutoff	
+389	highlight-words	eligible	no bucket had room	
+390	tiny-uid	eligible	no bucket had room	
+391	csvtojson	eligible	no bucket had room	
+392	sql-formatter-plus	eligible	no bucket had room	
+393	native-reg	selected	1.1.0 -> 1.1.1	install-script
+394	@webext-core/isolated-element	eligible	no bucket had room	
+395	@animotion/motion	eligible	no bucket had room	
+396	deploy-aws-s3-cloudfront	eligible	no bucket had room	
+397	@dogsbay/minja	excluded	E3 fewer than two stable releases before the cutoff	
+398	rollup-plugin-transform-tagged-template	eligible	no bucket had room	
+399	postcss-modules-parser	eligible	no bucket had room	
+400	@wdio/visual-service	eligible	no bucket had room	
+401	@thi.ng/random	eligible	no bucket had room	
+402	@ajhgwdjnpm/quas-perferendis-velit	excluded	E3 fewer than two stable releases before the cutoff	
+403	prettier-plugin-sfmc	eligible	no bucket had room	
+404	@fontsource-variable/readex-pro	eligible	no bucket had room	
+405	@fontsource/kalam	eligible	no bucket had room	
+406	@bettertui/core-win32-x64	excluded	E3 fewer than two stable releases before the cutoff	
+407	@enonic/fnv-plus	excluded	E3 fewer than two stable releases before the cutoff	
+408	dockerfile-utils	eligible	no bucket had room	
+409	rollup-plugin-cleaner	eligible	no bucket had room	
+410	@zoom-image/svelte	eligible	no bucket had room	
+411	jira2md	eligible	no bucket had room	
+412	@graphysdk/geom-lollipop	excluded	E3 fewer than two stable releases before the cutoff	
+413	@coinbase/coinbase-cli	selected	0.0.10 -> 0.0.11	install-script
+414	email-regex-safe	eligible	no bucket had room	
+415	@minecraft-docker/mcctl	eligible	no bucket had room	
+416	build-arch	excluded	E3 fewer than two stable releases before the cutoff	
+417	human-format	eligible	no bucket had room	
+418	@nagatatz/rescript-vitest	eligible	no bucket had room	
+419	handlebars-helpers	eligible	no bucket had room	
+420	@ng-web-apis/screen-orientation	eligible	no bucket had room	
+421	@sp-api-sdk/reports-api-2021-06-30	eligible	no bucket had room	
+422	spinnies	eligible	no bucket had room	
+423	@oh-my-pi/pi-utils	eligible	no bucket had room	
+424	@effect/sql-sqlite-react-native	eligible	no bucket had room	
+425	sha256	eligible	no bucket had room	
+426	@fontsource/urbanist	eligible	no bucket had room	
+427	is-typed-array	eligible	no bucket had room	
+428	graphql-upload-minimal	eligible	no bucket had room	
+429	@lottiefiles/lottie-player	eligible	no bucket had room	
+430	wild-wild-parser	eligible	no bucket had room	
+431	short-unique-id	eligible	no bucket had room	
+432	react-style-proptype	eligible	no bucket had room	
+433	js-yaml-source-map	eligible	no bucket had room	
+434	frb	eligible	no bucket had room	
+435	jsonpath-rfc9535	eligible	no bucket had room	
+436	error-symbol	excluded	E3 fewer than two stable releases before the cutoff	
+437	quiet-grunt	eligible	no bucket had room	
+438	array-bounds	eligible	no bucket had room	
+439	msw	eligible	no bucket had room	
+440	@videojs/xhr	eligible	no bucket had room	
+441	pad-stream	selected	3.0.0 -> 4.0.0	new-dependency
+442	oxc-parser	eligible	no bucket had room	
+443	json-schema-deref-sync	eligible	no bucket had room	
+444	@franciscosolis/braces	eligible	no bucket had room	
+445	@ruvector/ruqu-wasm	eligible	no bucket had room	
+446	json-templater	eligible	no bucket had room	
+447	@odczynflnpm/nulla-laborum-molestiae	excluded	E3 fewer than two stable releases before the cutoff	
+448	@polymer/iron-iconset	eligible	no bucket had room	
+449	vite-plugin-fantasticon	eligible	no bucket had room	
+450	@namesmt/utils	eligible	no bucket had room	
+451	@simov/deep-extend	excluded	E3 fewer than two stable releases before the cutoff	
+452	@stdlib/utils-eval	eligible	no bucket had room	
+453	clojure-polycall	excluded	E3 fewer than two stable releases before the cutoff	
+454	vue-inbrowser-compiler-independent-utils	eligible	no bucket had room	
+455	fastify-tsconfig	eligible	no bucket had room	
+456	@capacitor/google-maps	eligible	no bucket had room	
+457	@ffmpeg-installer/darwin-x64	selected	4.0.6 -> 4.1.0	install-script
+458	phosphor-icons-astro	excluded	E3 fewer than two stable releases before the cutoff	
+459	pdf-annotate.js	excluded	E3 fewer than two stable releases before the cutoff	
+460	@draftable/compare-api	eligible	no bucket had room	
+461	@okta/okta-angular	eligible	no bucket had room	
+462	@aws-blocks/bb-data	eligible	no bucket had room	
+463	@stdlib/array-int32	eligible	no bucket had room	
+464	@unpic/react	eligible	no bucket had room	
+465	@blazediff/ssim	eligible	no bucket had room	
+466	@templatical/ai-kit	eligible	no bucket had room	
+467	ngx-slick-carousel	eligible	no bucket had room	
+468	express-zod-api	eligible	no bucket had room	
+469	@mocky-balboa/client	eligible	no bucket had room	
+470	strip-color	excluded	E3 fewer than two stable releases before the cutoff	
+471	node-simple-router	eligible	no bucket had room	
+472	@tony.ganchev/eslint-plugin-header	eligible	no bucket had room	
+473	d3-scale-chromatic	eligible	no bucket had room	
+474	notion-to-md	eligible	no bucket had room	
+475	@mdit-vue/plugin-sfc	eligible	no bucket had room	
+476	haxe-polycall	excluded	E3 fewer than two stable releases before the cutoff	
+477	semantic-release-docker-gitlab-ci	eligible	no bucket had room	
+478	@appium/support	eligible	no bucket had room	
+479	babel-plugin-react-native-classname-to-style	eligible	no bucket had room	
+480	rollup-plugin-userscript	eligible	no bucket had room	
+481	@capgo/capacitor-health	eligible	no bucket had room	
+482	@stdlib/utils-library-manifest	eligible	no bucket had room	
+483	tspec	eligible	no bucket had room	
+484	@crustjs/prompts	eligible	no bucket had room	
+485	@vertesia/jst	eligible	no bucket had room	
+486	pdf-to-text	eligible	no bucket had room	
+487	safebuild	eligible	no bucket had room	
+488	@soda-gql/typegen	eligible	no bucket had room	
+489	blueimp-file-upload	eligible	no bucket had room	
+490	google-spanner-migrations-runner	eligible	no bucket had room	
+491	create-react-prime	selected	4.10.0 -> 4.11.0	new-dependency
+492	@vendure/cli	eligible	no bucket had room	
+493	env-dot-prop	eligible	no bucket had room	
+494	markdown-to-slack-blocks	eligible	no bucket had room	
+495	baqend	eligible	no bucket had room	
+496	rollup-plugin-local-resolve	eligible	no bucket had room	
+497	@audio/decode-mp3	eligible	no bucket had room	
+498	@lingui/metro-transformer	eligible	no bucket had room	
+499	@verdaccio/loaders	eligible	no bucket had room	
+500	bili-context-evict	excluded	E3 fewer than two stable releases before the cutoff	
+501	@ctrlpanel/pbkdf2	excluded	E3 fewer than two stable releases before the cutoff	
+502	handlebars-template-loader	eligible	no bucket had room	
+503	eslint-plugin-react-hooks-extra	eligible	no bucket had room	
+504	storybook-addon-angular-router	eligible	no bucket had room	
+505	snapdragon-util	eligible	no bucket had room	
+506	grunt-include-replace	eligible	no bucket had room	
+507	node-napi	eligible	no bucket had room	
+508	@legioncli/cli-linux-x64-baseline	eligible	no bucket had room	
+509	mm_mysql	selected	2.5.6 -> 2.5.7	new-dependency
+510	@sentry/capacitor	selected	4.4.0 -> 4.5.0	install-script
+511	rollup-plugin-drupal-sdc-generator	eligible	no bucket had room	
+512	boneyard-js	eligible	no bucket had room	
+513	nexid	eligible	no bucket had room	
+514	iobroker.lovelace	eligible	no bucket had room	
+515	watchify-middleware	eligible	no bucket had room	
+516	fast-rle	eligible	no bucket had room	
+517	gettodaysdate	eligible	no bucket had room	
+518	@remcovaes/web-test-runner-vite-plugin	eligible	no bucket had room	
+519	@tsparticles/plugin-emitters-shape-polygon	eligible	no bucket had room	
+520	babel-watch	eligible	no bucket had room	
+521	storyboard-core	eligible	no bucket had room	
+522	@pothos/plugin-dataloader	eligible	no bucket had room	
+523	@fontsource-variable/quicksand	eligible	no bucket had room	
+524	@solana-programs/mpl-bubblegum	eligible	no bucket had room	
+525	react-router-with-props	eligible	no bucket had room	
+526	@aws-solutions-constructs/aws-route53-alb	eligible	no bucket had room	
+527	moment-twitter	excluded	E3 fewer than two stable releases before the cutoff	
+528	spamc	eligible	no bucket had room	
+529	@noxhsxrk/crewtier	excluded	E3 fewer than two stable releases before the cutoff	
+530	centrifuge	eligible	no bucket had room	
+531	hologit	eligible	no bucket had room	
+532	@json2csv/node	eligible	no bucket had room	
+533	@fontsource/dancing-script	eligible	no bucket had room	
+534	@stdlib/ndarray-base-dtype-alignment	eligible	no bucket had room	
+535	ethjs-schema	eligible	no bucket had room	
+536	yo	selected	7.0.0 -> 7.0.1	install-script
+537	nodeify-fetch	selected	3.0.0 -> 3.1.0	new-dependency
+538	@goldstack/template-sqs	eligible	no bucket had room	
+539	swiftly	eligible	no bucket had room	
+540	strip-shebang	selected	1.0.2 -> 2.0.0	module-format
+541	@gqlkit-ts/cli	eligible	no bucket had room	
+542	colorparsley	eligible	no bucket had room	
+543	jsonpathly	eligible	no bucket had room	
+544	apollo-link-timeout	eligible	no bucket had room	
+545	@template-tools/template-sync	eligible	no bucket had room	
+546	iso-base	eligible	no bucket had room	
+547	nativewind	eligible	no bucket had room	
+548	@stdlib/assert-is-regexp-string	eligible	no bucket had room	
+549	@fontsource/bungee	eligible	no bucket had room	
+550	@opendata-ai/openchart-engine	eligible	no bucket had room	
+551	@thepocman/gantt-task-react	eligible	no bucket had room	
+552	fastparse	eligible	no bucket had room	
+553	@toondepauw/node-zstd-linux-arm64-musl	eligible	no bucket had room	
+554	@thymian/plugin-websocket-proxy	eligible	no bucket had room	
+555	postext-cli	eligible	no bucket had room	
+556	rollup-obfuscator	eligible	no bucket had room	
+557	@vingle/bmp-js	eligible	no bucket had room	
+558	@hansenexus/nextup	eligible	no bucket had room	
+559	@zocks-communications/metrics-service-client-sdk-js	selected	2.0.1 -> 2.0.2	new-dependency
+560	html-comment-regex	eligible	no bucket had room	
+561	@nest-middlewares/cookie-parser	eligible	no bucket had room	
+562	twemoji	eligible	no bucket had room	
+563	serve-droid	excluded	E3 fewer than two stable releases before the cutoff	
+564	@cfaester/enzyme-adapter-react-18	selected	0.7.1 -> 0.8.0	new-dependency
+565	queue-typed	eligible	no bucket had room	
+566	rests	eligible	no bucket had room	
+567	@capgo/capacitor-file-compressor	eligible	no bucket had room	
+568	postcss-jit-props	eligible	no bucket had room	
+569	@hapi/formula	eligible	no bucket had room	
+570	vfile-sort	eligible	no bucket had room	
+571	bundle-stats-webpack-plugin	eligible	no bucket had room	
+572	postcss-inherit	eligible	no bucket had room	
+573	@alwatr/logger	eligible	no bucket had room	
+574	gulp-front-matter	selected	1.2.3 -> 1.3.0	new-dependency
+575	nightwind	eligible	no bucket had room	
+576	@oras-project/oci-client	excluded	E3 fewer than two stable releases before the cutoff	
+577	@alienplatform/sdk	eligible	no bucket had room	
+578	compress-brotli	eligible	no bucket had room	
+579	gitignore-parser	eligible	no bucket had room	
+580	@welldone-software/babel-plugin-react-add-test-id	eligible	no bucket had room	
+581	@thi.ng/rstream-log	eligible	no bucket had room	
+582	react-virtualized-auto-sizer	eligible	no bucket had room	
+583	hchs-vue-charts	eligible	no bucket had room	
+584	@syncedstore/svelte	eligible	no bucket had room	
+585	oas-validator	eligible	no bucket had room	
+586	@agent-link/server	eligible	no bucket had room	
+587	@caffeineai/bindgen	eligible	no bucket had room	
+588	@testcontainers/hivemq	eligible	no bucket had room	
+589	lognographer	eligible	no bucket had room	
+590	@walletconnect/jsonrpc-utils	eligible	no bucket had room	
+591	honey-charts	eligible	no bucket had room	
+592	feather-route-matcher	eligible	no bucket had room	
+593	@takazudo/zfb-md-wasm	eligible	no bucket had room	
+594	@cypress/schematic	eligible	no bucket had room	
+595	@weapp-vite/qr	eligible	no bucket had room	
+596	node-http-server	eligible	no bucket had room	
+597	@xstate/vue	eligible	no bucket had room	
+598	svelte-fragment-component	eligible	no bucket had room	
+599	inline-source-map-comment	eligible	no bucket had room	
+600	@angular/material	eligible	no bucket had room	
+601	bisect	eligible	no bucket had room	
+602	@graphql-yoga/logger	eligible	no bucket had room	
+603	gulp-compile-handlebars	eligible	no bucket had room	
+604	typanic	eligible	no bucket had room	
+605	@walletconnect/http-connection	eligible	no bucket had room	
+606	@tanstack/solid-pacer	eligible	no bucket had room	
+607	rollup-plugin-shebang-bin	eligible	no bucket had room	
+608	bump-cli	eligible	no bucket had room	
+609	filefy	eligible	no bucket had room	
+610	@verbatra/cli	eligible	no bucket had room	
+611	@capacitor-community/device	eligible	no bucket had room	
+612	@spfn/core	excluded	E3 fewer than two stable releases before the cutoff	
+613	sjcl-aws	eligible	no bucket had room	
+614	@convex-dev/auth	excluded	E5 0.0.96 is deprecated	
+615	@untitled-theme/icons-react	eligible	no bucket had room	
+616	@detools/vue-form	eligible	no bucket had room	
+617	@verdaccio/auth	eligible	no bucket had room	
+618	@platformatic/openapi-schema-validator	excluded	E3 fewer than two stable releases before the cutoff	
+619	commondir	eligible	no bucket had room	
+620	request-debug	eligible	no bucket had room	
+621	agera	eligible	no bucket had room	
+622	@beads/bd	selected	1.3.1 -> 1.3.2	install-script
+623	container-info	eligible	no bucket had room	
+624	@wterm/core	eligible	no bucket had room	
+625	ts-enum-util	eligible	no bucket had room	
+626	@angular-builders/custom-webpack	eligible	no bucket had room	
+627	jwk-allowed-algorithms	excluded	E3 fewer than two stable releases before the cutoff	
+628	to-words	eligible	no bucket had room	
+629	@velocious/testing	eligible	no bucket had room	
+630	@fontsource-variable/host-grotesk	eligible	no bucket had room	
+631	shelving	eligible	no bucket had room	
+632	@logtail/core	eligible	no bucket had room	
+633	grunt-sass-globbing	eligible	no bucket had room	
+634	presidium-websocket	eligible	no bucket had room	
+635	@ember-intl/lint	eligible	no bucket had room	
+636	strapi-sdk-js	eligible	no bucket had room	
+637	eslint-plugin-barrel-files	eligible	no bucket had room	
+638	edge-lexer	eligible	no bucket had room	
+639	@csstools/postcss-media-queries-aspect-ratio-number-values	eligible	no bucket had room	
+640	gulp-is-binary	eligible	no bucket had room	
+641	@quillforms/blocklib-date-block	eligible	no bucket had room	
+642	hyperquest	eligible	no bucket had room	
+643	eslint-plugin-mdx	eligible	no bucket had room	
+644	@tanstack/ai-client	eligible	no bucket had room	
+645	@daybrush/rollup-plugin-prototype-minify	eligible	no bucket had room	
+646	babelsheet2-reader	eligible	no bucket had room	
+647	node-cpu-count	eligible	no bucket had room	
+648	bkit	eligible	no bucket had room	
+649	postcss-urlrebase	eligible	no bucket had room	
+650	eslint-plugin-json-schema-validator	eligible	no bucket had room	
+651	sc-codec-min-bin	eligible	no bucket had room	
+652	@fadeltd/devtools-core	eligible	no bucket had room	
+653	@asteasolutions/zod-to-openapi	eligible	no bucket had room	
+654	postgrejs	eligible	no bucket had room	
+655	postinstall-pack	eligible	no bucket had room	
+656	vue-virtual-scroll-list	eligible	no bucket had room	
+657	openfig-core	eligible	no bucket had room	
+658	@napi-rs/magic-string-darwin-x64	eligible	no bucket had room	
+659	@teambit/legacy-bit-id	eligible	no bucket had room	
+660	mdast-util-toc	eligible	no bucket had room	
+661	@workflow-worlds/redis	eligible	no bucket had room	
+662	react-dvd-screensaver	eligible	no bucket had room	
+663	@csstools/postcss-property-rule-prelude-list	eligible	no bucket had room	
+664	@vizejs/native-darwin-arm64	eligible	no bucket had room	
+665	node-git-current-branch	eligible	no bucket had room	
+666	sarvam-conv-ai-sdk	eligible	no bucket had room	
+667	line-stream	eligible	no bucket had room	
+668	mongoose-beautiful-unique-validation	eligible	no bucket had room	
+669	@janus-mcp/converter	selected	1.2.4 -> 1.2.5	install-script
+670	winston-transport-browserconsole	eligible	no bucket had room	
+671	neon	eligible	no bucket had room	
+672	@reckona/mreact-router-native	eligible	no bucket had room	
+673	electron-router-dom	eligible	no bucket had room	
+674	node-status	eligible	no bucket had room	
+675	knex	excluded	E1 development corpus	
+676	@gluestack-ui/actionsheet	eligible	no bucket had room	
+677	@rhea-finance/cross-chain-aggregation-dex	eligible	no bucket had room	
+678	win-7zip	eligible	no bucket had room	
+679	@anaralabs/lector	eligible	no bucket had room	
+680	@mrfentmen/ev-charger-install-mcp	excluded	E3 fewer than two stable releases before the cutoff	
+681	skipper	eligible	no bucket had room	
+682	angular-fusioncharts	eligible	no bucket had room	
+683	@stencil-community/unplugin-stencil	eligible	no bucket had room	
+684	@aws-amplify/graphql-generator	eligible	no bucket had room	
+685	@web/storybook-framework-web-components	eligible	no bucket had room	
+686	agent-session-pack	eligible	no bucket had room	
+687	@univerjs-pro/slides-chart-ui	eligible	no bucket had room	
+688	@pixi/colord	eligible	no bucket had room	
+689	querymen	eligible	no bucket had room	
+690	default-user-agent	eligible	no bucket had room	
+691	crypto-randomuuid	excluded	E3 fewer than two stable releases before the cutoff	
+692	@xmpp/stream-features	eligible	no bucket had room	
+693	trakt.tv-matcher	eligible	no bucket had room	
+694	mergician	eligible	no bucket had room	
+695	rc-util	eligible	no bucket had room	
+696	@noble/hashes	eligible	no bucket had room	
+697	djpereira-postinstall-build	excluded	E3 fewer than two stable releases before the cutoff	
+698	@paypal/sdk-constants	eligible	no bucket had room	
+699	eslint-plugin-better-max-params	eligible	no bucket had room	
+700	dota2-minimap-hero-sprites	eligible	no bucket had room	
+701	wasm-imagemagick	eligible	no bucket had room	
+702	@capgo/capacitor-persistent-account	eligible	no bucket had room	
+703	css-color-converter	eligible	no bucket had room	
+704	node-diff3	eligible	no bucket had room	
+705	@daybrush/utils	eligible	no bucket had room	
+706	moment-recur	eligible	no bucket had room	
+707	@kocal/friendly-errors-webpack-plugin	excluded	E3 fewer than two stable releases before the cutoff	
+708	@responsive-email/react-email	eligible	no bucket had room	
+709	@tanstack/angular-query	excluded	E3 fewer than two stable releases before the cutoff	
+710	@chimp-labs/keel-alchemy	excluded	E3 fewer than two stable releases before the cutoff	
+711	@optique/run	eligible	no bucket had room	
+712	tcomb-validation	eligible	no bucket had room	
+713	@unavatar/core	eligible	no bucket had room	
+714	@stacksjs/validation	eligible	no bucket had room	
+715	@skolacode/calendar-js	eligible	no bucket had room	
+716	markdown-with-front-matter-loader	excluded	E3 fewer than two stable releases before the cutoff	
+717	nightingale-levels	eligible	no bucket had room	
+718	react-textarea-autosize	eligible	no bucket had room	
+719	react-keybinding-component	eligible	no bucket had room	
+720	shopify-session-refresh-lock	excluded	E3 fewer than two stable releases before the cutoff	
+721	@fontsource/karla	eligible	no bucket had room	
+722	@pexis/jobs	excluded	E3 fewer than two stable releases before the cutoff	
+723	@typesql/pg	eligible	no bucket had room	
+724	n	eligible	no bucket had room	
+725	@svgdotjs/svg.js	eligible	no bucket had room	
+726	@cyclonedx/webpack-plugin	eligible	no bucket had room	
+727	dockerode	eligible	no bucket had room	
+728	graphql-relational-schema-transformer	eligible	no bucket had room	
+729	jsox	eligible	no bucket had room	
+730	email-validator	eligible	no bucket had room	
+731	codeceptjs	eligible	no bucket had room	
+732	mocha-ctrf-json-reporter	eligible	no bucket had room	
+733	is-binary-buffer	eligible	no bucket had room	
+734	middy-middleware-jwt-auth	eligible	no bucket had room	
+735	dotenv-parse-variables	eligible	no bucket had room	
+736	@capacitor-community/stripe-terminal	eligible	no bucket had room	
+737	@sakuli/plugin-validator-linux	eligible	no bucket had room	
+738	logstash-client	eligible	no bucket had room	
+739	@denolint/libdenolint-win32-x64-msvc	eligible	no bucket had room	
+740	@nanostores/logger	eligible	no bucket had room	
+741	is-bmp	eligible	no bucket had room	
+742	@tanstack/router-valibot-adapter	eligible	no bucket had room	
+743	material-icons-subset	eligible	no bucket had room	
+744	bunyan-rotating-file-stream	eligible	no bucket had room	
+745	@fastify/websocket	eligible	no bucket had room	
+746	@antelopejs/tooling-configs	eligible	no bucket had room	
+747	knex-types	eligible	no bucket had room	
+748	prefix-style	eligible	no bucket had room	
+749	@ag-grid-enterprise/viewport-row-model	eligible	no bucket had room	
+750	@exodus/zod	eligible	no bucket had room	
+751	@aws/dynamodb-batch-iterator	eligible	no bucket had room	
+752	@vuepress/plugin-git	excluded	E3 fewer than two stable releases before the cutoff	
+753	@ffprobe-installer/linux-ia32	selected	5.1.0 -> 5.2.0	install-script
+754	lerp	eligible	no bucket had room	
+755	@hey-api/spec-types	eligible	no bucket had room	
+756	aiterm-mcp	eligible	no bucket had room	
+757	@livechat/customer-auth	eligible	no bucket had room	
+758	cipher-kit	eligible	no bucket had room	
+759	@apollo/composition	eligible	no bucket had room	
+760	zod-express-middleware	eligible	no bucket had room	
+761	@webpieces/bunyan	eligible	no bucket had room	
+762	@neplex/vectorizer-win32-ia32-msvc	eligible	no bucket had room	
+763	@xynogen/pix-runtime	eligible	no bucket had room	
+764	websocket	eligible	no bucket had room	
+765	basex-encoder	eligible	no bucket had room	
+766	@capacitor/browser	eligible	no bucket had room	
+767	webpack-hot-middleware	eligible	no bucket had room	
+768	crypto-sha	eligible	no bucket had room	
+769	react-pdf-highlighter	eligible	no bucket had room	
+770	is-png	eligible	no bucket had room	
+771	@seydx/node-av-ffmpeg-linux-x64	excluded	E3 fewer than two stable releases before the cutoff	
+772	@directus/schema-builder	eligible	no bucket had room	
+773	@cloudflare/opaque-ts	eligible	no bucket had room	
+774	gulp-replace-task	eligible	no bucket had room	
+775	testcontainers	eligible	no bucket had room	
+776	eslint-config-standard-jsx	eligible	no bucket had room	
+777	node-red-node-email	selected	5.2.4 -> 5.2.5	bundled
+778	@capgo/capacitor-flash	eligible	no bucket had room	
+779	@tsparticles/interaction-external-parallax	eligible	no bucket had room	
+780	jbinary	eligible	no bucket had room	
+781	jsmodbus	eligible	no bucket had room	
+782	@swc/cli	eligible	no bucket had room	
+783	@amritk/lint	eligible	no bucket had room	
+784	webpack-stream	eligible	no bucket had room	
+785	@absolutejs/queue-postgres	eligible	no bucket had room	
+786	velocity-animate	eligible	no bucket had room	
+787	global-const	eligible	no bucket had room	
+788	@assistant-ui/react-streamdown	eligible	no bucket had room	
+789	tailwindcss-box-shadow	eligible	no bucket had room	
+790	react-redux-firebase	eligible	no bucket had room	
+791	graphql-language-service	eligible	no bucket had room	
+792	isostring	excluded	E3 fewer than two stable releases before the cutoff	
+793	lognow	eligible	no bucket had room	
+794	nestjs-mailgun	eligible	no bucket had room	
+795	boats	eligible	no bucket had room	
+796	@effect/sql-sqlite-node	eligible	no bucket had room	
+797	@turnkey/webauthn-stamper	eligible	no bucket had room	
+798	express-prettify	eligible	no bucket had room	
+799	@nova-odm/marshaller	eligible	no bucket had room	
+800	@applitools/spec-driver-playwright	eligible	no bucket had room	
+801	datamatrix-svg-ts	eligible	no bucket had room	
+802	@vaadin/vaadin-template-renderer	eligible	no bucket had room	
+803	@kitbag/router	eligible	no bucket had room	
+804	@powerlines/plugin-babel	eligible	no bucket had room	
+805	@react-native-vector-icons/fontawesome-common	eligible	no bucket had room	
+806	@linaria/core	eligible	no bucket had room	
+807	vant	eligible	no bucket had room	
+808	react-resource-router	eligible	no bucket had room	
+809	@zedux/atoms	eligible	no bucket had room	
+810	tangerine	eligible	no bucket had room	
+811	@vue-macros/hoist-static	eligible	no bucket had room	
+812	@glyphlang/darwin-arm64	eligible	no bucket had room	
+813	@hbasanjideh/quill-better-table-plus	excluded	E3 fewer than two stable releases before the cutoff	
+814	@fontsource/vazirmatn	eligible	no bucket had room	
+815	processout	eligible	no bucket had room	
+816	rollup-plugin-html	eligible	no bucket had room	
+817	jasypt	eligible	no bucket had room	
+818	@veramo/utils	eligible	no bucket had room	
+819	@stdlib/assert-is-arraybuffer	eligible	no bucket had room	
+820	css	eligible	no bucket had room	
+821	@audio/decode-mod	excluded	E3 fewer than two stable releases before the cutoff	
+822	postcss-assets	eligible	no bucket had room	
+823	multiline-ts	selected	4.0.0 -> 4.0.1	install-script
+824	ioredis-conn-pool	eligible	no bucket had room	
+825	file-stream-rotator	eligible	no bucket had room	
+826	html-webpack-inject-attributes-plugin	eligible	no bucket had room	
+827	favloader	eligible	no bucket had room	
+828	yagisan-reports	excluded	E3 fewer than two stable releases before the cutoff	
+829	create-test-server	eligible	no bucket had room	
+830	web-doc	eligible	no bucket had room	
+831	@remixicon/vue	eligible	no bucket had room	
+832	@financial-times/o3-foundation	eligible	no bucket had room	
+833	docxodus	eligible	no bucket had room	
+834	parse-latin	eligible	no bucket had room	
+835	@grpc-web/middleware	eligible	no bucket had room	
+836	@babel/helper-globals	eligible	no bucket had room	
+837	@samva/cli	eligible	no bucket had room	
+838	@jaredwray/mockhttp	eligible	no bucket had room	
+839	deep-chat	excluded	E5 9.0.114 is deprecated	
+840	generate-changelog	eligible	no bucket had room	
+841	trustpkg	excluded	E3 fewer than two stable releases before the cutoff	
+842	@scritto/core	excluded	E3 fewer than two stable releases before the cutoff	
+843	lerna-alias	eligible	no bucket had room	
+844	@trivago/prettier-plugin-sort-imports	eligible	no bucket had room	
+845	@accounts/types	eligible	no bucket had room	
+846	html-inline-css-webpack-plugin	eligible	no bucket had room	
+847	react-smooth	eligible	no bucket had room	
+848	@templatical/import-html	eligible	no bucket had room	
+849	@hapi/basic	eligible	no bucket had room	
+850	bech32	eligible	no bucket had room	
+851	cli-boxes	eligible	no bucket had room	
+852	@thingd/sdk	eligible	no bucket had room	
+853	@pnpm/installing.deps-installer	eligible	no bucket had room	
+854	@ojiepermana/angular	eligible	no bucket had room	
+855	@chouquette/gleam	selected	1.18.1 -> 1.19.0	install-script
+856	react-native-snap-carousel	eligible	no bucket had room	
+857	express-http-context2	eligible	no bucket had room	
+858	ember-intl	eligible	no bucket had room	
+859	@goodtools/wiregasm	eligible	no bucket had room	
+860	@primeui/chart-core	eligible	no bucket had room	
+861	@napi-rs/magic-string-win32-ia32-msvc	eligible	no bucket had room	
+862	@procedures/peer	eligible	no bucket had room	
+863	metalsmith	eligible	no bucket had room	
+864	@putout/plugin-docker	eligible	no bucket had room	
+865	@consent-kit/schema	excluded	E3 fewer than two stable releases before the cutoff	
+866	storybook-addon-playwright	eligible	no bucket had room	
+867	flru	eligible	no bucket had room	
+868	@orkestrel/middleware	eligible	no bucket had room	
+869	@fontsource/itim	eligible	no bucket had room	
+870	rioterm	eligible	no bucket had room	
+871	@derodero24/comprs	eligible	no bucket had room	
+872	@assemblyscript/loader	eligible	no bucket had room	
+873	cache-manager-mongodb	eligible	no bucket had room	
+874	colors-option	eligible	no bucket had room	
+875	@deltabox/toolchain	eligible	no bucket had room	
+876	@lydev/el-get	excluded	E3 fewer than two stable releases before the cutoff	
+877	@graphql-yoga/nestjs-federation	eligible	no bucket had room	
+878	@testcontainers/mongodb	eligible	no bucket had room	
+879	angular-filter	eligible	no bucket had room	
+880	@gympass/yoga-icons	eligible	no bucket had room	
+881	emailreplyparser	eligible	no bucket had room	
+882	@minko-fe/postcss-pxtoviewport	eligible	no bucket had room	
+883	supports-hyperlinks	eligible	no bucket had room	
+884	assemble-streams	eligible	no bucket had room	
+885	next-international	eligible	no bucket had room	
+886	eslint-plugin-no-constructor-bind	eligible	no bucket had room	
+887	node-install-release	eligible	no bucket had room	
+888	vue-ts-types	eligible	no bucket had room	
+889	flatten-obj	eligible	no bucket had room	
+890	@nanalabs/sajam	eligible	no bucket had room	
+891	autodetect-decoder-stream	eligible	no bucket had room	
+892	webpack-config-single-spa-react	eligible	no bucket had room	
+893	linkify-plugin-hashtag	eligible	no bucket had room	
+894	yaml-boost	eligible	no bucket had room	
+895	oracle-sql-parser	eligible	no bucket had room	
+896	@fontsource/public-sans	eligible	no bucket had room	
+897	@libp2p/keychain	eligible	no bucket had room	
+898	react-minimal-pie-chart	eligible	no bucket had room	
+899	@volter/world-host	eligible	no bucket had room	
+900	country-state-picker	eligible	no bucket had room	
+901	react-native-svg-web	eligible	no bucket had room	
+902	@open-policy-agent/opa-wasm	eligible	no bucket had room	
+903	zod-i18n-map	eligible	no bucket had room	
+904	sort-css-media-queries	eligible	no bucket had room	
+905	@bepack/cli	excluded	E3 fewer than two stable releases before the cutoff	
+906	winston-slack-webhook-transport	eligible	no bucket had room	
+907	@arr/every	eligible	no bucket had room	
+908	active-table	eligible	no bucket had room	
+909	@swc/core-win32-ia32-msvc	eligible	no bucket had room	
+910	@plumile/router	eligible	no bucket had room	
+911	@xml-tools/validation	eligible	no bucket had room	
+912	@shellscape/lilconfig	eligible	no bucket had room	
+913	@briancullen/aws-textract-parser	excluded	E3 fewer than two stable releases before the cutoff	
+914	opentakeoff-mcp	eligible	no bucket had room	
+915	@stdlib/assert-is-collection	eligible	no bucket had room	
+916	@phantomcodes/cli	excluded	E5 1.2.1 is deprecated	
+917	compute-dims	eligible	no bucket had room	
+918	@gjsify/workspace	eligible	no bucket had room	
+919	@scalar/rust-fmt	eligible	no bucket had room	
+920	@univerjs-pro/bases-ui	eligible	no bucket had room	
+921	generator-ng-fullstack	eligible	no bucket had room	
+922	vitest-preview	eligible	no bucket had room	
+923	@fontsource-variable/public-sans	eligible	no bucket had room	
+924	@primeuix/styles	eligible	no bucket had room	
+925	ansi-styles	excluded	E1 development corpus	
+926	postcss-html	eligible	no bucket had room	
+927	keybase-ecurve	eligible	no bucket had room	
+928	@ryniaubenpm/sunt-cupiditate-natus	excluded	E3 fewer than two stable releases before the cutoff	
+929	@timmo001/effect-ha	eligible	no bucket had room	
+930	@date-io/luxon	eligible	no bucket had room	
+931	taskbar-progress	eligible	no bucket had room	
+932	hashy	eligible	no bucket had room	
+933	seamlock-linux-x64	excluded	E3 fewer than two stable releases before the cutoff	
+934	promise-batcher	eligible	no bucket had room	
+935	markdown-it-theme	eligible	no bucket had room	
+936	@documenso/skia-canvas	excluded	E3 fewer than two stable releases before the cutoff	
+937	antd-img-crop	eligible	no bucket had room	
+938	magic-bytes.js	eligible	no bucket had room	
+939	@waldbaer/node-red-persistent-values	eligible	no bucket had room	
+940	@freeappstore/sdk	eligible	no bucket had room	
+941	eslint-plugin-no-instanceof	eligible	no bucket had room	
+942	formsy-react	eligible	no bucket had room	
+943	lz4-wasm	eligible	no bucket had room	
+944	@aminekun90/ngx-toast	eligible	no bucket had room	
+945	react-native-mmkv-storage	eligible	no bucket had room	
+946	webpack-addons	eligible	no bucket had room	
+947	@dethcrypto/eth-sdk	eligible	no bucket had room	
+948	mcp-email	eligible	no bucket had room	
+949	react-icons-picker	eligible	no bucket had room	
+950	@faulty/ts-docs-loader	eligible	no bucket had room	
+951	@bun-win32/shell32	eligible	no bucket had room	
+952	@joint/router-avoid	eligible	no bucket had room	
+953	remark-parse-no-trim	excluded	E3 fewer than two stable releases before the cutoff	
+954	@chainsafe/blst-linux-x64-gnu	eligible	no bucket had room	
+955	rxfire	eligible	no bucket had room	
+956	mapbox-to-css-font	eligible	no bucket had room	
+957	vault-cortex	eligible	no bucket had room	
+958	@capawesome/capacitor-posthog	eligible	no bucket had room	
+959	@cleanor/mcp	eligible	no bucket had room	
+960	cloudflare-to-claude-fix	eligible	no bucket had room	
+961	@unifold/headless-react	eligible	no bucket had room	
+962	underscore	excluded	E1 development corpus	
+963	@discourse/jpeg	excluded	E3 fewer than two stable releases before the cutoff	
+964	@bemedev/dev-utils	eligible	no bucket had room	
+965	@fontsource/merriweather	eligible	no bucket had room	
+966	@salesforce/eslint-plugin-aura	eligible	no bucket had room	
+967	@stdlib/assert-tools-array-like-function	eligible	no bucket had room	
+968	salvatore	eligible	no bucket had room	
+969	@gnoom/gnoom	eligible	no bucket had room	
+970	koa-cache-control	eligible	no bucket had room	
+971	@rive-app/react-native	eligible	no bucket had room	
+972	@opentelemetry/instrumentation-aws-sdk	eligible	no bucket had room	
+973	colorizr	eligible	no bucket had room	
+974	write-file-queue	eligible	no bucket had room	
+975	folder-walker	eligible	no bucket had room	
+976	pretty-date	eligible	no bucket had room	
+977	@assurly/scanner-core	eligible	no bucket had room	
+978	@shopify/shopify-app-session-storage-kv	eligible	no bucket had room	
+979	@verdaccio/file-locking	eligible	no bucket had room	
+980	@apollo/persisted-query-lists	eligible	no bucket had room	
+981	openai-oxide-darwin-arm64	eligible	no bucket had room	
+982	bar-horizontal	eligible	no bucket had room	
+983	@nativescript-community/additween	eligible	no bucket had room	
+984	socket.io	excluded	E1 development corpus	
+985	@antora/logger	eligible	no bucket had room	
+986	@mermaid-js/parser	eligible	no bucket had room	
+987	@vercel/agent-eval	eligible	no bucket had room	
+988	@tolgee/react	eligible	no bucket had room	
+989	react-datetime-picker	eligible	no bucket had room	
+990	deterministic-json	eligible	no bucket had room	
+991	prettier-plugin-sql	eligible	no bucket had room	
+992	@yelo/rollup-node-external	eligible	no bucket had room	
+993	next-intl-split	eligible	no bucket had room	
+994	fontverter	eligible	no bucket had room	
+995	array-filter	eligible	no bucket had room	
+996	@chainsafe/blst-linux-x64-musl	eligible	no bucket had room	
+997	simplified-mojang-jsons	excluded	E5 0.0.9 is deprecated	
+998	@expressive/inspect	eligible	no bucket had room	
+999	react-native-svg-charts-updated-peers	excluded	E3 fewer than two stable releases before the cutoff	
+1000	json-crawl	eligible	no bucket had room	
+1001	@oras-project/oci-client-linux-s390x-gnu	excluded	E3 fewer than two stable releases before the cutoff	
+1002	memoizesync	eligible	no bucket had room	
+1003	@antv/f-react	eligible	no bucket had room	
+1004	@passcod/faith-linux-arm64-musl	eligible	no bucket had room	
+1005	@storybook/addon-styling-webpack	eligible	no bucket had room	
+1006	@objectstack/service-cluster-redis	eligible	no bucket had room	
+1007	@tsed/platform-http	eligible	no bucket had room	
+1008	stream-read-all	eligible	no bucket had room	
+1009	@edium/halifax	eligible	no bucket had room	
+1010	safe-flat	eligible	no bucket had room	
+1011	@yzfe/vue3-svgicon	eligible	no bucket had room	
+1012	@magento/pwa-buildpack	eligible	no bucket had room	
+1013	@event-nest/core	eligible	no bucket had room	
+1014	resolve-options	eligible	no bucket had room	
+1015	@querysheriff/sqltags	excluded	E3 fewer than two stable releases before the cutoff	
+1016	dripline	eligible	no bucket had room	
+1017	rc-config-loader	eligible	no bucket had room	
+1018	@always-further/npm-install-scripts-sim	excluded	E3 fewer than two stable releases before the cutoff	
+1019	ava	eligible	no bucket had room	
+1020	pgp-utils	eligible	no bucket had room	
+1021	json-cycle	eligible	no bucket had room	
+1022	postcss-font-magician	eligible	no bucket had room	
+1023	eslint-config-oclif	eligible	no bucket had room	
+1024	express-logging	eligible	no bucket had room	
+1025	async-queue-chain	eligible	no bucket had room	
+1026	@telperion/nest-pack	excluded	E3 fewer than two stable releases before the cutoff	
+1027	aurelia-fetch-client	eligible	no bucket had room	
+1028	@effect/sql-sqlite-wasm	eligible	no bucket had room	
+1029	@ryniaubenpm2/vel-molestiae-nobis	excluded	E3 fewer than two stable releases before the cutoff	
+1030	connect-favicons	eligible	no bucket had room	
+1031	moment-mini	eligible	no bucket had room	
+1032	@elysiajs/stream	eligible	no bucket had room	
+1033	dom-css	eligible	no bucket had room	
+1034	tiktok-live-api-sdk	eligible	no bucket had room	
+1035	robust-websocket	eligible	no bucket had room	
+1036	babel-plugin-convert-to-json	excluded	E3 fewer than two stable releases before the cutoff	
+1037	@bubkoo/tsconfig	eligible	no bucket had room	
+1038	locate-app	eligible	no bucket had room	
+1039	@alifd/babel-runtime-jsx-style-transform	excluded	E3 fewer than two stable releases before the cutoff	
+1040	@kizunajs/pgmq	excluded	E3 fewer than two stable releases before the cutoff	
+1041	binary-search-bounds	eligible	no bucket had room	
+1042	@tooark/chart	eligible	no bucket had room	
+1043	slice-stream	eligible	no bucket had room	
+1044	@adonisjs/websocket	eligible	no bucket had room	
+1045	toggle-array	eligible	no bucket had room	
+1046	react-viewer	eligible	no bucket had room	
+1047	storybook-addon-styled-component-theme	eligible	no bucket had room	
+1048	redux-async-initial-state	eligible	no bucket had room	
+1049	@openreplay/tracker-assist	eligible	no bucket had room	
+1050	@keboola/tailwind-config	eligible	no bucket had room	
+1051	express-flash	excluded	E3 fewer than two stable releases before the cutoff	
+1052	koa-etag	eligible	no bucket had room	
+1053	@allurereport/reader	eligible	no bucket had room	
+1054	croner	eligible	no bucket had room	
+1055	graphql-cli	eligible	no bucket had room	
+1056	react-icons-sprite	eligible	no bucket had room	
+1057	graphql-bigint	excluded	E3 fewer than two stable releases before the cutoff	
+1058	idgen	eligible	no bucket had room	
+1059	stemmer	eligible	no bucket had room	
+1060	express-state	eligible	no bucket had room	
+1061	@fontsource/sacramento	eligible	no bucket had room	
+1062	copy-template-dir	eligible	no bucket had room	
+1063	gatsby-plugin-algolia	eligible	no bucket had room	
+1064	react-svg-piechart	eligible	no bucket had room	
+1065	@graphql-authz/core	eligible	no bucket had room	
+1066	chat	eligible	no bucket had room	
+1067	nestjs-auditlog	eligible	no bucket had room	
+1068	@agm/core	eligible	no bucket had room	
+1069	eslint-plugin-import-lite	eligible	no bucket had room	
+1070	@xeplr/actions	eligible	no bucket had room	
+1071	bunqueue	eligible	no bucket had room	
+1072	calmrun	excluded	E3 fewer than two stable releases before the cutoff	
+1073	@bettertui/core-linux-arm64-gnu	excluded	E3 fewer than two stable releases before the cutoff	
+1074	sqlite3-parser	eligible	no bucket had room	
+1075	eslint-plugin-react-perf	eligible	no bucket had room	
+1076	@abp/datatables.net-bs5	eligible	no bucket had room	
+1077	inversify-express-utils	eligible	no bucket had room	
+1078	@redis/time-series	eligible	no bucket had room	
+1079	cloud-pine	eligible	no bucket had room	
+1080	postcss-attribute-case-insensitive	eligible	no bucket had room	
+1081	@lunariajs/core	eligible	no bucket had room	
+1082	groundmail-cli	eligible	no bucket had room	
+1083	omni-file	eligible	no bucket had room	
+1084	@exodus/bitcoinjs	eligible	no bucket had room	
+1085	rollbar	eligible	no bucket had room	
+1086	pdfjs	eligible	no bucket had room	
+1087	@dominevo/addon-matter-broker	excluded	E3 fewer than two stable releases before the cutoff	
+1088	tz-local-date	eligible	no bucket had room	
+1089	sequential-guid	excluded	E3 fewer than two stable releases before the cutoff	
+1090	@smartlyio/oats-runtime	eligible	no bucket had room	
+1091	@orchidjs/unicode-variants	eligible	no bucket had room	
+1092	medium-zoom	eligible	no bucket had room	
+1093	@istanbuljs/nyc-config-babel	eligible	no bucket had room	
+1094	postcss-custom-media	eligible	no bucket had room	
+1095	@magidoc/plugin-query-generator	eligible	no bucket had room	
+1096	path-exists	excluded	E1 development corpus	
+1097	axios-ntlm	eligible	no bucket had room	
+1098	nest-commander	eligible	no bucket had room	
+1099	redash-mcp	eligible	no bucket had room	
+1100	@rustors/node	excluded	E3 fewer than two stable releases before the cutoff	
+1101	connect-header	eligible	no bucket had room	
+1102	js-string-compression	excluded	E3 fewer than two stable releases before the cutoff	
+1103	@cinfinit/hookflow	eligible	no bucket had room	
+1104	is-invalid-path	eligible	no bucket had room	
+1105	escape-html-template-tag	eligible	no bucket had room	
+1106	xdg-portable	eligible	no bucket had room	
+1107	vue-range-component-fixed	excluded	E3 fewer than two stable releases before the cutoff	
+1108	@keyvhq/core	eligible	no bucket had room	
+1109	dom-to-image-more	eligible	no bucket had room	
+1110	@ag-grid-enterprise/side-bar	eligible	no bucket had room	
+1111	@swc-node/sourcemap-support	eligible	no bucket had room	
+1112	react-native-lightbox-v2	eligible	no bucket had room	
+1113	read-yaml-file	eligible	no bucket had room	
+1114	better-auth-localization	eligible	no bucket had room	
+1115	tmux-weblink	eligible	no bucket had room	
+1116	@smui/top-app-bar	eligible	no bucket had room	
+1117	vitest-auto-spy	eligible	no bucket had room	
+1118	nodepyx	eligible	no bucket had room	
+1119	vue-datepicker-next	eligible	no bucket had room	
+1120	@graphql-markdown/docusaurus	eligible	no bucket had room	
+1121	@eik/rollup-plugin	eligible	no bucket had room	
+1122	@react-native-vector-icons/icomoon	eligible	no bucket had room	
+1123	@stripe/sync-engine	eligible	no bucket had room	
+1124	any	eligible	no bucket had room	
+1125	typeconv	eligible	no bucket had room	
+1126	react-fusioncharts	eligible	no bucket had room	
+1127	follow-redirects	eligible	no bucket had room	
+1128	grunt	eligible	no bucket had room	
+1129	tsnite	eligible	no bucket had room	
+1130	aws-sdk-client-mock	eligible	no bucket had room	
+1131	parted	eligible	no bucket had room	
+1132	svgo-loader	eligible	no bucket had room	
+1133	hex-opacity	eligible	no bucket had room	
+1134	@xstate/graph	eligible	no bucket had room	
+1135	parse-price	eligible	no bucket had room	
+1136	nanospinner	eligible	no bucket had room	
+1137	create-hash	eligible	no bucket had room	
+1138	uint-buffer	eligible	no bucket had room	
+1139	@crossbind/port-zstd-ios	excluded	E3 fewer than two stable releases before the cutoff	
+1140	@vtbag/element-crossing	eligible	no bucket had room	
+1141	binary-tree-typed	eligible	no bucket had room	
+1142	@aws-sdk/credential-provider-process	eligible	no bucket had room	
+1143	@fontsource/alegreya-sans	eligible	no bucket had room	
+1144	@antelopejs/interface-redis	eligible	no bucket had room	
+1145	warm-memory	excluded	E3 fewer than two stable releases before the cutoff	
+1146	@openspacelabs/react-native-zoomable-view	eligible	no bucket had room	
+1147	@nwire/auth-logto	eligible	no bucket had room	
+1148	@yzfe/svgicon-loader	eligible	no bucket had room	
+1149	@jimp/pngjs	excluded	E3 fewer than two stable releases before the cutoff	
+1150	pvtsutils	eligible	no bucket had room	
+1151	pagestate	eligible	no bucket had room	
+1152	handlebars-group-by	eligible	no bucket had room	
+1153	@fastify/jwt	eligible	no bucket had room	
+1154	@coolaj86/urequest	eligible	no bucket had room	
+1155	@pothos/plugin-zod	eligible	no bucket had room	
+1156	@guren/server	eligible	no bucket had room	
+1157	angular-split	eligible	no bucket had room	
+1158	use-reducer-logger	eligible	no bucket had room	
+1159	@pnpm/network.agent	eligible	no bucket had room	
+1160	@optique/logtape	eligible	no bucket had room	
+1161	@humanwhocodes/module-importer	eligible	no bucket had room	
+1162	eslint-config-sheriff	eligible	no bucket had room	
+1163	@vue-macros/reactivity-transform	eligible	no bucket had room	
+1164	rollup-plugin-es3	eligible	no bucket had room	
+1165	execall	eligible	no bucket had room	
+1166	@claude-flow/neural	eligible	no bucket had room	
+1167	bunyan-category	eligible	no bucket had room	
+1168	@ohos-ports/stdlib-napi	excluded	E3 fewer than two stable releases before the cutoff	
+1169	react-native-nitro-modules	eligible	no bucket had room	
+1170	vue-plyr	eligible	no bucket had room	
+1171	@scalar/sveltekit	eligible	no bucket had room	
+1172	schm-mongo	eligible	no bucket had room	
+1173	json-duplicate-key-handle	excluded	E3 fewer than two stable releases before the cutoff	
+1174	ignore-walk	eligible	no bucket had room	
+1175	registry-auth-token	eligible	no bucket had room	
+1176	@giteeteam/picomatch	excluded	E3 fewer than two stable releases before the cutoff	
+1177	@oat-sa/rollup-plugin-wildcard-external	eligible	no bucket had room	
+1178	suffix-thumb	eligible	no bucket had room	
+1179	@thi.ng/tsne	eligible	no bucket had room	
+1180	@xmpp/stream-management	eligible	no bucket had room	
+1181	babel-plugin-bare-import-rewrite	eligible	no bucket had room	
+1182	@capgo/capacitor-neon	excluded	E3 fewer than two stable releases before the cutoff	
+1183	reghex	eligible	no bucket had room	
+1184	@enzedonline/quill-blot-formatter2	eligible	no bucket had room	
+1185	@socketlabs/email	eligible	no bucket had room	
+1186	@rsvelte/svelte-check	eligible	no bucket had room	
+1187	react-digraph	eligible	no bucket had room	
+1188	@rsvelte/fmt	eligible	no bucket had room	
+1189	@sathyendra/security-checker	eligible	no bucket had room	
+1190	@travetto/yaml	eligible	no bucket had room	
+1191	ember-qunit-nice-errors	eligible	no bucket had room	
+1192	@swc/core-linux-ppc64-gnu	eligible	no bucket had room	
+1193	@aws-amplify/amplify-frontend-ios	eligible	no bucket had room	
+1194	watr	eligible	no bucket had room	
+1195	sqs-consumer-v3	excluded	E3 fewer than two stable releases before the cutoff	
+1196	file-older-than	excluded	E3 fewer than two stable releases before the cutoff	
+1197	@tractorzoom/serverless-mysql-utils	eligible	no bucket had room	
+1198	esbuild-postcss	eligible	no bucket had room	
+1199	@rdfjs/to-ntriples	eligible	no bucket had room	
+1200	@rbalchii/native-atomizer	eligible	no bucket had room	
+1201	remark-lint-frontmatter-schema	eligible	no bucket had room	
+1202	cache-control-parser	eligible	no bucket had room	
+1203	datepair.js	eligible	no bucket had room	
+1204	password-prompt	eligible	no bucket had room	
+1205	@vue/cli-plugin-unit-jest	eligible	no bucket had room	
+1206	grunt-githooks	eligible	no bucket had room	
+1207	http-link-header	eligible	no bucket had room	
+1208	@clerc/plugin-completions	eligible	no bucket had room	
+1209	message-accumulator	eligible	no bucket had room	
+1210	@hi18n/tools-core	eligible	no bucket had room	
+1211	@effect/sql-mysql2	eligible	no bucket had room	
+1212	@csstools/postcss-exponential-functions	eligible	no bucket had room	
+1213	prompt-promise	eligible	no bucket had room	
+1214	flubber	eligible	no bucket had room	
+1215	detect-secrets	eligible	no bucket had room	
+1216	listify	eligible	no bucket had room	
+1217	ngx-currency	eligible	no bucket had room	
+1218	@bagatka/jwt	excluded	E3 fewer than two stable releases before the cutoff	
+1219	sha512	eligible	no bucket had room	
+1220	waterline	eligible	no bucket had room	
+1221	postcss-obfuscator	eligible	no bucket had room	
+1222	ruv-fann	excluded	E3 fewer than two stable releases before the cutoff	
+1223	@nest-middlewares/morgan	eligible	no bucket had room	
+1224	@cspell/dict-css	eligible	no bucket had room	
+1225	@jeanmajid/windows-keylistener	eligible	no bucket had room	
+1226	@hiseb/confetti	eligible	no bucket had room	
+1227	@midwayjs/jwt	eligible	no bucket had room	
+1228	@linaria/utils	eligible	no bucket had room	
+1229	git-commit-id	eligible	no bucket had room	
+1230	chalk-string	eligible	no bucket had room	
+1231	@ai-matrx/kit	eligible	no bucket had room	
+1232	z-ai-web-dev-sdk	eligible	no bucket had room	
+1233	@rollup/plugin-babel	eligible	no bucket had room	
+1234	bvaughn-enquirer	excluded	E3 fewer than two stable releases before the cutoff	
+1235	@stdlib/napi-argv-uint8array	eligible	no bucket had room	
+1236	@ffras4vnpm/deleniti-praesentium-magnam	excluded	E3 fewer than two stable releases before the cutoff	
+1237	retire	eligible	no bucket had room	
+1238	@strapi/pack-up	eligible	no bucket had room	
+1239	@context-chef/ai-sdk-middleware	eligible	no bucket had room	
+1240	@node-webrtc-rust/bindings-darwin-arm64	eligible	no bucket had room	
+1241	@syncular/testkit	eligible	no bucket had room	
+1242	multispinner	eligible	no bucket had room	
+1243	limixbot	excluded	E3 fewer than two stable releases before the cutoff	
+1244	@tsparticles/plugin-polygon-mask	eligible	no bucket had room	
+1245	fontawesome-svg-sprite-generator	eligible	no bucket had room	
+1246	is-git-ref-name-valid	excluded	E3 fewer than two stable releases before the cutoff	
+1247	@jellyfin/libass-wasm	eligible	no bucket had room	
+1248	skill-land	eligible	no bucket had room	
+1249	@alitajs/postcss-plugin-px2rem	excluded	E3 fewer than two stable releases before the cutoff	
+1250	@remix-run/static-middleware	eligible	no bucket had room	
+1251	@probe.gl/log	eligible	no bucket had room	
+1252	jsfe	eligible	no bucket had room	
+1253	postcss-increase-specificity	eligible	no bucket had room	
+1254	eslint-config-jquery	eligible	no bucket had room	
+1255	@stdlib/assert-has-iterator-symbol-support	eligible	no bucket had room	
+1256	json-to-zod	eligible	no bucket had room	
+1257	nodegit	eligible	no bucket had room	
+1258	grunt-prompt	eligible	no bucket had room	
+1259	@mui/x-date-pickers	eligible	no bucket had room	
+1260	mbox-reader	eligible	no bucket had room	
+1261	@jetbrains/postcss-require-hover	eligible	no bucket had room	
+1262	@ts-rest/core	eligible	no bucket had room	
+1263	@zodyac/mono-logger	excluded	E3 fewer than two stable releases before the cutoff	
+1264	@advanced-rest-client/uuid-generator	eligible	no bucket had room	
+1265	@capacitor/app-launcher	eligible	no bucket had room	
+1266	@multiformats/blake2	eligible	no bucket had room	
+1267	git-branch	eligible	no bucket had room	
+1268	express-ejs-layouts	eligible	no bucket had room	
+1269	@grafeo-db/js	eligible	no bucket had room	
+1270	outlook-email-parser	excluded	E3 fewer than two stable releases before the cutoff	
+1271	@stdlib/math-base-napi-quaternary	eligible	no bucket had room	
+1272	document-operations	eligible	no bucket had room	
+1273	@tanstack/react-router-with-db	excluded	E3 fewer than two stable releases before the cutoff	
+1274	core-types-graphql	eligible	no bucket had room	
+1275	element-ui	eligible	no bucket had room	
+1276	@xnah/mint	eligible	no bucket had room	
+1277	react-billboardjs	eligible	no bucket had room	
+1278	mammoth	eligible	no bucket had room	
+1279	flat-util	eligible	no bucket had room	
+1280	sqsd	eligible	no bucket had room	
+1281	rollup-plugin-graphql	eligible	no bucket had room	
+1282	@beemo/driver-babel	eligible	no bucket had room	
+1283	@jasminejs/reporters	eligible	no bucket had room	
+1284	dsh-dockerfile-check	excluded	E3 fewer than two stable releases before the cutoff	
+1285	npm-install-webpack-plugin	eligible	no bucket had room	
+1286	frisbee	eligible	no bucket had room	
+1287	yamlish	eligible	no bucket had room	
+1288	keypather	eligible	no bucket had room	
+1289	@unifold/connect-react	eligible	no bucket had room	
+1290	@formatjs/intl-durationformat	eligible	no bucket had room	
+1291	replace-last	eligible	no bucket had room	
+1292	mock-res	eligible	no bucket had room	
+1293	kuler	eligible	no bucket had room	
+1294	babel-plugin-annotate-pure-calls	eligible	no bucket had room	
+1295	remark-extract-frontmatter	eligible	no bucket had room	
+1296	@ap0nia/camaro	eligible	no bucket had room	
+1297	type-fest	excluded	E1 development corpus	
+1298	oxlint-plugin-eslint	eligible	no bucket had room	
+1299	uuid25	eligible	no bucket had room	
+1300	@awesome-cordova-plugins/sqlite	eligible	no bucket had room	
+1301	ndir	eligible	no bucket had room	
+1302	accessibility-developer-tools	eligible	no bucket had room	
+1303	@tanstack/svelte-virtual	eligible	no bucket had room	
+1304	trendline	eligible	no bucket had room	
+1305	ndarray-sort	eligible	no bucket had room	
+1306	issue-parser	eligible	no bucket had room	
+1307	style-inject	eligible	no bucket had room	
+1308	eslinter	eligible	no bucket had room	
+1309	filehound	eligible	no bucket had room	
+1310	@openclaw/gateway-protocol	eligible	no bucket had room	
+1311	hilvana	excluded	E3 fewer than two stable releases before the cutoff	
+1312	@dominevo/addon-export-alexa	excluded	E3 fewer than two stable releases before the cutoff	
+1313	@css-inline/css-inline-linux-x64-gnu	eligible	no bucket had room	
+1314	@oxlint/binding-win32-ia32-msvc	eligible	no bucket had room	
+1315	consolify	eligible	no bucket had room	
+1316	factory-bot	eligible	no bucket had room	
+1317	benny	eligible	no bucket had room	
+1318	noop-esm	eligible	no bucket had room	
+1319	postcss-discard-font-face	eligible	no bucket had room	
+1320	@accounter/green-invoice-graphql	eligible	no bucket had room	
+1321	@tanstack/db-ivm	eligible	no bucket had room	
+1322	@ruvector/rvf-node	eligible	no bucket had room	
+1323	@emeraldpay/hashicon-react	eligible	no bucket had room	
+1324	kwin-api	eligible	no bucket had room	
+1325	@meronex/icons	eligible	no bucket had room	
+1326	pkg-store	eligible	no bucket had room	
+1327	hsl-rgb	excluded	E3 fewer than two stable releases before the cutoff	
+1328	ep_hash_auth	eligible	no bucket had room	
+1329	dsh-caveman	eligible	no bucket had room	
+1330	@jsquash/jpeg	eligible	no bucket had room	
+1331	require-and-forget	eligible	no bucket had room	
+1332	pbkdf2-compat	eligible	no bucket had room	
+1333	@handsontable/spreadsheet-icons	eligible	no bucket had room	
+1334	jotai-immer	eligible	no bucket had room	
+1335	is-arrayish	eligible	no bucket had room	
+1336	@dominevo/nx-plugin	excluded	E3 fewer than two stable releases before the cutoff	
+1337	jwt-then	eligible	no bucket had room	
+1338	@pactor-app/vite-plugin	eligible	no bucket had room	
+1339	@node-webrtc-rust/bindings-linux-arm64-gnu	eligible	no bucket had room	
+1340	graphql	excluded	E1 development corpus	
+1341	motion-panels	eligible	no bucket had room	
+1342	@apollo/utils.stripsensitiveliterals	eligible	no bucket had room	
+1343	babel-plugin-transform-globals	excluded	E3 fewer than two stable releases before the cutoff	
+1344	class-utils	eligible	no bucket had room	
+1345	engine	eligible	no bucket had room	
+1346	@ryniaubenpm2/praesentium-unde-fugit	excluded	E3 fewer than two stable releases before the cutoff	
+1347	lru-native2	eligible	no bucket had room	
+1348	@neon/functions	eligible	no bucket had room	
+1349	pixl-server-storage	eligible	no bucket had room	
+1350	gitignore-reader-x	eligible	no bucket had room	
+1351	@tsparticles/plugin-motion	eligible	no bucket had room	
+1352	framework7-svelte	eligible	no bucket had room	
+1353	@eggjs/logrotator	eligible	no bucket had room	
+1354	jest-plugin-clock	eligible	no bucket had room	
+1355	arjson	eligible	no bucket had room	
+1356	@duskmoon-dev/el-chart	eligible	no bucket had room	
+1357	adler32-js	eligible	no bucket had room	
+1358	@ag-grid-enterprise/server-side-row-model	eligible	no bucket had room	
+1359	git-changed	eligible	no bucket had room	
+1360	@quick-tv/get	excluded	E3 fewer than two stable releases before the cutoff	
+1361	@vizejs/native-linux-arm64-musl	eligible	no bucket had room	
+1362	@node-webrtc-rust/bindings-darwin-x64	eligible	no bucket had room	
+1363	arabic-persian-reshaper	eligible	no bucket had room	
+1364	@stdlib/array-base-assert-is-accessor-array	eligible	no bucket had room	
+1365	eslint-plugin-etc	eligible	no bucket had room	
+1366	@healthcloudai/hc-sdk	eligible	no bucket had room	
+1367	css-vendor	eligible	no bucket had room	
+1368	vditor	eligible	no bucket had room	
+1369	@keyv/compress-gzip	eligible	no bucket had room	
+1370	@exortek/express-mongo-sanitize	eligible	no bucket had room	
+1371	flashwright-test	excluded	E3 fewer than two stable releases before the cutoff	
+1372	@bun-win32/oleacc	eligible	no bucket had room	
+1373	nhb-toolbox	eligible	no bucket had room	
+1374	storybook-css-modules	eligible	no bucket had room	
+1375	@krakenjs/jsx-pragmatic	eligible	no bucket had room	
+1376	@scalar/java-fmt	eligible	no bucket had room	
+1377	@rxap/nest-logger	eligible	no bucket had room	
+1378	rapidhash-js	eligible	no bucket had room	
+1379	@swc/html-win32-ia32-msvc	eligible	no bucket had room	
+1380	infinispan	eligible	no bucket had room	
+1381	react-tabs	eligible	no bucket had room	
+1382	@ioredis/commands	eligible	no bucket had room	
+1383	@react-pdf-viewer/page-navigation	eligible	no bucket had room	
+1384	string-natural-compare	eligible	no bucket had room	
+1385	@vercel/queue	eligible	no bucket had room	
+1386	amplify-container-hosting	eligible	no bucket had room	
+1387	array-uniq	eligible	no bucket had room	
+1388	grommet	eligible	no bucket had room	
+1389	@beehexa/hexasync-template-ide-mcp	eligible	no bucket had room	
+1390	textlint-tester	eligible	no bucket had room	
+1391	@csstools/utilities	eligible	no bucket had room	
+1392	gt-remark	eligible	no bucket had room	
+1393	dir-archiver	eligible	no bucket had room	
+1394	react-native-hash	eligible	no bucket had room	
+1395	@cometchat/chat-uikit-vue	eligible	no bucket had room	
+1396	gulp-watch-local-packages	eligible	no bucket had room	
+1397	@awesome-cordova-plugins/http	eligible	no bucket had room	
+1398	@vuepress/plugin-photo-swipe	excluded	E3 fewer than two stable releases before the cutoff	
+1399	d3-array	excluded	E1 development corpus	
+1400	@dataform/sqlx	eligible	no bucket had room	
+1401	@lostgradient/environmentalist	eligible	no bucket had room	
+1402	@southlane/cognito-jwt-verifier	eligible	no bucket had room	
+1403	nodemailer-fetch	eligible	no bucket had room	
+1404	@fastify/caching	eligible	no bucket had room	
+1405	@propelauth/react	eligible	no bucket had room	
+1406	koa-basic-auth	eligible	no bucket had room	
+1407	pino-colada	eligible	no bucket had room	
+1408	@fluent/syntax	eligible	no bucket had room	
+1409	@mobula_labs/sdk	eligible	no bucket had room	
+1410	kida	eligible	no bucket had room	
+1411	@pollyjs/node-server	eligible	no bucket had room	
+1412	trim-off-newlines	eligible	no bucket had room	
+1413	@orkestrel/router	eligible	no bucket had room	
+1414	ts-sql-query	eligible	no bucket had room	
+1415	gulp-sass-bulk-import	eligible	no bucket had room	
+1416	@discord-player/plugin-host	excluded	E3 fewer than two stable releases before the cutoff	
+1417	@bturkis/keygen	excluded	E3 fewer than two stable releases before the cutoff	
+1418	icon-composer-mcp	eligible	no bucket had room	
+1419	world_countries_lists	eligible	no bucket had room	
+1420	quico	eligible	no bucket had room	
+1421	@vue/reactivity-transform	eligible	no bucket had room	
+1422	get-imports	excluded	E3 fewer than two stable releases before the cutoff	
+1423	sveltekit-superforms	eligible	no bucket had room	
+1424	pdf-merger-js	eligible	no bucket had room	
+1425	@webext-core/fake-browser	eligible	no bucket had room	
+1426	@stacksjs/cloud	eligible	no bucket had room	
+1427	vite-plugin-csp-guard	eligible	no bucket had room	
+1428	memoizee	eligible	no bucket had room	
+1429	gt-react-native	eligible	no bucket had room	
+1430	jest-websocket-mock	eligible	no bucket had room	
+1431	@conversion-ai/md-to-react-email	excluded	E3 fewer than two stable releases before the cutoff	
+1432	@spryker/sql-parser-mistic	excluded	E3 fewer than two stable releases before the cutoff	
+1433	@capgo/capacitor-media-session	eligible	no bucket had room	
+1434	@crabas0npm/vitae-atque-placeat	excluded	E3 fewer than two stable releases before the cutoff	
+1435	write-json	eligible	no bucket had room	
+1436	@stdlib/assert-has-symbol-support	eligible	no bucket had room	
+1437	@xdanangelxoqenpm/odio-nobis-quae	excluded	E3 fewer than two stable releases before the cutoff	
+1438	resolve-accept-language	eligible	no bucket had room	
+1439	@fontsource/geist-mono	eligible	no bucket had room	
+1440	jju	eligible	no bucket had room	
+1441	eslint-plugin-json-format	eligible	no bucket had room	
+1442	@adatechnology/keycloak-jwt	eligible	no bucket had room	
+1443	glob-expand	eligible	no bucket had room	
+1444	flatten-vertex-data	eligible	no bucket had room	
+1445	@dominevo/addon-post-analysis	excluded	E3 fewer than two stable releases before the cutoff	
+1446	dsh-media-lens	eligible	no bucket had room	
+1447	semantic-release-npm-github-publish	eligible	no bucket had room	
+1448	@datastructures-js/queue	eligible	no bucket had room	
+1449	@ilovepdf/ilovepdf-nodejs	eligible	no bucket had room	
+1450	glogg	eligible	no bucket had room	
+1451	random-color	eligible	no bucket had room	
+1452	json-parse-helpfulerror	eligible	no bucket had room	
+1453	babel-plugin-remove-import-export	eligible	no bucket had room	
+1454	parser-front-matter	eligible	no bucket had room	
+1455	tpl-loader	eligible	no bucket had room	
+1456	@magidoc/plugin-reverse-schema-mapper	eligible	no bucket had room	
+1457	@compas/code-gen	eligible	no bucket had room	
+1458	svelte-i18n	eligible	no bucket had room	
+1459	@bun-win32/wininet	eligible	no bucket had room	
+1460	micromark-extension-math-extended	eligible	no bucket had room	
+1461	peaks-loop-workspace-runtime	excluded	E3 fewer than two stable releases before the cutoff	
+1462	babel-brunch	eligible	no bucket had room	
+1463	node-av-light	excluded	E3 fewer than two stable releases before the cutoff	
+1464	@stdlib/napi-create-complex-like	eligible	no bucket had room	
+1465	@nestjs/graphql	eligible	no bucket had room	
+1466	@lunora/container	excluded	E3 fewer than two stable releases before the cutoff	
+1467	uuid62	eligible	no bucket had room	
+1468	segment-matcher	eligible	no bucket had room	
+1469	@hapi/inert	eligible	no bucket had room	
+1470	@as-pect/core	eligible	no bucket had room	
+1471	@csstools/postcss-light-dark-function	eligible	no bucket had room	
+1472	redux-watch	eligible	no bucket had room	
+1473	allo-font	excluded	E3 fewer than two stable releases before the cutoff	
+1474	nylas	eligible	no bucket had room	
+1475	@oroinc/font-awesome	excluded	E3 fewer than two stable releases before the cutoff	
+1476	match-media-mock	eligible	no bucket had room	
+1477	@tiens.nguyen/gu-cli	excluded	E5 1.0.892 is deprecated	
+1478	kind-of	eligible	no bucket had room	
+1479	super-sitemap	eligible	no bucket had room	
+1480	svelte-radix	eligible	no bucket had room	
+1481	vite-plugin-v8-bytecode	eligible	no bucket had room	
+1482	@morpho-org/bull-board-api	eligible	no bucket had room	
+1483	@dominevo/addon-provider-unifi	excluded	E3 fewer than two stable releases before the cutoff	
+1484	postcss-modules-values-replace	eligible	no bucket had room	
+1485	glob-tree-list	eligible	no bucket had room	
+1486	prebuilt-bindings	eligible	no bucket had room	
+1487	split-file	eligible	no bucket had room	
+1488	postcss-strip-font-face	excluded	E3 fewer than two stable releases before the cutoff	
+1489	@graphiql/plugin-query-builder	excluded	E3 fewer than two stable releases before the cutoff	
+1490	@oh-my-pi/omptype	eligible	no bucket had room	
+1491	nftables-napi	eligible	no bucket had room	
+1492	@faire/mjml-react	eligible	no bucket had room	
+1493	svgfusion	eligible	no bucket had room	
+1494	ng-recaptcha	eligible	no bucket had room	
+1495	postcss-preset-mantine	eligible	no bucket had room	
+1496	date.js	eligible	no bucket had room	
+1497	@pngwasi/config-editor	excluded	E3 fewer than two stable releases before the cutoff	
+1498	properties-reader	eligible	no bucket had room	
+1499	temporal-fmt	eligible	no bucket had room	
+1500	memize	eligible	no bucket had room	
+1501	@salesforce/wire-service-jest-util	eligible	no bucket had room	
+1502	vite-plugin-tailwind-purgecss	eligible	no bucket had room	
+1503	koa-cash	eligible	no bucket had room	
+1504	xksuid	eligible	no bucket had room	
+1505	@adonisjs/redis	eligible	no bucket had room	
+1506	@bangdao-ai/acw-tools	eligible	no bucket had room	
+1507	validate.io-nonnegative-integer-array	eligible	no bucket had room	
+1508	@fluent/dom	eligible	no bucket had room	
+1509	postcss-color-rgba-fallback	eligible	no bucket had room	
+1510	re-resizable	eligible	no bucket had room	
+1511	@oxlint/binding-android-arm-eabi	eligible	no bucket had room	
+1512	@gabrielbav/dsh-code	excluded	E3 fewer than two stable releases before the cutoff	
+1513	qunit-dom	eligible	no bucket had room	
+1514	@stdlib/ndarray-base-dtype-char	eligible	no bucket had room	
+1515	@multiformats/murmur3	eligible	no bucket had room	
+1516	ng-inline-svg-2	eligible	no bucket had room	
+1517	@tsparticles/interaction-external-destroy	eligible	no bucket had room	
+1518	ngx-echarts	eligible	no bucket had room	
+1519	fx-runner	eligible	no bucket had room	
+1520	eslint-plugin-fp	eligible	no bucket had room	
+1521	@scalar/asyncapi-to-markdown	eligible	no bucket had room	
+1522	seamlock-darwin-arm64	excluded	E3 fewer than two stable releases before the cutoff	
+1523	@typestyles/rollup	eligible	no bucket had room	
+1524	@tsparticles/plugin-emitters-shape-square	eligible	no bucket had room	
+1525	postcss-modules-extract-imports	eligible	no bucket had room	
+1526	jalaliday	eligible	no bucket had room	
+1527	string-byte-length	eligible	no bucket had room	
+1528	@oh-my-pi/pi-tui	eligible	no bucket had room	
+1529	axios-logger	eligible	no bucket had room	
+1530	cnb	eligible	no bucket had room	
+1531	myzod	eligible	no bucket had room	
+1532	@anonymitybot/is-educational-email-domain	eligible	no bucket had room	
+1533	@seydx/node-av-ffmpeg-linux-x64-musl	excluded	E3 fewer than two stable releases before the cutoff	
+1534	sweet-scroll	eligible	no bucket had room	
+1535	@ninsei-labs/sdk	eligible	no bucket had room	
+1536	ejs	eligible	no bucket had room	
+1537	@stoplight/json-ref-resolver	eligible	no bucket had room	
+1538	@wemnyelezxnpm/asperiores-eveniet-perferendis	excluded	E3 fewer than two stable releases before the cutoff	
+1539	@markmend/parser	eligible	no bucket had room	
+1540	nest-winston	eligible	no bucket had room	
+1541	@saoviettest/eaque-eius-totam-veritatis	excluded	E3 fewer than two stable releases before the cutoff	
+1542	@n24q02m/email	eligible	no bucket had room	
+1543	pdf-oxide	eligible	no bucket had room	
+1544	@vendure/core	eligible	no bucket had room	
+1545	bindings-noderify-nodejs-mobile	eligible	no bucket had room	
+1546	@nestjs-redis/lock	eligible	no bucket had room	
+1547	socket.io-client-v2	excluded	E3 fewer than two stable releases before the cutoff	
+1548	rc-collapse	eligible	no bucket had room	
+1549	binutils64	eligible	no bucket had room	
+1550	@ocap/wallet	eligible	no bucket had room	
+1551	ip2region-ts	eligible	no bucket had room	
+1552	standard-http-error	eligible	no bucket had room	
+1553	@pnpm/create-cafs-store	eligible	no bucket had room	
+1554	@easy-cms/plugin-email	excluded	E3 fewer than two stable releases before the cutoff	
+1555	@grafserv/persisted	eligible	no bucket had room	
+1556	@felte/reporter-svelte	eligible	no bucket had room	
+1557	@amritk/yaml	eligible	no bucket had room	
+1558	nono-postinstall-test	eligible	no bucket had room	
+1559	highlightjs-curl	eligible	no bucket had room	
+1560	@neuroplastio/xterm-addon-hotty	eligible	no bucket had room	
+1561	atomic-counters	eligible	no bucket had room	
+1562	endian-toggle	excluded	E3 fewer than two stable releases before the cutoff	
+1563	aes-256-gcm	eligible	no bucket had room	
+1564	@neko-makura/railid-darwin-arm64	excluded	E3 fewer than two stable releases before the cutoff	
+1565	babel-plugin-ignore-html-and-css-imports	eligible	no bucket had room	
+1566	webpack-5-chain	eligible	no bucket had room	
+1567	react-native-image-colors	eligible	no bucket had room	
+1568	@fougere/state-cookie	excluded	E3 fewer than two stable releases before the cutoff	
+1569	term-canvas	eligible	no bucket had room	
+1570	aws-react-icons	eligible	no bucket had room	
+1571	@csstools/postcss-rewrite-url	eligible	no bucket had room	
+1572	@ngxs/websocket-plugin	eligible	no bucket had room	
+1573	commitplease	eligible	no bucket had room	
+1574	prebuild-webpack-plugin	eligible	no bucket had room	
+1575	@openai/codex-sdk	eligible	no bucket had room	
+1576	imagemin-optipng	eligible	no bucket had room	
+1577	@standard-server/fastify	eligible	no bucket had room	
+1578	@tsoa/runtime	eligible	no bucket had room	
+1579	noop-tag	eligible	no bucket had room	
+1580	@uiw/react-color	eligible	no bucket had room	
+1581	serverless-api-gateway-caching	eligible	no bucket had room	
+1582	@pepperize/cdk-organizations	selected	0.7.987 -> 0.7.988	bundled
+1583	@stdlib/assert-is-node-stream-like	eligible	no bucket had room	
+1584	@carlosv2/glue	eligible	no bucket had room	
+1585	u-node	eligible	no bucket had room	
+1586	daybrush-jsdoc-template	eligible	no bucket had room	
+1587	diy-log	eligible	no bucket had room	
+1588	@diffusion-studio/ffmpeg-js	eligible	no bucket had room	
+1589	@market-chart/i18n	excluded	E3 fewer than two stable releases before the cutoff	
+1590	@legendapp/list	eligible	no bucket had room	
+1591	mongo-sanitizer	eligible	no bucket had room	
+1592	@mft/eslint-config-momentumft	eligible	no bucket had room	
+1593	@florentine-ai/api	eligible	no bucket had room	
+1594	array-next	excluded	E3 fewer than two stable releases before the cutoff	
+1595	@osdlc/config-layers	eligible	no bucket had room	
+1596	fluent-logger	eligible	no bucket had room	
+1597	lightstreamer-client-web	eligible	no bucket had room	
+1598	@ateliercartographie/geoarrow-deck-stream	eligible	no bucket had room	
+1599	@moxy/next-router-scroll	eligible	no bucket had room	
+1600	fd	eligible	no bucket had room	
+1601	redux-electron-store	eligible	no bucket had room	
+1602	ywasm	eligible	no bucket had room	
+1603	sinon-chai	eligible	no bucket had room	
+1604	@sipemu/ggplot-rs	excluded	E3 fewer than two stable releases before the cutoff	
+1605	oauth2orize-jwt-bearer	eligible	no bucket had room	
+1606	ts-directly	eligible	no bucket had room	
+1607	@wasm-fmt/mago_fmt	eligible	no bucket had room	
+1608	arr-flatten	eligible	no bucket had room	
+1609	ow	eligible	no bucket had room	
+1610	rollup-plugin-glslify	eligible	no bucket had room	
+1611	@csstools/color-helpers	eligible	no bucket had room	
+1612	node-media-server	eligible	no bucket had room	
+1613	angular-simple-logger	eligible	no bucket had room	
+1614	passport-yandex	excluded	E5 0.0.5 is deprecated	
+1615	posthtml-postcss-merge-longhand	eligible	no bucket had room	
+1616	@testcontainers/elasticsearch	eligible	no bucket had room	
+1617	@promakeai/orm	eligible	no bucket had room	
+1618	postcss-unique-selectors	eligible	no bucket had room	
+1619	storybook-branch-switcher	eligible	no bucket had room	
+1620	gulp-sftp	eligible	no bucket had room	
+1621	@opendata-ai/openchart-core	eligible	no bucket had room	
+1622	cq-websocket	eligible	no bucket had room	
+1623	@weapp-vite/ast	eligible	no bucket had room	
+1624	herb	eligible	no bucket had room	
+1625	fa2svg	eligible	no bucket had room	
+1626	@workskills/getskill	eligible	no bucket had room	
+1627	localized-countries-states	eligible	no bucket had room	
+1628	@ng-web-apis/resize-observer	eligible	no bucket had room	
+1629	@adonisjs/logger	eligible	no bucket had room	
+1630	@oxc-transform/binding-linux-arm-gnueabihf	eligible	no bucket had room	
+1631	amplify-python-function-template-provider	eligible	no bucket had room	
+1632	acorn-to-esprima	eligible	no bucket had room	
+1633	gulp-size	eligible	no bucket had room	
+1634	stealthy-require	eligible	no bucket had room	
+1635	@chat-adapter/state-pg	eligible	no bucket had room	
+1636	@tanstack/router-core	eligible	no bucket had room	
+1637	is-email-maybe	eligible	no bucket had room	
+1638	array-find-index	eligible	no bucket had room	
+1639	acho	eligible	no bucket had room	
+1640	@happyvertical/logger	eligible	no bucket had room	
+1641	befly-admin-ui	eligible	no bucket had room	
+1642	@tanstack/directive-functions-plugin	eligible	no bucket had room	
+1643	strapi-plugin-magic-link-v5	eligible	no bucket had room	
+1644	@visulima/cerebro	eligible	no bucket had room	
+1645	@convex-dev/action-cache	eligible	no bucket had room	
+1646	@anansi/babel-preset	eligible	no bucket had room	
+1647	@realtimex/node-llama-cpp	eligible	no bucket had room	
+1648	get-view	eligible	no bucket had room	
+1649	@audio/decode-opus	eligible	no bucket had room	
+1650	@visactor/react-vchart	eligible	no bucket had room	
+1651	mongoose-uuid2	eligible	no bucket had room	
+1652	postcss-variables-prefixer	eligible	no bucket had room	
+1653	postcss-for	eligible	no bucket had room	
+1654	quote-stream	eligible	no bucket had room	
+1655	broccoli-postcss-single	eligible	no bucket had room	
+1656	iso8601-js-period	eligible	no bucket had room	
+1657	normalize-node-version	eligible	no bucket had room	
+1658	cabin	eligible	no bucket had room	
+1659	heic-to	eligible	no bucket had room	
+1660	bun-install	eligible	no bucket had room	
+1661	@moq/qmux	eligible	no bucket had room	
+1662	@sprightgames/spyglass	eligible	no bucket had room	
+1663	react-scrollable-anchor	eligible	no bucket had room	
+1664	@danieldietrich/copy	eligible	no bucket had room	
+1665	@kubb/plugin-zod	eligible	no bucket had room	
+1666	remove-bom-stream	eligible	no bucket had room	
+1667	parse-key	eligible	no bucket had room	
+1668	croppie	eligible	no bucket had room	
+1669	@dazl/color-scheme	eligible	no bucket had room	
+1670	node-jq	eligible	no bucket had room	
+1671	@market-chart/datafeed	excluded	E3 fewer than two stable releases before the cutoff	
+1672	discord-player	eligible	no bucket had room	
+1673	@gitbutler/svelte-comment-injector	eligible	no bucket had room	
+1674	nestjs-i18n	eligible	no bucket had room	
+1675	n2words	eligible	no bucket had room	
+1676	@dianemo/backend-redis	eligible	no bucket had room	
+1677	git-http-backend	eligible	no bucket had room	
+1678	auditok-webrtcvad	excluded	E3 fewer than two stable releases before the cutoff	
+1679	mocha-chai-jest-snapshot	eligible	no bucket had room	
+1680	@relayfile/adapter-docker-hub	eligible	no bucket had room	
+1681	@faqir-ui/vue	eligible	no bucket had room	
+1682	@ohos-ports/discordjs-opus	excluded	E3 fewer than two stable releases before the cutoff	
+1683	@nut-tree-fork/libnut	eligible	no bucket had room	
+1684	@metascrub/core	excluded	E3 fewer than two stable releases before the cutoff	
+1685	@asamuzakjp/nwsapi	eligible	no bucket had room	
+1686	@quasar/cli	eligible	no bucket had room	
+1687	@storybook/nextjs	eligible	no bucket had room	
+1688	file-server	eligible	no bucket had room	
+1689	eslint-plugin-xss	eligible	no bucket had room	
+1690	question-store	eligible	no bucket had room	
+1691	pino-arborsculpture	eligible	no bucket had room	
+1692	@gjsify/rolldown-plugin-solid	eligible	no bucket had room	
+1693	@blueprintjs/datetime2	eligible	no bucket had room	
+1694	@pnpm/config.deps-installer	eligible	no bucket had room	
+1695	@ohos-ports/lydell-node-pty	excluded	E3 fewer than two stable releases before the cutoff	
+1696	@quartz-community/bases-page	eligible	no bucket had room	
+1697	eslint-rule-docs	eligible	no bucket had room	
+1698	react-native-image-progress	eligible	no bucket had room	
+1699	router-dom	eligible	no bucket had room	
+1700	@lomray/react-mobx-manager	eligible	no bucket had room	
+1701	@sanity/ui	eligible	no bucket had room	
+1702	@scalar/api-client-react	eligible	no bucket had room	
+1703	async.queue	eligible	no bucket had room	
+1704	@atomist/sdm-pack-docker	eligible	no bucket had room	
+1705	@bobyzgirlllnpm/veniam-dolorum-deserunt	excluded	E3 fewer than two stable releases before the cutoff	
+1706	@open-cr-agent/vcs-local	eligible	no bucket had room	
+1707	ics	eligible	no bucket had room	
+1708	ansicolor	eligible	no bucket had room	
+1709	d3-ease	eligible	no bucket had room	
+1710	micromark-util-decode-string	eligible	no bucket had room	
+1711	@stdlib/array-base-setter	eligible	no bucket had room	
+1712	@musistudio/claude-code-router	eligible	no bucket had room	
+1713	@evolu/sqlite-wasm	excluded	E3 fewer than two stable releases before the cutoff	
+1714	@wroud/di	eligible	no bucket had room	
+1715	@sylphx/synth-yaml	eligible	no bucket had room	
+1716	fraction.js	excluded	E1 development corpus	
+1717	simple-forking	eligible	no bucket had room	
+1718	@motionscript/charts	excluded	E3 fewer than two stable releases before the cutoff	
+1719	micromark-extension-gfm-footnote	eligible	no bucket had room	
+1720	@vikejs/express	eligible	no bucket had room	
+1721	@signpdf/placeholder-pdfkit	eligible	no bucket had room	
+1722	@hasna/emails	eligible	no bucket had room	
+1723	@opentui/core-win32-x64	eligible	no bucket had room	
+1724	tinyspy	eligible	no bucket had room	
+1725	ant-design-vue	eligible	no bucket had room	
+1726	@react-native-vector-icons/fontawesome-pro-regular	eligible	no bucket had room	
+1727	translate	eligible	no bucket had room	
+1728	@vue/compiler-ssr	eligible	no bucket had room	
+1729	@thi.ng/bencode	eligible	no bucket had room	
+1730	reactor	eligible	no bucket had room	
+1731	ngx-cleave-directive	eligible	no bucket had room	
+1732	twoslash-vue	eligible	no bucket had room	
+1733	@kaynooo/utils	eligible	no bucket had room	
+1734	@flisk-sh/flisk	eligible	no bucket had room	
+1735	@libredb/libredb	eligible	no bucket had room	
+1736	oc-template-esm-compiler	eligible	no bucket had room	
+1737	@pan-stack/cli	eligible	no bucket had room	
+1738	@stll/fuzzy-search	eligible	no bucket had room	
+1739	piral-redux	eligible	no bucket had room	
+1740	cryptography	eligible	no bucket had room	
+1741	date-recur	eligible	no bucket had room	
+1742	ts-mysql-migrate	eligible	no bucket had room	
+1743	ampersand-dom-bindings	eligible	no bucket had room	
+1744	odds-api-mcp-server	eligible	no bucket had room	
+1745	micromark-extension-math	eligible	no bucket had room	
+1746	jquery.flowchart	eligible	no bucket had room	
+1747	@mailsac/api	eligible	no bucket had room	
+1748	@isograph/babel-plugin	eligible	no bucket had room	
+1749	glob-option-error	eligible	no bucket had room	
+1750	@fontsource/material-symbols-outlined	eligible	no bucket had room	
+1751	websocket-stream	eligible	no bucket had room	
+1752	@allurereport/plugin-csv	eligible	no bucket had room	
+1753	react-vis	eligible	no bucket had room	
+1754	riot	eligible	no bucket had room	
+1755	drizzle-seed	eligible	no bucket had room	
+1756	@d-beloved/safe-sweep	excluded	E3 fewer than two stable releases before the cutoff	
+1757	@elementor/oidc-auth	eligible	no bucket had room	
+1758	@cleocode/git-shim	eligible	no bucket had room	
+1759	aws-s3-mcp	eligible	no bucket had room	
+1760	marked-terminal-renderer	eligible	no bucket had room	
+1761	@terreno/api	eligible	no bucket had room	
+1762	@asterql/sync	eligible	no bucket had room	
+1763	navigation-ponyfill	eligible	no bucket had room	
+1764	@kepler.gl/effects	eligible	no bucket had room	
+1765	@pulumi/synced-folder	eligible	no bucket had room	
+1766	csscolorparser	eligible	no bucket had room	
+1767	@offload-run/sdk	eligible	no bucket had room	
+1768	sonic-boom	eligible	no bucket had room	
+1769	@shopify/eslint-plugin	eligible	no bucket had room	
+1770	@oxog/authkeeper	excluded	E3 fewer than two stable releases before the cutoff	
+1771	sinon-express-mock	eligible	no bucket had room	
+1772	@ddd-ts-kit/winston	eligible	no bucket had room	
+1773	valtio	eligible	no bucket had room	
+1774	@typeix/logger	eligible	no bucket had room	
+1775	eslint-filtered-fix	eligible	no bucket had room	
+1776	mockdate	eligible	no bucket had room	
+1777	@remix-run/async-context-middleware	eligible	no bucket had room	
+1778	@middle-management/pglite-pg-adapter	eligible	no bucket had room	
+1779	@jitl/opentui-core-linux-x64	eligible	no bucket had room	
+1780	web-rsync	excluded	E3 fewer than two stable releases before the cutoff	
+1781	inject-body-webpack-plugin	eligible	no bucket had room	
+1782	@stdlib/assert-is-typed-array-like	eligible	no bucket had room	
+1783	@tanstack/react-router-ssr-query	eligible	no bucket had room	
+1784	@html-eslint/eslint-plugin	eligible	no bucket had room	
+1785	@verdigris/adonis-compression	excluded	E3 fewer than two stable releases before the cutoff	
+1786	hono	excluded	E1 development corpus	
+1787	topological-scheduler	eligible	no bucket had room	
+1788	@cloudflare/voprf-ts	eligible	no bucket had room	
+1789	@zhqi9277/marina-db	excluded	E3 fewer than two stable releases before the cutoff	
+1790	postcss-extend	eligible	no bucket had room	
+1791	@jaeungkim/gantt-chart	eligible	no bucket had room	
+1792	prompt-base	eligible	no bucket had room	
+1793	@novu/framework	eligible	no bucket had room	
+1794	laravel-mix-glob	eligible	no bucket had room	
+1795	@aws-amplify/graphql-maps-to-transformer	eligible	no bucket had room	
+1796	unconfig-core	eligible	no bucket had room	
+1797	@nl-framework/orm	eligible	no bucket had room	
+1798	groundmail-nodemailer	eligible	no bucket had room	
+1799	detective-vue2	eligible	no bucket had room	
+1800	scrollmagic	eligible	no bucket had room	
+1801	@jarmin-ai/anydoc	eligible	no bucket had room	
+1802	@sqlane/core	excluded	E3 fewer than two stable releases before the cutoff	
+1803	@stellar/js-xdr	eligible	no bucket had room	
+1804	ocr-space-api-wrapper	eligible	no bucket had room	
+1805	@fontsource-variable/nunito	eligible	no bucket had room	
+1806	enqueue	eligible	no bucket had room	
+1807	xal-node	eligible	no bucket had room	
+1808	@cogitator-ai/deploy	eligible	no bucket had room	
+1809	@xterm/addon-fit	eligible	no bucket had room	
+1810	@signpdf/placeholder-pdfkit010	eligible	no bucket had room	
+1811	@niceties/logger	eligible	no bucket had room	
+1812	@iii-dev/observability	eligible	no bucket had room	
+1813	rememo	eligible	no bucket had room	
+1814	@tsparticles/plugin-sounds	eligible	no bucket had room	
+1815	graphql-rate-limit-directive	eligible	no bucket had room	
+1816	choerodon-ui-font	eligible	no bucket had room	
+1817	imgkit	eligible	no bucket had room	
+1818	css-prefers-color-scheme	eligible	no bucket had room	
+1819	developer-storage-analyzer	excluded	E3 fewer than two stable releases before the cutoff	
+1820	env-paths	excluded	E1 development corpus	
+1821	@ajhgwdjnpm/nulla-necessitatibus-placeat	excluded	E3 fewer than two stable releases before the cutoff	
+1822	@areev/areev-darwin-x64	eligible	no bucket had room	
+1823	@fontsource/noto-nastaliq-urdu	eligible	no bucket had room	
+1824	storybook-addon-turbo-build	eligible	no bucket had room	
+1825	hyphenopoly	eligible	no bucket had room	
+1826	babel-plugin-transform-typescript-metadata	eligible	no bucket had room	
+1827	d3-graphviz	eligible	no bucket had room	
+1828	markdown-table-prettify	eligible	no bucket had room	
+1829	gulp-sass-glob	eligible	no bucket had room	
+1830	@stdlib/strided-base-reinterpret-boolean	eligible	no bucket had room	
+1831	chromatism	eligible	no bucket had room	
+1832	capacitor-resources	eligible	no bucket had room	
+1833	@takumi-rs/core-darwin-arm64	eligible	no bucket had room	
+1834	portfinder	eligible	no bucket had room	
+1835	colorsea	eligible	no bucket had room	
+1836	@lunora/mail	excluded	E3 fewer than two stable releases before the cutoff	
+1837	svelte-hero-icons	eligible	no bucket had room	
+1838	@happyvertical/cache	eligible	no bucket had room	
+1839	@yas-run/bin	eligible	no bucket had room	
+1840	espower	eligible	no bucket had room	
+1841	@m430/capacitor-app-install	excluded	E3 fewer than two stable releases before the cutoff	
+1842	@eclass/semantic-release-docker	eligible	no bucket had room	
+1843	amplify-frontend-android	eligible	no bucket had room	
+1844	remark-lint-no-empty-url	eligible	no bucket had room	
+1845	@smpx/cfg	eligible	no bucket had room	
+1846	just-pascal-case	eligible	no bucket had room	
+1847	cache-flow	eligible	no bucket had room	
+1848	bull-repl	eligible	no bucket had room	
+1849	eslint-formatter-summary	eligible	no bucket had room	
+1850	timezone-support	eligible	no bucket had room	
+1851	@data-client/use-enhanced-reducer	eligible	no bucket had room	
+1852	@aws-blocks/data-common	eligible	no bucket had room	
+1853	qrious	eligible	no bucket had room	
+1854	fontawesome-free-rpk	eligible	no bucket had room	
+1855	@uiw/react-color-swatch	eligible	no bucket had room	
+1856	@atlassian/atlassian-jwt	eligible	no bucket had room	
+1857	lozad	eligible	no bucket had room	
+1858	denque	eligible	no bucket had room	
+1859	react-native-calendar-picker	eligible	no bucket had room	
+1860	notion-md-crawler	eligible	no bucket had room	
+1861	specifier-resolution-node	eligible	no bucket had room	
+1862	eslint-plugin-sort	eligible	no bucket had room	
+1863	@graphql-yoga/redis-event-target	eligible	no bucket had room	
+1864	@varlock/vite-integration	eligible	no bucket had room	
+1865	@cesteral/contract-hash	eligible	no bucket had room	
+1866	fontnik	eligible	no bucket had room	
+1867	snap-shot-it	eligible	no bucket had room	
+1868	odata-v4-sql	eligible	no bucket had room	
+1869	eslint-plugin-smarthr	eligible	no bucket had room	
+1870	@file-cache/core	eligible	no bucket had room	
+1871	dsh-plugin-install	eligible	no bucket had room	
+1872	@nomicfoundation/hardhat-chai-matchers	eligible	no bucket had room	
+1873	gulp-svg-sprite	eligible	no bucket had room	
+1874	icon-vanitygen	excluded	E3 fewer than two stable releases before the cutoff	
+1875	@mark1russell7/vex-domains	eligible	no bucket had room	
+1876	@intentius/chant-lexicon-docker	eligible	no bucket had room	
+1877	stylelint-config-html	eligible	no bucket had room	
+1878	starlight-image-zoom	eligible	no bucket had room	
+1879	read-file-relative	eligible	no bucket had room	
+1880	@storybook/addon-google-analytics	eligible	no bucket had room	
+1881	@peterek/vite-plugin-favicons	eligible	no bucket had room	
+1882	@aws-amplify/data-construct	selected	1.17.7 -> 1.17.8	bundled
+1883	@mbtest/mountebank	eligible	no bucket had room	
+1884	very-happy-dom	eligible	no bucket had room	
+1885	@majikah/majik-file	eligible	no bucket had room	
+1886	antlr4ts-sql	eligible	no bucket had room	
+1887	@opd/g2plot-react	eligible	no bucket had room	
+1888	@better-auth/expo	eligible	no bucket had room	
+1889	service-logger	eligible	no bucket had room	
+1890	@putout/plugin-esm	eligible	no bucket had room	
+1891	redoc-express	eligible	no bucket had room	
+1892	rollup-preset-solid	eligible	no bucket had room	
+1893	@fontsource-variable/funnel-sans	eligible	no bucket had room	
+1894	@sockudo/client	eligible	no bucket had room	
+1895	fallow	eligible	no bucket had room	
+1896	@react-native-vector-icons/fontawesome-free-brands	eligible	no bucket had room	
+1897	@midwayjs/logger	eligible	no bucket had room	
+1898	lossless-json	eligible	no bucket had room	
+1899	@implydata/tinykeys	excluded	E3 fewer than two stable releases before the cutoff	
+1900	iobroker.intercom	eligible	no bucket had room	
+1901	wasm-x11-hash	eligible	no bucket had room	
+1902	@graphql-inspector/diff-command	eligible	no bucket had room	
+1903	@adobe/react-spectrum-workflow-color	eligible	no bucket had room	
+1904	css-font-style-keywords	eligible	no bucket had room	
+1905	eslint-config-react	eligible	no bucket had room	
+1906	git-diff-tree	eligible	no bucket had room	
+1907	uuidv1	eligible	no bucket had room	
+1908	@172ai/containers-mcp-server	eligible	no bucket had room	
+1909	ts-map	eligible	no bucket had room	
+1910	@flmngr/flmngr-angular	eligible	no bucket had room	
+1911	@horat1us/release-utils	eligible	no bucket had room	
+1912	react-eyedrop	eligible	no bucket had room	
+1913	@scalar/api-reference	eligible	no bucket had room	
+1914	jackspeak	eligible	no bucket had room	
+1915	@seydx/node-av-light-linux-arm64	excluded	E3 fewer than two stable releases before the cutoff	
+1916	@90soft/parse-server-kit	eligible	no bucket had room	
+1917	@egjs/imready	eligible	no bucket had room	
+1918	embla-carousel	eligible	no bucket had room	
+1919	then-redis	eligible	no bucket had room	
+1920	@chakra-ui/theme-tools	eligible	no bucket had room	
+1921	tsconfig-to-dual-package	eligible	no bucket had room	
+1922	remark-frontmatter	eligible	no bucket had room	
+1923	@songkeys/nestjs-redis-health	eligible	no bucket had room	
+1924	@tunnel-pizza/tunneld-darwin-arm64	eligible	no bucket had room	
+1925	@browserify/uglifyify	excluded	E3 fewer than two stable releases before the cutoff	
+1926	cwd	eligible	no bucket had room	
+1927	uint8array-extras	eligible	no bucket had room	
+1928	string.fromcodepoint	eligible	no bucket had room	
+1929	express-rate-limit	excluded	E1 development corpus	
+1930	react-redux	eligible	no bucket had room	
+1931	@node-rs/bcrypt-linux-x64-gnu	eligible	no bucket had room	
+1932	asma-qiankun-plugin-vite	eligible	no bucket had room	
+1933	eslint-config-bevry	eligible	no bucket had room	
+1934	wawoff2	eligible	no bucket had room	
+1935	@amitavrchy/project-guard	excluded	E3 fewer than two stable releases before the cutoff	
+1936	@ngxs/hmr-plugin	eligible	no bucket had room	
+1937	lint-diff	eligible	no bucket had room	
+1938	scroll-to-fragment	eligible	no bucket had room	
+1939	@timestamp-js/core	excluded	E3 fewer than two stable releases before the cutoff	
+1940	@kikobeats/cacheable-request	eligible	no bucket had room	
+1941	@fontsource/comfortaa	eligible	no bucket had room	
+1942	rawproto	eligible	no bucket had room	
+1943	casbin-pg-watcher	eligible	no bucket had room	
+1944	@aws-amplify/amplify-dotnet-function-template-provider	eligible	no bucket had room	
+1945	nuxt-component-meta	eligible	no bucket had room	
+1946	@hanzo/font	eligible	no bucket had room	
+1947	svelte-guard-history-router	eligible	no bucket had room	
+1948	go-libp2p	eligible	no bucket had room	
+1949	c-struct	eligible	no bucket had room	
+1950	@jadepool/lib-binance	eligible	no bucket had room	
+1951	@nanostores/persistent	eligible	no bucket had room	
+1952	holy-agents-kits	excluded	E3 fewer than two stable releases before the cutoff	
+1953	i18next-scanner	eligible	no bucket had room	
+1954	react-use-object-state	eligible	no bucket had room	
+1955	@pactor-app/chart	eligible	no bucket had room	
+1956	lenis	eligible	no bucket had room	
+1957	valkeyrie	eligible	no bucket had room	
+1958	@anolilab/oxfmt-config	eligible	no bucket had room	
+1959	distortion-waves	excluded	E3 fewer than two stable releases before the cutoff	
+1960	validate-npm-package-name	excluded	E1 development corpus	
+1961	vue-final-modal	eligible	no bucket had room	
+1962	@clerk/express	eligible	no bucket had room	
+1963	@tencent-ai/codebuddy-code	eligible	no bucket had room	
+1964	check-tests	eligible	no bucket had room	
+1965	prismy-cli	eligible	no bucket had room	
+1966	@lingui/message-utils	eligible	no bucket had room	
+1967	amplify-dotnet-function-runtime-provider	eligible	no bucket had room	
+1968	graphql-to-sparql	eligible	no bucket had room	
+1969	salvo-db	excluded	E3 fewer than two stable releases before the cutoff	
+1970	@icon/dripicons	excluded	E5 2.0.5 is deprecated	
+1971	node-gettext	eligible	no bucket had room	
+1972	axios-cache-adapter	eligible	no bucket had room	
+1973	@mantine/notifications	eligible	no bucket had room	
+1974	c32check	eligible	no bucket had room	
+1975	@infisical/pg-view-generator	eligible	no bucket had room	
+1976	@passport-next/passport-google-oauth2	eligible	no bucket had room	
+1977	react-chart-canvas	eligible	no bucket had room	
+1978	@web/config-loader	eligible	no bucket had room	
+1979	timed-memoize	eligible	no bucket had room	
+1980	@adatechnology/cryptography	excluded	E3 fewer than two stable releases before the cutoff	
+1981	@openmemory/install	eligible	no bucket had room	
+1982	arr-filter	eligible	no bucket had room	
+1983	natsort	eligible	no bucket had room	
+1984	bedrock-creator-kit	excluded	E3 fewer than two stable releases before the cutoff	
+1985	xlsx-renderer	eligible	no bucket had room	
+1986	@file-viewer/renderer-wordperfect	eligible	no bucket had room	
+1987	@wolfstar/plugin-scheduled-tasks	eligible	no bucket had room	
+1988	rollbridge	eligible	no bucket had room	
+1989	moment-jdateformatparser	eligible	no bucket had room	
+1990	content-security-policy	eligible	no bucket had room	
+1991	@discordjs/brokers	eligible	no bucket had room	
+1992	odata-v4-literal	eligible	no bucket had room	
+1993	@archstone/schema	eligible	no bucket had room	
+1994	@11ty/gray-matter	eligible	no bucket had room	
+1995	@dominevo/addon-provider-amcrest	excluded	E3 fewer than two stable releases before the cutoff	
+1996	@discordx/importer	eligible	no bucket had room	
+1997	@dominevo/addon-model-studio	excluded	E3 fewer than two stable releases before the cutoff	
+1998	@odata2ts/converter-ui5-v2	eligible	no bucket had room	
+1999	atmosphere.js	eligible	no bucket had room	
+2000	@pgpmjs/env	eligible	no bucket had room	
+2001	mssql-ssrs	eligible	no bucket had room	
+2002	glob-parse	excluded	E3 fewer than two stable releases before the cutoff	
+2003	dkim-signature	eligible	no bucket had room	
+2004	pg-query-emscripten	eligible	no bucket had room	
+2005	@vercel/agent-readability	eligible	no bucket had room	
+2006	@ai-sdk/angular	eligible	no bucket had room	
+2007	@magento/upward-js	eligible	no bucket had room	
+2008	p-fifo	excluded	E3 fewer than two stable releases before the cutoff	
+2009	zod-fast-check	eligible	no bucket had room	
+2010	node-express-mongodb-jwt-rest-api-skeleton	eligible	no bucket had room	
+2011	locale-enum	eligible	no bucket had room	
+2012	@molecule/app-utilities	eligible	no bucket had room	
+2013	glossy	eligible	no bucket had room	
+2014	string-crypto	eligible	no bucket had room	
+2015	@mintplex-labs/mdpdf-win32-arm64-msvc	eligible	no bucket had room	
+2016	@intlayer/babel	eligible	no bucket had room	
+2017	@tsparticles/plugin-emitters-shape-canvas	eligible	no bucket had room	
+2018	@appica/icons-react	eligible	no bucket had room	
+2019	unzipper	eligible	no bucket had room	
+2020	fsm-iterator	eligible	no bucket had room	
+2021	hashes-grs	excluded	E3 fewer than two stable releases before the cutoff	
+2022	ngx-permissions	eligible	no bucket had room	
+2023	datatables.net-buttons-bs4	eligible	no bucket had room	
+2024	node-pdftk	eligible	no bucket had room	
+2025	node-redis-retry-strategy	eligible	no bucket had room	
+2026	fantom-polycall	excluded	E3 fewer than two stable releases before the cutoff	
+2027	@apollo/graphql-testing-library	eligible	no bucket had room	
+2028	express-sanitizer	eligible	no bucket had room	
+2029	eslint-plugin-rxjs-angular	eligible	no bucket had room	
+2030	js-sdsl	eligible	no bucket had room	
+2031	@flakiness/playwright	eligible	no bucket had room	
+2032	typedarray-pool	eligible	no bucket had room	
+2033	@astrojs/react	eligible	no bucket had room	
+2034	rn-encryption	eligible	no bucket had room	
+2035	aws-cognito-express	eligible	no bucket had room	
+2036	@tsparticles/engine	eligible	no bucket had room	
+2037	@jsonjoy.com/fs-snapshot	eligible	no bucket had room	
+2038	keycloak-backend	eligible	no bucket had room	
+2039	squeez	eligible	no bucket had room	
+2040	io-ts-extra	eligible	no bucket had room	
+2041	ink-text-input	eligible	no bucket had room	
+2042	@fontpkg/noto-sans-cjk-sc	excluded	E3 fewer than two stable releases before the cutoff	
+2043	@dry-software/cmake-js	eligible	no bucket had room	
+2044	@hutechtechnical/voluptates-ipsa-in-numquam	excluded	E3 fewer than two stable releases before the cutoff	
+2045	twine	eligible	no bucket had room	
+2046	repocanary	eligible	no bucket had room	
+2047	cromia	excluded	E3 fewer than two stable releases before the cutoff	
+2048	@jitl/opentui-core-darwin-arm64	eligible	no bucket had room	
+2049	@leanup/cli	eligible	no bucket had room	
+2050	alasql	excluded	E5 4.22.0 is deprecated	
+2051	logixlysia	eligible	no bucket had room	
+2052	html-webpack-injector	eligible	no bucket had room	
+2053	@bugsplat/elfy	eligible	no bucket had room	
+2054	@mark1russell7/text	excluded	E3 fewer than two stable releases before the cutoff	
+2055	react-copy-to-clipboard	eligible	no bucket had room	
+2056	wave	eligible	no bucket had room	
+2057	@squadbase/vantage-template	eligible	no bucket had room	
+2058	cycle	eligible	no bucket had room	
+2059	@michengai/dsh-archive-manager	eligible	no bucket had room	
+2060	universal-social-auth	eligible	no bucket had room	
+2061	string-collapse-leading-whitespace	eligible	no bucket had room	
+2062	react-scroll-up	eligible	no bucket had room	
+2063	ngx-page-scroll	eligible	no bucket had room	
+2064	@ccpocket/bridge	eligible	no bucket had room	
+2065	@keyvhq/offline	eligible	no bucket had room	
+2066	@foxford/logger	eligible	no bucket had room	
+2067	@mongodb-js/native-machine-id	eligible	no bucket had room	
+2068	@clerc/plugin-version	eligible	no bucket had room	
+2069	storybook-addon-i18next	eligible	no bucket had room	
+2070	@fontsource-variable/space-grotesk	eligible	no bucket had room	
+2071	@fastify/sensible	eligible	no bucket had room	
+2072	node-cosmos	eligible	no bucket had room	
+2073	serverless-apigateway-log-retention	eligible	no bucket had room	
+2074	@vue/apollo-composable	eligible	no bucket had room	
+2075	qwik-feather-icons	eligible	no bucket had room	
+2076	@jose.espana/docstream	eligible	no bucket had room	
+2077	devextreme-angular	eligible	no bucket had room	
+2078	hide-powered-by	eligible	no bucket had room	
+2079	otrie	eligible	no bucket had room	
+2080	jscodeshift	eligible	no bucket had room	
+2081	react-style-tag	eligible	no bucket had room	
+2082	svelte-table	eligible	no bucket had room	
+2083	fetch-to-curl	eligible	no bucket had room	
+2084	class-variance-authority	eligible	no bucket had room	
+2085	is-circular	eligible	no bucket had room	
+2086	just-unique	eligible	no bucket had room	
+2087	@marktiderman/genesis-supabase	eligible	no bucket had room	
+2088	@playcraft/devkit	eligible	no bucket had room	
+2089	@ntlab/awswaf	eligible	no bucket had room	
+2090	react-native-uuid	eligible	no bucket had room	
+2091	@aws-amplify/graphql-transformer-migrator	eligible	no bucket had room	
+2092	jwt-client	eligible	no bucket had room	
+2093	connect-route	eligible	no bucket had room	
+2094	remark-lint-no-shortcut-reference-image	eligible	no bucket had room	
+2095	@larrym/lz-string	excluded	E3 fewer than two stable releases before the cutoff	
+2096	ngx-message-bus	eligible	no bucket had room	
+2097	@typesql/effect	excluded	E3 fewer than two stable releases before the cutoff	
+2098	penner	eligible	no bucket had room	
+2099	@nosferatu500/textract	eligible	no bucket had room	
+2100	@hpcc-js/wasm-graphviz-cli	eligible	no bucket had room	
+2101	@ryniaubenpm2/laudantium-quo-amet	excluded	E3 fewer than two stable releases before the cutoff	
+2102	@syncular/core	eligible	no bucket had room	
+2103	eslint-plugin-no-only-tests	eligible	no bucket had room	
+2104	is-hidden	eligible	no bucket had room	
+2105	@datastax/astra-db-ts	eligible	no bucket had room	
+2106	@revolist/revogrid-column-date	eligible	no bucket had room	
+2107	@base2/pretty-print-object	eligible	no bucket had room	
+2108	@react-pdf-viewer/toolbar	eligible	no bucket had room	
+2109	sqlutils	eligible	no bucket had room	
+2110	@casual-simulation/fast-json-stable-stringify	eligible	no bucket had room	
+2111	@chabokan.net/cli	eligible	no bucket had room	
+2112	expr-eval-fork	eligible	no bucket had room	
+2113	@mjackson/multipart-parser	eligible	no bucket had room	
+2114	@univerjs-pro/pivot-chart	eligible	no bucket had room	
+2115	data-with-position	eligible	no bucket had room	
+2116	@tsparticles/perlin-noise	eligible	no bucket had room	
+2117	@talonic/mcp	eligible	no bucket had room	
+2118	hash-base	eligible	no bucket had room	
+2119	@axiomantic/garden	eligible	no bucket had room	
+2120	tailwind-datepicker-react	eligible	no bucket had room	
+2121	prettier-plugin-sql-cst	eligible	no bucket had room	
+2122	@node-3d/steam-api	eligible	no bucket had room	
+2123	@stacksjs/ts-heic	excluded	E3 fewer than two stable releases before the cutoff	
+2124	@remix-run/auth	eligible	no bucket had room	
+2125	hex-alpha	eligible	no bucket had room	
+2126	expo-jwt	eligible	no bucket had room	
+2127	genql	eligible	no bucket had room	
+2128	@pngwasi/config-editor-react	excluded	E3 fewer than two stable releases before the cutoff	
+2129	@uiw/react-drag-event-interactive	eligible	no bucket had room	
+2130	omniroute	eligible	no bucket had room	
+2131	@revolist/revogrid	eligible	no bucket had room	
+2132	@neondatabase/config-runtime	eligible	no bucket had room	
+2133	match-stream	eligible	no bucket had room	
+2134	ember-i18n	eligible	no bucket had room	
+2135	react-native-shimmer	eligible	no bucket had room	
+2136	@opendal/lib-linux-x64-musl	eligible	no bucket had room	
+2137	http-mitm-proxy	eligible	no bucket had room	
+2138	@napi-rs/canvas-linux-riscv64-gnu	eligible	no bucket had room	
+2139	array.prototype.reduce	eligible	no bucket had room	
+2140	normalize-css-color	eligible	no bucket had room	
+2141	agentfmt	eligible	no bucket had room	
+2142	pure-react-carousel	eligible	no bucket had room	
+2143	is-file-animated	eligible	no bucket had room	
+2144	storybook-addon-pseudo-states	eligible	no bucket had room	
+2145	@figwork/figcode	eligible	no bucket had room	
+2146	redent	eligible	no bucket had room	
+2147	@stdlib/napi-argv-strided-float64array	eligible	no bucket had room	
+2148	athena-client	eligible	no bucket had room	
+2149	@larose/git-backup	eligible	no bucket had room	
+2150	async-helpers	eligible	no bucket had room	
+2151	configcat-react	eligible	no bucket had room	
+2152	1	eligible	no bucket had room	
+2153	@baybreezy/file-extension-icon	eligible	no bucket had room	
+2154	sfmc-sdk	eligible	no bucket had room	
+2155	sort-desc	eligible	no bucket had room	
+2156	graphql-list-fields	eligible	no bucket had room	
+2157	@propelauth/byo-node	eligible	no bucket had room	
+2158	supabase-markdown	eligible	no bucket had room	
+2159	@wild-framework/mail	eligible	no bucket had room	
+2160	ascoltatori	eligible	no bucket had room	
+2161	img-fx	eligible	no bucket had room	
+2162	@varlock/aws-secrets-plugin	eligible	no bucket had room	
+2163	@awasm/noble	eligible	no bucket had room	
+2164	@graphysdk/theme-shiny	excluded	E3 fewer than two stable releases before the cutoff	
+2165	bit-twiddle	eligible	no bucket had room	
+2166	@luzmo/react-native-embed	eligible	no bucket had room	
+2167	kinesalite	eligible	no bucket had room	
+2168	parse-bitbucket-url	eligible	no bucket had room	
+2169	eslint-plugin-jsdoc	eligible	no bucket had room	
+2170	circom_runtime	eligible	no bucket had room	
+2171	react-jsx-highcharts	eligible	no bucket had room	
+2172	mm_mongodb	eligible	no bucket had room	
+2173	mix-css-color	eligible	no bucket had room	
+2174	@ionic/angular-toolkit	eligible	no bucket had room	
+2175	@stdlib/strided-napi-dmskmap2	eligible	no bucket had room	
+2176	@stll/anonymize-darwin-arm64	eligible	no bucket had room	
+2177	flowbite	eligible	no bucket had room	
+2178	cordova-plugin-uid	excluded	E3 fewer than two stable releases before the cutoff	
+2179	@market-chart/persistence	excluded	E3 fewer than two stable releases before the cutoff	
+2180	@better-auth/stripe	eligible	no bucket had room	
+2181	@multiversx/sdk-native-auth-client	eligible	no bucket had room	
+2182	appcfg	eligible	no bucket had room	
+2183	jquery-validation	eligible	no bucket had room	
+2184	indexof	excluded	E3 fewer than two stable releases before the cutoff	
+2185	@sigil-dev/plugin-jobs	eligible	no bucket had room	
+2186	length-prefixed-message	eligible	no bucket had room	
+2187	@loongdotjs/electron-builder	eligible	no bucket had room	
+2188	postcss-units	eligible	no bucket had room	
+2189	@ffprobe-installer/ffprobe	eligible	no bucket had room	
+2190	micromark-extension-cjk-friendly	eligible	no bucket had room	
+2191	@9in-io/node	excluded	E3 fewer than two stable releases before the cutoff	
+2192	binary-uuid	eligible	no bucket had room	
+2193	@azure/storage-queue	eligible	no bucket had room	
+2194	@ox-content/binding-darwin-arm64	eligible	no bucket had room	
+2195	@elastic/kibana-d3-color	eligible	no bucket had room	
+2196	router-agent	excluded	E3 fewer than two stable releases before the cutoff	
+2197	haloy	excluded	E3 fewer than two stable releases before the cutoff	
+2198	parse-docker-image-name	eligible	no bucket had room	
+2199	@minecraft/bedrock-schemas	eligible	no bucket had room	
+2200	fela-plugin-validator	eligible	no bucket had room	
+2201	@vxcloud/sdk	eligible	no bucket had room	
+2202	@stdlib/console-log	eligible	no bucket had room	
+2203	@ipshipyard/node-datachannel	eligible	no bucket had room	
+2204	@smartfinger/serverless-merge	eligible	no bucket had room	
+2205	dsh-vision-router	eligible	no bucket had room	
+2206	node-redshift	eligible	no bucket had room	
+2207	calc-stats	eligible	no bucket had room	
+2208	cycled	eligible	no bucket had room	
+2209	sticky-state	eligible	no bucket had room	
+2210	cryptocoins-icons	eligible	no bucket had room	
+2211	@d3fc/d3fc-extent	eligible	no bucket had room	
+2212	@relative-ci/env-ci	eligible	no bucket had room	
+2213	eslint-doc-generator	eligible	no bucket had room	
+2214	winston-error-format	eligible	no bucket had room	
+2215	genkitx-aws-bedrock	eligible	no bucket had room	
+2216	@axiomhq/pino	eligible	no bucket had room	
+2217	@xmldom/xmldom	eligible	no bucket had room	
+2218	@varlock/expo-integration	eligible	no bucket had room	
+2219	fizban	eligible	no bucket had room	
+2220	@narumitw/pi-sync	eligible	no bucket had room	
+2221	github-cherry-pick	eligible	no bucket had room	
+2222	eslint-plugin-solid	eligible	no bucket had room	
+2223	calipers	eligible	no bucket had room	
+2224	vite-code-inspector-plugin	eligible	no bucket had room	
+2225	@tinyhttp/router	eligible	no bucket had room	
+2226	bn-str-256	eligible	no bucket had room	
+2227	join-monster	eligible	no bucket had room	
+2228	cli-graph	eligible	no bucket had room	
+2229	@schematics/schematics	eligible	no bucket had room	
+2230	agent-skills-eval	eligible	no bucket had room	
+2231	messy	eligible	no bucket had room	
+2232	array-intersection	eligible	no bucket had room	
+2233	@embedpdf/pdfium	eligible	no bucket had room	
+2234	rttc	eligible	no bucket had room	
+2235	glob-gitignore	eligible	no bucket had room	
+2236	@noddde/testing	eligible	no bucket had room	
+2237	redis-dump	eligible	no bucket had room	
+2238	https-localhost	eligible	no bucket had room	
+2239	@inquirer/external-editor	eligible	no bucket had room	
+2240	@aws-amplify/amplify-util-import	eligible	no bucket had room	
+2241	@auth-kit/react-router	eligible	no bucket had room	
+2242	min-af	excluded	E3 fewer than two stable releases before the cutoff	
+2243	rdf-dereference	eligible	no bucket had room	
+2244	@coyotte508/mongo-query	eligible	no bucket had room	
+2245	@tinybirdco/sdk	eligible	no bucket had room	
+2246	file-save	eligible	no bucket had room	
+2247	sfdx-faye	eligible	no bucket had room	
+2248	react-zlib-js	eligible	no bucket had room	
+2249	@stdlib/strided-napi-nullary	eligible	no bucket had room	
+2250	@datamitsu/datamitsu-win32-x64	eligible	no bucket had room	
+2251	@team-charls/charls-wasm	eligible	no bucket had room	
+2252	@graphql-yoga/render-graphiql	eligible	no bucket had room	
+2253	console-static-text	eligible	no bucket had room	
+2254	hexo-deployer-git	eligible	no bucket had room	
+2255	devkeeper	eligible	no bucket had room	
+2256	@gitkraken/gk	eligible	no bucket had room	
+2257	parse5-html-rewriting-stream	eligible	no bucket had room	
+2258	precinct	eligible	no bucket had room	
+2259	@ansi-tools/parser	eligible	no bucket had room	
+2260	ampscript-data	eligible	no bucket had room	
+2261	ngx-quill	eligible	no bucket had room	
+2262	slonik-interceptor-query-logging	eligible	no bucket had room	
+2263	state-decorator	eligible	no bucket had room	
+2264	@peggyjs/from-mem	eligible	no bucket had room	
+2265	extract-file-icon	eligible	no bucket had room	
+2266	@rollup/plugin-alias	eligible	no bucket had room	
+2267	@smui/paper	eligible	no bucket had room	
+2268	format-message-cli	eligible	no bucket had room	
+2269	emailvalid	eligible	no bucket had room	
+2270	@uiw/icons	eligible	no bucket had room	
+2271	@dominevo/addon-google-services	excluded	E3 fewer than two stable releases before the cutoff	
+2272	@koa/etag	eligible	no bucket had room	
+2273	@central-icons-svelte/round-filled-radius-1-stroke-1	eligible	no bucket had room	
+2274	asygen	eligible	no bucket had room	
+2275	@weco/next-plugin-transpile-modules	eligible	no bucket had room	
+2276	postcss-load-options	eligible	no bucket had room	
+2277	angularx-qrcode	eligible	no bucket had room	
+2278	edtf	eligible	no bucket had room	
+2279	countryjs	eligible	no bucket had room	
+2280	token-verify	eligible	no bucket had room	
+2281	@aws-cdk/integ-tests-alpha	excluded	E3 fewer than two stable releases before the cutoff	
+2282	@tsparticles/effect-trail	eligible	no bucket had room	
+2283	webpack-module-nomodule-plugin	eligible	no bucket had room	
+2284	@storybook/addon-essentials	eligible	no bucket had room	
+2285	quickjs-emscripten	eligible	no bucket had room	
+2286	@sanqianx/project-knowledge	eligible	no bucket had room	
+2287	rollup-plugin-git-info	excluded	E3 fewer than two stable releases before the cutoff	
+2288	lazy-brush	eligible	no bucket had room	
+2289	realsense	eligible	no bucket had room	
+2290	box3d.js	eligible	no bucket had room	
+2291	scrypt	eligible	no bucket had room	
+2292	stylus-loader	eligible	no bucket had room	
+2293	postcss-conditionals	eligible	no bucket had room	
+2294	@fluent/langneg	eligible	no bucket had room	
+2295	sim-setup	eligible	no bucket had room	
+2296	spi-node	eligible	no bucket had room	
+2297	private	eligible	no bucket had room	
+2298	styliner	eligible	no bucket had room	
+2299	compress.js	eligible	no bucket had room	
+2300	@tanstack/react-db	eligible	no bucket had room	
+2301	@serwist/vite	eligible	no bucket had room	
+2302	callback-stream	eligible	no bucket had room	
+2303	react-grid-layout	eligible	no bucket had room	
+2304	chart.piecelabel.js	eligible	no bucket had room	
+2305	@typescript-eslint/rule-tester	eligible	no bucket had room	
+2306	yml-register	eligible	no bucket had room	
+2307	@effected/jwt	eligible	no bucket had room	
+2308	i18next-ko	eligible	no bucket had room	
+2309	eslint-plugin-monorepo-cop	eligible	no bucket had room	
+2310	@phosphorco/effect-sql-pglite	excluded	E3 fewer than two stable releases before the cutoff	
+2311	@thi.ng/uuid	eligible	no bucket had room	
+2312	@adnsistemas/pdf-lib	eligible	no bucket had room	
+2313	groma.md	eligible	no bucket had room	
+2314	expoemu	excluded	E3 fewer than two stable releases before the cutoff	
+2315	@pinia/nuxt	eligible	no bucket had room	
+2316	uniq-id	excluded	E3 fewer than two stable releases before the cutoff	
+2317	cypress-image-diff-js	eligible	no bucket had room	
+2318	@ibash/swc-node-register	excluded	E3 fewer than two stable releases before the cutoff	
+2319	@atlaskit/color-picker	eligible	no bucket had room	
+2320	@react-email-dnd/editor	eligible	no bucket had room	
+2321	@pipesafe/core	eligible	no bucket had room	
+2322	index-array-by	eligible	no bucket had room	
+2323	html-inline-css-loader	eligible	no bucket had room	
+2324	farmhash	eligible	no bucket had room	
+2325	tmp-cache	eligible	no bucket had room	
+2326	jquery.smartbanner	excluded	E3 fewer than two stable releases before the cutoff	
+2327	react-addons-text-content	eligible	no bucket had room	
+2328	ionicons	eligible	no bucket had room	
+2329	@ng-primitives/state	eligible	no bucket had room	
+2330	@google-cloud/sql	eligible	no bucket had room	
+2331	graphql-compose-mongoose	eligible	no bucket had room	
+2332	@stacksjs/cli	eligible	no bucket had room	
+2333	serverless-plugin-log-subscription	eligible	no bucket had room	
+2334	ngx-countup	eligible	no bucket had room	
+2335	@nuxtjs/html-validator	eligible	no bucket had room	
+2336	@adobe/jwt-auth	eligible	no bucket had room	
+2337	@aws-cdk/aws-redshift-alpha	excluded	E3 fewer than two stable releases before the cutoff	
+2338	ecdsa-sig-formatter	eligible	no bucket had room	
+2339	hex-to-hsl	eligible	no bucket had room	
+2340	@caelushq/ordinate	excluded	E3 fewer than two stable releases before the cutoff	
+2341	@base-client/app-builder-lib	excluded	E3 fewer than two stable releases before the cutoff	
+2342	small-request	eligible	no bucket had room	
+2343	ngx-logger	eligible	no bucket had room	
+2344	@optimuslabs/harness-map-staging	eligible	no bucket had room	
+2345	poe-svelte-ui-lib	eligible	no bucket had room	
+2346	@rolldown/binding-linux-x64-gnu	eligible	no bucket had room	
+2347	babel-preset-kyt-react	eligible	no bucket had room	
+2348	browserless	eligible	no bucket had room	
+2349	@stdlib/fs-resolve-parent-path	eligible	no bucket had room	
+2350	@graciousstar/opencv5	eligible	no bucket had room	
+2351	@sendora/mcp	eligible	no bucket had room	
+2352	layouts	eligible	no bucket had room	
+2353	nodemailer-build-attachment	eligible	no bucket had room	
+2354	eslint-config-mourner	eligible	no bucket had room	
+2355	zip-webpack-plugin	eligible	no bucket had room	
+2356	@genclass/runtime	eligible	no bucket had room	
+2357	@tsparticles/shape-rounded-polygon	eligible	no bucket had room	
+2358	@dotrino/install	eligible	no bucket had room	
+2359	@yamlize/cli	eligible	no bucket had room	
+2360	delimiter-regex	eligible	no bucket had room	
+2361	@stacksjs/api	eligible	no bucket had room	
+2362	buffer-queue	excluded	E3 fewer than two stable releases before the cutoff	
+2363	config-cev-generator	eligible	no bucket had room	
+2364	saladcss-bem	eligible	no bucket had room	
+2365	@marcomq/fast-uuid-v7-linux-arm64-gnu	excluded	E3 fewer than two stable releases before the cutoff	
+2366	elysia	eligible	no bucket had room	
+2367	multer-s3-transform	eligible	no bucket had room	
+2368	rollup-plugin-mv	eligible	no bucket had room	
+2369	@tsparticles/plugin-easing-circ	eligible	no bucket had room	
+2370	validate.io-buffer	eligible	no bucket had room	
+2371	slate-dom	eligible	no bucket had room	
+2372	@vinitjuspay/rescript-design-system	excluded	E3 fewer than two stable releases before the cutoff	
+2373	soft-assert	eligible	no bucket had room	
+2374	modern-errors-serialize	eligible	no bucket had room	
+2375	xirr-rs-native-linux-x64-gnu	excluded	E3 fewer than two stable releases before the cutoff	
+2376	@nhtio/adonis-kyoo	eligible	no bucket had room	
+2377	smtp2go-nodejs	eligible	no bucket had room	
+2378	express-intlayer	eligible	no bucket had room	
+2379	express-request-proxy	eligible	no bucket had room	
+2380	@iconscout/unicons	eligible	no bucket had room	
+2381	@codetrix-studio/capacitor-google-auth	eligible	no bucket had room	
+2382	es-to-primitive	eligible	no bucket had room	
+2383	@maplibre/ngx-maplibre-gl	eligible	no bucket had room	
+2384	@oakgreencc/graft	excluded	E3 fewer than two stable releases before the cutoff	
+2385	js-file-download	eligible	no bucket had room	
+2386	@sp-api-sdk/listings-items-api-2021-08-01	eligible	no bucket had room	
+2387	vkbeautify	eligible	no bucket had room	
+2388	@silvery/commander	eligible	no bucket had room	
+2389	@gqloom/core	eligible	no bucket had room	
+2390	@pallad/sqs	eligible	no bucket had room	
+2391	@easyweb/authentication	eligible	no bucket had room	
+2392	apple-silicon-metrics	eligible	no bucket had room	
+2393	@tooni/iconscout-unicons-react	eligible	no bucket had room	
+2394	email-addresses	eligible	no bucket had room	
+2395	@capacitor-community/bluetooth-le	eligible	no bucket had room	
+2396	@rc-component/form	eligible	no bucket had room	
+2397	create-syncular-app	eligible	no bucket had room	
+2398	pino-logflare	eligible	no bucket had room	
+2399	@fontsource/source-serif-4	eligible	no bucket had room	
+2400	has-symbols	eligible	no bucket had room	
+2401	@rollup/plugin-typescript	eligible	no bucket had room	
+2402	grunt-convert	eligible	no bucket had room	
+2403	@stdlib/utils-pick	eligible	no bucket had room	
+2404	@vul-os/kotva-sync	excluded	E3 fewer than two stable releases before the cutoff	
+2405	@evidence-dev/evidence	eligible	no bucket had room	
+2406	@grafana/tsconfig	eligible	no bucket had room	
+2407	@wordpress/theme-build-tools	excluded	E3 fewer than two stable releases before the cutoff	
+2408	minato	eligible	no bucket had room	
+2409	log4js	eligible	no bucket had room	
+2410	@verdaccio/tarball	eligible	no bucket had room	
+2411	@progress/kendo-angular-intl	eligible	no bucket had room	
+2412	@napuketto/network	eligible	no bucket had room	
+2413	state-pool	eligible	no bucket had room	
+2414	@docker/github-builder-runtime	eligible	no bucket had room	
+2415	utility	eligible	no bucket had room	
+2416	eslint-plugin-neverthrow	eligible	no bucket had room	
+2417	@aws-cdk/aws-iotevents-alpha	excluded	E3 fewer than two stable releases before the cutoff	
+2418	lws-index	eligible	no bucket had room	
+2419	@lbu/code-gen	eligible	no bucket had room	
+2420	@runuai/host	eligible	no bucket had room	
+2421	@wordpress/env	eligible	no bucket had room	
+2422	@messageformat/runtime	eligible	no bucket had room	
+2423	@shaderfrog/glsl-parser	eligible	no bucket had room	
+2424	@orpc/experimental-lock	excluded	E3 fewer than two stable releases before the cutoff	
+2425	co-body	eligible	no bucket had room	
+2426	macho-is-encrypted	eligible	no bucket had room	
+2427	micromark-extension-llm-math	excluded	E3 fewer than two stable releases before the cutoff	
+2428	is-retry-allowed	eligible	no bucket had room	
+2429	slow-deps	eligible	no bucket had room	
+2430	aws-xray-sdk-postgres	eligible	no bucket had room	
+2431	@anglinb/city-hash	eligible	no bucket had room	
+2432	@fontsource/ibm-plex-sans-condensed	eligible	no bucket had room	
+2433	@strapi/strapi	eligible	no bucket had room	
+2434	@fontsource/noto-sans-symbols-2	eligible	no bucket had room	
+2435	bs-guid	eligible	no bucket had room	
+2436	libsodium-wrappers	eligible	no bucket had room	
+2437	@stdlib/assert-is-number-array	eligible	no bucket had room	
+2438	@ng-native/testing	eligible	no bucket had room	
+2439	flexmonster-mongo-connector	eligible	no bucket had room	
+2440	@typesql/sqlite	eligible	no bucket had room	
+2441	vue-server-renderer	eligible	no bucket had room	
+2442	@rolldown/binding-android-arm64	eligible	no bucket had room	
+2443	use-color-thief	eligible	no bucket had room	
+2444	mssql	eligible	no bucket had room	
+2445	@ox-content/binding-linux-x64-gnu	eligible	no bucket had room	
+2446	@tylix/auth	eligible	no bucket had room	
+2447	hashish	eligible	no bucket had room	
+2448	fflate-infomaniak	excluded	E3 fewer than two stable releases before the cutoff	
+2449	@exabugs/dynamodb-client	eligible	no bucket had room	
+2450	react-native-codepad-lang-yaml	eligible	no bucket had room	
+2451	ansi-underline	eligible	no bucket had room	
+2452	dockerconfig	eligible	no bucket had room	
+2453	quote-js-string	excluded	E3 fewer than two stable releases before the cutoff	
+2454	@vincentkoc/qrcode-tui	eligible	no bucket had room	
+2455	unescape	eligible	no bucket had room	
+2456	@lydell/node-pty	eligible	no bucket had room	
+2457	@wolfstar/plugin-gateway	eligible	no bucket had room	
+2458	@durable-streams/state	eligible	no bucket had room	
+2459	@remix-run/headers	eligible	no bucket had room	
+2460	ng-otp-input	eligible	no bucket had room	
+2461	ts-loader	eligible	no bucket had room	
+2462	@thaumaturgy/zod	eligible	no bucket had room	
+2463	colorspace	eligible	no bucket had room	
+2464	postcss-fail-on-warn	eligible	no bucket had room	
+2465	@rakomi/node	eligible	no bucket had room	
+2466	@tsmx/object-hmac	eligible	no bucket had room	
+2467	@rest-vir/api	eligible	no bucket had room	
+2468	base-config-schema	eligible	no bucket had room	
+2469	urllib	eligible	no bucket had room	
+2470	redux-router5	eligible	no bucket had room	
+2471	bunqueue-client	eligible	no bucket had room	
+2472	first-match	excluded	E3 fewer than two stable releases before the cutoff	
+2473	@nuxtjs/i18n-edge	excluded	E3 fewer than two stable releases before the cutoff	
+2474	jsonlint-lines	eligible	no bucket had room	
+2475	jest-cli	eligible	no bucket had room	
+2476	confstash	eligible	no bucket had room	
+2477	merkle-json	eligible	no bucket had room	
+2478	opencode-poe-auth	eligible	no bucket had room	
+2479	@emiplegiaqmnpm/deserunt-odit-eveniet	excluded	E3 fewer than two stable releases before the cutoff	
+2480	@tanstack/start	eligible	no bucket had room	
+2481	@dominevo/addon-provider-hikvision	excluded	E3 fewer than two stable releases before the cutoff	
+2482	webpack-entries	excluded	E3 fewer than two stable releases before the cutoff	
+2483	@hypothesi/tauri-mcp-server	eligible	no bucket had room	
+2484	odometer_countup	eligible	no bucket had room	
+2485	just-handlebars-helpers	eligible	no bucket had room	
+2486	@tanstack/lit-pacer	eligible	no bucket had room	
+2487	@slux/solid	excluded	E3 fewer than two stable releases before the cutoff	
+2488	gql-ast	eligible	no bucket had room	
+2489	jqwidgets-ng	eligible	no bucket had room	
+2490	@react-querybuilder/chakra	eligible	no bucket had room	
+2491	maxnpm	selected	7.20.14 -> 7.20.15	bundled
+2492	i18next-cli	eligible	no bucket had room	
+2493	@semantic-release/git	eligible	no bucket had room	
+2494	@ovos-media/tsconfig-to-swcconfig	excluded	E3 fewer than two stable releases before the cutoff	
+2495	@focus-reactive/react-yaml	eligible	no bucket had room	
+2496	@iterable/mcp	eligible	no bucket had room	
+2497	vitest-dynamodb-lite	eligible	no bucket had room	
+2498	markdown-escapes	eligible	no bucket had room	
+2499	dexie-observable	eligible	no bucket had room	
+2500	@symbiote-native/expo-modules-link	eligible	no bucket had room	
+2501	@inquirer/rawlist	eligible	no bucket had room	
+2502	@wcstack/typescript	eligible	no bucket had room	
+2503	@dithrkit/darwin-arm64	eligible	no bucket had room	
+2504	babel6-plugin-strip-heimdall	eligible	no bucket had room	
+2505	eslint-formatter-mo	eligible	no bucket had room	
+2506	postcss-dir-pseudo-class	eligible	no bucket had room	
+2507	@cerner/duplicate-package-checker-webpack-plugin	eligible	no bucket had room	
+2508	run-exclusive	eligible	no bucket had room	
+2509	catai	eligible	no bucket had room	
+2510	@audio/decode-eac3	excluded	E3 fewer than two stable releases before the cutoff	
+2511	@icon-park/react	eligible	no bucket had room	
+2512	install-npm-version	eligible	no bucket had room	
+2513	iso-crypto	eligible	no bucket had room	
+2514	@config-plugins/tv	excluded	E3 fewer than two stable releases before the cutoff	
+2515	thumbsupply	eligible	no bucket had room	

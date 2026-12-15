@@ -9,15 +9,33 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run still going for it. Pushes to
+# branches group by commit, so every pushed commit still gets a full run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   test-fuzz-and-bench:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache: false
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::These files are not gofmt-clean; run gofmt -w on them"
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
       - name: Verify generated benchmark tables and charts
         run: python3 bench/results/generate_charts.py --check
       - name: Vet, race tests, and coverage
@@ -30,19 +48,30 @@ jobs:
           go tool cover -func=coverage.out | tail -n 1
       - name: Staticcheck and govulncheck
         run: |
-          go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
-          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           staticcheck ./...
           govulncheck ./...
       - name: Native fuzz smoke tests (execution-bounded workaround for golang/go#75804 / #82362)
+        id: fuzz
         run: |
-          go test -fuzz=FuzzExtractTokens -fuzztime=20000x -fuzzminimizetime=100x ./internal/lexer
-          go test -fuzz=FuzzInspectBytes -fuzztime=20000x -fuzzminimizetime=100x ./internal/tarball
+          go test -run=^$ -fuzz=FuzzExtractTokens -fuzztime=20000x -fuzzminimizetime=100x ./internal/lexer
+          go test -run=^$ -fuzz=FuzzInspectBytes -fuzztime=20000x -fuzzminimizetime=100x ./internal/tarball
           go test -run=^$ -fuzz=FuzzSummarize -fuzztime=20000x -fuzzminimizetime=100x ./internal/flowdiff
-          go test -fuzz=FuzzDiffArtifacts -fuzztime=20000x -fuzzminimizetime=100x ./internal/mcpdiff
-          go test -fuzz=FuzzCapabilityExtraction -fuzztime=10000x -fuzzminimizetime=100x ./internal/capability
+          go test -run=^$ -fuzz=FuzzDiffArtifacts -fuzztime=20000x -fuzzminimizetime=100x ./internal/mcpdiff
+          go test -run=^$ -fuzz=FuzzCapabilityExtraction -fuzztime=10000x -fuzzminimizetime=100x ./internal/capability
           go test -run=^$ -fuzz=FuzzPackumentRewrite -fuzztime=20000x -fuzzminimizetime=100x ./internal/proxy
           go test -run=^$ -fuzz=FuzzDecodePackumentSecurityMeta -fuzztime=20000x -fuzzminimizetime=100x ./internal/proxy
+      # A failing fuzz run writes the input that broke it to the package's
+      # testdata/fuzz directory. Keep it so the failure can be reproduced.
+      - name: Upload the inputs from a failed fuzz run
+        if: failure() && steps.fuzz.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-failure-inputs
+          path: internal/*/testdata/fuzz/
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Build, offline benchmark, and real-proxy incident replay
         run: |
           make build
@@ -52,16 +81,55 @@ jobs:
           ./bin/douse replay --flow-diff enforce
           ./bin/douse version
 
-  live-benign-smoke:
-    runs-on: ubuntu-latest
-    needs: test-fuzz-and-bench
+  # The store locks files with separate Unix and Windows code, and the CLI
+  # resolves paths and runs npm, so the store tests also run on macOS and
+  # Windows and the CLI tests on macOS. The CLI tests are not yet known to
+  # pass on Windows, where temp paths, git and npm behave differently. The
+  # Linux job runs every package with -race.
+  unit-tests-other-os:
+    name: unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            packages: ./internal/store ./cmd/douse
+          - os: windows-latest
+            packages: ./internal/store
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - name: Unit tests
+        shell: bash
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          # PACKAGES is a space-separated list of package paths.
+          # shellcheck disable=SC2086
+          go test -count=1 $PACKAGES
+
+  live-benign-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: test-fuzz-and-bench
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
       - name: Ephemeral strict-profile douse run smoke test + non-zero audit chain verify
@@ -69,7 +137,8 @@ jobs:
           make build
           mkdir -p /tmp/douse-smoke && cd /tmp/douse-smoke
           npm init -y
-          "${GITHUB_WORKSPACE}/bin/douse" run --profile strict --data-dir /tmp/douse-data -- npm install --ignore-scripts lodash zod axios
+          # Pin the top-level releases so a new release of one cannot change the result.
+          "${GITHUB_WORKSPACE}/bin/douse" run --profile strict --data-dir /tmp/douse-data -- npm install --ignore-scripts lodash@4.18.1 zod@4.6.7 axios@1.22.0
           "${GITHUB_WORKSPACE}/bin/douse" audit --data-dir /tmp/douse-data --limit 20
           verify_json=$("${GITHUB_WORKSPACE}/bin/douse" audit --data-dir /tmp/douse-data --verify --json)
           echo "$verify_json"
@@ -114,20 +183,51 @@ jobs:
 
   docker-hardened-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache: false
       - name: Build distroless non-root container image and validate Compose
         run: |
           docker compose config --quiet
           docker build -t douse:ci .
+      - name: Check the image binary was built with the go.mod toolchain or newer
+        run: |
+          # The golang image sets GOTOOLCHAIN=local, so the toolchain line in
+          # go.mod does not apply inside Docker. Read the Go version recorded
+          # in the shipped binary and fail if it is older than go.mod asks for.
+          want=$(awk '$1 == "toolchain" { print $2 }' go.mod)
+          test -n "$want"
+          id=$(docker create douse:ci)
+          docker cp "$id:/douse" "$RUNNER_TEMP/douse-image"
+          docker rm "$id" >/dev/null
+          got=$(go version "$RUNNER_TEMP/douse-image" | awk '{ print $2 }')
+          echo "image binary built with $got, go.mod toolchain is $want"
+          oldest=$(printf '%s\n%s\n' "$want" "$got" | sort -V | head -n 1)
+          if [ "$oldest" != "$want" ]; then
+            echo "::error file=Dockerfile::the builder image ships $got, older than the go.mod toolchain $want"
+            exit 1
+          fi
       - name: Verify read-only cap-drop=ALL strict policy enforcement (including 403 block)
         run: |
+          # Wait up to 30 seconds for the proxy to answer its health check.
+          wait_for_proxy() {
+            for _ in $(seq 30); do
+              if curl -fs -o /dev/null http://127.0.0.1:4873/healthz; then
+                return 0
+              fi
+              sleep 1
+            done
+            docker logs douse-ci
+            return 1
+          }
           docker volume create douse-ci-data
           docker run -d --name douse-ci \
             --read-only \
@@ -140,7 +240,7 @@ jobs:
             -v douse-ci-data:/var/lib/douse \
             -v "${PWD}/policy/douse.strict.json:/etc/douse/policy.json:ro" \
             douse:ci start --addr 0.0.0.0:4873 --data-dir /var/lib/douse --policy /etc/douse/policy.json --fail-mode closed --max-concurrent-fetches 8 --log-format json
-          sleep 2
+          wait_for_proxy
           curl -fsS http://127.0.0.1:4873/healthz
           curl -fsS http://127.0.0.1:4873/-/ping
           curl -fsS "http://127.0.0.1:4873/metrics?format=prometheus"
@@ -159,7 +259,7 @@ jobs:
             -v douse-ci-data:/var/lib/douse \
             -v /tmp/ci-block.policy.json:/etc/douse/policy.json:ro \
             douse:ci start --addr 0.0.0.0:4873 --data-dir /var/lib/douse --policy /etc/douse/policy.json --fail-mode closed --max-concurrent-fetches 8 --log-format json
-          sleep 2
+          wait_for_proxy
           code=$(curl -sS -o /tmp/block-resp.json -w "%{http_code}" http://127.0.0.1:4873/is-odd/-/is-odd-0.1.2.tgz)
           cat /tmp/block-resp.json
           test "$code" -eq 403

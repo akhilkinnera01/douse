@@ -6,7 +6,7 @@ Ready-to-copy workflows for running Douse in pull requests, scheduled lockfile m
 
 The v1.2.0 archives and module tag become available at publication. For candidate validation, build the checked-out PR revision with `make build`. Pin an explicit release tag rather than `@latest` so CI always runs a CLI that supports `--markdown`, `--compare-profile`, `scan`, and exit-code separation (`0` clean / `1` blocking findings / `2` operational error).
 
-**Option A — Prebuilt GitHub Release tarball + SHA-256 verification (fastest, no Go toolchain required):**
+**Option A: Prebuilt GitHub Release tarball + SHA-256 verification (fastest, no Go toolchain required)**
 
 ```bash
 VERSION=1.2.0
@@ -16,17 +16,27 @@ grep "douse_${VERSION}_linux_amd64.tar.gz" checksums.txt | sed "s/douse_${VERSIO
 tar -xzf douse.tar.gz douse && sudo mv douse /usr/local/bin/douse
 ```
 
-**Option B — `go install` (requires public repository access or `GOPRIVATE` authentication):**
+**Option B: `go install` (requires public repository access or `GOPRIVATE` authentication)**
 
 ```bash
 go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
 ```
 
-**Option C — Build from a pinned source checkout (private forks or runners with access to the source; Go 1.26, zero external Go modules):**
+**Option C: Build from a pinned source checkout (private forks or runners with access to the source; Go 1.26, zero external Go modules)**
 
 ```bash
 git clone --depth 1 --branch v1.2.0 https://github.com/akhilkinnera01/douse.git /tmp/douse-src
 (cd /tmp/douse-src && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/douse ./cmd/douse)
+```
+
+Options A and C write to `/usr/local/bin`. To install without `sudo`, use the release's install script instead (v1.2.0 and later). It checks the archive against `checksums.txt` in the same way and installs into the directory you name ([INSTALL.md](INSTALL.md)):
+
+```bash
+VERSION=1.2.0
+echo "$HOME/.local/bin" >> "$GITHUB_PATH" # GitHub Actions: later steps find douse on PATH
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
+grep ' install.sh$' checksums.txt | sha256sum -c - && sh install.sh --version "v${VERSION}" --dir "$HOME/.local/bin"
 ```
 
 ---
@@ -144,6 +154,8 @@ jobs:
 ```
 
 > **Tip:** To also upload findings to GitHub Code Scanning, run a second pass with `--sarif > douse.sarif` and pass it to `github/codeql-action/upload-sarif`.
+
+> **Project approvals:** This workflow already honors the approvals in `douse-approvals.json` as `origin/<base branch>` holds it, because `--base` is also the revision `douse lockdiff` reads approvals from. An approval that the pull request itself adds is listed in the comment but not honored. See [section 4](#4-sharing-approvals-through-the-repository-douse-approvalsjson).
 
 ---
 
@@ -291,6 +303,8 @@ When running wrapped installs locally or in CI (`douse run -- npm install ...`),
 - `--fail-on-quarantine=true` (default): exits `1` if Douse quarantined any package during the run, even if `npm` exited `0` after skipping an optional platform dependency. Pass `--fail-on-quarantine=false` only when you intentionally want to accept an incomplete install.
 - `--allow-young-platform-binary=false` (default): in Balanced mode, recompiles of pure platform-binary packages published less than 72 hours ago are quarantined until aged or explicitly approved (`douse approve <review-id>`). Developers who want to allow same-day platform-binary recompiles can pass `--allow-young-platform-binary` (or set `"allow_young_platform_binary_recompile": true` in `policy.json`).
 
+To introduce wrapped installs into an existing GitHub Actions workflow (shadow mode first, caching the data directory, approvals, and routing an authenticated scope without logging its token), follow the pilot [CI checklist](pilot/CI_CHECKLIST.md).
+
 `douse doctor` checks:
 1. Active `NPM_CONFIG_REGISTRY` and `NPM_CONFIG_IGNORE_SCRIPTS` in the current process environment
 2. Project and user `.npmrc` default and `@scope:registry=` routes (redacting secrets)
@@ -299,6 +313,50 @@ When running wrapped installs locally or in CI (`douse run -- npm install ...`),
 5. Live `/healthz` reachability of a configured local proxy (when routing through Douse)
 6. End-to-end in-process loopback proxy self-check (verifying benign `200` and coupled-behavior `403 QUARANTINE`)
 7. Live reachability of `api.osv.dev` (disable with `--osv=false` in air-gapped environments)
+
+---
+
+## 4. Sharing Approvals Through the Repository (`douse-approvals.json`)
+
+A release approved with `douse approve` is allowed on one workstation only. To allow it for every developer and CI job, record the approval in the project approvals file and merge it like code. Douse honors the file only as a trusted revision holds it (the base branch in pull requests, or the `--approvals-ref` you name), so a pull request cannot approve its own dependencies. See [CONFIGURATION.md](CONFIGURATION.md#8-project-approvals-douse-approvalsjson) for the format and precedence and [THREAT_MODEL.md](THREAT_MODEL.md) for the trust model.
+
+**1. Approve the reviewed release in a change of its own.** For each quarantined release that an approval can allow, the lockfile review comment gives the command to run, with the SHA-512 that the lockfile pins. After reviewing the release, run it on a branch of its own:
+
+```bash
+git switch -c approve-color-pad origin/main
+douse approvals add color-pad@1.0.1 \
+  --sha512 "<SHA-512 from the lockfile review comment>" \
+  --reason "Reviewed the new postinstall script: it only builds the native addon" \
+  --reference "https://github.com/example/app/pull/1234"
+git add douse-approvals.json
+git commit -m "Approve color-pad 1.0.1"
+```
+
+The approval expires after 90 days unless you pass `--ttl` or `--expires`. Open the branch as its own pull request.
+
+**2. Merge it, then re-run the dependency check.** Once the approval is on the base branch, re-run the lockfile review of the dependency pull request (re-run the job, or push to the pull request): `douse lockdiff --base "origin/${{ github.base_ref }}"` now reads the approval from the base branch and allows that exact tarball. If the dependency pull request carries the approval itself, its comment lists the approval under **Project Approvals** as not yet honored and the release stays quarantined until the approval is merged on its own.
+
+**3. Require review of the file and of the workflow.** The approval is only as strong as the review of the change that adds it, and a `pull_request` workflow runs the workflow file of the pull request itself. Give both owners, and turn on **Require review from Code Owners** in the branch protection or ruleset of the base branch:
+
+```text
+# .github/CODEOWNERS
+/douse-approvals.json   @your-org/dependency-reviewers
+/.github/workflows/     @your-org/dependency-reviewers
+```
+
+**4. Use the same approvals on workstations.** On a developer machine, even with an empty `~/.douse`:
+
+```bash
+git fetch origin
+douse run --approvals-ref origin/main -- npm ci
+```
+
+`douse run` reads the file from `origin/main` once at startup and prints what it honors; an approval only in your working tree is listed but not honored. A persistent `douse start --approvals-ref origin/main` reads the file at startup too, so restart it after approvals change.
+
+**Notes:**
+- Reading approvals needs no secret and no extra permission: they come from the git history that `actions/checkout` fetched with `fetch-depth: 0`.
+- To withdraw an approval, run `douse approvals revoke color-pad@1.0.1` and merge the change; `douse revoke` edits only one workstation's data directory.
+- A job that checks each push to the default branch with `douse lockdiff --base HEAD~1 --head HEAD` reads approvals from `HEAD~1`. Merging the approval before the dependency change, as above, keeps that check passing too.
 
 ## Packaged npm smoke tests
 
@@ -330,8 +388,24 @@ DOUSE_TEST_PACKAGED_BINARY="$PWD/douse" go test -v -count=1 -run '^(TestPackaged
 
 On Windows, supply the absolute path to `douse.exe` instead.
 
+## Install script tests
+
+The `installer` job in the same workflow checks `install.sh` and `install.ps1` on `ubuntu-latest`, `macos-latest`, and `windows-latest` runners. It runs `go test ./scripts/install`, which runs both scripts offline against a release server that the test starts. Then `scripts/ci/installer-smoke.sh` (`installer-smoke.ps1` on Windows) serves the snapshot release from a local web server and follows [INSTALL.md](INSTALL.md): it checks the script against `checksums.txt`, installs Douse, opens a new terminal that must find `douse` on `PATH` and run `douse version`, runs a protected `douse run -- npm install semver@7.7.2` with scripts ignored, upgrades to a newer build while `douse start` is running, and uninstalls.
+
+Local equivalent on Linux or macOS, with `goreleaser`, `node`, `npm`, `python3`, `jq`, and `curl` installed. The smoke test works under a temporary `HOME`, so it leaves your shell startup files, `~/.local/bin`, and `~/.douse` alone:
+
+```sh
+go test -count=1 ./scripts/install
+tag=$(go run ./cmd/douse version | awk '{print $2}')
+GORELEASER_CURRENT_TAG=$tag goreleaser release --snapshot --clean --skip=sbom,sign
+cp scripts/install/install.sh scripts/install/install.ps1 dist/
+bash scripts/ci/installer-smoke.sh dist "$tag"
+```
+
+`installer-smoke.ps1` changes the user `PATH` of the account that runs it, so it runs only where `CI=true`, such as a disposable GitHub Actions runner.
+
 ---
 
 ## Rolling Out One Policy Across Many Repositories
 
-To make Douse a required check in many repositories, keep the policy in a central repository, pin it in every repository by commit and SHA-256 (`--policy-ref`, `--policy-sha256`), honor each repository's project approvals from its base branch, and move repositories through audit, warn and enforce stages. [ORGANIZATION_ROLLOUT.md](ORGANIZATION_ROLLOUT.md) describes the roles and procedures, and `scripts/org-rollout/` holds a reference organization job and a check for the policy repository. It is a proposal: the procedures need project approvals (#91) and `--policy-ref` / `--policy-sha256` merged, and they have been rehearsed in a sandbox but not yet piloted.
+To make Douse a required check in many repositories, keep the policy in a central repository, pin it in every repository by commit and SHA-256 (`--policy-ref`, `--policy-sha256`), honor each repository's project approvals from its base branch, and move repositories through audit, warn and enforce stages. [ORGANIZATION_ROLLOUT.md](ORGANIZATION_ROLLOUT.md) describes the roles and procedures, and `scripts/org-rollout/` holds a reference organization job and a check for the policy repository. It is a proposal that has been rehearsed in a sandbox and not yet piloted.

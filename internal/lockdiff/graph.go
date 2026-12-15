@@ -9,6 +9,10 @@ import (
 type depEdge struct {
 	name string
 	kind string // "", "optional", "dev", "peer"
+	// target is the graph node the edge points at when the lockfile records
+	// it directly (pnpm). npm edges leave it empty and are resolved through
+	// node_modules lookup.
+	target string
 }
 
 type graphNode struct {
@@ -268,7 +272,10 @@ func (g *Graph) TracePaths(pkg, ver string, maxPaths int) (paths []string, works
 			if len(paths) < maxPaths {
 				n := g.nodes[p]
 				label := formatNodeStep(n, "")
-				paths = append(paths, label+" ("+p+")")
+				if p != n.name+"@"+n.version {
+					label += " (" + p + ")"
+				}
+				paths = append(paths, label)
 			}
 			if ws := workspaceFromNodePath(p); ws != "" && !seenWS[ws] {
 				seenWS[ws] = true
@@ -337,7 +344,10 @@ func (g *Graph) bfsFromRoot(start, targetPkg, targetVer string) string {
 			continue
 		}
 		for _, e := range node.edges {
-			nextPath := g.resolveEdge(cur.nodePath, e.name)
+			nextPath := e.target
+			if nextPath == "" {
+				nextPath = g.resolveEdge(cur.nodePath, e.name)
+			}
 			if nextPath == "" || visited[nextPath] {
 				continue
 			}

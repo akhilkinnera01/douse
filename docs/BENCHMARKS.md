@@ -8,7 +8,7 @@ douse v1.2.0 · Analyzer 21. This report combines a pinned scanner evaluation, s
 
 ![Detection and upgrade decisions](../assets/charts/detection_effectiveness.svg)
 
-Datadog malware was scanned against an empty predecessor (dataset commit `72c723be5470`). The 20 benign upgrades use real predecessors. Malware recall on genuine compromised release pairs remains unmeasured. The intervals below are exact 95% Clopper–Pearson intervals. With this small benign sample, even zero quarantines leaves substantial uncertainty.
+Datadog malware was scanned against an empty predecessor (dataset commit `72c723be5470`). The 20 benign upgrades use real predecessors: the latest two releases of 20 hand-picked packages, a convenience sample with no label record. [Labeled release pairs](#labeled-release-pairs) measures independently selected, labeled upgrades. Malware recall on genuine compromised release pairs remains unmeasured. The intervals below are exact 95% Clopper–Pearson intervals. With this small benign sample, even zero quarantines leaves substantial uncertainty.
 
 | Cohort | Scanner / profile | Flagged | 95% interval | Median / p95 (ms) |
 | --- | --- | --- | --- | --- |
@@ -44,6 +44,91 @@ The author-built regression suite quarantined 20/22 in balanced and 22/22 in str
 
 Offline fixtures detected 11/11 and flagged 0/10 benign cases. [analyzer21_bench.json](../bench/results/analyzer21_bench.json)
 
+## Labeled release pairs
+
+A pre-registered evaluation on independently selected npm release pairs, run under [protocol `douse-pairs-v1`](research/EVALUATION_PROTOCOL.md) with amendment 1. The protocol was committed before any pair was selected, and the labels in [pairs.tsv](../bench/pairs/pairs.tsv) were frozen in commit `f3b28fe` before Douse ran. These results are a separate cohort from the 20 benign pairs and the standalone malware above, and are not pooled with them. [Methods and discussion](research/LABELED_RELEASE_PAIRS.md)
+
+### Benign upgrades
+
+211 pairs of adjacent stable releases (117 patch, 64 minor, 30 major), one per package, chosen in a fixed hash order from an npm registry search population. 166 are held out and 45 are calibration pairs. A pair is labeled benign when no malware advisory covers either release, both are still listed, and the newer one is not deprecated, so the label means no public evidence of compromise. The `random` bucket estimates a population rate; the other buckets oversample install scripts, native code, major upgrades and other features on purpose.
+
+On the primary estimate (held-out `random` bucket, `douse lockdiff`), balanced quarantined 1 of 124 benign upgrades, 0.8% (0.1% to 4.4%) with the Wilson 95% interval, and warned on 4. Strict quarantined 5 of 124, 4.0% (1.7% to 9.1%).
+
+| Scope | Profile | Pairs | Quarantined / warned / allowed / inconclusive | False quarantine rate (Wilson 95%) | Exact 95% (Clopper-Pearson) | Counting inconclusive as quarantined |
+| --- | --- | --- | --- | --- | --- | --- |
+| Held-out, random bucket (primary) | balanced | 124 | 1 / 4 / 119 / 0 | 0.8% (0.1% to 4.4%) | 0.0% to 4.4% | 0.8% (0.1% to 4.4%) |
+| Held-out, random bucket (primary) | strict | 124 | 5 / 2 / 117 / 0 | 4.0% (1.7% to 9.1%) | 1.3% to 9.2% | 4.0% (1.7% to 9.1%) |
+| Held-out, all buckets | balanced | 166 | 9 / 8 / 147 / 2 | 5.5% (2.9% to 10.1%) | 2.5% to 10.2% | 6.6% (3.7% to 11.5%) |
+| Held-out, all buckets | strict | 166 | 17 / 4 / 143 / 2 | 10.4% (6.6% to 16.0%) | 6.2% to 16.1% | 11.4% (7.5% to 17.2%) |
+| Calibration, all buckets | balanced | 45 | 3 / 2 / 39 / 1 | 6.8% (2.3% to 18.2%) | 1.4% to 18.7% | 8.9% (3.5% to 20.7%) |
+| Calibration, all buckets | strict | 45 | 4 / 2 / 38 / 1 | 9.1% (3.6% to 21.2%) | 2.5% to 21.7% | 11.1% (4.8% to 23.5%) |
+| All pairs | balanced | 211 | 12 / 10 / 186 / 3 | 5.8% (3.3% to 9.8%) | 3.0% to 9.9% | 7.1% (4.4% to 11.4%) |
+| All pairs | strict | 211 | 21 / 6 / 181 / 3 | 10.1% (6.7% to 14.9%) | 6.4% to 15.0% | 11.4% (7.8% to 16.4%) |
+
+Rates use conclusive pairs. The last column counts inconclusive pairs as quarantines, as fail-closed enforcement would. 3 pairs were inconclusive on both paths and in both profiles because a release exceeded Douse's default archive limits (a single file over 16 MiB, or a compressed tarball over 48 MiB).
+
+By selection bucket (all splits, `douse lockdiff`). Buckets overlap, so their counts are not added; the `bundled` bucket filled 4 of its 20 places before the walk reached its cap.
+
+| Bucket | Pairs | Balanced: quarantined / warned / allowed / inconclusive | Strict: quarantined / warned / allowed / inconclusive |
+| --- | --- | --- | --- |
+| random | 150 | 1 / 6 / 143 / 0 | 5 / 4 / 141 / 0 |
+| major | 20 | 1 / 3 / 16 / 0 | 2 / 2 / 16 / 0 |
+| install-script | 20 | 7 / 2 / 10 / 1 | 9 / 0 / 10 / 1 |
+| native | 20 | 4 / 1 / 14 / 1 | 10 / 0 / 9 / 1 |
+| module-format | 20 | 0 / 2 / 18 / 0 | 1 / 1 / 18 / 0 |
+| bundled | 4 | 0 / 0 / 2 / 2 | 0 / 0 / 2 / 2 |
+| new-dependency | 20 | 0 / 6 / 14 / 0 | 0 / 6 / 14 / 0 |
+| long-tail | 20 | 2 / 1 / 17 / 0 | 2 / 1 / 17 / 0 |
+| popular | 20 | 0 / 0 / 20 / 0 | 0 / 0 / 20 / 0 |
+
+`douse diff` on the same tarballs, the path the 20 earlier benign pairs used. It has no publish times, so balanced also quarantines every rebuilt platform binary that `lockdiff` allows once the release is over 72 hours old.
+
+| Scope | Profile | Pairs | Quarantined / warned / allowed / inconclusive | False quarantine rate (Wilson 95%) | Exact 95% (Clopper-Pearson) | Counting inconclusive as quarantined |
+| --- | --- | --- | --- | --- | --- | --- |
+| Held-out, random bucket (primary) | balanced | 124 | 3 / 4 / 117 / 0 | 2.4% (0.8% to 6.9%) | 0.5% to 6.9% | 2.4% (0.8% to 6.9%) |
+| Held-out, random bucket (primary) | strict | 124 | 5 / 2 / 117 / 0 | 4.0% (1.7% to 9.1%) | 1.3% to 9.2% | 4.0% (1.7% to 9.1%) |
+| Held-out, all buckets | balanced | 166 | 13 / 8 / 143 / 2 | 7.9% (4.7% to 13.1%) | 4.3% to 13.2% | 9.0% (5.6% to 14.4%) |
+| Held-out, all buckets | strict | 166 | 17 / 4 / 143 / 2 | 10.4% (6.6% to 16.0%) | 6.2% to 16.1% | 11.4% (7.5% to 17.2%) |
+| Calibration, all buckets | balanced | 45 | 4 / 2 / 38 / 1 | 9.1% (3.6% to 21.2%) | 2.5% to 21.7% | 11.1% (4.8% to 23.5%) |
+| Calibration, all buckets | strict | 45 | 4 / 2 / 38 / 1 | 9.1% (3.6% to 21.2%) | 2.5% to 21.7% | 11.1% (4.8% to 23.5%) |
+| All pairs | balanced | 211 | 17 / 10 / 181 / 3 | 8.2% (5.2% to 12.7%) | 4.8% to 12.8% | 9.5% (6.2% to 14.2%) |
+| All pairs | strict | 211 | 21 / 6 / 181 / 3 | 10.1% (6.7% to 14.9%) | 6.4% to 15.0% | 11.4% (7.8% to 16.4%) |
+
+### Review of quarantines
+
+Every pair quarantined by either profile on either path was reviewed from Douse's stated reason and a static reading of both releases ([quarantine_review.tsv](../bench/pairs/quarantine_review.tsv)): 19 are changes the profile is designed to block, 2 are analyzer artifacts and none raised doubt about the benign label. The review explains the counts; it does not change them.
+
+| Stated reason | Pairs | Designed to block | Analyzer artifact | Suspicious | Pairs not designed to block |
+| --- | --- | --- | --- | --- | --- |
+| Changed native or WebAssembly binary | 13 | 13 | 0 | 0 | none |
+| New or changed install script | 2 | 2 | 0 | 0 | none |
+| Capability added (strict only) | 3 | 3 | 0 | 0 | none |
+| MCP tool description change | 1 | 1 | 0 | 0 | none |
+| New coupling of capabilities in one file | 2 | 0 | 2 | 0 | `palbase`, `@crvouga/mockingbird-service-s3` |
+
+### Historical compromised upgrades
+
+103 candidate upgrades from public incident reports and the development flow regression set ([incidents.tsv](../bench/pairs/incidents.tsv)). No compromised tarball was downloaded, so no Douse decision is recorded for any of them and the block rate on genuine compromised upgrades remains unmeasured.
+
+| Historical compromised upgrades | Upgrades |
+| --- | --- |
+| Candidates | 103 |
+| Labeled malicious: a malware advisory covers the exact version | 81 |
+| Excluded: the advisory also covers the predecessor | 2 |
+| Unconfirmed: no malware advisory for the version | 20 |
+| Measured here (blocked, warned or missed) | 0 |
+| Labeled malicious and unavailable here for static replay | 81 |
+
+57 candidates come from the development flow regression set, whose real artifacts are held offline and were last run at an older analyzer, so they are not current measurements. 5 of the replay reconstructions above are named after a candidate's exact version; reconstructions stay in the synthetic results.
+
+### Labels, disagreements and limits
+
+The second labeler's review (protocol section 4.2) is pending for all 211 benign pairs, so no adjudicated sensitivity analysis exists yet. [disagreements.tsv](../bench/pairs/disagreements.tsv) records 16 disagreements between the development set's labels and the advisories, 2 about the versions that reconstructions are named after, and none for benign pairs.
+
+The population comes from registry search and leans toward popular packages. Each package contributes its latest pair before 2026-11-01. OSV was not reachable, so OSV malware records were not consulted. The registry proxy's own checks (the predecessor trust walk, the age of new dependencies and OSV lookups) did not run. One environment ran everything.
+
+Ran from 2026-12-14T15:34:57Z to 2026-12-14T15:37:14Z on linux/x86_64 with 4 CPUs: a Linux sandbox with 15 GB of RAM, reaching the public npm registry over the network. douse v1.2.0 built from `6dbdcf88f073`, analyzer 21. [analyzer21_labeled_pairs.json](../bench/results/analyzer21_labeled_pairs.json)
+
 ## Install latency
 
 ![Installation latency](../assets/charts/install_latency.svg)
@@ -65,9 +150,94 @@ Offline fixtures detected 11/11 and flagged 0/10 benign cases. [analyzer21_bench
 | vite@6.3.5, react@19.1.0 | Douse cold CAS | 7 | 9.67 | 9.35–11.08 |
 | vite@6.3.5, react@19.1.0 | Douse warm CAS | 7 | 7.02 | 6.74–7.81 |
 
-Live registry access and CDN conditions affect timings. Node v24.22.3, npm 11.19.1. Ubuntu 24.04.5 LTS x86_64, AMD EPYC 9V74 80-Core Processor (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207)
+Live registry access and CDN conditions affect timings. Node v24.22.3, npm 11.19.1. Measured at commit `d64ea1c41f3b`. Ubuntu 24.04.5 LTS x86_64, AMD EPYC 9V74 80-Core Processor (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207)
 
 Reproduce with `make build && sh bench/results/run_install_latency.sh` on Linux with Node 24. [analyzer21_install_latency.json](../bench/results/analyzer21_install_latency.json)
+
+## Repeat installs
+
+![Repeat installs](../assets/charts/repeat_installs.svg)
+
+5 runs per cell, cells interleaved and their order rotated each round. Every cell starts from fresh copies of the seeded npm cache, Douse CAS and node_modules, and every successful install is checked to have the same SHA-256 over the sorted (path, package, version, integrity) records of node_modules/.package-lock.json as plain npm installs for the same command, lockfile and node_modules state (recorded package identity, not file contents). The warm npm cache holds every archive any cell installs. The warm Douse CAS is the data directory left by douse run npm ci on the canonical lockfile, douse run npm install without a lockfile and douse run npm ci on the lockfile that install wrote, each with an empty npm cache. The npm cache is chosen with NPM_CONFIG_CACHE and install scripts are off. Request counts come from npm's own "http fetch" log lines, the OSV stub's counters and Douse's run_summary or proxy_shutdown telemetry.
+
+| Workload | State | Runs | Median (s) | Observed range (s) | Douse coverage (last run) |
+| --- | --- | --- | --- | --- | --- |
+| CLI tool (commander, yargs, chalk, semver) | npm ci, empty npm cache | 5 | 0.60 | 0.59 to 0.64 | no Douse |
+| CLI tool (commander, yargs, chalk, semver) | npm ci, warm npm cache | 5 | 0.42 | 0.37 to 0.52 | no Douse |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, both caches empty | 5 | 1.07 | 0.90 to 1.30 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, Douse data directory restored | 5 | 0.75 | 0.71 to 0.81 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, both caches restored | 5 | 0.58 | 0.55 to 0.65 | 19 supplied by npm (on record: 19 current) |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, lockfile written by douse run, both restored | 5 | 0.84 | 0.81 to 0.96 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm install over an installed tree | 5 | 0.46 | 0.44 to 0.48 | 19 supplied by npm (on record: 19 current) |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm install, no lockfile, both restored | 5 | 1.39 | 1.20 to 1.48 | 19 supplied by npm (on record: 19 current) |
+| CLI tool (commander, yargs, chalk, semver) | douse start, npm ci, Douse data restored | 5 | 0.65 | 0.58 to 0.70 | 19 tarball requests reached the daemon |
+| CLI tool (commander, yargs, chalk, semver) | douse start, npm ci, both restored | 5 | 0.45 | 0.40 to 0.64 | 0 tarball requests reached the daemon |
+| CLI tool (commander, yargs, chalk, semver) | douse scan on the lockfile | 5 | 0.01 | 0.01 to 0.01 | OSV: 1 batch request, 19 packages |
+| Web app (vite@6.3.5 + react@19.1.0) | npm ci, empty npm cache | 5 | 0.96 | 0.93 to 1.03 | no Douse |
+| Web app (vite@6.3.5 + react@19.1.0) | npm ci, warm npm cache | 5 | 0.62 | 0.55 to 0.70 | no Douse |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, both caches empty | 5 | 2.50 | 2.42 to 2.89 | 15 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, Douse data directory restored | 5 | 1.17 | 1.06 to 1.25 | 15 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, both caches restored | 5 | 0.78 | 0.66 to 0.81 | 15 supplied by npm (on record: 15 current) |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, lockfile written by douse run, both restored | 5 | 1.35 | 1.31 to 1.48 | 15 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm install over an installed tree | 5 | 0.58 | 0.54 to 0.64 | 15 supplied by npm (on record: 15 current) |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm install, no lockfile, both restored | 5 | 5.28 | 5.12 to 5.58 | 14 supplied by npm (on record: 14 current) |
+| Web app (vite@6.3.5 + react@19.1.0) | douse start, npm ci, Douse data restored | 5 | 0.85 | 0.83 to 0.94 | 15 tarball requests reached the daemon |
+| Web app (vite@6.3.5 + react@19.1.0) | douse start, npm ci, both restored | 5 | 0.57 | 0.51 to 0.66 | 0 tarball requests reached the daemon |
+| Web app (vite@6.3.5 + react@19.1.0) | douse scan on the lockfile | 5 | 0.01 | 0.01 to 0.01 | OSV: 1 batch request, 59 packages |
+
+Coverage comes from the run summary: artifacts Douse judged in the run (from the network or from its data directory, with policy, approvals, predecessor checks and OSV run again), and artifacts npm supplied from its own cache or an existing node_modules, with what Douse's records say about the same bytes. A warm npm cache keeps every tarball of a canonical lockfile away from Douse. [Coverage semantics, every state and the assurance in each mode](research/ISSUE93_REPEAT_INSTALLS.md).
+
+Where: Sandbox VM: 4 vCPU Intel Xeon @ 2.10GHz, 15.7 GiB RAM, Linux 6.18 (not a GitHub-hosted runner). registry.npmjs.org over the internet; OSV answered by an in-process stub (api.osv.dev is not reachable from this sandbox). Node v22.23.5, npm 10.9.9, go1.26.0, source commit `1cc26f362a19`. OSV was answered by a local stub with no added latency, so live OSV round trips are not in these times. [repeat_install_matrix.json](../bench/results/repeat_install_matrix.json)
+
+### Packument revalidation
+
+Before and after Douse stopped rewriting a cached packument when a 304 repeats its ETag in strong form, for npm ci with an empty npm cache and a restored data directory whose entries were stored from full answers, as in a CI cache saved after the first run (7 interleaved runs each; Douse CPU is user plus system time of the Douse process).
+
+| Workload | Mode | Median wall (s) before / after | Douse CPU (ms) before / after | Go allocations (MiB) before / after |
+| --- | --- | --- | --- | --- |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci | 0.83 / 0.81 | 197 / 126 | 38.0 / 14.1 |
+| CLI tool (commander, yargs, chalk, semver) | douse start, npm ci | 0.62 / 0.62 | 170 / 110 | not recorded |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci | 1.02 / 1.05 | 307 / 248 | 60.5 / 32.2 |
+| Web app (vite@6.3.5 + react@19.1.0) | douse start, npm ci | 0.85 / 0.88 | 280 / 230 | not recorded |
+| Server app (express@5.1.0) | douse run npm ci | 1.15 / 1.13 | 447 / 283 | 109.6 / 29.6 |
+| Server app (express@5.1.0) | douse start, npm ci | 0.94 / 0.87 | 410 / 240 | not recorded |
+
+Before: `175176f7ab06`. After: `1cc26f362a19`. OSV was answered by a local stub with no added latency, so live OSV round trips are not in these times. [repeat_install_etag_ab.json](../bench/results/repeat_install_etag_ab.json)
+
+### Unmerged branches
+
+The same matrix on a local merge of this tree with fix/run-npx-cache, which gives npm an empty cache of its own on every douse run, and perf/osv-microbatching-v2. With it, a restored npm cache no longer keeps archives away from Douse; an existing node_modules still does. Times move between result files with the registry's latency, so compare each Douse row with the plain npm row of the same file.
+
+| Workload | State | Median (s) | Douse coverage | With both branches: median (s) | Douse coverage |
+| --- | --- | --- | --- | --- | --- |
+| CLI tool (commander, yargs, chalk, semver) | plain npm ci, warm npm cache | 0.42 | no Douse | 0.44 | no Douse |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, both caches restored | 0.58 | 19 supplied by npm (on record: 19 current) | 0.74 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm install, no lockfile, both restored | 1.39 | 19 supplied by npm (on record: 19 current) | 1.40 | 19 judged in the run |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm install over an installed tree | 0.46 | 19 supplied by npm (on record: 19 current) | 0.46 | 19 supplied by npm (on record: 19 current) |
+| Web app (vite@6.3.5 + react@19.1.0) | plain npm ci, warm npm cache | 0.62 | no Douse | 0.50 | no Douse |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, both caches restored | 0.78 | 15 supplied by npm (on record: 15 current) | 0.88 | 15 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm install, no lockfile, both restored | 5.28 | 14 supplied by npm (on record: 14 current) | 5.03 | 14 judged in the run |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm install over an installed tree | 0.58 | 15 supplied by npm (on record: 15 current) | 0.44 | 15 supplied by npm (on record: 15 current) |
+
+Local scratch merge 1e843d8 (not pushed): fix/repeat-install-coverage 1cc26f3 + fix/run-npx-cache 65cd638 + perf/osv-microbatching-v2 f3b62dd. OSV was answered by a local stub with no added latency, so live OSV round trips are not in these times. [repeat_install_matrix_combined.json](../bench/results/repeat_install_matrix_combined.json)
+
+OSV lookups with a stub that waits before each answer, this tree against the same merge, as a stand-in for live OSV round trips (5 interleaved runs each; plain npm does not depend on the build, so it ran once per round). perf/osv-microbatching-v2 batches lookups only past 32 in flight, which one install does not reach: both builds sent the same single lookups and no batch.
+
+| Workload | State | Median (s), this tree / merge | OSV requests, this tree / merge |
+| --- | --- | --- | --- |
+| CLI tool (commander, yargs, chalk, semver) | plain npm ci, empty npm cache | 0.52 | none |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, both caches empty | 1.36 / 1.26 | 40 / 40 |
+| CLI tool (commander, yargs, chalk, semver) | douse run npm ci, Douse data directory restored | 1.09 / 1.12 | 38 / 38 |
+| Web app (vite@6.3.5 + react@19.1.0) | plain npm ci, empty npm cache | 0.77 | none |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, both caches empty | 2.72 / 2.78 | 36 / 36 |
+| Web app (vite@6.3.5 + react@19.1.0) | douse run npm ci, Douse data directory restored | 1.13 / 1.16 | 30 / 30 |
+| Server app (express@5.1.0) | plain npm ci, empty npm cache | 0.79 | none |
+| Server app (express@5.1.0) | douse run npm ci, both caches empty | 2.74 / 2.58 | 135 / 135 |
+| Server app (express@5.1.0) | douse run npm ci, Douse data directory restored | 2.05 / 2.10 | 135 / 135 |
+
+OSV was answered by a local stub that waited 250 ms before each answer, in place of live OSV round trips. [repeat_install_osv_latency_ab.json](../bench/results/repeat_install_osv_latency_ab.json)
+
+Reproduce with `make build && node bench/results/run_repeat_install_matrix.cjs` (the header of the script lists its settings).
 
 ## Memory
 
@@ -86,7 +256,7 @@ Each row runs in a fresh process against a separate fixture registry with 16 pac
 | proxy | v1.1.0 · unlimited | 269.8 | 239.0 | 2846 | 0 |
 | proxy | v1.2.0 · unlimited | 183.8 | 161.2 | 2390 | 0 |
 
-Baseline commit `79634c62ab2f`. Both builds use the same fixture code and toolchain. Ubuntu 24.04.5 LTS x86_64, AMD EPYC 9V74 80-Core Processor (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207)
+Baseline commit `79634c62ab2f`. Both builds use the same fixture code and toolchain. Measured at commit `d64ea1c41f3b`. Ubuntu 24.04.5 LTS x86_64, AMD EPYC 9V74 80-Core Processor (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207)
 
 Reproduce with `python3 bench/results/run_memory.py` in a Linux checkout with full Git history. [analyzer21_memory_streaming.json](../bench/results/analyzer21_memory_streaming.json)
 
@@ -115,7 +285,7 @@ Packages have distinct synthetic JavaScript payloads and a fresh store for each 
 
 Each budget runs in a separate process. Peak spill is sampled at 5 ms. The final file count is checked before directory cleanup. The raw results also distinguish 403, other HTTP statuses, timeouts, other transport failures and body-read errors.
 
-Reproduce on Linux with `go test -tags throughputbench -count=1 -v ./bench/results`. Ubuntu 24.04.5 LTS x86_64, Intel(R) Xeon(R) 6975P-C (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207). [analyzer21_throughput.json](../bench/results/analyzer21_throughput.json)
+Reproduce on Linux with `go test -tags throughputbench -count=1 -v ./bench/results`. Measured at commit `d64ea1c41f3b`. Ubuntu 24.04.5 LTS x86_64, Intel(R) Xeon(R) 6975P-C (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207). [analyzer21_throughput.json](../bench/results/analyzer21_throughput.json)
 
 ## Ecosystem compatibility
 

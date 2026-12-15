@@ -1,0 +1,261 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+patchedDependencies:
+  is-number@7.0.0:
+    hash: 02ef4251c7096c87e0eeb92f5fb2f9187dd1c774090f3266256d5fa628272140
+    path: patches/is-number@7.0.0.patch
+
+importers:
+
+  .:
+    dependencies:
+      linked-lib:
+        specifier: link:./vendor/linked-lib
+        version: link:vendor/linked-lib
+      local-lib:
+        specifier: file:./vendor/local-lib
+        version: file:vendor/local-lib
+      tgz-lib:
+        specifier: file:./vendor/tgz-lib-1.0.0.tgz
+        version: file:vendor/tgz-lib-1.0.0.tgz
+    devDependencies:
+      kleur:
+        specifier: 4.1.5
+        version: 4.1.5
+
+  packages/cli:
+    dependencies:
+      '@ws/core':
+        specifier: workspace:^
+        version: link:../core
+      '@ws/web':
+        specifier: workspace:*
+        version: file:packages/web
+      chalk:
+        specifier: 4.1.2
+        version: 4.1.2
+    dependenciesMeta:
+      '@ws/web':
+        injected: true
+    optionalDependencies:
+      is-odd:
+        specifier: 3.0.1
+        version: 3.0.1
+
+  packages/core:
+    dependencies:
+      debug:
+        specifier: 4.3.7
+        version: 4.3.7
+      my-ms:
+        specifier: npm:ms@2.1.3
+        version: ms@2.1.3
+    devDependencies:
+      '@types/ms':
+        specifier: 0.7.34
+        version: 0.7.34
+
+  packages/web:
+    dependencies:
+      '@ws/core':
+        specifier: workspace:*
+        version: link:../core
+      ajv:
+        specifier: 6.12.6
+        version: 6.12.6
+      ajv-keywords:
+        specifier: 3.5.2
+        version: 3.5.2(ajv@6.12.6)
+      left-pad:
+        specifier: https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz
+        version: 1.3.0
+      picocolors:
+        specifier: 1.1.1
+        version: 1.1.1
+    devDependencies:
+      is-number:
+        specifier: 7.0.0
+        version: 7.0.0(patch_hash=02ef4251c7096c87e0eeb92f5fb2f9187dd1c774090f3266256d5fa628272140)
+
+packages:
+
+  '@types/ms@0.7.34':
+    resolution: {integrity: sha512-nG96G3Wp6acyAgJqGasjODb+acrI7KltPiRxzHPXnP3NgI28bpQDRv53olbqGXbfcgF5aiiHmO3xpwEpS5Ld9g==}
+
+  '@ws/web@file:packages/web':
+    resolution: {directory: packages/web, type: directory}
+
+  ajv-keywords@3.5.2:
+    resolution: {integrity: sha512-5p6WTN0DdTGVQk6VjcEju19IgaHudalcfabD7yhDGeA6bcQnmL+CpveLJq/3hvfwd1aof6L386Ougkx6RfyMIQ==}
+    peerDependencies:
+      ajv: ^6.9.1
+
+  ajv@6.12.6:
+    resolution: {integrity: sha512-j3fVLgvTo527anyYyJOGTYJbG+vnnQYvE0m5mmkc1TK+nxAppkCLMIL0aZ4dblVCNoGShhm+kzE4ZUykBoMg4g==}
+
+  ansi-styles@4.3.0:
+    resolution: {integrity: sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg==}
+    engines: {node: '>=8'}
+
+  chalk@4.1.2:
+    resolution: {integrity: sha512-oKnbhFyRIXpUuez8iBMmyEa4nbj4IOQyuhc/wy9kY7/WVPcwIO9VA668Pu8RkO7+0G76SLROeyw9CpQ061i4mA==}
+    engines: {node: '>=10'}
+
+  color-convert@2.0.1:
+    resolution: {integrity: sha512-RRECPsj7iu/xb5oKYcsFHSppFNnsj/52OVTRKb4zP5onXwVF3zVmmToNcOfGC+CRDpfK/U584fMg38ZHCaElKQ==}
+    engines: {node: '>=7.0.0'}
+
+  color-name@1.1.4:
+    resolution: {integrity: sha512-dOy+3AuW3a2wNbZHIuMZpTcgjGuLU/uBL/ubcZF9OXbDo8ff4O8yVp5Bf0efS8uEoYo5q4Fx7dY9OgQGXgAsQA==}
+
+  debug@4.3.7:
+    resolution: {integrity: sha512-Er2nc/H7RrMXZBFCEim6TCmMk02Z8vLC2Rbi1KEBggpo0fS6l0S1nnapwmIi3yW/+GOJap1Krg4w0Hg80oCqgQ==}
+    engines: {node: '>=6.0'}
+    peerDependencies:
+      supports-color: '*'
+    peerDependenciesMeta:
+      supports-color:
+        optional: true
+
+  fast-deep-equal@3.1.3:
+    resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
+
+  fast-json-stable-stringify@2.1.0:
+    resolution: {integrity: sha512-lhd/wF+Lk98HZoTCtlVraHtfh5XYijIjalXck7saUtuanSDyLMxnHhSXEDJqHxD7msR8D0uCmqlkwjCV8xvwHw==}
+
+  has-flag@4.0.0:
+    resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}
+    engines: {node: '>=8'}
+
+  is-number@6.0.0:
+    resolution: {integrity: sha512-Wu1VHeILBK8KAWJUAiSZQX94GmOE45Rg6/538fKwiloUu21KncEkYGPqob2oSZ5mUT73vLGrHQjKw3KMPwfDzg==}
+    engines: {node: '>=0.10.0'}
+
+  is-number@7.0.0:
+    resolution: {integrity: sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==}
+    engines: {node: '>=0.12.0'}
+
+  is-odd@3.0.1:
+    resolution: {integrity: sha512-CQpnWPrDwmP1+SMHXZhtLtJv90yiyVfluGsX5iNCVkrhQtU3TQHsUWPG9wkdk9Lgd5yNpAg9jQEo90CBaXgWMA==}
+    engines: {node: '>=4'}
+
+  json-schema-traverse@0.4.1:
+    resolution: {integrity: sha512-xbbCH5dCYU5T8LcEhhuh7HJ88HXuW3qsI3Y0zOZFKfZEHcpWiHU/Jxzk629Brsab/mMiHQti9wMP+845RPe3Vg==}
+
+  kleur@4.1.5:
+    resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
+    engines: {node: '>=6'}
+
+  left-pad@1.3.0:
+    resolution: {integrity: sha512-XI5MPzVNApjAyhQzphX8BkmKsKUxD4LdyK24iZeQGinBN9yTQT3bFlCBy/aVx2HrNcqQGsdot8ghrjyrvMCoEA==}
+    deprecated: use String.prototype.padStart()
+
+  local-lib@file:vendor/local-lib:
+    resolution: {directory: vendor/local-lib, type: directory}
+
+  ms@2.1.3:
+    resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
+
+  picocolors@1.1.1:
+    resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
+
+  punycode@2.3.1:
+    resolution: {integrity: sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==}
+    engines: {node: '>=6'}
+
+  supports-color@7.2.0:
+    resolution: {integrity: sha512-qpCAvRl9stuOHveKsn7HncJRvv501qIacKzQlO/+Lwxc9+0q2wLyv4Dfvt80/DPn2pqOBsJdDiogXGR9+OvwRw==}
+    engines: {node: '>=8'}
+
+  tgz-lib@file:vendor/tgz-lib-1.0.0.tgz:
+    resolution: {integrity: sha512-De80niymVnTtzCprcZldxyzBaLZ4AFqP7PN0sUY811WBoV8/Xx+x3VWmiLKFEZGKXC/l/tFeLCXJzzKf7kotxg==, tarball: file:vendor/tgz-lib-1.0.0.tgz}
+    version: 1.0.0
+
+  uri-js@4.4.1:
+    resolution: {integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==}
+
+snapshots:
+
+  '@types/ms@0.7.34': {}
+
+  '@ws/web@file:packages/web':
+    dependencies:
+      '@ws/core': link:packages/core
+      ajv: 6.12.6
+      ajv-keywords: 3.5.2(ajv@6.12.6)
+      left-pad: 1.3.0
+      picocolors: 1.1.1
+
+  ajv-keywords@3.5.2(ajv@6.12.6):
+    dependencies:
+      ajv: 6.12.6
+
+  ajv@6.12.6:
+    dependencies:
+      fast-deep-equal: 3.1.3
+      fast-json-stable-stringify: 2.1.0
+      json-schema-traverse: 0.4.1
+      uri-js: 4.4.1
+
+  ansi-styles@4.3.0:
+    dependencies:
+      color-convert: 2.0.1
+
+  chalk@4.1.2:
+    dependencies:
+      ansi-styles: 4.3.0
+      supports-color: 7.2.0
+
+  color-convert@2.0.1:
+    dependencies:
+      color-name: 1.1.4
+
+  color-name@1.1.4: {}
+
+  debug@4.3.7:
+    dependencies:
+      ms: 2.1.3
+
+  fast-deep-equal@3.1.3: {}
+
+  fast-json-stable-stringify@2.1.0: {}
+
+  has-flag@4.0.0: {}
+
+  is-number@6.0.0:
+    optional: true
+
+  is-number@7.0.0(patch_hash=02ef4251c7096c87e0eeb92f5fb2f9187dd1c774090f3266256d5fa628272140): {}
+
+  is-odd@3.0.1:
+    dependencies:
+      is-number: 6.0.0
+    optional: true
+
+  json-schema-traverse@0.4.1: {}
+
+  kleur@4.1.5: {}
+
+  left-pad@1.3.0: {}
+
+  local-lib@file:vendor/local-lib: {}
+
+  ms@2.1.3: {}
+
+  picocolors@1.1.1: {}
+
+  punycode@2.3.1: {}
+
+  supports-color@7.2.0:
+    dependencies:
+      has-flag: 4.0.0
+
+  tgz-lib@file:vendor/tgz-lib-1.0.0.tgz: {}
+
+  uri-js@4.4.1:
+    dependencies:
+      punycode: 2.3.1

@@ -1,6 +1,8 @@
-# Issue #93 — Phase 1 Performance Baseline, Truthful Inspection Coverage, and Profiling Report
+# Issue #93: Phase 1 Performance Baseline, Truthful Inspection Coverage, and Profiling Report
 
-> **Scope (Phase 1 — Measurement & Profiling Only):** This document establishes the reproducible post-PR #101 performance baseline (including the three parallel npm-native pre-run configuration probes), documents truthful post-run inspection coverage across all cache states, and ranks Phase 2 optimization opportunities strictly by measured wall-clock, CPU, memory, disk I/O, and profiling impact. **No security-sensitive hot paths were modified in Phase 1.**
+> **Later measurements:** [ISSUE93_REPEAT_INSTALLS.md](ISSUE93_REPEAT_INSTALLS.md) has the repeat-install matrix measured after Phase 2 PRs 1 to 3, the state of the Phase 2 plan below, what each mode inspects, and a profile of the warm data-directory path. This document keeps the Phase 1 baseline at `7d819c4` unchanged.
+
+> **Scope (Phase 1, Measurement & Profiling Only):** This document establishes the reproducible post-PR #101 performance baseline (including the three parallel npm-native pre-run configuration probes), documents truthful post-run inspection coverage across all cache states, and ranks Phase 2 optimization opportunities strictly by measured wall-clock, CPU, memory, disk I/O, and profiling impact. **No security-sensitive hot paths were modified in Phase 1.**
 
 ## 1. Measurement Environment & Methodology
 
@@ -41,7 +43,7 @@ All `*_ci` modes execute fresh-checkout `npm ci --no-audit --no-fund --ignore-sc
 | **`douse_warm_npm_warm_cas_omitted_resolved_ci`** *(diagnostic: #88 omitted `resolved`)* | 2,072.0 `[1,741.3..2,352.2]` | 7,527.0 `[4,201.0..12,075.8]` | 8,707.7 `[5,465.8..20,062.6]` | 4,603.9 `[4,412.7..6,535.0]` |
 | **`douse_start_cold_npm_warm_cas_ci`** *(diagnostic: persistent daemon)* | 270.5 `[268.3..2,427.7]` | 2,301.0 `[1,999.7..3,516.3]` | 6,302.4 `[3,565.9..7,048.2]` | 1,212.3 `[487.5..4,170.1]` |
 
-> **Key empirical insight from the `douse start` daemon diagnostic (median-to-median comparison):** Comparing median wall-clock latency of `douse_start_cold_npm_warm_cas_ci` against ephemeral `douse_cold_npm_warm_cas_ci`, the persistent daemon achieved **`1,212.3 ms` vs. `3,846.5 ms` (`3.17×` faster)** on `app_express`, **`270.5 ms` vs. `1,606.2 ms` (`5.94×` faster)** on `small_zod`, and **`2,301.0 ms` vs. `3,723.8 ms` (`1.62×` faster)** on `medium_toolchain` — even with an empty npm cache, full SHA-512 verification, live policy evaluation, audit fsyncs, and redundant `HEAD` probes. Across individual iterations (`min..max` range), latency varied widely depending on whether the daemon's 30 s in-memory `PackumentTTL` remained warm between interleaved iterations (for example, `web_vite_react` iterations exceeded 30 s per cycle, expiring `PackumentTTL` between every daemon iteration and yielding a `6,302.4 ms` median). This confirms that re-fetching full packuments and issuing unbatched OSV lookups across ephemeral `douse run` processes are primary latency drivers.
+> **Key empirical insight from the `douse start` daemon diagnostic (median-to-median comparison):** Comparing median wall-clock latency of `douse_start_cold_npm_warm_cas_ci` against ephemeral `douse_cold_npm_warm_cas_ci`, the persistent daemon achieved **`1,212.3 ms` vs. `3,846.5 ms` (`3.17×` faster)** on `app_express`, **`270.5 ms` vs. `1,606.2 ms` (`5.94×` faster)** on `small_zod`, and **`2,301.0 ms` vs. `3,723.8 ms` (`1.62×` faster)** on `medium_toolchain`, even with an empty npm cache, full SHA-512 verification, live policy evaluation, audit fsyncs, and redundant `HEAD` probes. Across individual iterations (`min..max` range), latency varied widely depending on whether the daemon's 30 s in-memory `PackumentTTL` remained warm between interleaved iterations (for example, `web_vite_react` iterations exceeded 30 s per cycle, expiring `PackumentTTL` between every daemon iteration and yielding a `6,302.4 ms` median). This confirms that re-fetching full packuments and issuing unbatched OSV lookups across ephemeral `douse run` processes are primary latency drivers.
 
 ---
 
@@ -49,7 +51,7 @@ All `*_ci` modes execute fresh-checkout `npm ci --no-audit --no-fund --ignore-sc
 
 Douse's post-run coverage audit (`cmd/douse/run_coverage.go`, `internal/proxy/run_summary.go`) reconciles the recorded metadata in `node_modules/.package-lock.json` (audited before lockfile normalization strips ephemeral listener URLs) against registry-aware, auth-context-aware, digest-bound `(registry_origin, auth_scope, package, version, sha512/integrity)` proxy observations. It reports both `installed_instances` (total recorded package entries) and `installed_artifacts` (unique registry-aware artifact identities), and strictly distinguishes:
 
-1. **`evaluated_current_policy` (`evaluated_fresh` + `evaluated_warm_cas`):** Unique artifacts Douse actually evaluated and delivered for that exact registry origin and digest during this run under the current policy, approval state, and OSV advisory state, with unambiguous authentication provenance. Warm CAS hits reuse only the cached tarball (re-verified by SHA-512/SRI) and cached static fingerprint (checked against `AnalyzerVersion` and `flow_diff` mode) — they **always** re-run policy, approval, and OSV evaluation.
+1. **`evaluated_current_policy` (`evaluated_fresh` + `evaluated_warm_cas`):** Unique artifacts Douse actually evaluated and delivered for that exact registry origin and digest during this run under the current policy, approval state, and OSV advisory state, with unambiguous authentication provenance. Warm CAS hits reuse only the cached tarball (re-verified by SHA-512/SRI) and cached static fingerprint (checked against `AnalyzerVersion` and `flow_diff` mode). They **always** re-run policy, approval, and OSV evaluation.
 2. **`prior_verdict_reused`:** Currently **always `0`**. Exposed explicitly so cached artifact reuse is never conflated with skipping current policy/advisory evaluation.
 3. **`unobserved`:** Unique recorded artifacts in `node_modules/.package-lock.json` for which Douse cannot establish unambiguous registry- and digest-bound delivery on this run (e.g., satisfied by npm's warm `_cacache`, pre-existing `node_modules`, a different or scoped registry origin `@scope:registry`, conflicting authentication contexts for the same artifact, omitted `resolved` with ambiguous provenance, or a tampered/missing digest). **Douse never infers inspection from an npm cache hit or an on-disk CAS file alone, and conservatively reports ambiguous provenance as `unobserved`.**
 
@@ -62,7 +64,7 @@ Douse's post-run coverage audit (`cmd/douse/run_coverage.go`, `internal/proxy/ru
 | `douse_cold_npm_cold_cas_ci` | Canonical (`resolved` present) | 14 / 66 | 0 / 0 | 0 / 0 | 0 / 0 | All tarballs fetched & inspected fresh through Douse |
 | `douse_cold_npm_warm_cas_ci` | Canonical (`resolved` present) | 0 / 0 | 14 / 66 | 0 / 0 | 0 / 0 | All tarballs requested from Douse; CAS bytes re-verified & re-evaluated under current policy/OSV |
 | `douse_warm_npm_cold_cas_ci` | Canonical (`resolved` present) | 0 / 0 | 0 / 0 | 0 / 0 | **14 / 66** | `pacote` short-circuited via `cacache.get.stream.byDigest` (0 HTTP requests to Douse) |
-| `douse_warm_npm_warm_cas_ci` | Canonical (`resolved` present) | 0 / 0 | 0 / 0 | 0 / 0 | **14 / 66** | Same — even though Douse's CAS holds the tarballs on disk, Douse never saw this run |
+| `douse_warm_npm_warm_cas_ci` | Canonical (`resolved` present) | 0 / 0 | 0 / 0 | 0 / 0 | **14 / 66** | Same: even though Douse's CAS holds the tarballs on disk, Douse never saw this run |
 | `douse_repeat_existing_nm` | Canonical (`resolved` present) | 0 / 0 | 0 / 0 | 0 / 0 | **14 / 66** | npm saw existing `node_modules` matched lockfile (0 HTTP requests to Douse) |
 | `douse_warm_npm_warm_cas_omitted_resolved_ci` | Douse portable (`resolved` omitted) | 0 / 0 | **14 / 66** | 0 / 0 | 0 / 0 | Without `resolved`, `pacote/lib/fetcher.js` cannot short-circuit via `cacache` and fetches packument + tarball from Douse |
 
@@ -77,7 +79,7 @@ const fromCache = (!this.preferOnline && this.integrity && this.resolved)
 ```
 
 - When a repo's `package-lock.json` retains canonical `"resolved": "https://registry.npmjs.org/..."` + `"integrity": "sha512-..."`, `npm ci` with a warm npm cache bypasses Douse completely (`unobserved = ALL`, wall time = `npm_warm_ci + ~60-72 ms` for the 3 probes).
-- When `package-lock.json` omits `"resolved"` (from #88's portable normalization), `this.resolved` is falsy, so `npm ci` **cannot** short-circuit via `cacache` — it sends both abbreviated packument requests (`GET /<pkg>`) and tarball requests to Douse even with a warm npm cache. Today that costs **8,708 ms** on `web_vite_react` (because Douse fetches `10.07 MB` of abbreviated packuments **plus** `56.68 MB` of full security packuments + 28 OSV calls + 14 bogus `HEAD` calls!).
+- When `package-lock.json` omits `"resolved"` (from #88's portable normalization), `this.resolved` is falsy, so `npm ci` **cannot** short-circuit via `cacache`: it sends both abbreviated packument requests (`GET /<pkg>`) and tarball requests to Douse even with a warm npm cache. Today that costs **8,708 ms** on `web_vite_react` (because Douse fetches `10.07 MB` of abbreviated packuments **plus** `56.68 MB` of full security packuments + 28 OSV calls + 14 bogus `HEAD` calls!).
 
 ### 3.3 State-Change Verification (`cmd/douse/run_coverage_test.go`)
 
@@ -105,7 +107,7 @@ Automated tests (`TestRunCoverageTruthfulnessAndStateChanges`, `TestRunCoverageR
 | `app_express` / `cold_npm_warm_cas` | 60.6 ms | 3.8 ms | 3,774.7 ms | 0.5 ms | 0.7 ms | 3,846.5 ms |
 | `app_express` / `repeat_existing_nm` | 62.7 ms | 4.0 ms | 173.8 ms | 0.1 ms | 0.7 ms | 246.7 ms |
 
-> On Linux, the three parallel npm-native config probes cost a flat **60–72 ms** per `douse run` invocation — representing **88% of Douse's entire overhead** on `repeat_existing_nm` and `warm_npm_*` runs, and negligible (<1.5%) on cold/warm-CAS downloads today (though it will become a top-3 component once warm-CAS network stalls are eliminated!).
+> On Linux, the three parallel npm-native config probes cost a flat **60–72 ms** per `douse run` invocation, representing **88% of Douse's entire overhead** on `repeat_existing_nm` and `warm_npm_*` runs, and negligible (<1.5%) on cold/warm-CAS downloads today (though it will become a top-3 component once warm-CAS network stalls are eliminated!).
 
 ### 4.2 Proxy Cumulative Stage Latencies, Requests, and Bytes Transferred (median across 5 runs)
 
@@ -150,13 +152,13 @@ Automated tests (`TestRunCoverageTruthfulnessAndStateChanges`, `TestRunCoverageR
    - `vite_cold`: `437.8 s` cumulative overlapping goroutine block delay, dominated by `runtime.selectgo` inside HTTP/2 transport waits.
    - `vite_warm`: `115.25 s` cumulative overlapping block delay, led by HTTP/2 `doRequest` (`37.78 s` / `32.78%` of block samples) and `getOrFetchPackument -> fetchSecurityPackumentStream` (`22.07 s` / `19.15%`).
    - `express_warm`: `203.93 s` cumulative overlapping block delay, led by `osv.(*Client).Lookup -> queryPage` (`77.15 s` / `37.83%` of block samples).
-3. **Surprise #1 — `Npm-Auth-Type` triggers bogus upstream `HEAD` probes on EVERY public warm CAS hit:**
+3. **Surprise #1 (`Npm-Auth-Type` triggers bogus upstream `HEAD` probes on EVERY public warm CAS hit):**
    - `npm` sends `Npm-Auth-Type: web` on every anonymous public request. `lockfile_bindings.go` (`isAnonymousPublicRequest`) already ignores it, but `fetcher.go:1370` (`authScopeHash`) includes `Npm-Auth-Type`, causing `authScope != "anon"`, setting `fp.AuthGated = true` on every public package, and forcing `verifyTarballDownloadAuth` (`HEAD https://registry.npmjs.org/...`) on **every single warm CAS hit**.
    - Measured overlapping cumulative stage cost (`cas_vfy`): **`4,025 ms` across 68 `HEAD` requests** on `app_express`, **`2,367 ms` across 14 requests** on `web_vite_react`, and **`444 ms`** on `medium_toolchain`.
-4. **Surprise #2 — `PutFingerprint` runs an O(N²) full `filepath.WalkDir` under `indexMu.Lock()` on every write:**
+4. **Surprise #2 (`PutFingerprint` runs an O(N²) full `filepath.WalkDir` under `indexMu.Lock()` on every write):**
    - In `express_cold/mutex.pprof` (`285.52 ms` cumulative contention): **`store.(*Store).PutFingerprint` = `233.27 ms` (`81.70%` of mutex contention)**, and in `express_cold/allocs.pprof`: `os.(*unixDirent).Info` (`8.0 MB`, `7.09%`) + `os.(*File).readdir` (`5.51 MB`, `4.88%`) + `os.lstatNolog` (`5.50 MB`, `4.87%`).
    - Unlike `PutTarballFromReader` (which caches `s.cacheBytes`), `PutFingerprint` unconditionally calls `evictFingerprintsLocked` -> full `filepath.WalkDir` on every single package.
-5. **Surprise #3 — `listPreviousVersions` accounts for 25.6% of all allocations on `vite_warm`:**
+5. **Surprise #3 (`listPreviousVersions` accounts for 25.6% of all allocations on `vite_warm`):**
    - In `vite_warm/allocs.pprof` (`44.58 MB` total): `proxy.listPreviousVersions` = **`11.41 MB` (`25.60%`)**, led by `strings.genSplit` (`7.17 MB`, `16.08%` inside `compareSemver` during sorting of thousands of historical versions) and `os.statNolog` (`2.56 MB`, `5.74%` calling `isDisallowedBaseline` on every historical version before sorting, even though `predecessorWalk` only ever visits up to `maxPredecessorBootstrapHops = 4` candidates).
 6. **Cold CPU & Heap Allocators (`vite_cold`):**
    - CPU (`2.50 s` total): `compress/flate` (`700 ms`, `28.0%`), `lexer.(*scanner).run` (`310 ms`, `12.4%`), `capability.(*fileScan).analyze` (`310 ms`, `12.4%`), `jsonStreamScanner.skipString` (`140 ms`, `5.6%`, skipping 56.68 MB of full packuments).
@@ -177,7 +179,7 @@ BenchmarkHotPathStoreAuditAndDecisionCommit-32  1,664,718 ns/op (1.66 ms)    47,
 
 ---
 
-## 6. Projected Phase 2 Optimization Backlog (Estimates — Not Measured in Phase 1)
+## 6. Projected Phase 2 Optimization Backlog (Estimates, Not Measured in Phase 1)
 
 > **Distinction between measured results and projections:** Sections 2–5 report **measured Phase 1 baseline data**. The table and targets below are **unmeasured engineering projections** to guide independently reviewable Phase 2 PRs, each of which must be benchmarked against its immediate predecessor while preserving Douse's single-binary, zero-third-party-Go-dependency architecture and all security invariants (integrity verification, live OSV advisory freshness without cross-process persistent OSV caching, auth isolation, durable hash-chained audit, and fail-closed semantics).
 
@@ -201,4 +203,4 @@ BenchmarkHotPathStoreAuditAndDecisionCommit-32  1,664,718 ns/op (1.66 ms)    47,
 | `app_express` (68 instances / 66 unique artifacts) Warm CAS (`douse run -- npm ci`) | 3.85 s | 1.18 s cold / 0.33 s warm | **< 1.6 s** (comparable to or faster than cold npm, live OSV + live ETag) |
 | `small_zod` Warm CAS (`douse run -- npm ci`, empty npm cache) | 1.61 s | 0.59 s cold / 0.19 s warm | **< 1.1 s** (live OSV + live ETag) |
 | Persistent `douse start` Warm CAS (empty npm cache) | 0.27 s – 6.30 s | 0.19 s – 0.37 s warm | **<= 1.4×** raw `npm_warm_ci` with 100% live evaluation |
-| Security & coverage regressions | 0 | — | **0 (hard gate)** |
+| Security & coverage regressions | 0 | n/a | **0 (hard gate)** |

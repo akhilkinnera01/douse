@@ -1,0 +1,199 @@
+{
+  "kind": "douse-pilot-step",
+  "schema": 1,
+  "rehearsal": true,
+  "label": "workspace-a-first-attempt",
+  "created": "2026-12-14T17:31:11.764Z",
+  "command": "/home/<user>/pilot96/bin/douse run --data-dir /home/<user>/pilot96/rehearsal/triage2/data-ws-a --osv=false --log-format json -- npm ci",
+  "exit_code": 1,
+  "ms": 14948.1,
+  "requests": {
+    "total": 355,
+    "by_origin": {
+      "douse/tarball": 355
+    },
+    "by_status": {
+      "200": 351,
+      "403": 4
+    },
+    "by_cache": {
+      "miss": 351,
+      "skip": 4
+    },
+    "tarball_cache_attempts": 355,
+    "tarballs_from_npm_cache": 0
+  },
+  "errors": {
+    "E403": 1,
+    "npm:E403": 1
+  },
+  "douse_summary": {
+    "version": "v1.2.0",
+    "profile": "balanced",
+    "exit_code": 1,
+    "child_exit_code": 1,
+    "osv_enabled": false,
+    "unresolved_quarantines": 4,
+    "unresolved_refusals": 0,
+    "recovered_refusals": 0,
+    "metrics": {
+      "requests_total": 355,
+      "cache_hits": 1,
+      "fast_lane_allows": 345,
+      "warns": 6,
+      "approvals": 0,
+      "quarantines": 4,
+      "upstream_fetches": 753,
+      "singleflight_shared": 1,
+      "prev_fetch_errors": 0,
+      "osv_lookup_errors": 0
+    },
+    "tarball_decisions": 355,
+    "observed": {
+      "observed_evaluated_fresh": 349,
+      "observed_evaluated_warm_cas": 0,
+      "observed_prior_verdict_reused": 0,
+      "observed_quarantined": 4
+    },
+    "osv": {
+      "osv_answered": 0,
+      "osv_unavailable": 0,
+      "osv_disabled": 355
+    },
+    "coverage": {
+      "observed_evaluated_current_policy": 349,
+      "observed_evaluated_fresh": 349,
+      "observed_evaluated_warm_cas": 0,
+      "observed_prior_verdict_reused": 0,
+      "observed_quarantined": 4,
+      "installed_tree_source": "none",
+      "installed_instances": 0,
+      "installed_artifacts": 0,
+      "installed_evaluated_current_policy": 0,
+      "installed_evaluated_fresh": 0,
+      "installed_evaluated_warm_cas": 0,
+      "installed_prior_verdict_reused": 0,
+      "installed_unobserved": 0
+    },
+    "timing": {
+      "total_ms": 14931.841,
+      "config_probe_ms": 140.803,
+      "proxy_startup_ms": 0.614,
+      "child_command_ms": 14788.938,
+      "proxy_shutdown_ms": 0.104,
+      "lockfile_normalize_ms": 0.834,
+      "coverage_audit_ms": 0.057
+    },
+    "quarantined": [
+      {
+        "package": "shell-quote",
+        "version": "1.11.0",
+        "decision": "QUARANTINE",
+        "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+        "prev_version": "1.10.0",
+        "added_caps": [
+          "OBFUSCATION",
+          "DYNAMIC_REFLECTION"
+        ],
+        "osv_status": "disabled"
+      },
+      {
+        "package": "launch-editor",
+        "version": "2.14.2",
+        "decision": "QUARANTINE",
+        "reason": "obfuscation added alongside code execution capability",
+        "prev_version": "2.14.1",
+        "added_caps": [
+          "OBFUSCATION"
+        ],
+        "osv_status": "disabled"
+      },
+      {
+        "package": "esutils",
+        "version": "2.0.3",
+        "decision": "QUARANTINE",
+        "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+        "prev_version": "1.1.6",
+        "added_caps": [
+          "DYNAMIC_REFLECTION"
+        ],
+        "osv_status": "disabled"
+      },
+      {
+        "package": "@modelcontextprotocol/server",
+        "version": "2.5.0",
+        "decision": "QUARANTINE",
+        "reason": "obfuscation added alongside code execution capability; dynamic runtime reflection paired with obfuscation or sensitive capability",
+        "prev_version": "2.3.1",
+        "added_caps": [
+          "OBFUSCATION",
+          "DYNAMIC_REFLECTION"
+        ],
+        "osv_status": "disabled"
+      }
+    ],
+    "warned": [
+      {
+        "package": "estree-walker",
+        "version": "3.0.3",
+        "decision": "ALLOW_WARN",
+        "reason": "new registry dependencies without a static import: @types/estree",
+        "prev_version": "3.0.2",
+        "osv_status": "disabled"
+      },
+      {
+        "package": "@types/chai",
+        "version": "5.2.3",
+        "decision": "ALLOW_WARN",
+        "reason": "new registry dependencies without a static import: assertion-error",
+        "prev_version": "5.2.2",
+        "osv_status": "disabled"
+      },
+      {
+        "package": "@humanfs/core",
+        "version": "0.19.2",
+        "decision": "ALLOW_WARN",
+        "reason": "new registry dependencies without a static import: @humanfs/types",
+        "prev_version": "0.19.1",
+        "osv_status": "disabled"
+      },
+      {
+        "package": "@humanfs/node",
+        "version": "0.16.8",
+        "decision": "ALLOW_WARN",
+        "reason": "new registry dependencies without a static import: @humanfs/types",
+        "prev_version": "0.16.7",
+        "osv_status": "disabled"
+      },
+      {
+        "package": "@changesets/get-github-info",
+        "version": "1.0.1",
+        "decision": "ALLOW_WARN",
+        "reason": "newly coupled file(s) on already-coupled package (package/dist/index.mjs); allowed with warning in balanced mode",
+        "prev_version": "0.8.0",
+        "osv_status": "disabled"
+      },
+      {
+        "package": "@changesets/changelog-github",
+        "version": "1.0.1",
+        "decision": "ALLOW_WARN",
+        "reason": "non-coupled capability addition (SECRET_PATHS); allowed with warning",
+        "prev_version": "0.7.0",
+        "added_caps": [
+          "SECRET_PATHS"
+        ],
+        "osv_status": "disabled"
+      }
+    ],
+    "refusals": [],
+    "errors": [
+      "child_error: exit status 1"
+    ]
+  },
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "ci": null
+  }
+}

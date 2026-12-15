@@ -227,6 +227,23 @@ func coverageRegistryDigestKey(registry, pkg, version, digestTok string) [32]byt
 	return sha256.Sum256(raw)
 }
 
+// tarballRequestKey keys a tarball request by registry, package and either
+// the archive file name (kind "file") or the version (kind "version").
+func tarballRequestKey(registry, pkg, kind, value string) [32]byte {
+	raw, _ := json.Marshal([5]string{"tarball_request", registry, pkg, kind, value})
+	return sha256.Sum256(raw)
+}
+
+// npmTarballFileName is the archive file name the npm registry gives
+// pkg@version: the name without its scope, a dash and the version.
+func npmTarballFileName(pkg, version string) string {
+	base := pkg
+	if i := strings.LastIndexByte(pkg, '/'); i >= 0 {
+		base = pkg[i+1:]
+	}
+	return base + "-" + version + ".tgz"
+}
+
 func (id artifactIdentity) primaryKey() [32]byte {
 	scope := id.normalizedAuthScope()
 	if id.version != "" {
@@ -332,7 +349,12 @@ type runSummaryTracker struct {
 	observedQuarantined           map[[32]byte]struct{}
 	observedQuarantinedAuth       map[[32]byte]quarantinedAuthScopes
 	observedQuarantinedAuthScopes int
-	coverageTruncated             bool
+	// requestedTarballs holds every tarball request that reached Douse,
+	// whatever came of it, by archive file name and, once resolved, by
+	// version (tarballRequestKey). TarballRequestSeen reads it to tell an
+	// artifact that npm supplied itself from one that Douse saw.
+	requestedTarballs map[[32]byte]struct{}
+	coverageTruncated bool
 }
 
 func newRunSummaryTracker() *runSummaryTracker {
@@ -349,6 +371,7 @@ func newRunSummaryTracker() *runSummaryTracker {
 		observedLookup:          make(map[[32]byte]observedRegistryEntry),
 		observedQuarantined:     make(map[[32]byte]struct{}),
 		observedQuarantinedAuth: make(map[[32]byte]quarantinedAuthScopes),
+		requestedTarballs:       make(map[[32]byte]struct{}),
 	}
 }
 
@@ -989,6 +1012,63 @@ func (s *Server) clearPackumentRefusal(pkg, authScope string, seq uint64) {
 		t.clearRefusalKeysLocked(seq, true, key)
 	}
 	t.mu.Unlock()
+}
+
+// recordTarballRequest notes that a tarball request for pkg reached Douse:
+// by the archive file name it asked for (file) or, once the packument
+// resolved that name, by version. Either may be empty. Past the tracking
+// limit it marks coverage truncated, so TarballRequestSeen answers true and
+// nothing is credited to npm on missing evidence.
+func (s *Server) recordTarballRequest(pkg, file, version string) {
+	if s.runTracker == nil || pkg == "" || (file == "" && version == "") {
+		return
+	}
+	reg := NormalizeRegistryOrigin(s.upstreamOrigin)
+	t := s.runTracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, kv := range [2][2]string{{"file", file}, {"version", version}} {
+		if kv[1] == "" {
+			continue
+		}
+		k := tarballRequestKey(reg, pkg, kv[0], kv[1])
+		if _, ok := t.requestedTarballs[k]; ok {
+			continue
+		}
+		if len(t.requestedTarballs) >= maxTrackedCoverageArtifacts*2 {
+			t.coverageTruncated = true
+			return
+		}
+		t.requestedTarballs[k] = struct{}{}
+	}
+}
+
+// TarballRequestSeen reports whether a tarball request for pkg@version from
+// registryOrigin reached Douse during this run, whatever came of it. It
+// reports true whenever it cannot tell (no run tracking, an incomplete
+// identity, or tracking past its limit), so a caller never concludes from
+// missing evidence that npm supplied an artifact without asking Douse.
+func (s *Server) TarballRequestSeen(registryOrigin, pkg, version string) bool {
+	if s == nil || s.runTracker == nil {
+		return true
+	}
+	reg := NormalizeRegistryOrigin(registryOrigin)
+	pkg = strings.TrimSpace(pkg)
+	version = strings.TrimSpace(version)
+	if reg == "" || pkg == "" || version == "" {
+		return true
+	}
+	t := s.runTracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.coverageTruncated {
+		return true
+	}
+	if _, ok := t.requestedTarballs[tarballRequestKey(reg, pkg, "version", version)]; ok {
+		return true
+	}
+	_, ok := t.requestedTarballs[tarballRequestKey(reg, pkg, "file", npmTarballFileName(pkg, version))]
+	return ok
 }
 
 // LookupObservedArtifact reports whether Douse evaluated and delivered the
