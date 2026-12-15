@@ -1,15 +1,12 @@
 package policy
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
 	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/model"
 )
 
@@ -80,18 +77,53 @@ func LoadPolicyFile(path string, base Options) (Options, error) {
 }
 
 // ParsePolicyFile parses data, the bytes of a JSON policy file, and merges
-// it onto base Options. name names the file in errors.
+// it onto base Options. name names the file in errors. Keys match exactly
+// (case-sensitively) and duplicate keys are rejected.
 func ParsePolicyFile(data []byte, name string, base Options) (Options, error) {
 	var pf PolicyFile
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&pf); err != nil {
+	dec := jsonobj.NewDecoder(data)
+	null, err := dec.Object(func(key string) error {
+		switch key {
+		case "profile":
+			var s string
+			if err := dec.String(&s); err != nil {
+				return err
+			}
+			pf.Profile = Profile(s)
+			return nil
+		case "blocked_packages":
+			return dec.StringSlice(&pf.BlockedPackages)
+		case "deny_capabilities":
+			return dec.StringSlice(&pf.DenyCapabilities)
+		case "quarantine_on_any_added_capability":
+			return dec.BoolPtr(&pf.QuarantineOnAnyAddedCapability)
+		case "quarantine_brand_new_with_any_cap":
+			return dec.BoolPtr(&pf.QuarantineBrandNewWithAnyCap)
+		case "quarantine_new_egress_hosts":
+			return dec.BoolPtr(&pf.QuarantineNewEgressHosts)
+		case "quarantine_platform_binary_recompile":
+			return dec.BoolPtr(&pf.QuarantinePlatformBinaryRecompile)
+		case "allow_young_platform_binary_recompile":
+			return dec.BoolPtr(&pf.AllowYoungPlatformBinaryRecompile)
+		case "allowed_egress_hosts":
+			return dec.StringSlice(&pf.AllowedEgressHosts)
+		case "max_slopsquat_distance":
+			return dec.IntPtr(&pf.MaxSlopsquatDistance)
+		case "flow_diff":
+			return dec.String(&pf.FlowDiff)
+		default:
+			return fmt.Errorf("unknown field %q", key)
+		}
+	})
+	if err != nil {
 		return Options{}, fmt.Errorf("policy: decode %s: %w", name, err)
 	}
+	if null {
+		return Options{}, fmt.Errorf("policy: decode %s: expected a JSON object, found null", name)
+	}
 	// Reject trailing JSON documents or garbage bytes after the first object.
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return Options{}, fmt.Errorf("policy: unexpected trailing content in %s", name)
+	if err := dec.End(); err != nil {
+		return Options{}, fmt.Errorf("policy: unexpected trailing content in %s: %w", name, err)
 	}
 
 	opts := base

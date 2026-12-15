@@ -4,7 +4,6 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/store"
 )
@@ -65,8 +65,8 @@ func runSeed(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("read lockfile %s: %w", *lockfilePath, err)
 	}
-	var lf npmLockfile
-	if err := json.Unmarshal(raw, &lf); err != nil {
+	lf, err := decodeSeedLockfile(raw)
+	if err != nil {
 		return fmt.Errorf("parse lockfile %s: %w", *lockfilePath, err)
 	}
 
@@ -161,6 +161,88 @@ func runSeed(args []string, stdout, stderr io.Writer) error {
 		return writePrettyJSON(stdout, summary)
 	}
 	fmt.Fprintf(stdout, "Seeded %d trusted lockfile baseline(s) from %s (%d skipped)\n", seeded, *lockfilePath, skipped)
+	return nil
+}
+
+func decodeSeedLockfile(data []byte) (npmLockfile, error) {
+	var lf npmLockfile
+	d := jsonobj.NewDecoder(data)
+	null, err := d.Object(func(key string) error {
+		switch key {
+		case "lockfileVersion":
+			return d.Int(&lf.LockfileVersion)
+		case "packages":
+			return readSeedMap(d, &lf.Packages, readSeedPackage)
+		case "dependencies":
+			return readSeedMap(d, &lf.Dependencies, readSeedV1Dep)
+		default:
+			return d.Skip()
+		}
+	})
+	if err != nil {
+		return npmLockfile{}, err
+	}
+	if null {
+		return npmLockfile{}, errors.New("expected a JSON object, found null")
+	}
+	if err := d.End(); err != nil {
+		return npmLockfile{}, err
+	}
+	return lf, nil
+}
+
+func readSeedPackage(d *jsonobj.Decoder, p *npmLockfileEntry) error {
+	_, err := d.Object(func(key string) error {
+		switch key {
+		case "name":
+			return d.String(&p.Name)
+		case "version":
+			return d.String(&p.Version)
+		case "integrity":
+			return d.String(&p.Integrity)
+		case "link":
+			return d.Bool(&p.Link)
+		default:
+			return d.Skip()
+		}
+	})
+	return err
+}
+
+func readSeedV1Dep(d *jsonobj.Decoder, dep *npmLockfileV1Dep) error {
+	_, err := d.Object(func(key string) error {
+		switch key {
+		case "version":
+			return d.String(&dep.Version)
+		case "integrity":
+			return d.String(&dep.Integrity)
+		case "dependencies":
+			return readSeedMap(d, &dep.Dependencies, readSeedV1Dep)
+		default:
+			return d.Skip()
+		}
+	})
+	return err
+}
+
+func readSeedMap[V any](d *jsonobj.Decoder, dst *map[string]V, read func(*jsonobj.Decoder, *V) error) error {
+	m := make(map[string]V)
+	null, err := d.Object(func(key string) error {
+		var v V
+		if err := read(d, &v); err != nil {
+			return err
+		}
+		m[key] = v
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if null {
+		*dst = nil
+		return nil
+	}
+	*dst = m
 	return nil
 }
 
