@@ -44,9 +44,6 @@ const flowRegressIdentity = 8
 func TestFlowRegression(t *testing.T) {
 	dir := os.Getenv("DOUSE_FLOW_CORPUS")
 	if dir == "" {
-		dir = os.Getenv("CAPGATE_FLOW_CORPUS")
-	}
-	if dir == "" {
 		t.Skip("DOUSE_FLOW_CORPUS is not set")
 	}
 	raw, err := os.ReadFile(flowRegressManifest)

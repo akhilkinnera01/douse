@@ -181,6 +181,7 @@ type Store struct {
 // DefaultDir returns the default ~/.douse directory path. If ~/.douse does not
 // exist yet while a legacy ~/.capgate directory exists, it returns ~/.capgate
 // so upgraded installations keep their trust ledger, approvals, and malware marks.
+// The ~/.capgate fallback will be removed in v2.0.0.
 func DefaultDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -838,22 +839,6 @@ func (s *Store) readFingerprintLocked(path string) (*model.Fingerprint, error) {
 	return &fp, nil
 }
 
-// SetLatest records pkg@version -> sha512Hex in latest_index.json.
-func (s *Store) SetLatest(pkg, version, sha512Hex string) error {
-	if strings.TrimSpace(pkg) == "" || strings.TrimSpace(version) == "" {
-		return errors.New("store: package and version are required")
-	}
-	norm, err := normalizeSHA512Hex(sha512Hex)
-	if err != nil {
-		return err
-	}
-
-	s.indexMu.Lock()
-	defer s.indexMu.Unlock()
-
-	return s.setLatestLocked(pkg, version, norm)
-}
-
 func (s *Store) setLatestLocked(pkg, version, sha512Hex string) error {
 	targetPath := filepath.Join(s.baseDir, latestIndexFile)
 	unlock, err := acquireFileLock(targetPath)
@@ -1113,10 +1098,6 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 		}
 	}
 	return nil, ErrNotFound
-}
-
-func (s *Store) loadLatestIndexLocked() (map[string]string, error) {
-	return s.readLatestIndexFromDisk(filepath.Join(s.baseDir, latestIndexFile))
 }
 
 func (s *Store) readLatestIndexFromDisk(path string) (map[string]string, error) {

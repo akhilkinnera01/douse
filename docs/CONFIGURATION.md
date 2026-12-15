@@ -98,7 +98,7 @@ Large tarballs (`> 1 MiB` compressed, or declaring `Content-Length > 1 MiB`) aut
 
 ## 4. Storage Layout, Audit Integrity & Upgrades
 
-Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisory locks via `flock` on Unix / `LockFileEx` on Windows). If `~/.douse` does not exist, Douse transparently falls back to an existing `~/.capgate` store; if **both** exist, `~/.douse` takes precedence. For Docker volume migration (`capgate-data` → `douse-data`) and renamed headers/metrics/SARIF identifiers, see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate).
+Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisory locks via `flock` on Unix / `LockFileEx` on Windows). If `~/.douse` does not exist, Douse transparently falls back to an existing `~/.capgate` store until v2.0.0; if **both** exist, `~/.douse` takes precedence. For Docker volume migration (`capgate-data` → `douse-data`) and renamed headers/metrics/SARIF identifiers, see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate).
 
 | Path inside `--data-dir` | Purpose | Default limit |
 |---|---|---|
@@ -128,8 +128,8 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 | Variable | Effect |
 |---|---|
 | `GOMEMLIMIT` | Honored automatically when `--max-memory-mb` is not explicitly passed on the CLI (e.g., Docker sets `GOMEMLIMIT=384MiB`). |
-| `DOUSE_AUDIT_WEBHOOK_SECRET` | Default env var read for HMAC-SHA256 signing of `--audit-webhook` deliveries (falls back to legacy `CAPGATE_AUDIT_WEBHOOK_SECRET`). |
-| `DOUSE_AUDIT_WEBHOOK_TOKEN` | Default env var read for `Authorization: Bearer` header on `--audit-webhook` deliveries (falls back to legacy `CAPGATE_AUDIT_WEBHOOK_TOKEN`). |
+| `DOUSE_AUDIT_WEBHOOK_SECRET` | Default env var read for HMAC-SHA256 signing of `--audit-webhook` deliveries (falls back to legacy `CAPGATE_AUDIT_WEBHOOK_SECRET` until v2.0.0). |
+| `DOUSE_AUDIT_WEBHOOK_TOKEN` | Default env var read for `Authorization: Bearer` header on `--audit-webhook` deliveries (falls back to legacy `CAPGATE_AUDIT_WEBHOOK_TOKEN` until v2.0.0). |
 | `NPM_CONFIG_REGISTRY` | Set automatically by `douse run`; checked by `douse doctor`. |
 | `NPM_CONFIG_IGNORE_SCRIPTS` | Set to `true` automatically by `douse run` unless `--ignore-scripts=false`. |
 | `NPM_CONFIG_CACHE` | Set automatically by `douse run` to an empty directory under `<data-dir>/npm-cache/`, removed when the command exits, so that npm and npx download every package through Douse. |

@@ -1001,6 +1001,8 @@ func buildAuditSink(rawURL, secretEnv, tokenEnv string, allowPrivate bool, logge
 		return nil, nil
 	}
 	var secret, token string
+	// The CAPGATE_ names are read for installations from before the rename.
+	// They will be removed in v2.0.0.
 	if name := strings.TrimSpace(secretEnv); name != "" {
 		secret = os.Getenv(name)
 		if secret == "" && name == "DOUSE_AUDIT_WEBHOOK_SECRET" {
