@@ -16,6 +16,7 @@ import (
 
 	"github.com/akhilkinnera01/douse/internal/flowdiff"
 	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
 )
 
@@ -411,6 +412,7 @@ func TestAddedEstablishedPackageUsesAgedPredecessor(t *testing.T) {
 	httpCode := `exports.get = (u) => fetch(u, { headers: { "x-env": process.env.NODE_ENV } });`
 	escalatedCode := httpCode + "\nconst k = require('fs').readFileSync(process.env.HOME + '/.ssh/id_rsa');\n"
 
+	anchorTgz, anchorSRI := makeTarball(t, "axios-like", "1.7.7", map[string]string{"index.js": httpCode + "\n// anchor\n"}, nil)
 	agedTgz, agedSRI := makeTarball(t, "axios-like", "1.7.8", map[string]string{"index.js": httpCode}, nil)
 	cleanNewTgz, cleanNewSRI := makeTarball(t, "axios-like", "1.7.9", map[string]string{"index.js": httpCode + "\n// patch\n"}, nil)
 	badNewTgz, badNewSRI := makeTarball(t, "axios-like", "1.7.10", map[string]string{"index.js": escalatedCode}, nil)
@@ -422,17 +424,21 @@ func TestAddedEstablishedPackageUsesAgedPredecessor(t *testing.T) {
 			pack := map[string]any{
 				"name": "axios-like",
 				"time": map[string]string{
+					"1.7.7":  "2025-12-01T00:00:00Z",
 					"1.7.8":  "2026-01-01T00:00:00Z",
 					"1.7.9":  "2026-12-01T00:00:00Z",
 					"1.7.10": "2026-12-01T01:00:00Z",
 				},
 				"versions": map[string]any{
+					"1.7.7":  map[string]any{"dist": map[string]string{"tarball": srv.URL + "/axios-like/-/axios-like-1.7.7.tgz", "integrity": anchorSRI}},
 					"1.7.8":  map[string]any{"dist": map[string]string{"tarball": srv.URL + "/axios-like/-/axios-like-1.7.8.tgz", "integrity": agedSRI}},
 					"1.7.9":  map[string]any{"dist": map[string]string{"tarball": srv.URL + "/axios-like/-/axios-like-1.7.9.tgz", "integrity": cleanNewSRI}},
 					"1.7.10": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/axios-like/-/axios-like-1.7.10.tgz", "integrity": badNewSRI}},
 				},
 			}
 			_ = json.NewEncoder(w).Encode(pack)
+		case "/axios-like/-/axios-like-1.7.7.tgz":
+			_, _ = w.Write(anchorTgz)
 		case "/axios-like/-/axios-like-1.7.8.tgz":
 			_, _ = w.Write(agedTgz)
 		case "/axios-like/-/axios-like-1.7.9.tgz":
@@ -644,11 +650,13 @@ func makePlatformBinaryTarball(t *testing.T, pkg, ver, binPath string, binPayloa
 }
 
 func TestOnlineLockdiffPlatformBinaryPublishTimestamps(t *testing.T) {
+	elfV0 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("v0"), 64)...)
 	elfV1 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("v1"), 64)...)
 	elfV2 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("v2"), 64)...)
 	elfV3 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("v3"), 64)...)
 
 	const pkg = "@esbuild/linux-x64"
+	v0Tgz, v0SRI := makePlatformBinaryTarball(t, pkg, "0.25.10", "bin/esbuild", elfV0)
 	v1Tgz, v1SRI := makePlatformBinaryTarball(t, pkg, "0.25.11", "bin/esbuild", elfV1)
 	v2Tgz, v2SRI := makePlatformBinaryTarball(t, pkg, "0.25.12", "bin/esbuild", elfV2)
 	v3Tgz, v3SRI := makePlatformBinaryTarball(t, pkg, "0.25.13", "bin/esbuild", elfV3)
@@ -667,16 +675,20 @@ func TestOnlineLockdiffPlatformBinaryPublishTimestamps(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"time": map[string]string{
+					"0.25.10": fixedNow.Add(-60 * 24 * time.Hour).Format(time.RFC3339),
 					"0.25.11": fixedNow.Add(-30 * 24 * time.Hour).Format(time.RFC3339),
 					"0.25.12": fixedNow.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
 					"0.25.13": fixedNow.Add(-1 * time.Hour).Format(time.RFC3339),
 				},
 				"versions": map[string]any{
+					"0.25.10": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.10.tgz", "integrity": v0SRI}},
 					"0.25.11": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.11.tgz", "integrity": v1SRI}},
 					"0.25.12": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz", "integrity": v2SRI}},
 					"0.25.13": map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@esbuild/linux-x64/-/linux-x64-0.25.13.tgz", "integrity": v3SRI}},
 				},
 			})
+		case "/@esbuild/linux-x64/-/linux-x64-0.25.10.tgz":
+			_, _ = w.Write(v0Tgz)
 		case "/@esbuild/linux-x64/-/linux-x64-0.25.11.tgz":
 			_, _ = w.Write(v1Tgz)
 		case "/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz":
@@ -755,11 +767,13 @@ func TestOnlineLockdiffPlatformBinaryPublishTimestamps(t *testing.T) {
 }
 
 func TestOnlineLockdiffSharpPrereleaseParityAndSemverBinaryMasking(t *testing.T) {
+	elf0 := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("0"), 64)...)
 	elfA := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("a"), 64)...)
 	elfB := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("b"), 64)...)
 	elfC := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, bytes.Repeat([]byte("c"), 64)...)
 
 	const pkg = "@img/sharp-linux-x64"
+	vAnchorTgz, vAnchorSRI := makePlatformBinaryTarball(t, pkg, "0.35.4", "lib/sharp-linux-x64-0.35.4.node", elf0)
 	vStablePrevTgz, vStablePrevSRI := makePlatformBinaryTarball(t, pkg, "0.35.5", "lib/sharp-linux-x64-0.35.5.node", elfA)
 	vRCTgz, vRCSRI := makePlatformBinaryTarball(t, pkg, "0.35.6-rc.0", "lib/sharp-linux-x64-0.35.6-rc.0.node", elfB)
 	vFinalTgz, vFinalSRI := makePlatformBinaryTarball(t, pkg, "0.35.6", "lib/sharp-linux-x64-0.35.6.node", elfC)
@@ -767,6 +781,12 @@ func TestOnlineLockdiffSharpPrereleaseParityAndSemverBinaryMasking(t *testing.T)
 
 	fixedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	includeStablePrev := true
+
+	cleanOSV := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"vulns":[]}`))
+	}))
+	defer cleanOSV.Close()
 
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -784,10 +804,14 @@ func TestOnlineLockdiffSharpPrereleaseParityAndSemverBinaryMasking(t *testing.T)
 				"0.35.7":      map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.7.tgz", "integrity": vBackdoorSRI}},
 			}
 			if includeStablePrev {
+				times["0.35.4"] = fixedNow.Add(-60 * 24 * time.Hour).Format(time.RFC3339)
 				times["0.35.5"] = fixedNow.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+				versions["0.35.4"] = map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.4.tgz", "integrity": vAnchorSRI}}
 				versions["0.35.5"] = map[string]any{"dist": map[string]string{"tarball": srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz", "integrity": vStablePrevSRI}}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"time": times, "versions": versions})
+		case "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.4.tgz":
+			_, _ = w.Write(vAnchorTgz)
 		case "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz":
 			_, _ = w.Write(vStablePrevTgz)
 		case "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6-rc.0.tgz":
@@ -804,8 +828,9 @@ func TestOnlineLockdiffSharpPrereleaseParityAndSemverBinaryMasking(t *testing.T)
 
 	finalEntry := Entry{Package: pkg, Version: "0.35.6", Resolved: srv.URL + "/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz", Integrity: vFinalSRI, SHA512: ParseIntegritySHA512(vFinalSRI)}
 
-	// 1. When both stable 0.35.5 and prerelease 0.35.6-rc.0 exist, stable target
-	// 0.35.6 prefers stable 0.35.5 (matching proxy) and passes fast-lane.
+	// 1. When both stable 0.35.5 (anchored on 0.35.4) and prerelease 0.35.6-rc.0
+	// exist, stable target 0.35.6 prefers stable 0.35.5 (matching proxy) and
+	// passes fast-lane.
 	repStable, err := Evaluate(context.Background(), Lockfile{}, Lockfile{Entries: []Entry{finalEntry}}, Options{
 		RegistryURL: srv.URL,
 		Profile:     policy.ProfileBalanced,
@@ -818,12 +843,14 @@ func TestOnlineLockdiffSharpPrereleaseParityAndSemverBinaryMasking(t *testing.T)
 		t.Fatalf("expected stable predecessor 0.35.5 and ALLOW_FAST_LANE, got %+v", repStable)
 	}
 
-	// 2. When only aged prerelease 0.35.6-rc.0 exists, prerelease filename
-	// suffix `-rc.0` is masked so 0.35.6-rc.0 -> 0.35.6 still passes fast-lane.
+	// 2. When only aged genesis prerelease 0.35.6-rc.0 exists (with answered
+	// clean OSV, matching proxy's aged_platform_binary_genesis rule), prerelease
+	// filename suffix `-rc.0` is masked so 0.35.6-rc.0 -> 0.35.6 passes fast-lane.
 	includeStablePrev = false
 	repRC, err := Evaluate(context.Background(), Lockfile{}, Lockfile{Entries: []Entry{finalEntry}}, Options{
 		RegistryURL: srv.URL,
 		Profile:     policy.ProfileBalanced,
+		OSVClient:   osv.NewClient(osv.Options{BaseURL: cleanOSV.URL, Timeout: time.Second}),
 		Now:         func() time.Time { return fixedNow },
 	})
 	if err != nil {

@@ -20,7 +20,18 @@ import (
 	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
-const maxPredecessorBootstrapHops = 4
+// MaxPredecessorBootstrapHops caps how many older releases a cold-cache
+// predecessor walk checks before giving up. Shared by proxy and lockdiff.
+const MaxPredecessorBootstrapHops = 4
+
+const maxPredecessorBootstrapHops = MaxPredecessorBootstrapHops
+
+// PredecessorMeta identifies a candidate or continuity-anchor release and its
+// registry publish timestamp for shared baseline-selection helpers.
+type PredecessorMeta struct {
+	Version     string
+	PublishedAt time.Time
+}
 
 // ensurePrevFingerprint finds the trusted baseline that targetVer is judged
 // against and returns it with its baseline source and the status of its OSV
@@ -225,9 +236,17 @@ func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCh
 	// 4. CG-01 / Trust Bootstrap: verify whether prevMeta earns baseline trust
 	//    via explicit SHA-512 approval, lockfile TOFU seed, standalone clean
 	//    admission, or aged (>=72h) OSV-checked zero-escalation continuity.
-	older := w.candidates[i+1:]
-	if len(w.unavailable) > 0 {
-		older = slices.DeleteFunc(slices.Clone(older), func(m versionMeta) bool { return w.unavailable[m.version] })
+	older := make([]versionMeta, 0, len(w.candidates)-i-1)
+	for _, m := range w.candidates[i+1:] {
+		if w.unavailable[m.version] {
+			continue
+		}
+		// Never treat a semver-newer prerelease (ordered after stable releases
+		// by semver.Predecessors for a stable target) as an older anchor.
+		if semver.Compare(m.version, prevMeta.version) >= 0 {
+			continue
+		}
+		older = append(older, m)
 	}
 	anchorMeta := selectContinuityAnchor(prevMeta, older)
 	admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, w, pkg, fp, osvStatus, anchorMeta, w.authHeaders, w.authScope)
@@ -470,17 +489,22 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 	return false, nil
 }
 
-// baselineUnverified is the baseline source recorded for a request judged
+// BaselineUnverified is the baseline source recorded for a request judged
 // without a baseline although hasAgedRelease found an aged older release: the
 // package has a history, but none of it could be verified. A brand-new
-// package is recorded as "none", so the audit log tells the two apart.
-const baselineUnverified = "unverified"
+// package is recorded as "none", so the audit log and lockdiff report tell the
+// two apart.
+const BaselineUnverified = "unverified"
 
-// maxAgedReleaseLookups caps the OSV lookups hasAgedRelease makes for one
+const baselineUnverified = BaselineUnverified
+
+// MaxAgedReleaseLookups caps the OSV lookups hasAgedRelease makes for one
 // request. Only a release with a malware advisory sends it on to the next
 // one, so a package would need that many flagged releases in a row to reach
 // the cap, and each lookup can take up to the OSV client's timeout.
-const maxAgedReleaseLookups = 4
+const MaxAgedReleaseLookups = 4
+
+const maxAgedReleaseLookups = MaxAgedReleaseLookups
 
 // loadTrustedCachedFingerprint returns the stored fingerprint of pkg@version if
 // its stored decision lets it serve as a baseline without being verified
@@ -783,11 +807,8 @@ func (s *Server) verifyPredecessorTrust(
 	}
 
 	// 3. Remaining hard disqualifiers for an unapproved unseen predecessor.
-	if len(fp.SuspiciousEgress) > 0 {
-		return false, true, "contains suspicious static egress sink", nil
-	}
-	if len(fp.NonRegistryDeps) > 0 {
-		return false, true, "contains non-registry URL/git dependency", nil
+	if reason, bad := PredecessorHasHardDisqualifier(fp); bad {
+		return false, true, reason, nil
 	}
 
 	// 4. Capabilities that legitimately persist across releases in major libraries
@@ -797,14 +818,7 @@ func (s *Server) verifyPredecessorTrust(
 	//    an aged (>=72h) OSV-clean anchor release before the unseen predecessor can
 	//    be trusted. Brand-new or newly-introduced binding.gyp / hooks / binaries
 	//    still quarantine immediately.
-	needsContinuity := (fp.Capabilities.HasAny(model.CapEnvAccess|model.CapSecretPaths) &&
-		fp.Capabilities.HasAny(model.CapNetEgress|model.CapCodeExec)) ||
-		fp.Capabilities.Has(model.CapSecretPaths) ||
-		fp.Capabilities.Has(model.CapNativeBinary) ||
-		fp.Capabilities.Has(model.CapPhantomGyp) ||
-		fp.Capabilities.Has(model.CapInstallHook) ||
-		fp.Capabilities.Has(model.CapCodeExec|model.CapObfuscation) ||
-		fp.Capabilities.Has(model.CapDynamicReflection|model.CapObfuscation)
+	needsContinuity := PredecessorNeedsContinuity(fp)
 	if !needsContinuity {
 		// A low-capability predecessor that is still inside the 72h window (or
 		// whose age is unknown) has had no time to be caught by OSV or the
@@ -950,10 +964,7 @@ func (s *Server) verifyPredecessorTrust(
 	if err := s.checkDependencyHistory(ctx, &anchorDelta, &next, authHeaders); err != nil {
 		return false, false, "", err
 	}
-	changedBinaryBlocks := len(anchorDelta.ChangedBinaries) != 0 && !anchorDelta.PlatformBinaryRecompile
-	if len(anchorDelta.YoungDependencies)+len(anchorDelta.UnimportedDependencies)+len(anchorDelta.UnverifiedDependencies) > 0 || changedBinaryBlocks || anchorDelta.Added != 0 || anchorDelta.BehavioralCoupling || anchorDelta.FileCouplingAdded ||
-		len(anchorDelta.NewSuspiciousEgress) > 0 || len(anchorDelta.AddedNonRegistryDeps) > 0 ||
-		len(anchorDelta.MCPDiffs) > 0 || len(anchorDelta.ScriptsChanged) > 0 {
+	if AnchorDeltaEscalates(anchorDelta) {
 		return false, true, fmt.Sprintf("unreviewed capability escalation vs %s (%s)", anchorFP.Version, anchorDelta.Added.String()), nil
 	}
 	// Apply the policy engine (including flowdiff findings, DenyCapabilities,
@@ -997,15 +1008,127 @@ func (s *Server) verifyPredecessorTrust(
 // qualifies.
 var errYoungPredecessorUnverifiable = errors.New("young predecessor could not be verified against an older release")
 
-// continuityWindow is how long a release must have been public before it can
+// ContinuityWindow is how long a release must have been public before it can
 // anchor trust on its own: long enough for OSV and the community to flag it.
-const continuityWindow = 72 * time.Hour
+const ContinuityWindow = 72 * time.Hour
+
+// PublishedOutsideWindowAt reports whether publishedAt is known to be at least
+// ContinuityWindow before now. An unknown publish time counts as inside the
+// window.
+func PublishedOutsideWindowAt(publishedAt, now time.Time) bool {
+	return !publishedAt.IsZero() && now.Sub(publishedAt) >= ContinuityWindow
+}
 
 // publishedOutsideWindow reports whether a release is known to have been
 // public for at least continuityWindow. An unknown publish time counts as
 // inside the window.
 func publishedOutsideWindow(publishedAt time.Time) bool {
-	return !publishedAt.IsZero() && time.Since(publishedAt) >= continuityWindow
+	return PublishedOutsideWindowAt(publishedAt, time.Now())
+}
+
+// PredecessorHasHardDisqualifier reports whether an unapproved unseen
+// predecessor carries a disqualifying static artifact (suspicious egress sink
+// or non-registry dependency).
+func PredecessorHasHardDisqualifier(fp *model.Fingerprint) (string, bool) {
+	if fp == nil {
+		return "", false
+	}
+	if len(fp.SuspiciousEgress) > 0 {
+		return "contains suspicious static egress sink", true
+	}
+	if len(fp.NonRegistryDeps) > 0 {
+		return "contains non-registry URL/git dependency", true
+	}
+	return "", false
+}
+
+// PredecessorNeedsContinuity reports whether an unapproved unseen predecessor
+// carries sensitive capabilities that require zero-delta continuity against an
+// older aged anchor before it may serve as a baseline.
+func PredecessorNeedsContinuity(fp *model.Fingerprint) bool {
+	if fp == nil {
+		return false
+	}
+	return (fp.Capabilities.HasAny(model.CapEnvAccess|model.CapSecretPaths) &&
+		fp.Capabilities.HasAny(model.CapNetEgress|model.CapCodeExec)) ||
+		fp.Capabilities.Has(model.CapSecretPaths) ||
+		fp.Capabilities.Has(model.CapNativeBinary) ||
+		fp.Capabilities.Has(model.CapPhantomGyp) ||
+		fp.Capabilities.Has(model.CapInstallHook) ||
+		fp.Capabilities.Has(model.CapCodeExec|model.CapObfuscation) ||
+		fp.Capabilities.Has(model.CapDynamicReflection|model.CapObfuscation)
+}
+
+// AnchorAcceptableAge enforces the publish-timestamp and 72h continuity-window
+// check shared by proxy and lockdiff when vetting a continuity anchor.
+func AnchorAcceptableAge(prevPublishedAt, anchorPublishedAt, now time.Time, allowMissing bool) (bool, string) {
+	if !allowMissing && (prevPublishedAt.IsZero() || anchorPublishedAt.IsZero()) {
+		return false, "publish timestamps unavailable (missing timestamps are not allowed)"
+	}
+	if !prevPublishedAt.IsZero() && !anchorPublishedAt.IsZero() {
+		gap := prevPublishedAt.Sub(anchorPublishedAt)
+		anchorAge := now.Sub(anchorPublishedAt)
+		if gap < ContinuityWindow && anchorAge < ContinuityWindow {
+			return false, "continuity anchor is younger than 72h age window"
+		}
+	}
+	return true, ""
+}
+
+// AnchorDeltaEscalates reports whether a sensitive predecessor escalated over
+// its continuity anchor in any capability, script, binary, dependency, egress,
+// or MCP dimension.
+func AnchorDeltaEscalates(delta model.DeltaReport) bool {
+	changedBinaryBlocks := len(delta.ChangedBinaries) != 0 && !delta.PlatformBinaryRecompile
+	return len(delta.YoungDependencies)+len(delta.UnimportedDependencies)+len(delta.UnverifiedDependencies) > 0 ||
+		changedBinaryBlocks || delta.Added != 0 || delta.BehavioralCoupling || delta.FileCouplingAdded ||
+		len(delta.NewSuspiciousEgress) > 0 || len(delta.AddedNonRegistryDeps) > 0 ||
+		len(delta.MCPDiffs) > 0 || len(delta.ScriptsChanged) > 0
+}
+
+// HasStrictlyOlderVersion reports whether any version in versions sorts
+// strictly before target under SemVer precedence.
+func HasStrictlyOlderVersion(versions []string, target string) bool {
+	for _, ver := range versions {
+		if semver.Compare(ver, target) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// NativeBinaryHistoryTargets selects the prior releases that must already carry
+// CapNativeBinary for an unapproved aged native-binary anchor to vouch for a
+// successor (preventing sameelf3 binary laundering over a binary-free history).
+func NativeBinaryHistoryTargets(anchor *model.Fingerprint, older []PredecessorMeta, now time.Time) []PredecessorMeta {
+	if len(older) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(older)
+	slices.SortFunc(sorted, func(a, b PredecessorMeta) int {
+		return cmp.Or(semver.Compare(b.Version, a.Version), strings.Compare(a.Version, b.Version))
+	})
+	var toCheck []PredecessorMeta
+	if anchor != nil && anchor.PlatformBinaryPackage {
+		earliest := sorted[len(sorted)-1]
+		for idx := len(sorted) - 1; idx >= 0; idx-- {
+			if semver.IsStable(sorted[idx].Version) && PublishedOutsideWindowAt(sorted[idx].PublishedAt, now) {
+				earliest = sorted[idx]
+				break
+			}
+		}
+		toCheck = append(toCheck, earliest)
+		if sorted[0].Version != earliest.Version {
+			toCheck = append(toCheck, sorted[0])
+		}
+		return toCheck
+	}
+	toCheck = append(toCheck, sorted[len(sorted)-1])
+	limit := min(len(sorted)-1, MaxPredecessorBootstrapHops-1)
+	for idx := 0; idx < limit; idx++ {
+		toCheck = append(toCheck, sorted[idx])
+	}
+	return toCheck
 }
 
 func hasStrictlyOlderVersion(versions map[string]versionMeta, target string) bool {
@@ -1040,15 +1163,11 @@ func (s *Server) loadContinuityAnchor(
 	authHeaders http.Header,
 	authScope string,
 ) (*model.Fingerprint, bool, string, error) {
-	if !s.cfg.AllowMissingPublishTimestamps && (fp.PublishedAt.IsZero() || anchorMeta.publishedAt.IsZero()) {
-		return nil, false, "publish timestamps unavailable (missing timestamps are not allowed)", nil
-	}
-	if !fp.PublishedAt.IsZero() && !anchorMeta.publishedAt.IsZero() {
-		gap := fp.PublishedAt.Sub(anchorMeta.publishedAt)
-		anchorAge := time.Since(anchorMeta.publishedAt)
-		if gap < continuityWindow && anchorAge < continuityWindow {
+	if ok, reason := AnchorAcceptableAge(fp.PublishedAt, anchorMeta.publishedAt, time.Now(), s.cfg.AllowMissingPublishTimestamps); !ok {
+		if reason == "continuity anchor is younger than 72h age window" {
 			return nil, false, fmt.Sprintf("continuity anchor %s is younger than 72h age window", anchorMeta.version), nil
 		}
+		return nil, false, reason, nil
 	}
 
 	anchorFP, err := s.fetchPredecessorFingerprint(ctx, pkg, *anchorMeta, authHeaders, authScope)
@@ -1111,48 +1230,20 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 		if s.approvals.Approves(w.pkg, anchorMeta.version, anchor.SHA512) {
 			return "", nil
 		}
-		var older []versionMeta
+		var older []PredecessorMeta
 		for _, vm := range w.versions {
 			if semver.Compare(vm.version, anchorMeta.version) < 0 {
-				older = append(older, vm)
+				older = append(older, PredecessorMeta{Version: vm.version, PublishedAt: vm.publishedAt})
 			}
 		}
 		if len(older) == 0 {
 			// Aged first release of a native-binary package can anchor on age alone.
 			return "", nil
 		}
-		slices.SortFunc(older, func(a, b versionMeta) int {
-			return cmp.Or(semver.Compare(b.version, a.version), strings.Compare(a.version, b.version))
-		})
-		// Check the earliest published release FIRST (fail-fast against multi-copy
-		// binary injection like sameelf3 where 0.9.0 was binary-free) along with
-		// immediate predecessor(s). For pure OS+CPU platform-binary packages, check
-		// the earliest release and immediate predecessor in parallel to cut cold
-		// install latency without relaxing history verification.
-		var toCheck []versionMeta
-		if anchor.PlatformBinaryPackage {
-			// Prefer the earliest aged (>=72h) stable release so ancient
-			// placeholder canaries (e.g. @rolldown/binding-* 0.5.0-canary from
-			// 2024) do not permanently poison years of native releases, while
-			// still catching binary-free stable releases (sameelf3) and young
-			// alpha-to-stable promotions.
-			earliest := older[len(older)-1]
-			for idx := len(older) - 1; idx >= 0; idx-- {
-				if semver.IsStable(older[idx].version) && publishedOutsideWindow(older[idx].publishedAt) {
-					earliest = older[idx]
-					break
-				}
-			}
-			toCheck = append(toCheck, earliest)
-			if older[0].version != earliest.version {
-				toCheck = append(toCheck, older[0])
-			}
-		} else {
-			toCheck = append(toCheck, older[len(older)-1])
-			limit := min(len(older)-1, maxPredecessorBootstrapHops-1)
-			for idx := 0; idx < limit; idx++ {
-				toCheck = append(toCheck, older[idx])
-			}
+		targets := NativeBinaryHistoryTargets(anchor, older, time.Now())
+		toCheck := make([]versionMeta, 0, len(targets))
+		for _, target := range targets {
+			toCheck = append(toCheck, w.versions[target.Version])
 		}
 		if len(toCheck) == 2 && anchor.PlatformBinaryPackage {
 			type priorRes struct {
@@ -1232,28 +1323,46 @@ func (s *Server) anchorNeedsTrust(fp *model.Fingerprint, anchorMeta *versionMeta
 		!publishedOutsideWindow(anchorMeta.publishedAt)
 }
 
-// selectContinuityAnchor chooses an older release to verify that an unseen
+// SelectContinuityAnchor chooses an older release to verify that an unseen
 // predecessor did not introduce sensitive capabilities in a rapid-fire burst.
 // When npm publish timestamps are available, it prefers the newest candidate
-// published at least 72h earlier than prevMeta (falling back to the oldest
+// published at least 72h earlier than prev (falling back to the oldest
 // candidate if all older releases are within 72h).
+func SelectContinuityAnchor(prev PredecessorMeta, older []PredecessorMeta) (PredecessorMeta, bool) {
+	if len(older) == 0 {
+		return PredecessorMeta{}, false
+	}
+	if prev.PublishedAt.IsZero() {
+		return older[0], true
+	}
+	for idx := range older {
+		pub := older[idx].PublishedAt
+		if !pub.IsZero() && prev.PublishedAt.Sub(pub) >= ContinuityWindow {
+			return older[idx], true
+		}
+	}
+	return older[len(older)-1], true
+}
+
 func selectContinuityAnchor(prevMeta versionMeta, older []versionMeta) *versionMeta {
 	if len(older) == 0 {
 		return nil
 	}
-	if prevMeta.publishedAt.IsZero() {
-		am := older[0]
-		return &am
+	refs := make([]PredecessorMeta, len(older))
+	for i, m := range older {
+		refs[i] = PredecessorMeta{Version: m.version, PublishedAt: m.publishedAt}
 	}
-	const minAnchorGap = 72 * time.Hour
-	for idx := range older {
-		if !older[idx].publishedAt.IsZero() && prevMeta.publishedAt.Sub(older[idx].publishedAt) >= minAnchorGap {
-			am := older[idx]
+	chosen, ok := SelectContinuityAnchor(PredecessorMeta{Version: prevMeta.version, PublishedAt: prevMeta.publishedAt}, refs)
+	if !ok {
+		return nil
+	}
+	for i := range older {
+		if older[i].version == chosen.Version {
+			am := older[i]
 			return &am
 		}
 	}
-	am := older[len(older)-1]
-	return &am
+	return nil
 }
 
 // enrichWarnedFlowBaseline supplies a flowdiff-only baseline when no trusted

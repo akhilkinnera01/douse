@@ -34,6 +34,7 @@ jobs:
           if [ -n "$unformatted" ]; then
             echo "::error::These files are not gofmt-clean; run gofmt -w on them"
             printf '%s\n' "$unformatted"
+            gofmt -d .
             exit 1
           fi
       - name: Verify generated benchmark tables and charts
@@ -182,6 +183,52 @@ jobs:
           '
           "${GITHUB_WORKSPACE}/bin/douse" scan --lockfile package-lock.json --data-dir /tmp/douse-use-data
           "${GITHUB_WORKSPACE}/bin/douse" doctor --data-dir /tmp/douse-use-data
+      - name: Baseline parity and MCP server first-use smoke (#165 and #184)
+        run: |
+          mkdir -p /tmp/douse-parity && cd /tmp/douse-parity
+          cat > package.json <<'EOF'
+          {
+            "name": "douse-parity-smoke",
+            "version": "1.0.0",
+            "private": true,
+            "overrides": {
+              "@modelcontextprotocol/server": "2.5.0",
+              "@modelcontextprotocol/node": "2.1.2"
+            }
+          }
+          EOF
+          printf '{"name":"douse-parity-smoke","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"douse-parity-smoke","version":"1.0.0"}}}\n' > /tmp/empty-lock.json
+          "${GITHUB_WORKSPACE}/bin/douse" run --profile balanced --data-dir /tmp/douse-parity-data -- \
+            npm install esutils@2.0.3 @modelcontextprotocol/server-filesystem@2.4.3
+          "${GITHUB_WORKSPACE}/bin/douse" lockdiff /tmp/empty-lock.json package-lock.json --profile balanced --json > /tmp/lockdiff-parity.json
+          node -e '
+            const fs = require("fs");
+            const ld = JSON.parse(fs.readFileSync("/tmp/lockdiff-parity.json", "utf8"));
+            if (!ld.passed || ld.quarantined !== 0) {
+              console.error("lockdiff did not pass cleanly:", ld);
+              process.exit(1);
+            }
+            const ldByPkg = Object.fromEntries(ld.items.map((it) => [it.change.package, it]));
+            const auditLines = fs.readFileSync("/tmp/douse-parity-data/audit.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
+            const runByPkg = Object.fromEntries(auditLines.map((ev) => [ev.package, ev]));
+            for (const [pkg, wantPrev] of [["esutils", "2.0.2"], ["@modelcontextprotocol/server", "2.4.0"]]) {
+              const l = ldByPkg[pkg];
+              const r = runByPkg[pkg];
+              if (!l || !r) {
+                console.error("missing package in parity check:", pkg, { lockdiff: !!l, run: !!r });
+                process.exit(1);
+              }
+              if (l.change.prev_version !== wantPrev || r.prev_version !== wantPrev) {
+                console.error("baseline mismatch for", pkg, { lockdiff: l.change.prev_version, run: r.prev_version, wantPrev });
+                process.exit(1);
+              }
+              if (l.decision !== "ALLOW_FAST_LANE" || r.decision !== "ALLOW_FAST_LANE") {
+                console.error("decision mismatch for", pkg, { lockdiff: l.decision, run: r.decision });
+                process.exit(1);
+              }
+            }
+            console.log("Parity verified: esutils@2.0.3 (prev 2.0.2) and @modelcontextprotocol/server@2.5.0 (prev 2.4.0) ALLOW_FAST_LANE in both lockdiff and run.");
+          '
 
   docker-hardened-smoke:
     runs-on: ubuntu-latest
