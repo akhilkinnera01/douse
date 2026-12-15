@@ -4,35 +4,42 @@ Ready-to-copy workflows for running Douse in pull requests, scheduled lockfile m
 
 ### Installing `douse` in CI
 
-The v1.2.0 archives and module tag become available at publication. For candidate validation, build the checked-out PR revision with `make build`. Pin an explicit release tag rather than `@latest` so CI always runs a CLI that supports `--markdown`, `--compare-profile`, `scan`, and exit-code separation (`0` clean / `1` blocking findings / `2` operational error).
+Pin an explicit release tag (such as `v1.2.1`) rather than `@latest` so CI always runs a CLI that supports `--markdown`, `--compare-profile`, `scan`, and exit-code separation (`0` clean / `1` blocking findings / `2` operational error).
 
 **Option A: Prebuilt GitHub Release tarball + SHA-256 verification (fastest, no Go toolchain required)**
 
 ```bash
-VERSION=1.2.0
+VERSION=1.2.1
 curl -fsSL "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/douse_${VERSION}_linux_amd64.tar.gz" -o douse.tar.gz
 curl -fsSL "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt" -o checksums.txt
-grep "douse_${VERSION}_linux_amd64.tar.gz" checksums.txt | sed "s/douse_${VERSION}_linux_amd64.tar.gz/douse.tar.gz/" | sha256sum -c -
+grep " douse_${VERSION}_linux_amd64.tar.gz$" checksums.txt | sed "s/douse_${VERSION}_linux_amd64.tar.gz$/douse.tar.gz/" | sha256sum -c -
 tar -xzf douse.tar.gz douse && sudo mv douse /usr/local/bin/douse
 ```
 
-**Option B: `go install` (requires public repository access or `GOPRIVATE` authentication)**
+**Option B: npm (`@akhilkinnera/douse`, Node 18+, zero install scripts, npm SLSA provenance)**
 
 ```bash
-go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
+npm install --global @akhilkinnera/douse@1.2.1
+douse version
 ```
 
-**Option C: Build from a pinned source checkout (private forks or runners with access to the source; Go 1.26, zero external Go modules)**
+**Option C: `go install` (Go 1.26)**
 
 ```bash
-git clone --depth 1 --branch v1.2.0 https://github.com/akhilkinnera01/douse.git /tmp/douse-src
-(cd /tmp/douse-src && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/douse ./cmd/douse)
+go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1
 ```
 
-Options A and C write to `/usr/local/bin`. To install without `sudo`, use the release's install script instead (v1.2.0 and later). It checks the archive against `checksums.txt` in the same way and installs into the directory you name ([INSTALL.md](INSTALL.md)):
+**Option D: Build from a pinned source checkout (Go 1.26, zero external Go modules)**
 
 ```bash
-VERSION=1.2.0
+git clone --depth 1 --branch v1.2.1 https://github.com/akhilkinnera01/douse.git /tmp/douse-src
+(cd /tmp/douse-src && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/douse ./cmd/douse) && sudo mv /tmp/douse /usr/local/bin/douse
+```
+
+Options A and D write to `/usr/local/bin`. To install without `sudo`, use the release's install script instead (v1.2.0 and later). It checks the archive against `checksums.txt` in the same way and installs into the directory you name ([INSTALL.md](INSTALL.md)):
+
+```bash
+VERSION=1.2.1
 echo "$HOME/.local/bin" >> "$GITHUB_PATH" # GitHub Actions: later steps find douse on PATH
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
@@ -86,9 +93,8 @@ jobs:
           go-version: "1.26.x"
 
       - name: Install douse
-        # Uses `go install` when the repo is public (or authenticated via GOPRIVATE);
-        # for private repos without Go auth, use Option A (release tarball + checksums.txt) above.
-        run: go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
+        # Or use Option A (release tarball + checksums.txt) or Option B (`npm install -g @akhilkinnera/douse@1.2.1`) above.
+        run: go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1
 
       - name: Diff lockfile and render PR comment
         id: lockdiff
@@ -196,9 +202,8 @@ jobs:
           go-version: "1.26.x"
 
       - name: Install douse
-        # Uses `go install` when the repo is public (or authenticated via GOPRIVATE);
-        # for private repos without Go auth, use Option A (release tarball + checksums.txt) above.
-        run: go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
+        # Or use Option A (release tarball + checksums.txt) or Option B (`npm install -g @akhilkinnera/douse@1.2.1`) above.
+        run: go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1
 
       - name: Scan package-lock.json against OSV batch advisories
         id: scan
