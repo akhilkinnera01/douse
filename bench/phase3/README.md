@@ -13,7 +13,7 @@ The three balanced quarantines were `content-disposition@1.1.0` and `event-targe
 
 The [candidate pool](candidates.txt) consists of public npm libraries and tooling. We excluded every package in the repository's calibration list and 95-pair flow regression manifest. This establishes separation from those two lists. Other historical evaluations may include some of these packages.
 
-Before scoring, we ordered the remaining candidate names by the SHA-256 digest of the UTF-8 string `capgate-phase3-v1/` followed by the name. For each package we sorted stable, three-component numeric versions by semantic version and selected the six highest published before November 1, 2026 at 00:00 UTC. Packages needed six releases with registry SHA-512 integrity values. We took the first 102 eligible packages, froze all 612 releases and verified their archive digests. No pair was removed for its outcome. This convenience sample favors JavaScript utilities and tooling.
+Before scoring, we ordered the remaining candidate names by the SHA-256 digest of the UTF-8 string `capgate-phase3-v1/` followed by the name (the prefix predates the rename to Douse). For each package we sorted stable, three-component numeric versions by semantic version and selected the six highest published before November 1, 2026 at 00:00 UTC. Packages needed six releases with registry SHA-512 integrity values. We took the first 102 eligible packages, froze all 612 releases and verified their archive digests. No pair was removed for its outcome. This convenience sample favors JavaScript utilities and tooling.
 
 Each row of the [release manifest](releases.tsv) records package, version, UTC publish time, registry tarball URL and SHA-512 integrity. The snapshot's HTTP registry exposes exactly those releases. Calibration compares adjacent versions in that snapshot, without executing package code. The live proxy additionally evaluates release history, advisory state and operator policy.
 
@@ -22,17 +22,17 @@ Each row of the [release manifest](releases.tsv) records package, version, UTC p
 From the repository root, run the snapshot server with Python 3.11 or later. Give it a dedicated cache directory. The first run downloads and verifies the archived bytes, and subsequent runs verify the cached copies. The server binds to loopback.
 
 ```sh
-python bench/phase3/serve_snapshot.py /tmp/capgate-phase3
+python bench/phase3/serve_snapshot.py /tmp/douse-phase3
 ```
 
-In a second terminal in the same network namespace, build the revision being evaluated and run each profile and flow mode. The phase 1 binary takes the same calibration arguments with the flow option omitted.
+In a second terminal in the same network namespace, build the revision being evaluated and run each profile and flow mode. Both evaluated revisions predate the rename to Douse, so build them from `./cmd/capgate`; current revisions build from `./cmd/douse`, as below. The phase 1 binary takes the same calibration arguments with the flow option omitted.
 
 ```sh
-go build -o /tmp/capgate ./cmd/capgate
+go build -o /tmp/douse ./cmd/douse
 for profile in balanced strict; do
   for mode in shadow enforce; do
-    /tmp/capgate calibrate --registry http://127.0.0.1:8975 \
-      --packages-file /tmp/capgate-phase3/packages.txt --pairs 5 --concurrency 3 \
+    /tmp/douse calibrate --registry http://127.0.0.1:8975 \
+      --packages-file /tmp/douse-phase3/packages.txt --pairs 5 --concurrency 3 \
       --profile "$profile" --flow-diff "$mode" --json > "$profile-$mode.json"
   done
 done
@@ -52,9 +52,9 @@ We timed the newest selected release from each of the 102 packages. The first me
 
 Each measurement used Go 1.26.11 in Linux Docker, one pinned logical CPU and `GOMAXPROCS=1`. Phase 1 was A and current was B. We ran ABBABAAB in the first measurement and BAABABBA in the repeat. In each process we parsed the archive before timing, warmed the fingerprint builder once, then measured at least three builds and 25 milliseconds per package. For each package we divided the median time per build under B by the corresponding median under A. The p90 uses the nearest rank across the 102 resulting percentage increases. This measures fingerprint building. Registry access, extraction and end-to-end proxy latency are outside the timed region.
 
-The [timing harness](timing_test.go) can run against both revisions. Copy this benchmark directory into each checkout, point `CAPGATE_PHASE3_CACHE` to the verified registry directory and use the same pinned CPU. The timing TSVs list nanoseconds per build for each of the four processes per revision.
+The [timing harness](timing_test.go) can run against both revisions. Copy this benchmark directory into each checkout (in the two evaluated revisions, change its `github.com/akhilkinnera01/douse` import paths to `github.com/akhilkinnera01/capgate`), point `DOUSE_PHASE3_CACHE` (or the older `CAPGATE_PHASE3_CACHE`) to the verified registry directory and use the same pinned CPU. The timing TSVs list nanoseconds per build for each of the four processes per revision.
 
 ```sh
-CAPGATE_PHASE3_CACHE=/tmp/capgate-phase3 GOMAXPROCS=1 \
+DOUSE_PHASE3_CACHE=/tmp/douse-phase3 GOMAXPROCS=1 \
   go test -tags phase3bench -count=1 -v ./bench/phase3
 ```

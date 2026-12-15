@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/douse .
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 LABEL org.opencontainers.image.title="douse" \
-      org.opencontainers.image.description="Zero-wait capability-delta security proxy for npm and MCP packages" \
+      org.opencontainers.image.description="Capability-delta security proxy for npm and MCP packages" \
       org.opencontainers.image.source="https://github.com/akhilkinnera01/douse"
 
 USER nonroot:nonroot

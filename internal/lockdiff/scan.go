@@ -390,7 +390,7 @@ func ScanToMarkdown(douseVersion string, rep *ScanReport) string {
 		statusBadge = fmt.Sprintf("%d CVE advisory finding(s) (non-blocking)", rep.CVECount)
 	}
 
-	fmt.Fprintf(&b, "## Douse Lockfile Monitor — %s\n\n", statusBadge)
+	fmt.Fprintf(&b, "## Douse Lockfile Monitor: %s\n\n", statusBadge)
 	lockName := rep.Lockfile
 	if lockName == "" {
 		lockName = "package-lock.json"
@@ -438,10 +438,10 @@ func ScanToMarkdown(douseVersion string, rep *ScanReport) string {
 			pkgVer := f.Package + "@" + f.Version
 			switch f.Severity {
 			case ScanSeverityMalware:
-				fmt.Fprintf(&b, "- `%s` (`%s`): **OSV malware advisory** — remove or upgrade immediately and rotate credentials exposed in CI/developer environments; do not approve.\n",
+				fmt.Fprintf(&b, "- `%s` (`%s`): **OSV malware advisory**. Remove or upgrade immediately and rotate credentials exposed in CI/developer environments; do not approve.\n",
 					escapeMDInline(pkgVer), f.ReviewID)
 			case ScanSeverityQuarantined:
-				fmt.Fprintf(&b, "- `%s` (`%s`): locally quarantined — inspect with `douse explain %s` and upgrade or remove.\n",
+				fmt.Fprintf(&b, "- `%s` (`%s`): locally quarantined. Inspect with `douse explain %s` and upgrade or remove.\n",
 					escapeMDInline(pkgVer), f.ReviewID, f.ReviewID)
 			default:
 				fmt.Fprintf(&b, "- `%s` (`%s`): upgrade past affected CVE version(s).\n",
@@ -464,7 +464,7 @@ func writeScanMarkdownTable(b *strings.Builder, findings []ScanFinding) {
 	b.WriteString("| Package | Severity | Workspace / Dependency Path | Details | Review ID |\n")
 	b.WriteString("| --- | --- | --- | --- | --- |\n")
 	for _, f := range findings {
-		pathCell := "—"
+		pathCell := "n/a"
 		if len(f.DependencyPaths) > 0 {
 			pathCell = "`" + escapeMDCell(f.DependencyPaths[0]) + "`"
 			if len(f.DependencyPaths) > 1 {
@@ -473,7 +473,7 @@ func writeScanMarkdownTable(b *strings.Builder, findings []ScanFinding) {
 		} else if len(f.Workspaces) > 0 {
 			pathCell = "`" + escapeMDCell(strings.Join(f.Workspaces, ", ")) + "`"
 		}
-		reviewCell := "—"
+		reviewCell := "n/a"
 		if f.ReviewID != "" {
 			reviewCell = "`" + f.ReviewID + "`"
 		}

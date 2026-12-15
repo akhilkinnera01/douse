@@ -12,11 +12,11 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 
 | Exit code | Meaning |
 |---:|---|
-| `0` | Clean — command completed with no blocking security findings |
-| `1` | Security finding — one or more packages were quarantined, matched a malware advisory, or failed policy |
-| `2` | Operational error — invalid flags, missing lockfile, Git failure, network/OSV outage under fail-closed mode, or corrupted store |
+| `0` | Clean: command completed with no blocking security findings |
+| `1` | Security finding: one or more packages were quarantined, matched a malware advisory, or failed policy |
+| `2` | Operational error: invalid flags, missing lockfile, Git failure, network/OSV outage under fail-closed mode, or corrupted store |
 
-**`douse run`** wraps a child command (`npm`, `pnpm`, `yarn`, `npx`):
+**`douse run`** wraps a child command (usually `npm` or `npx`; see [package managers](#douse-run)):
 - If the wrapped command exits non-zero, `douse run` propagates that child exit code (so an `npm` network/script/syntax failure returns whatever non-zero code `npm` returned).
 - If the wrapped command exits `0` and `--fail-on-quarantine=true` (the default) with one or more still-unresolved quarantined packages, `douse run` exits `1` (for example, after `npm` skips a quarantined optional dependency).
 - If the wrapped command exits `0` and one or more requested artifacts still have unresolved inspection refusals (such as persistent HTTP `502`/`503` upstream, OSV fail-closed, budget, or delivery failures that did not recover on retry), `douse run` exits `2`.
@@ -24,7 +24,7 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 
 ### Default Data Directory
 
-By default, Douse stores its content-addressed cache, trust ledger, approvals, and hash-chained audit log in `~/.douse` (owner-only `0700`/`0600` permissions). If `~/.douse` does not yet exist and a legacy `~/.capgate` directory is present, Douse transparently falls back to `~/.capgate`. If **both** `~/.douse` and `~/.capgate` exist, `~/.douse` takes precedence — migrate `~/.capgate` or pass `--data-dir` explicitly (see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate)).
+By default, Douse stores its content-addressed cache, trust ledger, approvals, and hash-chained audit log in `~/.douse` (owner-only `0700`/`0600` permissions). If `~/.douse` does not yet exist and a legacy `~/.capgate` directory is present, Douse transparently falls back to `~/.capgate`. If **both** `~/.douse` and `~/.capgate` exist, `~/.douse` takes precedence. Migrate `~/.capgate` or pass `--data-dir` explicitly (see [Upgrading from capgate](../CHANGELOG.md#upgrading-from-capgate)).
 
 The `~/.capgate` fallback will be removed in v2.0.0.
 
@@ -32,17 +32,60 @@ The `~/.capgate` fallback will be removed in v2.0.0.
 
 Quarantined and warned packages receive deterministic 12-hex Review IDs (`ds-<12hex>`). `douse explain` and `douse approve` accept `ds-...` Review IDs, legacy `cg-...` Review IDs until v2.0.0, and `<pkg>@<ver>`.
 
+### Fail Modes
+
+`douse run` and `douse start` have two separate settings for checks that cannot
+complete.
+
+`--osv-fail-mode` (default `open`) covers OSV lookups. With `open`, a failed
+lookup lets evaluation continue without OSV and records `osv_status:
+unavailable`; a version already marked for a malware advisory stays refused.
+With `closed`, the request answers `503`. `douse scan` defaults to `closed`.
+
+`--fail-mode` (default `closed`) covers the other checks. With `closed`, Douse
+refuses the request, or refuses to start. With `open`, it carries on without
+the failed check:
+
+| Situation | `closed` | `open` |
+|---|---|---|
+| A predecessor or continuity anchor cannot be fetched | `503` | The version is evaluated without a baseline |
+| A new dependency's release history cannot be fetched | `503` | Allowed with a warning (`dependency history unavailable`) |
+| The archive's `package.json` name or version differs from the request | `502` | Served |
+| The packument gives neither `dist.integrity` nor `dist.shasum` | Refused | Served without a digest check |
+| An audit record cannot be written | `500` | Served; the error is logged |
+| Durable decision records cannot be read after an OSV lookup failed | `500` | Evaluation continues without them |
+| At startup, the audit hash chain is broken | Startup fails | Not checked |
+| At startup, durable quarantine state cannot be loaded | Startup fails | Startup continues with what loaded |
+
+A digest that is present but does not match is refused in both modes, and so
+are baseline errors that come from an OSV refusal under
+`--osv-fail-mode closed`. Some paths warn in every mode: a new dependency
+whose releases have no publish dates is allowed with a warning, `douse run`
+only reports packages that did not pass through the proxy (see
+[Run summary and coverage](#douse-run)), and audit webhook delivery is best
+effort (events dropped from a full queue stay in `audit.jsonl`).
+
 ---
 
 ## Developer Workflow Commands
 
 ### `douse run`
 
-Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY`, an empty npm cache of its own in `NPM_CONFIG_CACHE`, and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
+Runs a package-manager command (tested with `npm` and `npx`) through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY`, an empty npm cache of its own in `NPM_CONFIG_CACHE`, and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
 
 ```bash
 douse run [flags] -- <command> [args...]
 ```
+
+**Package managers.** `douse run` routes a command only by setting
+`NPM_CONFIG_*` environment variables. npm and npx read them, and Douse
+validates their effective configuration before the run (below). pnpm 10 and
+Yarn 1 also read `npm_config_*` variables, but they are not covered by tests
+and are not validated. pnpm 11 and later and Yarn 2 and later ignore these
+variables, so `douse run` does not route their installs at all, and the run
+summary reports that Douse inspected no downloads. Point those package managers
+at `douse start` with their own registry setting instead (see
+[CONFIGURATION.md](CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
 
 **Public npm scope & pre-run validation (v1.2.0).** For wrapped `npm` and `npx`
 commands (including Windows `cmd.exe /c npm|npx` batch shims), `douse run` is
@@ -118,15 +161,45 @@ Douse cannot attest a dead listener from an earlier run. To recover an existing
 legacy lockfile containing a dead `127.0.0.1:<port>` entry:
 1. Verify each affected public entry's `version` and `integrity` (SHA-512 SRI)
    against trusted `registry.npmjs.org` metadata (or reviewed Git history).
-2. Restore only the verified public entry—either restore its canonical
+2. Restore only the verified public entry: either restore its canonical
    `https://registry.npmjs.org/...` URL or remove only that entry's dead
-   loopback `resolved` field—while keeping all private/scoped `resolved` URLs
+   loopback `resolved` field, while keeping all private/scoped `resolved` URLs
    and `integrity` hashes intact.
 3. Verify the recovered lockfile with clean fresh-cache ordinary `npm ci` and
    protected `douse run -- npm ci`.
 
 Never bulk-strip `resolved` URLs from a mixed lockfile: that can discard the
 only mapping that keeps a private package name on its intended registry.
+
+**Run summary and coverage.** After the wrapped command exits, `douse run`
+prints a summary on stderr. The first line counts requests and decisions, and
+the second names the version, profile, flow diff mode, OSV state and fail mode.
+
+The coverage line compares `node_modules/.package-lock.json` in npm's resolved
+prefix with the packages that passed through the proxy (global installs are
+skipped). `evaluated_current_policy` counts the packages Douse judged on this
+run, and `unobserved` counts installed packages that did not pass through it,
+for example because npm took them from its cache or an existing `node_modules`,
+or because a scoped registry served them. Without that file (pnpm and Yarn do
+not write it), the line shows the proxy's own counts, and only when something
+was evaluated or quarantined. For `npx`, the audit currently reads the project
+prefix, not npx's own cache directory.
+
+When no package tarball passed through the proxy and nothing was refused or
+quarantined, the summary ends with one of four notices depending on the wrapped
+command and whether any metadata requests reached Douse: for `npm` or `npx`
+with no requests, `npm made no registry requests. Douse inspected no downloads
+on this run.`; for another command with no requests, `The command made no
+registry requests through Douse, so Douse checked no package on this run. Yarn
+2 and later ignore NPM_CONFIG_REGISTRY, and package managers take the packages
+they already have from their own caches.`; for `npm` or `npx` with metadata
+requests only, `No package tarballs were downloaded through Douse on this run
+(metadata requests only).`; and for another command with metadata requests only,
+`No package tarballs were downloaded through Douse on this run (metadata
+requests only; package-manager cache may have satisfied archives).`.
+None of these lines changes the exit code. With `--log-format json`, Douse
+emits a single `run_summary` event with the same counts instead, without the
+notice text.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -202,7 +275,7 @@ Douse refuses requests that a web page could make. Package managers send neither
 
 ### `douse lockdiff`
 
-Diffs two npm `package-lock.json` files (v1, v2, or v3) — either directly by path or across Git refs — to review every added, updated, or mutated transitive dependency in pull requests.
+Diffs two npm `package-lock.json` files (v1, v2, or v3), either directly by path or across Git refs, to review every added, updated, or mutated transitive dependency in pull requests.
 
 ```bash
 douse lockdiff <base-lockfile> <head-lockfile> [flags]

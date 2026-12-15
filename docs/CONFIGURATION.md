@@ -26,7 +26,7 @@ Pass a JSON policy file with `--policy path/to/policy.json`. The loader uses `Di
 |---|---|---|---|
 | `profile` | `string` | `"balanced"` | Base profile: `"balanced"`, `"strict"`, or `"audit-only"`. Applied first; remaining fields in the file override the base profile. |
 | `blocked_packages` | `string[]` | `[]` | Exact package names (`"evil-pkg"`), version pins (`"event-stream@3.3.6"`), or prefix wildcards (`"@bad-org/*"`). Always quarantines ahead of approvals and `audit-only`. |
-| `deny_capabilities` | `string[]` | `[]` | Capabilities that always trigger quarantine if present (even when inherited from a predecessor). See [Capability Names](#capability-names). |
+| `deny_capabilities` | `string[]` | `[]` | Capabilities that trigger quarantine whenever the requested version has them, even when inherited from a predecessor. An exact SHA-512 approval still admits that version, and `audit-only` turns the quarantine into a warning. See [Capability Names](#capability-names). |
 | `quarantine_on_any_added_capability` | `bool` | `false` (`true` in `strict`) | Quarantine whenever `delta.Added != 0`, or a release adds a registry dependency that no code imports, instead of emitting `ALLOW_WARN`. |
 | `quarantine_brand_new_with_any_cap` | `bool` | `false` (`true` in `strict`) | Quarantine any brand-new package (no aged predecessor) that declares any tracked capability. |
 | `quarantine_new_egress_hosts` | `bool` | `false` | Quarantine when a release introduces a previously unseen static egress host not covered by `allowed_egress_hosts`. |
@@ -40,17 +40,17 @@ Pass a JSON policy file with `--policy path/to/policy.json`. The loader uses `Di
 
 Values accepted in `deny_capabilities` (case-insensitive):
 
-- `ENV_ACCESS` — `process.env`, `os.homedir()`, `os.userInfo()`, `Deno.env`
-- `SECRET_PATHS` — references to `.ssh`, `.aws`, `.npmrc`, `.claude`, `.cursor`, `mcp.json`, `id_rsa`, `GITHUB_TOKEN`, `NPM_TOKEN`, `AWS_SECRET`
-- `NET_EGRESS` — `fetch`, `http`/`https`, `net`, `dns`, `dgram`, `WebSocket`, `XMLHttpRequest`, `undici`
-- `CODE_EXEC` — `child_process`, `vm`, `eval`, `new Function`, `WebAssembly.instantiate`, dynamic module loader primitives
-- `INSTALL_HOOK` — registry-executable lifecycle scripts (`preinstall`, `install`, `postinstall`)
-- `PHANTOM_GYP` — `binding.gyp` or `"gypfile": true` native build trigger
-- `OBFUSCATION` — high-entropy literals, Unicode identifier escapes, base64/hex decode + exec, `fromCharCode` floods, minified single-line blobs
-- `MCP_RUG_PULL` — suspicious diffs in bundled agent instruction files (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `mcp.json`, MCP tool schemas)
-- `NATIVE_BINARY` — precompiled `.node`, ELF, Mach-O, PE, or XCOFF executables
-- `DYNAMIC_REFLECTION` — computed non-literal subscripts on `globalThis`/`process`/`module` or obfuscated `String.fromCharCode` decoders
-- `DOWNLOAD_EXEC` — intra-file fetched content flowing into code execution or `curl|sh` / `wget|sh` pipelines
+- `ENV_ACCESS`: `process.env`, `os.homedir()`, `os.userInfo()`, `Deno.env`
+- `SECRET_PATHS`: references to `.ssh`, `.aws`, `.npmrc`, `.claude`, `.cursor`, `mcp.json`, `id_rsa`, `GITHUB_TOKEN`, `NPM_TOKEN`, `AWS_SECRET`
+- `NET_EGRESS`: `fetch`, `http`/`https`, `net`, `dns`, `dgram`, `WebSocket`, `XMLHttpRequest`, `undici`
+- `CODE_EXEC`: `child_process`, `vm`, `eval`, `new Function`, `WebAssembly.instantiate`, dynamic module loader primitives
+- `INSTALL_HOOK`: registry-executable lifecycle scripts (`preinstall`, `install`, `postinstall`)
+- `PHANTOM_GYP`: `binding.gyp` or `"gypfile": true` native build trigger
+- `OBFUSCATION`: high-entropy literals, Unicode identifier escapes, base64/hex decode + exec, `fromCharCode` floods, minified single-line blobs
+- `MCP_RUG_PULL`: suspicious diffs in bundled agent instruction files (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `mcp.json`, MCP tool schemas)
+- `NATIVE_BINARY`: precompiled `.node`, ELF, Mach-O, PE, or XCOFF executables
+- `DYNAMIC_REFLECTION`: computed non-literal subscripts on `globalThis`/`process`/`module` or obfuscated `String.fromCharCode` decoders
+- `DOWNLOAD_EXEC`: intra-file fetched content flowing into code execution or `curl|sh` / `wget|sh` pipelines
 
 ### Example Policy (`policy/douse.strict.json`)
 
@@ -81,7 +81,7 @@ Douse enforces strict bounds against zip bombs, giant packuments, and concurrent
 
 | Setting | Default | Scope |
 |---|---|---|
-| `--max-memory-mb` | `384` (`run`, `lockdiff`) / `512` (`start`) | Go runtime soft heap limit (`debug.SetMemoryLimit`). `0` disables; if unset, a non-empty `GOMEMLIMIT` env var is honored instead. **Note:** This is a Go GC soft target, not a hard OS process RSS ceiling—pair with container memory limits (`mem_limit` / cgroups) in production. |
+| `--max-memory-mb` | `384` (`run`, `lockdiff`) / `512` (`start`) | Go runtime soft heap limit (`debug.SetMemoryLimit`). `0` disables; if unset, a non-empty `GOMEMLIMIT` env var is honored instead. **Note:** This is a Go GC soft target, not a hard OS process RSS ceiling. Pair it with container memory limits (`mem_limit` / cgroups) in production. |
 | `--max-inflight-mb` | `320` (`start`, `run`) / `256` (`lockdiff`) | Global in-flight inspection memory budget (proxy reserves `64 MiB` dedicated to packument/metadata traffic and the remainder for archives). |
 | `--max-concurrent-fetches` / `--concurrency` | `32` (`start`, `run`) / `8` (`lockdiff`) | Maximum simultaneous upstream fetches and inspections. |
 | `--max-packument-mb` | `64` | Maximum raw upstream packument JSON payload streamed. |
@@ -139,10 +139,11 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 ## 6. Private Registries, Package-Manager Routing, Reverse Proxies, and Webhooks
 
 - **Private / internal registries (Artifactory, Verdaccio, GitHub Packages):** Pass `--upstream https://registry.internal`, add `--allow-private-upstream` if the registry resolves to RFC1918/private IPs, list separate tarball CDN hosts with `--allowed-tarball-hosts "cdn.internal,*.artifacts.internal"`, and set `--require-publish-timestamps=false` if the registry omits the packument `time` map (seed a reviewed baseline with `douse seed`). Client `Authorization` / `Npm-Auth-Type` headers are forwarded **same-origin only** to `--upstream` and stripped on cross-origin tarball CDN redirects. Packument requests also carry the client's other headers to `--upstream`, and Douse caches a packument separately for each value of a header that may hold a credential (any header besides standard, npm, proxy and tracing headers), so an API key sent in a header of its own never unlocks a packument for a client without it. Tarball downloads and Douse's own metadata checks send only `Authorization` and `Npm-Auth-Type`, so a registry that needs credentials must take them in `Authorization`, as npm sends them.
+- **pnpm and Yarn:** `douse run` sets only `NPM_CONFIG_*` variables, which pnpm 11 and later and Yarn 2 and later ignore. Run `douse start` and point them at it. For pnpm, set `registry=http://127.0.0.1:4873/` in `.npmrc`, `registry` in `pnpm-workspace.yaml`, or `pnpm_config_registry`. For Yarn 2 and later, set `npmRegistryServer: "http://127.0.0.1:4873"` and `unsafeHttpWhitelist: ["127.0.0.1"]` in `.yarnrc.yml` (or `YARN_NPM_REGISTRY_SERVER` and `YARN_UNSAFE_HTTP_WHITELIST`), because Yarn refuses plain-HTTP registries otherwise. These setups are not covered by tests; `douse lockdiff` and `douse scan` read only npm lockfiles.
 - **Scoped registries & proxy bypass conditions:** `douse run` sets `NPM_CONFIG_REGISTRY` for the default registry. Requests can still bypass Douse if:
-  1. A project or user `.npmrc` defines a scoped registry override (e.g., `@company:registry=https://npm.pkg.github.com/`) — run `douse doctor` to detect scoped routes and point them through a dedicated Douse instance if needed.
+  1. A project or user `.npmrc` defines a scoped registry override (e.g., `@company:registry=https://npm.pkg.github.com/`). Run `douse doctor` to detect scoped routes and point them through a dedicated Douse instance if needed.
   2. `package.json` or a lockfile references a direct `git+`, `https://`, or local `file:` dependency URL instead of the registry (use `douse lockdiff` in CI to flag non-registry dependency changes).
-  3. The package manager takes a package from its own cache or store without contacting the proxy. `douse run` gives npm and npx an empty cache for each run, so for them this applies only behind `douse start`; pnpm and Yarn keep using their stores and caches under `douse run` (`douse run` prints a notice when no tarball came through the proxy).
+  3. The package manager installs a package from its local cache or store, or keeps an existing `node_modules`, without contacting the proxy. `douse run` gives npm and npx an empty cache for each run, so for them the cache case applies only behind `douse start`, while an existing `node_modules` and pnpm/Yarn stores still satisfy packages locally. `douse run` does not fail in that case. Its text summary ends with a notice when no tarball at all passed through the proxy and nothing was refused or quarantined; there is no notice when only some packages came from a cache or existing `node_modules`, or with `--log-format json`. The coverage line counts packages that did not pass through Douse as `unobserved` (see [CLI.md](CLI.md#douse-run)).
   4. Yarn 2 and later read neither `NPM_CONFIG_REGISTRY` nor `.npmrc`, so `douse run` does not route them through Douse; they use their own `npmRegistryServer` setting.
 - **Reverse proxy deployment:** Set `--public-base-url https://douse.internal` so rewritten packument tarball URLs always advertise your canonical origin; enable `--trust-proxy-headers` only when running behind a trusted TLS terminator; enable `--verify-warm-cache-auth` on shared multi-tenant proxies to verify upstream archive entitlement even on warm CAS hits.
 - **External audit webhook:** Configure `--audit-webhook https://siem.internal/douse-events` with `DOUSE_AUDIT_WEBHOOK_SECRET` and/or `DOUSE_AUDIT_WEBHOOK_TOKEN`. Deliveries include `X-Douse-Entry-Hash`, `X-Douse-Prev-Hash`, and (when a secret is set) `X-Douse-Signature-256`, streamed in lock-ordered sequence with retry/backoff; delivery counters appear in `/metrics`.
@@ -153,7 +154,7 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 
 When running `douse start`:
 
-- **`GET /healthz`** — Liveness/readiness check (`200 OK`).
-- **`GET /metrics`** — JSON snapshot of proxy counters; **`GET /metrics?format=prometheus`** emits Prometheus text exposition (`douse_requests_total`, `douse_cache_hits_total`, `douse_decisions_total{decision=...}`, `douse_upstream_fetches_total`, `douse_osv_lookup_errors_total`, `douse_audit_sink_sent_total`, etc.).
+- **`GET /healthz`**: Liveness/readiness check (`200 OK`).
+- **`GET /metrics`**: JSON snapshot of proxy counters; **`GET /metrics?format=prometheus`** emits Prometheus text exposition (`douse_requests_total`, `douse_cache_hits_total`, `douse_decisions_total{decision=...}`, `douse_upstream_fetches_total`, `douse_osv_lookup_errors_total`, `douse_audit_sink_sent_total`, etc.).
 - **Requests from web pages:** A request with an `Origin` header or a `Sec-Fetch-Site` other than `none` gets `403`, and on a loopback `--addr` so does one whose `Host` is not `localhost`, a loopback IP address or the `--public-base-url` host, which stops DNS rebinding. Package managers send none of these. Refusals are counted in `douse_refused_requests_total` and logged at most once every 10 seconds; see [`douse start`](CLI.md#douse-start).
 - **Response headers:** `X-Douse-Decision` (`ALLOW_FAST_LANE`, `ALLOW_WARN`, `ALLOW_APPROVED`, `QUARANTINE`) on tarball responses, and `X-Douse-Packument-Cache` (`HIT`, `REVALIDATED`, `MISS`) on packument responses.

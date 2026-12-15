@@ -10,7 +10,7 @@ Keep these core constraints in mind when changing code:
 
 1. **Zero third-party Go dependencies:** `go.mod` uses the Go standard library only. Do not add external Go module dependencies.
 2. **Deterministic, bounded static analysis:** Untrusted archives and packuments must always stream within bounded memory, time, and token limits, failing closed when limits are exceeded.
-3. **Honest evidence and regression tests:** Every detection improvement, bug fix, or false-positive fix must include a focused unit or end-to-end proxy test. Never commit live malware samples — construct minimal, harmless synthetic fixtures instead.
+3. **Honest evidence and regression tests:** Every detection improvement, bug fix, or false-positive fix must include a focused unit or end-to-end proxy test. Never commit live malware samples. Construct minimal, harmless synthetic fixtures instead.
 4. **Preserve historical evidence:** Do not remove or alter historical benchmark corpora or verification records to make numbers look cleaner.
 
 ## Prerequisites

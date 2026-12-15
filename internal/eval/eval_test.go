@@ -153,7 +153,7 @@ func TestRun_ZeroFPFullRecallAndBaselines(t *testing.T) {
 		t.Errorf("unexpected Single-Version Static Scanner baseline: %+v", staticScan)
 	}
 
-	douseStats := baselineByName["douse (Zero-Wait ΔCap)"]
+	douseStats := baselineByName["douse (ΔCap)"]
 	if douseStats.BenignFP != 0 || douseStats.AttackDetected != 11 {
 		t.Errorf("unexpected douse baseline: %+v", douseStats)
 	}
@@ -181,7 +181,7 @@ func TestRun_CustomConcurrencyAndMarkdown(t *testing.T) {
 		"Full-Stack Proxy (Warm",
 		"Plain 72h Cooldown",
 		"Single-Version Static Scanner",
-		"douse (Zero-Wait ΔCap)",
+		"douse (ΔCap)",
 		"emergency-cve-patch",
 		"shai-hulud-worm",
 		"phantom-gyp-miasma",

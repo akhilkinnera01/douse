@@ -683,7 +683,7 @@ func (s *Server) fetchPredecessorFingerprint(
 			fp.AuthGated = true
 		}
 		_ = s.cfg.Store.PutFingerprint(fp)
-		// Mark OBSERVED only — inspecting a tarball never grants baseline trust.
+		// Mark OBSERVED only: inspecting a tarball never grants baseline trust.
 		_ = s.recordCandidate(model.DecisionRecord{
 			Package: pkg,
 			Version: prevMeta.version,

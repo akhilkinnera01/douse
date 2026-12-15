@@ -1,4 +1,4 @@
-// Command douse provides the CLI for the douse zero-wait npm security proxy,
+// Command douse provides the CLI for the douse npm security proxy,
 // local tarball capability inspection/diffing, human SHA-512 approvals, and audit logs.
 package main
 
@@ -158,7 +158,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `douse — zero-wait capability-delta security proxy for npm
+	fmt.Fprint(w, `douse: capability-delta security proxy for npm
 
 Usage:
   douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
@@ -756,7 +756,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	quarCount := max(summary.UnresolvedQuarantines, len(summary.Quarantined))
 	if hasQuarantines {
 		if cmdErr == nil {
-			fmt.Fprintf(w, "[douse] WARNING: Install incomplete — command exited 0, but Douse blocked %d package(s) (likely optional dependencies):\n", quarCount)
+			fmt.Fprintf(w, "[douse] WARNING: Install incomplete. The command exited 0, but Douse blocked %d package(s) (likely optional dependencies):\n", quarCount)
 		} else {
 			fmt.Fprintf(w, "[douse] Install blocked by Douse (%d quarantined package(s)):\n", quarCount)
 		}
@@ -770,7 +770,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 			if rid != "" {
 				ridSuffix = " [" + rid + "]"
 			}
-			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s) — %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
+			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s): %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
 			if lfGraph != nil {
 				if paths, _ := lfGraph.TracePaths(ev.Package, ev.Version, 1); len(paths) > 0 {
 					fmt.Fprintf(w, "    via: %s\n", paths[0])
@@ -797,12 +797,12 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 
 	if hasRefusals {
 		if cmdErr == nil {
-			fmt.Fprintf(w, "[douse] ERROR: Install incomplete — command exited 0, but Douse could not complete inspection for %d package(s):\n", refCount)
+			fmt.Fprintf(w, "[douse] ERROR: Install incomplete. The command exited 0, but Douse could not complete inspection for %d package(s):\n", refCount)
 		} else {
 			fmt.Fprintf(w, "[douse] Inspection failed for %d package(s):\n", refCount)
 		}
 		for _, ref := range summary.Refusals {
-			fmt.Fprintf(w, "  - %s (HTTP %d) — %s\n", formatRunRefusalTarget(ref), ref.StatusCode, ref.Message)
+			fmt.Fprintf(w, "  - %s (HTTP %d): %s\n", formatRunRefusalTarget(ref), ref.StatusCode, ref.Message)
 		}
 		if summary.RefusalsOmitted > 0 {
 			fmt.Fprintf(w, "  ... and %d more unresolved refusal(s) omitted\n", summary.RefusalsOmitted)
@@ -841,7 +841,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 			if rid != "" {
 				ridSuffix = " [" + rid + "]"
 			}
-			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s) — %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
+			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s): %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
 			if lfGraph != nil {
 				if paths, _ := lfGraph.TracePaths(ev.Package, ev.Version, 1); len(paths) > 0 {
 					fmt.Fprintf(w, "    via: %s\n", paths[0])
@@ -1084,7 +1084,7 @@ func runInspect(args []string, stdout, stderr io.Writer) error {
 	if len(fp.Evidence) > 0 {
 		fmt.Fprintf(stdout, "Evidence (%d):\n", len(fp.Evidence))
 		for _, ev := range fp.Evidence {
-			fmt.Fprintf(stdout, "  %s:%d — [%s] %s (%s)\n", ev.File, ev.Line, ev.CapName, ev.Reason, strings.TrimSpace(ev.Snippet))
+			fmt.Fprintf(stdout, "  %s:%d [%s] %s (%s)\n", ev.File, ev.Line, ev.CapName, ev.Reason, strings.TrimSpace(ev.Snippet))
 		}
 	}
 

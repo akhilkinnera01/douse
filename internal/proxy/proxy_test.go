@@ -447,7 +447,7 @@ func TestEscalationQuarantinesAndPackumentLatestRewritesAndApprovalUnblocks(t *t
 	if qResp.Decision != model.DecisionQuarantine {
 		t.Fatalf("decision = %q, want QUARANTINE", qResp.Decision)
 	}
-	if !strings.Contains(qResp.Summary, "index.js:1 —") || !strings.Contains(qResp.Summary, "douse approve color-pad@1.0.1 --sha512 "+v2SHA) {
+	if !strings.Contains(qResp.Summary, "index.js:1: ") || !strings.Contains(qResp.Summary, "douse approve color-pad@1.0.1 --sha512 "+v2SHA) {
 		t.Fatalf("forensic summary missing expected lines:\n%s", qResp.Summary)
 	}
 
