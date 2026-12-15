@@ -167,6 +167,24 @@ func TestComputedAndAliasedRequireBypassHardening(t *testing.T) {
 			hiddenBody: payload,
 		},
 		{
+			name:       "require_extensions_registration",
+			indexJS:    `require.extensions[".dat"] = require.extensions[".js"]; module.exports = require("./payload");`,
+			hiddenPath: "package/payload.dat",
+			hiddenBody: payload,
+		},
+		{
+			name:       "module_underscore_extensions_registration",
+			indexJS:    `const Module = require("module"); Module._extensions[".dat"] = Module._extensions[".js"]; module.exports = require("./payload");`,
+			hiddenPath: "package/payload.dat",
+			hiddenBody: payload,
+		},
+		{
+			name:       "module_bracket_extensions_registration",
+			indexJS:    `require("module")["_extensions"][".dat"] = require("module")["_extensions"][".js"]; module.exports = require("./payload");`,
+			hiddenPath: "package/payload.dat",
+			hiddenBody: payload,
+		},
+		{
 			name:       "comment_then_annex_b_html_comment",
 			indexJS:    `module.exports = require("./" + name);`,
 			hiddenPath: "package/comment_annex.txt",
@@ -250,6 +268,7 @@ func TestOversizedTextAndSpoofedAssetsFailClosed(t *testing.T) {
 	realOgg := append([]byte{'O', 'g', 'g', 'S', 0x00, 0x02}, bytes.Repeat([]byte{0x00}, 8192)...)
 	realID3 := append([]byte{'I', 'D', '3', 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, bytes.Repeat([]byte{0x00}, 8192)...)
 	realMP4 := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{0x00}, 8192)...)
+	realAVIF := append([]byte{0x00, 0x00, 0x00, 0x1c, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f'}, bytes.Repeat([]byte{0x00}, 8192)...)
 	realPDF := append([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), bytes.Repeat([]byte("0"), 8192)...)
 
 	for _, tc := range []struct {
@@ -276,6 +295,14 @@ func TestOversizedTextAndSpoofedAssetsFailClosed(t *testing.T) {
 		{"oversized_js_webp_polyglot_fails_closed", "package/poly.webp", pad([]byte("RIFF=0/*WEBP*/; module.exports = 42;\n")), true},
 		{"oversized_js_bmp_polyglot_fails_closed", "package/poly.bmp", pad([]byte("BM:/*\x00\x00\x00\x00\x00\x00*/; module.exports = 42;\n")), true},
 		{"oversized_js_mz_dat_polyglot_fails_closed", "package/poly.dat", pad([]byte("MZ: module.exports = 42;\n")), true},
+		// Annex B `-->` opens a comment at the start of a line, so Node.js skips
+		// the box header and runs the next line.
+		{"oversized_html_close_comment_mp4_polyglot_fails_closed", "package/poly2.mp4", pad([]byte("--> ftypisom\x00\x00\x02\x00\nmodule.exports = 42;\n")), true},
+		{"oversized_html_close_comment_avif_polyglot_fails_closed", "package/poly.avif", pad([]byte("--> ftypavif\x00\x00\x00\x00\nmodule.exports = 42;\n")), true},
+		// The first 512 bytes end inside U+2028, which ends the line once the
+		// bytes after the head complete it.
+		{"oversized_cut_off_line_separator_gif_polyglot_fails_closed", "package/poly3.gif", pad(cutOffLineSeparator("GIF89a:", "module.exports = 42;\n")), true},
+		{"oversized_cut_off_line_separator_otf_polyglot_fails_closed", "package/poly2.otf", pad(cutOffLineSeparator("OTTO:", "module.exports = 42;\n")), true},
 		// Genuine provably V8-unparseable oversized assets must still stream cleanly.
 		{"oversized_real_png_allowed", "package/real.png", append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, bytes.Repeat([]byte{0x00}, 8<<10)...), false},
 		{"oversized_real_json_map_allowed", "package/real.js.map", append([]byte(`{"version":3,"mappings":"`), append(bytes.Repeat([]byte("A"), 8<<10), []byte(`"}`)...)...), false},
@@ -287,7 +314,10 @@ func TestOversizedTextAndSpoofedAssetsFailClosed(t *testing.T) {
 		{"oversized_real_otf_allowed", "package/real.otf", realOtf, false},
 		{"oversized_real_ogg_allowed", "package/real.ogg", realOgg, false},
 		{"oversized_real_mp3_allowed", "package/real.mp3", realID3, false},
-		{"oversized_real_mp4_allowed", "package/real.mp4", realMP4, false},
+		// MP4 and AVIF start with a box size the publisher chooses freely, so
+		// no oversized one is accepted.
+		{"oversized_real_mp4_fails_closed", "package/real.mp4", realMP4, true},
+		{"oversized_real_avif_fails_closed", "package/real.avif", realAVIF, true},
 		{"oversized_real_pdf_allowed", "package/real.pdf", realPDF, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

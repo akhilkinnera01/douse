@@ -33,7 +33,9 @@ def raw(name):
 
 def runner(data):
     r = data["runner"]
-    return (f"{r['os']} {r['arch']}, {r['cpu']} ({r['logical_cpus']} logical CPUs), "
+    commit = r.get("source_commit")
+    measured = f"Measured at commit `{commit[:12]}`. " if commit else ""
+    return (f"{measured}{r['os']} {r['arch']}, {r['cpu']} ({r['logical_cpus']} logical CPUs), "
             f"{r['go']}. [Measurement run {r['run_id']}]"
             f"(https://github.com/akhilkinnera01/douse/actions/runs/{r['run_id']})")
 

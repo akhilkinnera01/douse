@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -284,9 +283,17 @@ func TestStagedInspectionLeavesNoFileAfterCancellation(t *testing.T) {
 	const pkg = "queued-archive"
 	tgz := buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": "module.exports = 1"})
 	srv, st, _ := newSingleVersionServer(t, pkg, tgz, tarball.Limits{})
-	a, err := stageArchive(st.BaseDir(), tgz)
+	// Stage the archive in a temp file, as a download over the spill threshold is.
+	archive, err := StageTarballFromReader(context.Background(), bytes.NewReader(tgz), StageTarballOptions{
+		Dir:            st.BaseDir(),
+		SpillThreshold: 1,
+		ExpectedSRI:    sriForBytes(tgz),
+	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !archive.Spilled() {
+		t.Fatal("archive was not staged on disk")
 	}
 	release, err := srv.memBudget.Acquire(context.Background(), srv.memBudget.limit)
 	if err != nil {
@@ -295,12 +302,10 @@ func TestStagedInspectionLeavesNoFileAfterCancellation(t *testing.T) {
 	defer release()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = srv.reserveInspection(ctx, pkg, "1.0.0", "", a)
-	a.remove()
+	_, err = srv.reserveInspectionStaged(ctx, pkg, "1.0.0", archive.SHA512Hex(), archive)
+	archive.Close()
 	if err == nil {
 		t.Fatal("inspection accepted after cancellation")
 	}
-	if _, err := os.Stat(a.Name()); !os.IsNotExist(err) {
-		t.Fatalf("temporary archive: %v", err)
-	}
+	assertNoInspectionTempFiles(t, st.BaseDir())
 }

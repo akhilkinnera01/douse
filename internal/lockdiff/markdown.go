@@ -3,7 +3,9 @@ package lockdiff
 import (
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/model"
 )
 
@@ -42,12 +44,17 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 		statusBadge = fmt.Sprintf("Passed with %d warning(s)", rep.Warned)
 	}
 
-	fmt.Fprintf(&b, "## Douse Lockfile Review — %s\n\n", statusBadge)
+	fmt.Fprintf(&b, "## Douse Lockfile Review: %s\n\n", statusBadge)
 	fmt.Fprintf(&b, "`douse %s` · mode: `%s` · profile: `%s` · flow-diff: `%s`  \n",
 		douseVersion, rep.Mode, rep.Profile, rep.FlowDiff)
+	if rep.Policy != nil {
+		fmt.Fprintf(&b, "Policy: `%s` · sha256: `%s`  \n", escapeMDInline(rep.Policy.String()), rep.Policy.SHA256)
+	}
 	fmt.Fprintf(&b, "Diff: `%s` → `%s` · **%d changed** (%d added, %d upgraded, %d downgraded, %d integrity mutations, %d removed)\n\n",
 		escapeMDInline(rep.BaseLockfile), escapeMDInline(rep.HeadLockfile),
 		rep.TotalChanged, rep.Added, rep.Upgraded, rep.Downgraded, rep.IntegrityMutations, rep.Removed)
+
+	writeMarkdownProjectApprovals(&b, rep.ProjectApprovals)
 
 	if len(rep.Items) == 0 {
 		b.WriteString("No transitive dependency changes detected.\n")
@@ -73,11 +80,13 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 		for _, it := range blocked {
 			pkgVer := it.Change.Package + "@" + it.Change.NextVersion
 			if hasMalwarePolicyResult(it.PolicyResult) {
-				fmt.Fprintf(&b, "- `%s` (`%s`): **OSV malware advisory** — do not install or approve; switch to a clean version.\n",
+				fmt.Fprintf(&b, "- `%s` (`%s`): **OSV malware advisory**. Do not install or approve; switch to a clean version.\n",
 					escapeMDInline(pkgVer), it.ReviewID)
 			} else if it.Error != "" {
 				fmt.Fprintf(&b, "- `%s`: resolve fetch/verification error (`%s`) and re-run.\n",
 					escapeMDInline(pkgVer), escapeMDInline(it.Error))
+			} else if step := projectApprovalStep(rep.ProjectApprovals, it); step != "" {
+				fmt.Fprintf(&b, "- `%s`: %s\n", escapeMDInline(pkgVer), step)
 			} else if it.ReviewID != "" {
 				fmt.Fprintf(&b, "- `%s` (`%s`): inspect with `douse explain %s`; if expected, approve with `douse approve %s`.\n",
 					escapeMDInline(pkgVer), it.ReviewID, it.ReviewID, it.ReviewID)
@@ -111,7 +120,7 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 					if len(d.DependencyPaths) > 0 {
 						pathNote = " (`" + escapeMDInline(d.DependencyPaths[0]) + "`)"
 					}
-					fmt.Fprintf(&b, "  - `%s@%s` (`%s` → `%s`)%s — %s\n",
+					fmt.Fprintf(&b, "  - `%s@%s` (`%s` → `%s`)%s: %s\n",
 						escapeMDInline(d.Package), escapeMDInline(d.Version), d.BaseDecision, d.CompareDecision, pathNote, escapeMDCell(d.CompareReason))
 				}
 			}
@@ -134,6 +143,77 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 	return b.String()
 }
 
+// writeMarkdownProjectApprovals says where the approvals the check honored
+// come from, and lists the approvals that only the change under review
+// holds, which a reviewer approves by merging the change.
+func writeMarkdownProjectApprovals(b *strings.Builder, sum *approvals.Summary) {
+	if sum == nil || (!sum.Found && len(sum.Pending) == 0) {
+		return
+	}
+	b.WriteString("### Project Approvals\n\n")
+	if sum.Found {
+		fmt.Fprintf(b, "Honored from `%s`: %d approval(s), %d expired.\n\n", escapeMDInline(sum.Source), sum.Entries, sum.Expired)
+	} else {
+		fmt.Fprintf(b, "No approvals file at `%s`.\n\n", escapeMDInline(sum.Source))
+	}
+	if len(sum.Pending) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "This change adds or changes %d approval(s) in `%s`. Review them: they apply only once they are on `%s`.\n\n",
+		len(sum.Pending), escapeMDInline(sum.PendingSource), escapeMDInline(sum.Source))
+	b.WriteString("| Package | SHA-512 | Approved by | Expires | Reason |\n")
+	b.WriteString("| --- | --- | --- | --- | --- |\n")
+	for _, e := range sum.Pending {
+		reason := markdownCode(e.Reason)
+		if e.Reference != "" {
+			reason += " (" + markdownCode(e.Reference) + ")"
+		}
+		fmt.Fprintf(b, "| `%s@%s` | `%s` | %s | %s | %s |\n",
+			escapeMDCell(e.Package), escapeMDCell(e.Version), shortDigest(e.SHA512), markdownCode(e.ApprovedBy),
+			e.ExpiresAt.UTC().Format(time.RFC3339), reason)
+	}
+	b.WriteString("\n")
+}
+
+// markdownCode renders text that the change under review wrote, such as the
+// reason of an approval it adds, as code in a table cell, so that no
+// markdown or HTML in it is rendered in the report.
+func markdownCode(s string) string {
+	return "`" + escapeMDCell(escapeMDInline(s)) + "`"
+}
+
+// projectApprovalStep is the next step for a blocked release when project
+// approvals are read: a release that this change approves waits for that
+// approval to be merged, and one that an approval could allow is approved
+// in a reviewed change. It is empty for a release that no approval can
+// allow: one that the blocklist names, one with a finding about the
+// lockfile itself, or one whose digest the lockfile does not pin.
+func projectApprovalStep(sum *approvals.Summary, it ItemResult) string {
+	c := it.Change
+	if sum == nil || c.NextSHA512 == "" || c.Kind == ChangeIntegrityMutation || c.NonRegistry ||
+		(it.PolicyResult != nil && strings.Contains(it.PolicyResult.Reason, "matches policy blocklist")) {
+		return ""
+	}
+	for _, e := range sum.Pending {
+		if e.Package == c.Package && e.Version == c.NextVersion && e.SHA512 == c.NextSHA512 {
+			return fmt.Sprintf("this change approves it in `%s`, which applies once that approval is on `%s`: merge the approval on its own, then re-run this check.",
+				escapeMDInline(sum.PendingSource), escapeMDInline(sum.Source))
+		}
+	}
+	cmd := fmt.Sprintf("douse approvals add %s@%s --sha512 %s --reason \"...\"", c.Package, c.NextVersion, c.NextSHA512)
+	if sum.Path != approvals.DefaultPath {
+		cmd += " --file " + sum.Path
+	}
+	return fmt.Sprintf("review the change; if expected, approve it for the project in its own reviewed change: `%s`.", escapeMDInline(cmd))
+}
+
+func shortDigest(h string) string {
+	if len(h) > 12 {
+		return h[:12]
+	}
+	return h
+}
+
 func writeMarkdownItemTable(b *strings.Builder, items []ItemResult) {
 	b.WriteString("| Package | Change | Workspace / Dependency Path | Verdict & Behavior | Review ID |\n")
 	b.WriteString("| --- | --- | --- | --- | --- |\n")
@@ -142,7 +222,7 @@ func writeMarkdownItemTable(b *strings.Builder, items []ItemResult) {
 		if it.Change.PrevVersion != "" {
 			trans = it.Change.PrevVersion + " → " + it.Change.NextVersion
 		}
-		pathCell := "—"
+		pathCell := "n/a"
 		if len(it.DependencyPaths) > 0 {
 			pathCell = "`" + escapeMDCell(it.DependencyPaths[0]) + "`"
 			if len(it.DependencyPaths) > 1 {
@@ -155,11 +235,11 @@ func writeMarkdownItemTable(b *strings.Builder, items []ItemResult) {
 		if it.Error != "" {
 			detail = "ERROR: " + it.Error
 		}
-		reviewCell := "—"
+		reviewCell := "n/a"
 		if it.ReviewID != "" {
 			reviewCell = "`" + it.ReviewID + "`"
 		}
-		fmt.Fprintf(b, "| `%s` | %s (`%s`) | %s | **%s** — %s | %s |\n",
+		fmt.Fprintf(b, "| `%s` | %s (`%s`) | %s | **%s**: %s | %s |\n",
 			escapeMDCell(it.Change.Package),
 			it.Change.Kind,
 			escapeMDCell(trans),

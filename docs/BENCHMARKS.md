@@ -65,7 +65,7 @@ Offline fixtures detected 11/11 and flagged 0/10 benign cases. [analyzer21_bench
 | vite@6.3.5, react@19.1.0 | Douse cold CAS | 7 | 9.67 | 9.35–11.08 |
 | vite@6.3.5, react@19.1.0 | Douse warm CAS | 7 | 7.02 | 6.74–7.81 |
 
-Live registry access and CDN conditions affect timings. Node v24.22.3, npm 11.19.1. Ubuntu 24.04.5 LTS x86_64, AMD EPYC 9V74 80-Core Processor (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207)
+Live registry access and CDN conditions affect timings. Node v24.22.3, npm 11.19.1. Measured at commit `d64ea1c41f3b`. Ubuntu 24.04.5 LTS x86_64, AMD EPYC 9V74 80-Core Processor (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207)
 
 Reproduce with `make build && sh bench/results/run_install_latency.sh` on Linux with Node 24. [analyzer21_install_latency.json](../bench/results/analyzer21_install_latency.json)
 
@@ -171,7 +171,7 @@ Each row runs in a fresh process against a separate fixture registry with 16 pac
 | proxy | v1.1.0 · unlimited | 269.8 | 239.0 | 2846 | 0 |
 | proxy | v1.2.0 · unlimited | 183.8 | 161.2 | 2390 | 0 |
 
-Baseline commit `79634c62ab2f`. Both builds use the same fixture code and toolchain. Ubuntu 24.04.5 LTS x86_64, AMD EPYC 9V74 80-Core Processor (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207)
+Baseline commit `79634c62ab2f`. Both builds use the same fixture code and toolchain. Measured at commit `d64ea1c41f3b`. Ubuntu 24.04.5 LTS x86_64, AMD EPYC 9V74 80-Core Processor (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207)
 
 Reproduce with `python3 bench/results/run_memory.py` in a Linux checkout with full Git history. [analyzer21_memory_streaming.json](../bench/results/analyzer21_memory_streaming.json)
 
@@ -200,7 +200,7 @@ Packages have distinct synthetic JavaScript payloads and a fresh store for each 
 
 Each budget runs in a separate process. Peak spill is sampled at 5 ms. The final file count is checked before directory cleanup. The raw results also distinguish 403, other HTTP statuses, timeouts, other transport failures and body-read errors.
 
-Reproduce on Linux with `go test -tags throughputbench -count=1 -v ./bench/results`. Ubuntu 24.04.5 LTS x86_64, Intel(R) Xeon(R) 6975P-C (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207). [analyzer21_throughput.json](../bench/results/analyzer21_throughput.json)
+Reproduce on Linux with `go test -tags throughputbench -count=1 -v ./bench/results`. Measured at commit `d64ea1c41f3b`. Ubuntu 24.04.5 LTS x86_64, Intel(R) Xeon(R) 6975P-C (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207). [analyzer21_throughput.json](../bench/results/analyzer21_throughput.json)
 
 ## Ecosystem compatibility
 

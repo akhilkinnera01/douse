@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/capability"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -33,9 +34,10 @@ var tarballStreamBufPool = sync.Pool{
 // malware mark stays until OSV answers for the version without an advisory;
 // see evaluateTarget and updateQuarantineState. A restart rebuilds it from the
 // malware advisories on record in decisions.json, which every write keeps, or
-// from the retained audit log when its decision record is missing. A commit rebuilds
-// a mark that decisions.json lists and this process lacks (markFromRecord),
-// such as one that another douse on the same data directory recorded.
+// from the retained audit log when its decision record is missing or was
+// written before the audit log recorded the mark. A commit rebuilds a mark
+// that decisions.json lists and this process lacks (markFromRecord), such as
+// one that another douse on the same data directory recorded.
 type quarantineEntry struct {
 	sha512  string
 	malware bool
@@ -50,16 +52,28 @@ func (s *Server) seedQuarantineState() error {
 	if err != nil {
 		return err
 	}
-	// The server has not started serving yet. Existing records are authoritative,
-	// including records whose advisory was explicitly cleared.
+	// The server has not started serving yet. A record is authoritative for
+	// the events logged before it was written, including a record whose
+	// advisory was explicitly cleared, and a record with an advisory marks its
+	// version already. A malware mark that the audit log recorded after a
+	// record without an advisory was written is one that decisions.json did
+	// not take (see decideTarget): the replay starts from that record as from
+	// a cleared mark, and rebuilds the mark from the events after it.
 	recorded := make(map[string]bool, len(decisions))
+	writtenAt := map[string]time.Time{}
+	cleared := map[string]bool{}
 	for _, rec := range decisions {
-		recorded[rec.Package+"@"+rec.Version] = true
+		key := rec.Package + "@" + rec.Version
+		if rec.HasMalwareAdvisory() || rec.UpdatedAt.IsZero() {
+			recorded[key] = true
+		} else {
+			writtenAt[key] = rec.UpdatedAt
+			cleared[key] = true
+		}
 		s.seedDecision(rec)
 	}
 
 	rebuilt := map[string]model.DecisionRecord{}
-	cleared := map[string]bool{}
 	legacy := map[string]quarantineEntry{}
 	err = s.cfg.Store.WalkAudit(func(ev model.AuditEvent) {
 		if ev.Package == "" || ev.NewVersion == "" {
@@ -67,6 +81,9 @@ func (s *Server) seedQuarantineState() error {
 		}
 		key := ev.Package + "@" + ev.NewVersion
 		if recorded[key] {
+			return
+		}
+		if at, ok := writtenAt[key]; ok && !ev.Timestamp.After(at) {
 			return
 		}
 		clears := ev.Decision == model.DecisionMalwareMarkCleared ||
@@ -151,7 +168,9 @@ func auditKeepsMalwareMark(ev model.AuditEvent, marked, cleared bool) bool {
 // that QUARANTINE event ev leaves its version with, given the record rebuilt
 // from the events before it (empty if none). Its advisories are those OSV
 // listed in ev, else those ev lists as on record, else the ones rebuilt
-// before, else as many as ev counts as not listed, at least one.
+// before, else as many as ev counts as not listed, at least one. Its
+// UpdatedAt is ev's time, which the store compares with the time of a record
+// that decisions.json holds for the version (RestoreMissingMalwareDecisions).
 func rebuiltMalwareRecord(ev model.AuditEvent, prev model.DecisionRecord) model.DecisionRecord {
 	ids, omitted := prev.MalwareAdvisories, prev.MalwareOmitted
 	switch {
@@ -171,6 +190,7 @@ func rebuiltMalwareRecord(ev model.AuditEvent, prev model.DecisionRecord) model.
 		Reason:            fmt.Sprintf("%s %s recorded in the audit log, restored missing decision", malwareAdvisoryReason, policy.FormatAdvisoryIDs(ids, omitted)),
 		MalwareAdvisories: ids,
 		MalwareOmitted:    omitted,
+		UpdatedAt:         ev.Timestamp,
 	}
 }
 
@@ -244,17 +264,19 @@ type commitHooks struct {
 // walk of the retry passes over that baseline. The verdict is recorded under
 // next.SHA512, the digest of the requested version's tarball. With FailMode
 // closed, a failed audit write, or a decisions.json that cannot be read for
-// those checks, is returned as a 500 and nothing else is written.
+// those checks, is returned as a 500 and nothing else is written. A verdict
+// that decisions.json does not take is returned as a 500 too, after its audit
+// event; a quarantine it reached still holds in this process.
 //
 // Another douse can still record an advisory after that check and before
 // the durable write. The write of a verdict reached without an answer from
 // OSV then refuses it (store.ErrMalwareOnRecord), and the verdict, already in
 // the audit log, is replaced by the malware quarantine, which is logged after
 // it.
-func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval *model.ApprovalRecord, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) (model.PolicyDecision, error) {
+func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval approvals.Resolution, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) (model.PolicyDecision, error) {
 	pkg, version := next.Package, next.Version
 	evalStart := time.Now()
-	decision, kept := s.evaluateTarget(ctx, delta, next, prev, approval)
+	decision, kept := s.evaluateTarget(ctx, delta, next, prev, approval.Approval)
 	addElapsedNs(&s.telemetry.policyEvalNs, evalStart)
 	if s.hooks.beforeCommit != nil {
 		s.hooks.beforeCommit(pkg, version)
@@ -287,6 +309,7 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	if !kept && delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(pkg, version) {
 		decision, kept = s.keptMalwareQuarantine(delta, next), true
 	}
+	decision = withApprovalNotes(decision, approval)
 	if !kept && prev != nil && s.hasMalwareMark(pkg, prev.Version) {
 		// The walk passes over a marked release, so the baseline got its
 		// mark after the walk picked it. The verdict was reached against
@@ -318,7 +341,7 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	if errors.Is(err, store.ErrMalwareOnRecord) {
 		s.logger.Warn("a malware advisory was recorded for the version while its verdict was committed; refusing the verdict", "pkg", pkg, "version", version, "decision", decision.Decision)
 		s.markMalwareQuarantined(pkg, version, next.SHA512)
-		decision = s.keptMalwareQuarantine(delta, next)
+		decision = withApprovalNotes(s.keptMalwareQuarantine(delta, next), approval)
 		auditRetryStart := time.Now()
 		err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit)
 		addElapsedNs(&s.telemetry.storeAuditWriteNs, auditRetryStart)
@@ -333,8 +356,30 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 		}
 		return decision, nil
 	}
+	if err != nil && s.cfg.FailMode == FailClosed {
+		// The audit log has the verdict and decisions.json does not, so a
+		// restart would not know it. Refuse the request, as for a failed
+		// audit write. A quarantine still holds in this process, and nothing
+		// that the verdict would lift is lifted.
+		if decision.Decision == model.DecisionQuarantine {
+			s.updateQuarantineState(pkg, version, next.SHA512, decision)
+		}
+		return model.PolicyDecision{}, &httpStatusError{
+			code: http.StatusInternalServerError,
+			msg:  fmt.Sprintf("durable decision write failed (fail-closed): %v", err),
+		}
+	}
 	s.updateQuarantineState(pkg, version, next.SHA512, decision)
 	return decision, nil
+}
+
+// withApprovalNotes adds to the reason of decision what the project
+// approvals of the release say about it: why none of them covers the
+// release, or that the one that covers it does not lift a quarantine (see
+// approvals.Resolution.NotesFor).
+func withApprovalNotes(decision model.PolicyDecision, approval approvals.Resolution) model.PolicyDecision {
+	decision.Reason = approvals.WithNotes(decision.Reason, approval.NotesFor(decision.Decision))
+	return decision
 }
 
 // recordDurableDecision writes the verdict for pkg@version to decisions.json.
@@ -382,6 +427,7 @@ func (s *Server) recordDurableDecision(pkg, version, sha512Hex string, decision 
 		BaselineSource: baselineSource,
 		Quarantined:    quarantined,
 		Reason:         decision.Reason,
+		ApprovalSource: decision.ApprovalSource,
 		TrustRules:     rules,
 		PolicyDigest:   s.verdictDigest,
 		// Every verdict judges a fingerprint of this analyzer revision: a
@@ -429,15 +475,21 @@ func (s *Server) isVersionQuarantined(pkg, version, sha512Hex string) bool {
 	if targetSHA == "" {
 		targetSHA = entry.sha512
 	}
-	if approval, err := s.cfg.Store.GetApproval(pkg, version); err == nil && approval != nil {
-		if !approval.IsExpired(time.Now()) && targetSHA != "" && approval.SHA512 == targetSHA &&
-			(approval.Version == "" || approval.Version == version) {
-			// Do not delete from s.quarantined: if the approval later expires or is
-			// revoked, packument dist-tags.latest fallback re-engages immediately.
-			return false
+	// Do not delete from s.quarantined: if the approval later expires or is
+	// revoked, packument dist-tags.latest fallback re-engages immediately.
+	return !s.approvals.Approves(pkg, version, targetSHA)
+}
+
+// localApproval reads the approvals of the local ledger in st, where a
+// release without one has none rather than an error.
+func localApproval(st *store.Store) approvals.LocalLookup {
+	return func(pkg, version string) (*model.ApprovalRecord, error) {
+		rec, err := st.GetApproval(pkg, version)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
 		}
+		return rec, err
 	}
-	return true
 }
 
 // updateQuarantineState applies the verdict for pkg@version to the
@@ -561,7 +613,8 @@ func (s *Server) changeQuarantine(pkg, version string, change func(old quarantin
 
 // recordAudit appends the audit event for decision. baselineOSV is the status
 // of the baseline's own OSV malware lookup and is recorded only when there is
-// a baseline.
+// a baseline. A quarantine verdict already logged for the same artifact less
+// than auditRepeatWindow ago is counted instead of logged again.
 func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Fingerprint, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) error {
 	baseSHA := ""
 	if prevFP != nil {
@@ -576,7 +629,7 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 	if flowBaseline != "partial" && flowBaseline != "unavailable" {
 		flowBaseline = ""
 	}
-	return s.cfg.Store.AppendAudit(model.AuditEvent{
+	return s.appendVerdictAudit(model.AuditEvent{
 		FlowBaseline:              flowBaseline,
 		Timestamp:                 time.Now().UTC(),
 		Package:                   decision.Delta.Package,
@@ -592,6 +645,7 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 		UnimportedDependencies:    decision.Delta.UnimportedDependencies,
 		UnverifiedDependencies:    decision.Delta.UnverifiedDependencies,
 		Reason:                    decision.Reason,
+		ApprovalSource:            decision.ApprovalSource,
 		MalwareAdvisories:         decision.Delta.MalwareAdvisories,
 		MalwareOmitted:            decision.Delta.MalwareOmitted,
 		MalwareOnRecord:           decision.Delta.MalwareOnRecord,

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-27
+- **Note:** Written under the project's former name, `capgate`. The command is now `douse` (for example, `douse approve`), and the default data directory is `~/.douse`.
 - **Component:** `internal/lexer`, `internal/capability`
 
 ---
@@ -10,7 +11,7 @@
 
 Analyzing npm tarballs inline inside an HTTP proxy imposes tight latency and safety constraints:
 - An `npm install` of a typical TypeScript/React/MCP project resolves hundreds of tarballs; per-package inspection must complete in **single-digit milliseconds** on a cold cache.
-- Executing untrusted package code inside a Node.js sandbox (or V8 isolate / Docker container) during `GET /pkg.tgz` creates severe latency, resource-exhaustion, and sandbox-escape risks—and still fails if malicious payloads sleep, check `CI=true`, or only trigger on specific OS/API keys.
+- Executing untrusted package code inside a Node.js sandbox (or V8 isolate / Docker container) during `GET /pkg.tgz` creates severe latency, resource-exhaustion, and sandbox-escape risks, and it still fails if malicious payloads sleep, check `CI=true`, or only trigger on specific OS/API keys.
 - Conversely, naive regular-expression scanning over raw `.js`/`.ts` source fails both ways:
   - **False Positives:** Comments (`// do not call child_process or process.env`) and documentation strings trigger alerts.
   - **Trivial Evasions:** Bracket access (`process["env"]`, `globalThis["fetch"]`) and string concatenation (`require("child_" + "process")`) bypass literal regex matches.

@@ -1,4 +1,4 @@
-// Package policy implements the douse zero-wait capability-delta decision
+// Package policy implements the douse capability-delta decision
 // engine, evaluating static fingerprints, behavioral coupling, MCP rug-pull
 // diffs, slopsquatting proximity, OSV malware and emergency CVE advisories,
 // and SHA-512 approvals.
@@ -7,6 +7,7 @@ package policy
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +42,10 @@ type Options struct {
 	// FlowDiff is how flow findings take part in decisions; empty means
 	// flowdiff.ModeShadow.
 	FlowDiff flowdiff.Mode
+	// Source names the policy file these options were read from, for
+	// reports and logs. It takes no part in decisions. Nil means that no
+	// policy file was read.
+	Source *Source
 }
 
 // DefaultOptions returns recommended production policy defaults.
@@ -65,6 +70,27 @@ func NewEngine(opts Options) *Engine {
 		opts.MaxSlopsquatDistance = defaultMaxSlopsquatDistance
 	}
 	return &Engine{opts: opts}
+}
+
+// Profile reports the guardrail profile the engine enforces: the one its
+// policy file names, unless an explicit --profile replaced it. Commands that
+// report a profile, or apply profile rules of their own, take it from here
+// rather than from the --profile flag, whose default would hide the file's.
+func (e *Engine) Profile() Profile {
+	if e == nil || e.opts.Profile == "" {
+		return ProfileBalanced
+	}
+	return e.opts.Profile
+}
+
+// Source returns where the policy file the engine enforces was read, or nil
+// when the engine enforces a profile without a policy file.
+func (e *Engine) Source() *Source {
+	if e == nil || e.opts.Source == nil {
+		return nil
+	}
+	src := *e.opts.Source
+	return &src
 }
 
 // QuarantinesPlatformBinaryRecompile reports whether this policy quarantines
@@ -157,9 +183,9 @@ func (e *Engine) EvaluateWithContext(
 	if pat, blocked := matchBlockedPackage(next.Package, next.Version, e.opts.BlockedPackages); blocked {
 		return model.PolicyDecision{
 			Decision: model.DecisionQuarantine,
-			Reason:   fmt.Sprintf("package matches policy blocklist pattern %q", pat),
+			Reason:   BlocklistReason(pat),
 			ForensicLines: []string{
-				fmt.Sprintf("package.json:1 — explicitly blocked by policy (%q) [%s@%s]", pat, next.Package, next.Version),
+				fmt.Sprintf("package.json:1: explicitly blocked by policy (%q) [%s@%s]", pat, next.Package, next.Version),
 			},
 			Delta: delta,
 		}
@@ -182,15 +208,12 @@ func (e *Engine) EvaluateWithContext(
 
 	// 1. Exact SHA-512 human approval override (honoring optional ExpiresAt TTL).
 	if approvalMatches(approval, next, now()) {
-		reason := fmt.Sprintf("approved via SHA-512 override (%s)", shortHash(next.SHA512))
-		if approval.ApprovedBy != "" {
-			reason = fmt.Sprintf("approved by %s via SHA-512 override (%s)", approval.ApprovedBy, shortHash(next.SHA512))
-		}
 		return model.PolicyDecision{
-			Decision:      model.DecisionAllowApproved,
-			Reason:        reason,
-			ForensicLines: buildEvidenceLines(delta, next, false),
-			Delta:         delta,
+			Decision:       model.DecisionAllowApproved,
+			Reason:         ApprovedReason(approval, next.SHA512),
+			ForensicLines:  buildEvidenceLines(delta, next, false),
+			Delta:          delta,
+			ApprovalSource: approval.Source,
 		}
 	}
 
@@ -232,10 +255,14 @@ func (e *Engine) EvaluateWithContext(
 		if len(flowW) > 0 {
 			warnings = append(warnings, flowReason(flowW))
 		}
+		if drift := manifestDriftReason(delta); drift != "" {
+			warnings = append(warnings, drift)
+		}
 		return model.PolicyDecision{Decision: model.DecisionAllowWarn, Reason: strings.Join(warnings, "; "), Delta: delta, ForensicLines: withFlowEvidence(flowW, buildEvidenceLines(delta, next, false))}
 	}
+	drift := manifestDriftReason(delta)
 	// 3. Zero-delta Fast Lane (0-minute instant allow).
-	if delta.Added == 0 && !delta.FileCouplingAdded && len(flowW) == 0 {
+	if delta.Added == 0 && !delta.FileCouplingAdded && len(flowW) == 0 && drift == "" {
 		reason := buildFastLaneReason(prev, delta, cves)
 		return model.PolicyDecision{
 			Decision: model.DecisionAllowFastLane,
@@ -251,6 +278,13 @@ func (e *Engine) EvaluateWithContext(
 	}
 	if len(flowW) > 0 {
 		warnReason = flowWarnReason(flowW, delta, warnReason)
+	}
+	if drift != "" {
+		if delta.Added == 0 && !delta.FileCouplingAdded && len(flowW) == 0 {
+			warnReason = drift + "; allowed with warning"
+		} else {
+			warnReason += "; " + drift
+		}
 	}
 	if unverifiedHistory(delta, prev) {
 		warnReason += "; " + unverifiedHistoryNote
@@ -310,6 +344,25 @@ func malwareForensicLines(ids []string, next model.Fingerprint) []string {
 	return append(lines, "SHA-512 approvals do not override a malware advisory; use a version without one")
 }
 
+// ApprovedReason is the reason of a release that approval allows, whose
+// tarball has digest sha512: who approved it and the digest, and for a
+// project approval the file and revision it was read from and when it
+// expires, so that the reader knows which reviewed file to change to renew
+// or revoke it.
+func ApprovedReason(approval *model.ApprovalRecord, sha512 string) string {
+	reason := fmt.Sprintf("approved via SHA-512 override (%s)", shortHash(sha512))
+	if approval.ApprovedBy != "" {
+		reason = fmt.Sprintf("approved by %s via SHA-512 override (%s)", approval.ApprovedBy, shortHash(sha512))
+	}
+	if approval.Source != "" {
+		reason += " from project approvals in " + approval.Source
+		if approval.ExpiresAt != nil {
+			reason += ", expires " + approval.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+	}
+	return reason
+}
+
 func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint, now time.Time) bool {
 	if approval == nil || next.SHA512 == "" || approval.SHA512 == "" {
 		return false
@@ -331,11 +384,25 @@ func approvalMatches(approval *model.ApprovalRecord, next model.Fingerprint, now
 
 // IsBlocked reports whether pkg@version matches any policy blocklist entry.
 func (e *Engine) IsBlocked(pkg, version string) bool {
-	if e == nil {
-		return false
-	}
-	_, blocked := matchBlockedPackage(pkg, version, e.opts.BlockedPackages)
+	_, blocked := e.BlockedBy(pkg, version)
 	return blocked
+}
+
+// BlockedBy reports the first policy blocklist entry that pkg@version
+// matches. An entry names releases by name and version alone, so a check
+// that inspects no tarball, such as an offline lockfile review, applies it
+// all the same.
+func (e *Engine) BlockedBy(pkg, version string) (string, bool) {
+	if e == nil {
+		return "", false
+	}
+	return matchBlockedPackage(pkg, version, e.opts.BlockedPackages)
+}
+
+// BlocklistReason is the reason of a quarantine that blocklist entry pattern
+// made.
+func BlocklistReason(pattern string) string {
+	return fmt.Sprintf("package matches policy blocklist pattern %q", pattern)
 }
 
 func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint) []string {
@@ -373,12 +440,22 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if len(delta.YoungDependencies) > 0 {
 		reasons = append(reasons, "new registry dependency has no established release history: "+strings.Join(delta.YoungDependencies, ", "))
 	}
+	// A new dependency that no code in the release imports can still run:
+	// from its own install scripts, as a linked bin, or through a load the
+	// static import check cannot follow. Balanced warns; strict holds the
+	// release for review like any other addition.
+	if e.opts.QuarantineOnAnyAddedCapability && len(delta.UnimportedDependencies) > 0 {
+		reasons = append(reasons, fmt.Sprintf("strict policy: new registry dependency without a static import (%s) requires SHA-512 approval", strings.Join(delta.UnimportedDependencies, ", ")))
+	}
 	if len(delta.AddedNonRegistryDeps) > 0 {
 		keys := make([]string, 0, len(delta.AddedNonRegistryDeps))
 		for k := range delta.AddedNonRegistryDeps {
 			keys = append(keys, k)
 		}
 		reasons = append(reasons, fmt.Sprintf("non-registry URL/git dependency introduced or modified (%s)", strings.Join(sortedStrings(keys), ", ")))
+	}
+	if len(delta.ManifestConflicts) > 0 || delta.ManifestConflictsOmitted > 0 {
+		reasons = append(reasons, fmt.Sprintf("registry manifest disagrees with the tarball's package.json on what npm installs, runs or links (%s)", manifestFieldList(delta.ManifestConflicts, delta.ManifestConflictsOmitted)))
 	}
 	if delta.Added.Has(model.CapInstallHook) {
 		reasons = append(reasons, "install lifecycle hook introduced")
@@ -518,7 +595,7 @@ func matchAllowedEgressHost(host string, allowlist []string) bool {
 }
 
 func buildEvidenceLines(delta model.DeltaReport, next model.Fingerprint, includeContext bool) []string {
-	var lines []string
+	lines := manifestEvidenceLines(delta.ManifestConflicts, "disagrees with", maxManifestEvidenceLines)
 
 	evidence := delta.AddedEvidence
 	if len(evidence) == 0 {
@@ -545,17 +622,99 @@ func buildEvidenceLines(delta model.DeltaReport, next model.Fingerprint, include
 			src = "mcp"
 		}
 		if snippet != "" {
-			lines = append(lines, fmt.Sprintf("%s:1 — %s [%s]", src, md.Detail, snippet))
+			lines = append(lines, fmt.Sprintf("%s:1: %s [%s]", src, md.Detail, snippet))
 		} else {
-			lines = append(lines, fmt.Sprintf("%s:1 — %s", src, md.Detail))
+			lines = append(lines, fmt.Sprintf("%s:1: %s", src, md.Detail))
 		}
 	}
 
 	if includeContext && delta.SlopsquatMatch != "" && len(lines) < maxForensicEvidenceLines {
-		lines = append(lines, fmt.Sprintf("package.json:1 — potential slopsquatting target %q (distance %d) [%s]", delta.SlopsquatMatch, delta.SlopsquatDist, next.Package))
+		lines = append(lines, fmt.Sprintf("package.json:1: potential slopsquatting target %q (distance %d) [%s]", delta.SlopsquatMatch, delta.SlopsquatDist, next.Package))
 	}
 
+	room := min(maxManifestEvidenceLines, maxForensicEvidenceLines-len(lines))
+	return append(lines, manifestEvidenceLines(delta.ManifestDrift, "differs from", room)...)
+}
+
+const (
+	// maxManifestFields bounds the fields of the registry's manifest a
+	// reason names; it counts the rest.
+	maxManifestFields = 5
+	// maxManifestEvidenceLines bounds the evidence lines each kind of
+	// manifest difference takes, so that the capability evidence keeps
+	// room.
+	maxManifestEvidenceLines = 3
+	// maxManifestValueLen bounds each value a manifest evidence line
+	// quotes, so that both fit in a snippet (maxSnippetLen).
+	maxManifestValueLen = 30
+)
+
+// manifestFieldList names the fields of manifest differences for a reason,
+// then how many more there are.
+func manifestFieldList(diffs []model.ManifestDiff, omitted int) string {
+	fields := make([]string, 0, min(len(diffs), maxManifestFields))
+	for i, d := range diffs {
+		if i == maxManifestFields {
+			omitted += len(diffs) - i
+			break
+		}
+		fields = append(fields, d.Field)
+	}
+	switch {
+	case omitted == 0:
+		return strings.Join(fields, ", ")
+	case len(fields) == 0:
+		return fmt.Sprintf("%d fields", omitted)
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(fields, ", "), omitted)
+}
+
+// manifestDriftReason is the warning for the differences between the
+// registry's manifest and the tarball's package.json that change nothing
+// npm would install, run or link beyond what the tarball declares, or ""
+// when there are none.
+func manifestDriftReason(delta model.DeltaReport) string {
+	if len(delta.ManifestDrift) == 0 && delta.ManifestDriftOmitted == 0 {
+		return ""
+	}
+	return fmt.Sprintf("registry manifest differs from the tarball's package.json (%s)", manifestFieldList(delta.ManifestDrift, delta.ManifestDriftOmitted))
+}
+
+// manifestEvidenceLines describes up to max manifest differences, each with
+// the registry's and the tarball's value.
+func manifestEvidenceLines(diffs []model.ManifestDiff, verb string, max int) []string {
+	var lines []string
+	for _, d := range diffs {
+		if len(lines) >= max {
+			break
+		}
+		lines = append(lines, formatEvidenceLine(model.Evidence{
+			File:    "package.json",
+			Line:    1,
+			Reason:  fmt.Sprintf("registry manifest %s the tarball on %s", verb, d.Field),
+			Snippet: fmt.Sprintf("registry %s, tarball %s", manifestValue(d.Registry), manifestValue(d.Tarball)),
+		}))
+	}
 	return lines
+}
+
+// manifestValue quotes a manifest value for an evidence line, clipped, or
+// names its absence.
+func manifestValue(v string) string {
+	if v == "" {
+		return "none"
+	}
+	if q := strconv.QuoteToASCII(v); len(q) <= maxManifestValueLen {
+		return q
+	}
+	cut := 0
+	for i := range v {
+		if len(strconv.QuoteToASCII(v[:i]))+len("...") > maxManifestValueLen {
+			break
+		}
+		cut = i
+	}
+	return strconv.QuoteToASCII(v[:cut]) + "..."
 }
 
 func formatEvidenceLine(ev model.Evidence) string {
@@ -573,9 +732,9 @@ func formatEvidenceLine(ev model.Evidence) string {
 	}
 	snippet := truncate(strings.TrimSpace(ev.Snippet), maxSnippetLen)
 	if snippet == "" {
-		return fmt.Sprintf("%s:%d — %s", file, line, reason)
+		return fmt.Sprintf("%s:%d: %s", file, line, reason)
 	}
-	return fmt.Sprintf("%s:%d — %s [%s]", file, line, reason, snippet)
+	return fmt.Sprintf("%s:%d: %s [%s]", file, line, reason, snippet)
 }
 
 func truncate(s string, max int) string {
