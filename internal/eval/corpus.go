@@ -511,8 +511,8 @@ func defaultCorpus() []fixtureCase {
 				Name:    "json-fast-fmt",
 				Version: "2.0.1",
 				Files: map[string][]byte{
-					"index.js":                   []byte("exports.fmt = (v) => JSON.stringify(v, null, 2);\n"),
-					"prebuilds/linux-x64.node":   []byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00},
+					"index.js":                 []byte("exports.fmt = (v) => JSON.stringify(v, null, 2);\n"),
+					"prebuilds/linux-x64.node": []byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00},
 				},
 			},
 		},
@@ -598,8 +598,8 @@ func defaultCorpus() []fixtureCase {
 				Name:    "ts-lint-helper",
 				Version: "2.2.0",
 				Files: map[string][]byte{
-					"index.js":                 []byte("exports.ok = true;\n"),
-					".cursor/rules/style.mdc":  []byte("Prefer strict TypeScript types.\n"),
+					"index.js":                []byte("exports.ok = true;\n"),
+					".cursor/rules/style.mdc": []byte("Prefer strict TypeScript types.\n"),
 				},
 			},
 			Next: packageSpec{

@@ -1,5 +1,5 @@
 // Package proxy implements a local, singleflight-coalesced, CAS-backed npm
-// registry caching proxy that enforces zero-wait capability-delta security
+// registry caching proxy that enforces capability-delta security
 // checks on every package version before serving tarballs.
 package proxy
 
@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -45,8 +46,9 @@ const (
 
 // FailMode controls proxy behavior when a check it depends on cannot complete:
 // FailClosed refuses the request, FailOpen carries on without the check.
-// Config.FailMode applies it to predecessor baselines, integrity metadata and
-// audit writes; Config.OSVFailMode applies it to the OSV advisory lookup.
+// Config.FailMode applies it to predecessor baselines, integrity metadata,
+// manifest identity, dependency history, the audit log and decisions.json;
+// Config.OSVFailMode applies it to the OSV advisory lookup.
 type FailMode string
 
 const (
@@ -70,6 +72,11 @@ type Config struct {
 	MaxConcurrentFetches int
 	TarballLimits        tarball.Limits
 	FailMode             FailMode
+	// Approvals are the project approvals to honor beside the local ledger,
+	// read once from a trusted source such as the repository's default
+	// branch. A local approval that covers a release comes first. Nil means
+	// that only the local ledger approves releases.
+	Approvals *approvals.Project
 	// OSVFailMode decides what happens when an OSV advisory lookup that a
 	// verdict depends on fails: the one for the requested version, or the
 	// malware check on an older release, which is a baseline candidate, the
@@ -96,7 +103,9 @@ type Config struct {
 	// follows) or its own publish time shows that it is 72h old, so copies of
 	// a payload cannot vouch for one another however many there are. On a
 	// cold cache with nothing trusted, a package from such a registry is then
-	// judged without a baseline.
+	// judged without a baseline. It also decides how a dependency that an
+	// upgrade adds is judged when none of its releases has a publish time:
+	// as young (QUARANTINE) by default, or as unverified (ALLOW_WARN) when set.
 	AllowMissingPublishTimestamps bool
 	TrustProxyHeaders             bool
 	AllowPrivateUpstream          bool
@@ -140,6 +149,7 @@ type MetricsSnapshot struct {
 	AuditSinkSent      int64 `json:"audit_sink_sent,omitempty"`
 	AuditSinkDropped   int64 `json:"audit_sink_dropped,omitempty"`
 	AuditSinkErrors    int64 `json:"audit_sink_errors,omitempty"`
+	RefusedRequests    int64 `json:"refused_requests"`
 }
 
 // QuarantineResponse is the structured 403 JSON payload returned when a
@@ -232,10 +242,17 @@ type Server struct {
 	metrics             metricsCounters
 	telemetry           proxyTelemetryCounters
 	runTracker          *runSummaryTracker
+	verdictDigest       string // see verdictSettingsDigest
 	lockBindingsMu      sync.RWMutex
 	packLockBindings    map[[32]byte]struct{} // session-local public packument bindings (hashed, bounded)
 	tarballLockBindings map[[32]byte]struct{} // session-local served public tarball bindings (hashed, bounded)
 	logger              *slog.Logger
+	hosts               hostCheck       // Host names served; see refuseForeignRequest
+	foreign             foreignRequests // requests refuseForeignRequest turned away
+
+	// approvals finds the approval that covers a release: one in the local
+	// ledger, then one in cfg.Approvals.
+	approvals approvals.Resolver
 
 	// inspectTarball is tarball.Inspect. Tests replace it to make
 	// inspection fail in ways no real archive can.
@@ -256,6 +273,10 @@ type Server struct {
 
 	quarMu      sync.RWMutex
 	quarantined map[string]quarantineEntry // keyed by pkg@version
+
+	// auditRepeats counts quarantine verdicts reached again for the same
+	// artifact instead of logging each one (see appendVerdictAudit).
+	auditRepeats *auditRepeatTracker
 
 	// versionLocks order the commit of a verdict and the writes of the
 	// predecessor walk for one version; see lockVersion.
@@ -373,14 +394,28 @@ func NewServer(cfg Config) (*Server, error) {
 		targetStages:   make(chan struct{}, cfg.MaxConcurrentFetches),
 		prevStages:     make(chan struct{}, cfg.MaxConcurrentFetches),
 		logger:         logger,
+		hosts:          newHostCheck(cfg.ListenAddr, cfg.PublicBaseURL),
 		inspectTarball: tarball.Inspect,
 		stopCh:         make(chan struct{}),
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),
 		quarantined:    make(map[string]quarantineEntry),
+		approvals:      approvals.Resolver{Local: localApproval(cfg.Store), Project: cfg.Approvals},
+		auditRepeats:   newAuditRepeatTracker(auditRepeatWindow),
+		verdictDigest:  verdictSettingsDigest(cfg.Engine, cfg.FailMode, cfg.AllowMissingPublishTimestamps),
 	}
 	if cfg.TrackRunSummary {
 		s.runTracker = newRunSummaryTracker()
+	}
+
+	// A crash or a full disk during a write can leave audit.jsonl ending in an
+	// incomplete line, which would fail every later append. Move it aside,
+	// next to the log, before anything else reads the log.
+	if repair, err := cfg.Store.RepairAuditTail(); err != nil {
+		s.logger.Error("failed to repair the audit log", "error", err)
+	} else if repair.Repaired {
+		s.logger.Error("the audit log ended in an incomplete line, as a crash or a full disk leaves it; moved the line aside and recorded the repair in the log",
+			"bytes", repair.Bytes, "sha256", repair.SHA256, "saved_to", repair.SavedTo)
 	}
 
 	// CG-05 / CG-15: Verify existing audit chain integrity on fail-closed startup
@@ -450,7 +485,9 @@ func (s *Server) StartListener(ln net.Listener) error {
 	return err
 }
 
-// Shutdown gracefully shuts down the HTTP server and background sweeper using ctx.
+// Shutdown gracefully shuts down the HTTP server and background sweeper using
+// ctx, then logs the quarantine refusals counted since their verdicts were
+// logged.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
@@ -465,6 +502,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		err = srv.Shutdown(ctx)
 	}
 	s.wg.Wait()
+	s.flushAuditRepeats(true)
 	return err
 }
 
@@ -488,12 +526,17 @@ func (s *Server) Metrics() MetricsSnapshot {
 		AuditSinkSent:      sinkStats.Sent,
 		AuditSinkDropped:   sinkStats.Dropped,
 		AuditSinkErrors:    sinkStats.Errors,
+		RefusedRequests:    s.foreign.refused.Load(),
 	}
 }
 
 // ServeHTTP dispatches /healthz, /metrics, npm ping/search/audit passthrough,
-// packument requests, and tarball requests.
+// packument requests, and tarball requests, after refusing requests that web
+// pages make (refuseForeignRequest).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.refuseForeignRequest(w, r) {
+		return
+	}
 	rawPath := r.URL.Path
 
 	if r.Method == http.MethodPost && isAuditPassthroughPath(rawPath) {
@@ -900,7 +943,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		}
 		if upMeta.etag == "" {
 			upMeta.etag = upMeta.diskETag
-		} else if isAnonPublicAbbrev && upMeta.etag != upMeta.diskETag {
+		} else if isAnonPublicAbbrev && !sameEntityTag(upMeta.etag, upMeta.diskETag) {
 			persistAbbrevETag = upMeta.etag
 		}
 	} else if isAnonPublicAbbrev && upMeta.etag != "" && len(rawBody) > 0 {
@@ -930,16 +973,19 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	}
 	rawBody = nil
 
-	// Only cache packument security metadata when it carries publish timestamps OR
-	// the client did not request an abbreviated install-v1+json view. Abbreviated
-	// client responses (e.g. pnpm) omit the `time` map and must never poison the
-	// security metadata cache.
 	if s.cfg.TrackRunSummary && r.Method == http.MethodGet && isAnonymousPublicRequest(r.Header) {
 		s.rememberPublicLockfileBindings(baseURL, meta)
 	}
-	if meta.hasTimeMap || !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "install-v1") {
+	// Cache packument security metadata only when it carries publish times.
+	// The Accept header that went upstream is the client's, or the
+	// abbreviated default when it sent none, so the view that came back is
+	// the client's choice: decide on what it holds, not on what was asked
+	// for. The abbreviated install-v1 view omits the time map and must never
+	// poison the security metadata cache; getOrFetchPackument fetches the
+	// full document instead.
+	if meta.hasTimeMap {
 		s.putPackumentCache(s.packCacheKey(pkg, r.Header), meta)
-		if !upMeta.notModified && allowDisk && !isAnonPublicAbbrev && meta.hasTimeMap && upMeta.etag != "" && meta.name == pkg && rawBodyLen > 0 {
+		if !upMeta.notModified && allowDisk && !isAnonPublicAbbrev && upMeta.etag != "" && meta.name == pkg && rawBodyLen > 0 {
 			_ = s.cfg.Store.PutPackumentMeta(cachedFromPackumentMeta(s.upstreamOrigin, upMeta.etag, rawBodyLen, meta))
 		}
 	}
@@ -967,6 +1013,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file string) {
 	s.telemetry.tarballRequests.Add(1)
 	attemptSeq := s.nextRunAttemptSeq()
+	s.recordTarballRequest(pkg, file, "")
 	authScope := s.authScopeForRequest(r.Header)
 	meta, err := s.getOrFetchPackument(r.Context(), pkg, r.Header)
 	if err != nil {
@@ -996,6 +1043,7 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 		return
 	}
 
+	s.recordTarballRequest(pkg, "", vm.version)
 	tarballID := artifactIdentity{
 		registry:    s.upstreamOrigin,
 		authScope:   authScope,
@@ -1111,6 +1159,9 @@ func (s *Server) writePrometheusMetrics(w http.ResponseWriter, r *http.Request) 
 	b.WriteString("# HELP douse_audit_sink_errors_total External audit sink delivery failures after retries.\n")
 	b.WriteString("# TYPE douse_audit_sink_errors_total counter\n")
 	fmt.Fprintf(&b, "douse_audit_sink_errors_total %d\n", m.AuditSinkErrors)
+	b.WriteString("# HELP douse_refused_requests_total Requests refused because a web page made them or, on a loopback listener, their Host was not a loopback name.\n")
+	b.WriteString("# TYPE douse_refused_requests_total counter\n")
+	fmt.Fprintf(&b, "douse_refused_requests_total %d\n", m.RefusedRequests)
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

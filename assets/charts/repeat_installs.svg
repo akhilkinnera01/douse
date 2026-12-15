@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="541" viewBox="0 0 900 541" role="img" aria-labelledby="title desc">
+<title id="title">Repeat installs</title><desc id="desc">Median wall time of npm ci with a pinned lockfile, seconds</desc>
+<style>text{font-family:system-ui, sans-serif;fill:#f4f4f5}.muted{fill:#bdc3ce}.val{font-variant-numeric:tabular-nums}</style>
+<rect width="900" height="541" rx="12" fill="#15161a"/>
+<text x="30" y="40" font-size="25" font-weight="700">Repeat installs</text>
+<text x="30" y="67" font-size="15" class="muted">Median wall time of npm ci with a pinned lockfile, seconds</text>
+<text x="30" y="104" font-size="16" font-weight="650">CLI tool (commander, yargs, chalk, semver)</text>
+<text x="30" y="133" font-size="15" class="muted">npm ci, empty npm cache</text>
+<rect x="240" y="121" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="121" width="105.79" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="133" font-size="15" class="val">0.60 s</text>
+<text x="30" y="162" font-size="15" class="muted">npm ci, warm npm cache</text>
+<rect x="240" y="150" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="150" width="74.74" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="162" font-size="15" class="val">0.42 s</text>
+<text x="30" y="191" font-size="15" class="muted">Douse run, both empty</text>
+<rect x="240" y="179" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="179" width="188.11" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="191" font-size="15" class="val">1.07 s</text>
+<text x="30" y="220" font-size="15" class="muted">Douse run, data restored</text>
+<rect x="240" y="208" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="208" width="131.33" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="220" font-size="15" class="val">0.75 s</text>
+<text x="30" y="249" font-size="15" class="muted">Douse run, both restored</text>
+<rect x="240" y="237" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="237" width="101.32" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="249" font-size="15" class="val">0.58 s</text>
+<text x="30" y="278" font-size="15" class="muted">Douse start, data restored</text>
+<rect x="240" y="266" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="266" width="113.72" height="12" rx="3" fill="#ffac83"/>
+<text x="700" y="278" font-size="15" class="val">0.65 s</text>
+<text x="30" y="325" font-size="16" font-weight="650">Web app (vite@6.3.5 + react@19.1.0)</text>
+<text x="30" y="354" font-size="15" class="muted">npm ci, empty npm cache</text>
+<rect x="240" y="342" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="342" width="169.92" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="354" font-size="15" class="val">0.96 s</text>
+<text x="30" y="383" font-size="15" class="muted">npm ci, warm npm cache</text>
+<rect x="240" y="371" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="371" width="109.70" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="383" font-size="15" class="val">0.62 s</text>
+<text x="30" y="412" font-size="15" class="muted">Douse run, both empty</text>
+<rect x="240" y="400" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="400" width="440.00" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="412" font-size="15" class="val">2.50 s</text>
+<text x="30" y="441" font-size="15" class="muted">Douse run, data restored</text>
+<rect x="240" y="429" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="429" width="206.92" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="441" font-size="15" class="val">1.17 s</text>
+<text x="30" y="470" font-size="15" class="muted">Douse run, both restored</text>
+<rect x="240" y="458" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="458" width="136.92" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="470" font-size="15" class="val">0.78 s</text>
+<text x="30" y="499" font-size="15" class="muted">Douse start, data restored</text>
+<rect x="240" y="487" width="440" height="12" rx="3" fill="#2d3139"/>
+<rect x="240" y="487" width="149.42" height="12" rx="3" fill="#ffac83"/>
+<text x="700" y="499" font-size="15" class="val">0.85 s</text>
+</svg>

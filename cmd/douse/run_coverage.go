@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/akhilkinnera01/douse/internal/lockdiff"
 	"github.com/akhilkinnera01/douse/internal/proxy"
@@ -35,6 +37,22 @@ const maxUnobservedCoverageSample = 10
 // InstalledInstances counts total recorded package entries in
 // node_modules/.package-lock.json; InstalledArtifacts counts unique
 // registry-aware (origin, package, version, digest) artifact identities.
+//
+// Every unique artifact is either evaluated under the current policy during
+// this run or unobserved; Douse itself never serves bytes on an earlier
+// verdict, so the prior_verdict_reused counts stay 0. The unobserved ones
+// are split by why Douse did not see them:
+//
+//   - npm_fulfilled: from Douse's own upstream registry, but no tarball
+//     request for that version reached Douse during the run (npm left an
+//     existing node_modules entry in place, or another package manager used
+//     its own store; douse run gives npm an empty cache of its own).
+//     These are further split by the verdict Douse holds on record for the
+//     same SHA-512 (proxy.RecordedVerdict): current, stale, refused or none.
+//   - other_registry: resolved from a registry that Douse does not proxy.
+//   - unattributed: Douse cannot tie the entry to what it saw (ambiguous
+//     provenance, no digest, a digest other than the one Douse delivered,
+//     conflicting authentication scopes, a refusal, or the tracking limit).
 type RunCoverage struct {
 	ObservedEvaluatedCurrentPolicy int  `json:"observed_evaluated_current_policy"`
 	ObservedEvaluatedFresh         int  `json:"observed_evaluated_fresh"`
@@ -52,6 +70,28 @@ type RunCoverage struct {
 	InstalledPriorVerdict     int      `json:"installed_prior_verdict_reused"`
 	InstalledUnobserved       int      `json:"installed_unobserved"`
 	InstalledUnobservedSample []string `json:"installed_unobserved_sample,omitempty"`
+
+	InstalledNPMFulfilled        int                     `json:"installed_npm_fulfilled"`
+	InstalledOtherRegistry       int                     `json:"installed_other_registry"`
+	InstalledUnattributed        int                     `json:"installed_unattributed"`
+	NPMFulfilledVerdictCurrent   int                     `json:"npm_fulfilled_verdict_current"`
+	NPMFulfilledVerdictStale     int                     `json:"npm_fulfilled_verdict_stale"`
+	NPMFulfilledVerdictRefused   int                     `json:"npm_fulfilled_verdict_refused"`
+	NPMFulfilledVerdictNone      int                     `json:"npm_fulfilled_verdict_none"`
+	NPMFulfilledNotCurrentSample []RecordedVerdictSample `json:"npm_fulfilled_not_current_sample,omitempty"`
+	// PolicyDigest identifies this run's verdict settings, as recorded on
+	// every verdict Douse writes (model.DecisionRecord.PolicyDigest).
+	PolicyDigest string `json:"policy_digest,omitempty"`
+}
+
+// RecordedVerdictSample names an npm-fulfilled artifact whose verdict on
+// record is refused, stale or missing, and why.
+type RecordedVerdictSample struct {
+	Artifact  string `json:"artifact"`
+	Standing  string `json:"standing"`
+	State     string `json:"state,omitempty"`
+	Why       string `json:"why,omitempty"`
+	DecidedAt string `json:"decided_at,omitempty"`
 }
 
 // RunTiming records wall-clock stage durations (in ms) for a `douse run` invocation.
@@ -195,6 +235,7 @@ func auditRunCoverage(plan npmRunPlan, proxyURL string, srv *proxy.Server, summa
 		ObservedQuarantined:            summary.ObservedQuarantined,
 		TrackingTruncated:              summary.CoverageTrackingTruncated,
 		InstalledTreeSource:            "none",
+		PolicyDigest:                   srv.PolicyDigest(),
 	}
 	if plan.isGlobal || srv == nil {
 		return cov
@@ -274,34 +315,70 @@ func auditRunCoverage(plan npmRunPlan, proxyURL string, srv *proxy.Server, summa
 	}
 
 	var unobservedNames []string
+	var notCurrent []RecordedVerdictSample
+	unobserved := func(e lockdiff.Entry, counter *int) {
+		cov.InstalledUnobserved++
+		*counter++
+		unobservedNames = append(unobservedNames, formatInstalledArtifactLabel(e))
+	}
 	for _, key := range order {
 		item := seen[key]
 		e := item.entry
 		cov.InstalledArtifacts++
-		if item.prov.lookupOrigin == "" || item.prov.ambiguous {
-			cov.InstalledUnobserved++
-			unobservedNames = append(unobservedNames, formatInstalledArtifactLabel(e))
+		if item.prov.ambiguous {
+			unobserved(e, &cov.InstalledUnattributed)
+			continue
+		}
+		if item.prov.lookupOrigin == "" {
+			unobserved(e, &cov.InstalledOtherRegistry)
 			continue
 		}
 		kind, ok := srv.LookupObservedArtifact(item.prov.lookupOrigin, e.Package, e.Version, e.SHA512, e.Integrity)
-		if !ok {
-			cov.InstalledUnobserved++
-			unobservedNames = append(unobservedNames, formatInstalledArtifactLabel(e))
+		if ok {
+			switch kind {
+			case proxy.CoverageEvaluatedFresh:
+				cov.InstalledEvaluatedFresh++
+				cov.InstalledEvaluatedCurrent++
+				continue
+			case proxy.CoverageEvaluatedWarmCAS:
+				cov.InstalledEvaluatedWarmCAS++
+				cov.InstalledEvaluatedCurrent++
+				continue
+			case proxy.CoveragePriorVerdictReused:
+				cov.InstalledPriorVerdict++
+				continue
+			}
+		}
+		// Douse evaluated nothing for these exact bytes. Credit npm only
+		// when no tarball request for the version reached Douse at all;
+		// otherwise Douse saw the version but cannot tie it to these bytes.
+		if srv.TarballRequestSeen(item.prov.lookupOrigin, e.Package, e.Version) {
+			unobserved(e, &cov.InstalledUnattributed)
 			continue
 		}
-		switch kind {
-		case proxy.CoverageEvaluatedFresh:
-			cov.InstalledEvaluatedFresh++
-			cov.InstalledEvaluatedCurrent++
-		case proxy.CoverageEvaluatedWarmCAS:
-			cov.InstalledEvaluatedWarmCAS++
-			cov.InstalledEvaluatedCurrent++
-		case proxy.CoveragePriorVerdictReused:
-			cov.InstalledPriorVerdict++
+		unobserved(e, &cov.InstalledNPMFulfilled)
+		v := srv.RecordedVerdict(e.Package, e.Version, installedEntrySHA512(e))
+		switch v.Standing {
+		case proxy.VerdictCurrent:
+			cov.NPMFulfilledVerdictCurrent++
+			continue
+		case proxy.VerdictStale:
+			cov.NPMFulfilledVerdictStale++
+		case proxy.VerdictRefused:
+			cov.NPMFulfilledVerdictRefused++
 		default:
-			cov.InstalledUnobserved++
-			unobservedNames = append(unobservedNames, formatInstalledArtifactLabel(e))
+			cov.NPMFulfilledVerdictNone++
 		}
+		sample := RecordedVerdictSample{
+			Artifact: formatInstalledArtifactLabel(e),
+			Standing: string(v.Standing),
+			State:    string(v.State),
+			Why:      v.Why,
+		}
+		if !v.DecidedAt.IsZero() {
+			sample.DecidedAt = v.DecidedAt.UTC().Format(time.RFC3339)
+		}
+		notCurrent = append(notCurrent, sample)
 	}
 	if len(unobservedNames) > 0 {
 		sort.Strings(unobservedNames)
@@ -310,7 +387,31 @@ func auditRunCoverage(plan npmRunPlan, proxyURL string, srv *proxy.Server, summa
 		}
 		cov.InstalledUnobservedSample = unobservedNames
 	}
+	if len(notCurrent) > 0 {
+		// Refusals first, then bytes Douse never judged, then stale
+		// verdicts: the order in which they need attention.
+		rank := map[string]int{string(proxy.VerdictRefused): 0, string(proxy.VerdictNone): 1, string(proxy.VerdictStale): 2}
+		sort.SliceStable(notCurrent, func(i, j int) bool {
+			if ri, rj := rank[notCurrent[i].Standing], rank[notCurrent[j].Standing]; ri != rj {
+				return ri < rj
+			}
+			return notCurrent[i].Artifact < notCurrent[j].Artifact
+		})
+		if len(notCurrent) > maxUnobservedCoverageSample {
+			notCurrent = notCurrent[:maxUnobservedCoverageSample]
+		}
+		cov.NPMFulfilledNotCurrentSample = notCurrent
+	}
 	return cov
+}
+
+// installedEntrySHA512 returns the lowercase hex SHA-512 that an installed
+// entry records for its bytes, or "" when it records none.
+func installedEntrySHA512(e lockdiff.Entry) string {
+	if sha := strings.ToLower(strings.TrimSpace(e.SHA512)); sha != "" {
+		return sha
+	}
+	return lockdiff.ParseIntegritySHA512(e.Integrity)
 }
 
 func formatInstalledArtifactLabel(e lockdiff.Entry) string {
@@ -328,9 +429,11 @@ func printRunCoverageLine(w io.Writer, cov RunCoverage) {
 		if cov.TrackingTruncated {
 			fmt.Fprint(w, " [coverage tracking limit reached; installed artifacts conservatively reported unobserved]")
 		} else if cov.InstalledUnobserved > 0 {
-			fmt.Fprint(w, " (not fetched through Douse on this run: e.g. npm cache, existing node_modules, or scoped registry)")
+			fmt.Fprintf(w, " (npm_fulfilled=%d, other_registry=%d, unattributed=%d)",
+				cov.InstalledNPMFulfilled, cov.InstalledOtherRegistry, cov.InstalledUnattributed)
 		}
 		fmt.Fprintln(w)
+		printNPMFulfilledVerdicts(w, cov)
 	case "unreadable":
 		fmt.Fprintf(w, "[douse] coverage (proxy): evaluated_current_policy=%d (fresh=%d, warm_cas=%d) prior_verdict_reused=%d (node_modules/.package-lock.json unreadable; installed-tree audit skipped)\n",
 			cov.ObservedEvaluatedCurrentPolicy, cov.ObservedEvaluatedFresh, cov.ObservedEvaluatedWarmCAS, cov.ObservedPriorVerdictReused)
@@ -344,4 +447,63 @@ func printRunCoverageLine(w io.Writer, cov RunCoverage) {
 			fmt.Fprintln(w)
 		}
 	}
+}
+
+// maxPrintedVerdictNames caps how many artifacts a text summary line names.
+const maxPrintedVerdictNames = 3
+
+// printNPMFulfilledVerdicts says what Douse's records say about the artifacts
+// npm supplied itself, and names the ones that need attention.
+func printNPMFulfilledVerdicts(w io.Writer, cov RunCoverage) {
+	if cov.InstalledNPMFulfilled == 0 {
+		return
+	}
+	fmt.Fprintf(w, "[douse] npm supplied %d artifact(s) itself (no tarball request reached Douse); Douse's verdict on record for the same bytes: current=%d stale=%d refused=%d none=%d (OSV not asked again; douse scan does)\n",
+		cov.InstalledNPMFulfilled, cov.NPMFulfilledVerdictCurrent, cov.NPMFulfilledVerdictStale, cov.NPMFulfilledVerdictRefused, cov.NPMFulfilledVerdictNone)
+	if cov.NPMFulfilledVerdictRefused > 0 {
+		fmt.Fprintf(w, "[douse] WARNING: Douse refuses %d of them on record: %s. Remove node_modules and reinstall through Douse with an empty npm cache.\n",
+			cov.NPMFulfilledVerdictRefused, verdictSampleNames(cov.NPMFulfilledNotCurrentSample, string(proxy.VerdictRefused), cov.NPMFulfilledVerdictRefused))
+	}
+	if n := cov.NPMFulfilledVerdictNone + cov.NPMFulfilledVerdictStale; n > 0 {
+		var parts []string
+		if cov.NPMFulfilledVerdictNone > 0 {
+			parts = append(parts, fmt.Sprintf("never judged: %s", verdictSampleNames(cov.NPMFulfilledNotCurrentSample, string(proxy.VerdictNone), cov.NPMFulfilledVerdictNone)))
+		}
+		if cov.NPMFulfilledVerdictStale > 0 {
+			parts = append(parts, fmt.Sprintf("stale: %s", verdictSampleNames(cov.NPMFulfilledNotCurrentSample, string(proxy.VerdictStale), cov.NPMFulfilledVerdictStale)))
+		}
+		fmt.Fprintf(w, "[douse] %d of them have no verdict that speaks for this run's settings (%s); reinstall through Douse to judge them now.\n", n, strings.Join(parts, "; "))
+	}
+}
+
+// verdictSampleNames lists up to maxPrintedVerdictNames sampled artifacts of
+// one standing with why, and how many more there are of total.
+func verdictSampleNames(sample []RecordedVerdictSample, standing string, total int) string {
+	var names []string
+	for _, v := range sample {
+		if v.Standing != standing || len(names) == maxPrintedVerdictNames {
+			continue
+		}
+		label := v.Artifact
+		if v.Why != "" {
+			label += " (" + v.Why + ")"
+		}
+		names = append(names, printableLabel(label))
+	}
+	if more := total - len(names); more > 0 {
+		names = append(names, fmt.Sprintf("%d more", more))
+	}
+	return strings.Join(names, ", ")
+}
+
+// printableLabel quotes a label when it holds anything but printable
+// characters, so a crafted installed tree cannot write terminal control
+// sequences into the summary.
+func printableLabel(s string) string {
+	for _, r := range s {
+		if !unicode.IsPrint(r) {
+			return strconv.Quote(s)
+		}
+	}
+	return s
 }

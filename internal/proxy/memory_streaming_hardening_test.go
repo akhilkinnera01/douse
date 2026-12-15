@@ -54,8 +54,11 @@ func TestPackumentHostValidationAndRewriteLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Both proxies listen on all interfaces, as behind a reverse proxy: one
+	// on a loopback address would refuse every Host name but loopback ones.
 	srv, err := NewServer(Config{
 		UpstreamURL:          upstream.URL,
+		ListenAddr:           "0.0.0.0:4873",
 		Store:                st,
 		MaxPackumentBytes:    8192,
 		TrustProxyHeaders:    true,
@@ -123,6 +126,7 @@ func TestPackumentHostValidationAndRewriteLimit(t *testing.T) {
 	// 4. Fixed PublicBaseURL stays compatible even with long/unusual client Host.
 	fixedSrv, err := NewServer(Config{
 		UpstreamURL:          upstream.URL,
+		ListenAddr:           "0.0.0.0:4873",
 		PublicBaseURL:        "https://registry-proxy.corp.internal/npm",
 		Store:                st,
 		AllowPrivateUpstream: true,

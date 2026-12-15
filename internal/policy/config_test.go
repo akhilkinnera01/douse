@@ -128,3 +128,45 @@ func TestLoadPolicyFileBlocklistDenyCapsAndExpiringApprovals(t *testing.T) {
 		t.Fatalf("expected error on trailing JSON content in policy file")
 	}
 }
+
+func TestEngineProfileFollowsPolicyFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		base Profile
+		want Profile
+	}{
+		{"file names strict", `{"profile":"strict"}`, ProfileBalanced, ProfileStrict},
+		{"file names audit-only", `{"profile":"audit-only"}`, ProfileStrict, ProfileAuditOnly},
+		{"file names no profile", `{"blocked_packages":["x"]}`, ProfileStrict, ProfileStrict},
+	} {
+		base, err := OptionsForProfile(tc.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts, err := LoadPolicyFile(write(strings.ReplaceAll(tc.name, " ", "-")+".json", tc.body), base)
+		if err != nil {
+			t.Fatalf("%s: LoadPolicyFile: %v", tc.name, err)
+		}
+		if got := NewEngine(opts).Profile(); got != tc.want {
+			t.Errorf("%s: Profile() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	var nilEngine *Engine
+	if got := nilEngine.Profile(); got != ProfileBalanced {
+		t.Errorf("nil engine Profile() = %q, want %q", got, ProfileBalanced)
+	}
+	if got := NewEngine(Options{}).Profile(); got != ProfileBalanced {
+		t.Errorf("zero Options Profile() = %q, want %q", got, ProfileBalanced)
+	}
+}

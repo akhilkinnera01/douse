@@ -257,7 +257,7 @@ def main():
 
     print(f"[Stage B] Running air-gapped benchmark ({douse_version} vs {guarddog_version})...", flush=True)
 
-    # 1. Benign pairs (N=20) — both Delta-Aware (prev -> next) AND Symmetric Single-Version (empty -> next)
+    # 1. Benign pairs (N=20): both Delta-Aware (prev -> next) AND Symmetric Single-Version (empty -> next)
     benign_dirs = [d for d in sorted(BENIGN.iterdir()) if d.is_dir()]
 
     def eval_benign(pdir: pathlib.Path):
@@ -419,7 +419,7 @@ def main():
             },
         },
         "separate_measurements": {
-            "note": "Standalone malware recall (empty predecessor, N=100) and differential benign upgrade quarantines (real v_prev->v_next, N=20) are reported strictly separately—never combined into an asymmetric precision or F1 score.",
+            "note": "Standalone malware recall (empty predecessor, N=100) and differential benign upgrade quarantines (real v_prev->v_next, N=20) are reported strictly separately and never combined into an asymmetric precision or F1 score.",
             "standalone_malware_recall": {
                 "douse_balanced": rate_block(sum(1 for r in mal_res if r["douse_balanced_det"]), nm, cg_mal_bal_lats),
                 "douse_strict": rate_block(sum(1 for r in mal_res if r["douse_strict_det"]), nm, cg_mal_str_lats),

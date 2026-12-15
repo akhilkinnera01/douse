@@ -281,6 +281,12 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 		rec.Coverage.InstalledUnobserved != 1 {
 		t.Fatalf("warm npm cache hit must be reported as unobserved, got %+v", rec.Coverage)
 	}
+	// No tarball request reached Douse, so npm supplied the artifact itself,
+	// and the verdict Douse recorded for these bytes in run 2 is current.
+	if rec.Coverage.InstalledNPMFulfilled != 1 || rec.Coverage.InstalledOtherRegistry != 0 || rec.Coverage.InstalledUnattributed != 0 ||
+		rec.Coverage.NPMFulfilledVerdictCurrent != 1 || rec.Coverage.PolicyDigest == "" {
+		t.Fatalf("warm npm cache hit must count as npm-fulfilled with a current verdict, got %+v", rec.Coverage)
+	}
 
 	// 4. Tampered integrity in node_modules/.package-lock.json must be unobserved
 	//    even when Douse served clean-cov@1.0.0 with a different digest.
@@ -292,6 +298,10 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 		t.Fatalf("mismatched digest in installed tree must be unobserved, got %+v", rec.Coverage)
 	}
+	// Douse saw a request for the version, but not for these bytes.
+	if rec.Coverage.InstalledUnattributed != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+		t.Fatalf("mismatched digest after a request must be unattributed, not npm-fulfilled, got %+v", rec.Coverage)
+	}
 
 	// 5. Scoped/non-public registry resolved URL must be reported as unobserved.
 	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "https://npm.pkg.github.com/clean-cov/-/clean-cov-1.0.0.tgz")
@@ -300,6 +310,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 	}
 	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 		t.Fatalf("non-public registry entry must be unobserved, got %+v", rec.Coverage)
+	}
+	if rec.Coverage.InstalledOtherRegistry != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+		t.Fatalf("non-public registry entry must count as other_registry, got %+v", rec.Coverage)
 	}
 
 	// 5b. Different registry origin with identical (pkg, version, digest):
@@ -311,6 +324,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 	}
 	if rec.Coverage.InstalledArtifacts != 1 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 		t.Fatalf("mismatched registry origin must be unobserved, got %+v", rec.Coverage)
+	}
+	if rec.Coverage.InstalledOtherRegistry != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+		t.Fatalf("mismatched registry origin must count as other_registry, got %+v", rec.Coverage)
 	}
 
 	// 5c. Registry-aware deduplication: identical (pkg, version, digest) installed
@@ -338,6 +354,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 		if rec.Coverage.InstalledInstances != 2 || rec.Coverage.InstalledArtifacts != 2 ||
 			rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledUnobserved != 1 {
 			t.Fatalf("expected 2 instances / 2 artifacts (1 warm_cas + 1 unobserved), got %+v", rec.Coverage)
+		}
+		if rec.Coverage.InstalledOtherRegistry != 1 {
+			t.Fatalf("the private registry copy must count as other_registry, got %+v", rec.Coverage)
 		}
 	})
 
@@ -378,6 +397,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 		if rec.Coverage.InstalledArtifacts != 1 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 			t.Fatalf("ambiguous omitted-resolved provenance must be unobserved, got %+v", rec.Coverage)
 		}
+		if rec.Coverage.InstalledUnattributed != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+			t.Fatalf("ambiguous omitted-resolved provenance must be unattributed, got %+v", rec.Coverage)
+		}
 	})
 
 	// 5f. Conflicting auth contexts for identical (registry, pkg, version, digest):
@@ -395,6 +417,9 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 		}
 		if rec.Coverage.InstalledArtifacts != 1 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 1 {
 			t.Fatalf("multi-auth provenance must be conservatively reported unobserved, got %+v", rec.Coverage)
+		}
+		if rec.Coverage.InstalledUnattributed != 1 || rec.Coverage.InstalledNPMFulfilled != 0 {
+			t.Fatalf("multi-auth provenance must be unattributed, not npm-fulfilled, got %+v", rec.Coverage)
 		}
 	})
 
@@ -632,24 +657,26 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 		t.Fatalf("cold_npm_warm_cas coverage mismatch: %+v", rec.Coverage)
 	}
 
-	// Mode 3: warm npm / cold CAS (`npm ci` with canonical lockfile) -> pacote
-	// short-circuits via cacache by digest when resolved + integrity are set!
+	// Mode 3: warm npm / cold CAS (`npm ci` with canonical lockfile). With its
+	// own cache, pacote would take the archive by digest without asking the
+	// registry, since resolved and integrity are set. douse run gives npm an
+	// empty cache instead, so the public package comes through Douse.
 	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), warmNPMCache, t.TempDir(), "ci")
 	if err != nil {
 		t.Fatalf("warm_npm_cold_cas npm ci failed: %v", err)
 	}
-	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 2 {
-		t.Fatalf("warm_npm_cold_cas must report all 2 unobserved: %+v", rec.Coverage)
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedFresh != 1 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("warm_npm_cold_cas coverage mismatch (expected 1 public fresh + 1 scoped unobserved): %+v", rec.Coverage)
 	}
 
-	// Mode 4: warm npm / warm CAS (`npm ci` with canonical lockfile) -> npm still
-	// skips Douse; coverage MUST report unobserved=2 (never inferred from cache).
+	// Mode 4: warm npm / warm CAS (`npm ci` with canonical lockfile): the public
+	// package again comes through Douse, from its warm CAS.
 	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), warmNPMCache, warmCASDir, "ci")
 	if err != nil {
 		t.Fatalf("warm_npm_warm_cas npm ci failed: %v", err)
 	}
-	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 2 {
-		t.Fatalf("warm_npm_warm_cas must report all 2 unobserved (never inferred from cache): %+v", rec.Coverage)
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("warm_npm_warm_cas coverage mismatch (expected 1 public warm_cas + 1 scoped unobserved): %+v", rec.Coverage)
 	}
 
 	// Mode 4b: warm npm / warm CAS with Douse-omitted `resolved` lockfile ->
@@ -694,23 +721,23 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 		t.Fatalf("repeat existing node_modules must report all 2 unobserved: %+v", rec.Coverage)
 	}
 
-	// OSV advisory flip: blocks cold_npm_warm_cas, whereas warm_npm_warm_cas
-	// with canonical lockfile bypasses Douse via npm's cache and is truthfully
-	// audited as unobserved=2.
+	// OSV advisory flip: blocks the package whether or not npm cached it
+	// before, since npm cannot take it from its own cache under douse run.
 	osvFlagged.Store(true)
-	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), t.TempDir(), warmCASDir, "ci")
-	if err == nil {
-		t.Fatalf("expected OSV malware advisory to block cold_npm_warm_cas npm ci, got coverage=%+v", rec.Coverage)
-	}
-	if rec.Summary.UnresolvedQuarantines != 1 || rec.Coverage.ObservedQuarantined != 1 {
-		t.Fatalf("expected quarantine recorded for OSV-flagged warm CAS package, got summary=%+v cov=%+v", rec.Summary, rec.Coverage)
-	}
-	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), warmNPMCache, warmCASDir, "ci")
-	if err != nil {
-		t.Fatalf("warm_npm_warm_cas should complete from npm cache and audit unobserved, got %v", err)
-	}
-	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 2 {
-		t.Fatalf("warm_npm_warm_cas after OSV flip must truthfully report unobserved=2, got %+v", rec.Coverage)
+	for _, mode := range []struct {
+		name     string
+		npmCache string
+	}{
+		{"cold_npm_warm_cas", t.TempDir()},
+		{"warm_npm_warm_cas", warmNPMCache},
+	} {
+		rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), mode.npmCache, warmCASDir, "ci")
+		if err == nil {
+			t.Fatalf("%s: expected OSV malware advisory to block npm ci, got coverage=%+v", mode.name, rec.Coverage)
+		}
+		if rec.Summary.UnresolvedQuarantines != 1 || rec.Coverage.ObservedQuarantined != 1 {
+			t.Fatalf("%s: expected quarantine recorded for OSV-flagged package, got summary=%+v cov=%+v", mode.name, rec.Summary, rec.Coverage)
+		}
 	}
 }
 

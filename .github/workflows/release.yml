@@ -6,33 +6,107 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  # Runs the tests with a read-only token, so code under test never holds the
+  # credentials that publish a release.
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+          persist-credentials: false
+      - id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache: false
-      - name: Install syft for CycloneDX SBOM generation
-        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      # go install and the container image build from source and report the
+      # version in cmd/douse/main.go, so a release must not go out until that
+      # version, the tag and a dated CHANGELOG entry agree.
+      - name: Check the tag against main, the source and the changelog
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          release_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! $TAG =~ $release_tag ]]; then
+            echo "::error::$TAG is not a release tag of the form vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::$TAG points at $(git rev-parse HEAD), which is not on main"
+            exit 1
+          fi
+          if ! scripts/release/changelog-entry.sh "$TAG" > /dev/null; then
+            echo "::error::CHANGELOG.md needs a dated entry for $TAG"
+            exit 1
+          fi
+          reported=$(go run ./cmd/douse version)
+          if [ "$reported" != "douse $TAG" ]; then
+            echo "::error::The source reports \"$reported\"; set version in cmd/douse/main.go to $TAG"
+            exit 1
+          fi
       - name: Verify tests and replay suite before releasing
         run: |
           go vet ./...
           go test -race -count=1 ./...
           go run ./cmd/douse replay
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the release and upload its assets
+      id-token: write # sign checksums.txt and the provenance attestation
+      attestations: write # store the provenance attestation
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build only the commit that passed verification
+        env:
+          VERIFIED: ${{ needs.verify.outputs.commit }}
+        run: |
+          head=$(git rev-parse HEAD)
+          if [ "$head" != "$VERIFIED" ]; then
+            echo "::error::The tag moved from $VERIFIED to $head during the release run"
+            exit 1
+          fi
+      - name: Take the release notes from the changelog
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/release/changelog-entry.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache: false
+      - name: Install syft for CycloneDX SBOM generation
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.57.2
+      - name: Install cosign for the checksums.txt signature
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> v2"
-          args: release --clean
+          version: v2.20.5
+          args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Attest build provenance for release artifacts

@@ -31,7 +31,10 @@ const (
 	maxAbbrevDiskPackumentBytes   int64 = 8 << 20
 	maxMetaDiskPackumentBytes     int64 = 32 << 20
 	maxPackHeaderPeekBytes        int64 = 8 << 10
-	packumentCacheSchemaVersion         = 1
+	// packumentMetaSchemaVersion 2 added the versions' install manifests;
+	// entries written before it are refetched.
+	packumentMetaSchemaVersion   = 2
+	packumentAbbrevSchemaVersion = 1
 )
 
 // CachedPackumentVersion is the compact on-disk representation of one version's
@@ -43,6 +46,9 @@ type CachedPackumentVersion struct {
 	Integrity   string `json:"i,omitempty"`
 	Shasum      string `json:"s,omitempty"`
 	PublishedAt int64  `json:"t,omitempty"` // Unix nanoseconds UTC (0 = unknown)
+	// Manifest is the 1-based index in CachedPackumentMeta.Manifests of the
+	// version's install manifest, or 0 when its entry declares none.
+	Manifest int `json:"m,omitempty"`
 }
 
 // CachedPackumentMeta persists stripped security metadata for an anonymous
@@ -60,6 +66,9 @@ type CachedPackumentMeta struct {
 	HasTimeMap     bool                     `json:"has_time_map"`
 	DistTags       map[string]string        `json:"dist_tags,omitempty"`
 	Versions       []CachedPackumentVersion `json:"versions"`
+	// Manifests holds the distinct install manifests of Versions, as the
+	// proxy encodes them.
+	Manifests []json.RawMessage `json:"manifests,omitempty"`
 }
 
 // PackumentDiskHeader holds lightweight envelope metadata peeked from the front
@@ -126,7 +135,7 @@ func (s *Store) PeekPackumentMetaHeader(origin, pkg string, maxUpstreamBytes int
 	if !ok {
 		return PackumentDiskHeader{}, false
 	}
-	if hdr.SchemaVersion != packumentCacheSchemaVersion ||
+	if hdr.SchemaVersion != packumentMetaSchemaVersion ||
 		!strings.EqualFold(hdr.UpstreamOrigin, origin) ||
 		hdr.Package != pkg ||
 		strings.TrimSpace(hdr.ETag) == "" ||
@@ -167,7 +176,7 @@ func (s *Store) GetPackumentMeta(origin, pkg string, maxUpstreamBytes, maxDecomp
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, ErrNotFound
 	}
-	if env.SchemaVersion != packumentCacheSchemaVersion ||
+	if env.SchemaVersion != packumentMetaSchemaVersion ||
 		!strings.EqualFold(env.UpstreamOrigin, origin) ||
 		env.Package != pkg ||
 		strings.TrimSpace(env.ETag) == "" ||
@@ -186,7 +195,7 @@ func (s *Store) GetPackumentMeta(origin, pkg string, maxUpstreamBytes, maxDecomp
 	if err := json.Unmarshal(env.Meta, &entry); err != nil {
 		return nil, ErrNotFound
 	}
-	if entry.SchemaVersion != packumentCacheSchemaVersion ||
+	if entry.SchemaVersion != packumentMetaSchemaVersion ||
 		!strings.EqualFold(entry.UpstreamOrigin, origin) ||
 		entry.Package != pkg ||
 		strings.TrimSpace(entry.ETag) != strings.TrimSpace(env.ETag) ||
@@ -207,7 +216,7 @@ func (s *Store) PutPackumentMeta(entry CachedPackumentMeta) error {
 	if entry.UpstreamOrigin == "" || entry.Package == "" || entry.ETag == "" || entry.UpstreamBytes <= 0 {
 		return nil
 	}
-	entry.SchemaVersion = packumentCacheSchemaVersion
+	entry.SchemaVersion = packumentMetaSchemaVersion
 	if entry.FetchedAt.IsZero() {
 		entry.FetchedAt = time.Now().UTC()
 	}
@@ -219,7 +228,7 @@ func (s *Store) PutPackumentMeta(entry CachedPackumentMeta) error {
 		return nil
 	}
 	env := cachedMetaEnvelope{
-		SchemaVersion:  packumentCacheSchemaVersion,
+		SchemaVersion:  packumentMetaSchemaVersion,
 		UpstreamOrigin: entry.UpstreamOrigin,
 		Package:        entry.Package,
 		ETag:           entry.ETag,
@@ -255,7 +264,7 @@ func (s *Store) PeekPackumentAbbrevHeader(origin, pkg string, maxBodyBytes int64
 	if !ok {
 		return PackumentDiskHeader{}, false
 	}
-	if hdr.SchemaVersion != packumentCacheSchemaVersion ||
+	if hdr.SchemaVersion != packumentAbbrevSchemaVersion ||
 		!strings.EqualFold(hdr.UpstreamOrigin, origin) ||
 		hdr.Package != pkg ||
 		strings.TrimSpace(hdr.ETag) == "" ||
@@ -294,7 +303,7 @@ func (s *Store) GetPackumentAbbrev(origin, pkg string, maxBodyBytes int64) (etag
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return "", "", nil, false
 	}
-	if env.SchemaVersion != packumentCacheSchemaVersion ||
+	if env.SchemaVersion != packumentAbbrevSchemaVersion ||
 		!strings.EqualFold(env.UpstreamOrigin, origin) ||
 		env.Package != pkg ||
 		strings.TrimSpace(env.ETag) == "" ||
@@ -318,7 +327,7 @@ func (s *Store) PutPackumentAbbrev(origin, pkg, etag, contentType string, body [
 		return nil
 	}
 	env := cachedAbbrevEnvelope{
-		SchemaVersion:  packumentCacheSchemaVersion,
+		SchemaVersion:  packumentAbbrevSchemaVersion,
 		UpstreamOrigin: origin,
 		Package:        pkg,
 		ETag:           etag,
