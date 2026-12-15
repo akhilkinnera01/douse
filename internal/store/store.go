@@ -6,6 +6,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/hex"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
+	"github.com/akhilkinnera01/douse/internal/semver"
 )
 
 // ErrNotFound is returned when a requested tarball, fingerprint, approval, or
@@ -1022,7 +1024,7 @@ func (s *Store) GetVersionSHA512(pkg, version string) (string, error) {
 }
 
 // GetPrevFingerprint finds the most recent strictly older previously indexed
-// version of pkg (compareSemver(ver, currentVersion) < 0) excluding any version
+// version of pkg (semver.Compare(ver, currentVersion) < 0) excluding any version
 // marked QUARANTINED or REVOKED in the durable decision ledger.
 func (s *Store) GetPrevFingerprint(pkg, currentVersion string) (*model.Fingerprint, error) {
 	return s.getPrevFingerprint(pkg, currentVersion, false, nil)
@@ -1063,7 +1065,7 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 				continue
 			}
 			// CG-02: Predecessor must be strictly older than currentVersion.
-			if currentVersion != "" && compareSemver(item.version, currentVersion) >= 0 {
+			if currentVersion != "" && semver.Compare(item.version, currentVersion) >= 0 {
 				continue
 			}
 			k := pkgVersionKey(pkg, item.version)
@@ -1091,7 +1093,7 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 	}
 
 	sort.Slice(matches, func(i, j int) bool {
-		return compareSemver(matches[i].version, matches[j].version) > 0
+		return compareVersions(matches[i].version, matches[j].version) > 0
 	})
 
 	for _, m := range matches {
@@ -1268,7 +1270,7 @@ func (s *Store) ListApprovals() ([]model.ApprovalRecord, error) {
 		if out[i].Package != out[j].Package {
 			return out[i].Package < out[j].Package
 		}
-		return out[i].Version < out[j].Version
+		return compareVersions(out[i].Version, out[j].Version) < 0
 	})
 	return out, nil
 }
@@ -1895,67 +1897,8 @@ func pkgVersionKey(pkg, version string) string {
 	return pkg + "@" + version
 }
 
-// compareSemver compares two version strings (major.minor.patch with optional
-// prerelease), returning >0 if a > b, <0 if a < b, and 0 if equal.
-func compareSemver(a, b string) int {
-	aCore, aPre, _ := strings.Cut(strings.TrimPrefix(a, "v"), "-")
-	bCore, bPre, _ := strings.Cut(strings.TrimPrefix(b, "v"), "-")
-
-	aCore, _, _ = strings.Cut(aCore, "+")
-	bCore, _, _ = strings.Cut(bCore, "+")
-
-	aParts := strings.Split(aCore, ".")
-	bParts := strings.Split(bCore, ".")
-	maxLen := len(aParts)
-	if len(bParts) > maxLen {
-		maxLen = len(bParts)
-	}
-
-	for i := range maxLen {
-		var av, bv int
-		var aErr, bErr error
-		if i < len(aParts) {
-			av, aErr = strconv.Atoi(aParts[i])
-		}
-		if i < len(bParts) {
-			bv, bErr = strconv.Atoi(bParts[i])
-		}
-		if aErr != nil || bErr != nil {
-			var as, bs string
-			if i < len(aParts) {
-				as = aParts[i]
-			}
-			if i < len(bParts) {
-				bs = bParts[i]
-			}
-			if as != bs {
-				if as > bs {
-					return 1
-				}
-				return -1
-			}
-			continue
-		}
-		if av != bv {
-			if av > bv {
-				return 1
-			}
-			return -1
-		}
-	}
-
-	// Release version > prerelease version.
-	if aPre == "" && bPre != "" {
-		return 1
-	}
-	if aPre != "" && bPre == "" {
-		return -1
-	}
-	if aPre > bPre {
-		return 1
-	}
-	if aPre < bPre {
-		return -1
-	}
-	return 0
+// compareVersions orders versions by precedence and breaks ties by byte order,
+// so that sorted lists do not depend on map iteration order.
+func compareVersions(a, b string) int {
+	return cmp.Or(semver.Compare(a, b), strings.Compare(a, b))
 }

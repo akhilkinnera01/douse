@@ -2,15 +2,17 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/akhilkinnera01/douse/internal/semver"
 )
 
 // ErrPackumentRewriteLimit indicates that rewriting tarball URLs in a packument
@@ -663,59 +665,26 @@ func newestSafeVersion(pkg string, versions map[string]versionMeta, isQuarantine
 	return candidates[0]
 }
 
-// listPreviousVersions returns strictly older versions from meta.versions in
-// descending semver order (preferring stable releases before prereleases when
-// targetVer is stable), skipping any disallowed versions.
+// listPreviousVersions returns the versions in meta.versions that precede
+// targetVer, best baseline first as semver.Predecessors orders them, skipping
+// any disallowed versions.
 func listPreviousVersions(
 	pkg string,
 	targetVer string,
 	versions map[string]versionMeta,
 	isDisallowed func(pkg, ver, sha512 string) bool,
 ) []versionMeta {
-	targetPre := isPrerelease(targetVer)
-	var stableCandidates []string
-	var preCandidates []string
-
+	all := make([]string, 0, len(versions))
 	for ver := range versions {
-		if ver == targetVer {
-			continue
-		}
-		if compareSemver(ver, targetVer) >= 0 {
-			continue
-		}
+		all = append(all, ver)
+	}
+	ordered := semver.Predecessors(targetVer, all)
+	out := make([]versionMeta, 0, len(ordered))
+	for _, ver := range ordered {
 		if isDisallowed != nil && isDisallowed(pkg, ver, "") {
 			continue
 		}
-		if isPrerelease(ver) {
-			preCandidates = append(preCandidates, ver)
-		} else {
-			stableCandidates = append(stableCandidates, ver)
-		}
-	}
-
-	sort.Slice(stableCandidates, func(i, j int) bool {
-		return compareSemver(stableCandidates[i], stableCandidates[j]) > 0
-	})
-	sort.Slice(preCandidates, func(i, j int) bool {
-		return compareSemver(preCandidates[i], preCandidates[j]) > 0
-	})
-
-	var ordered []string
-	if !targetPre {
-		ordered = append(ordered, stableCandidates...)
-		ordered = append(ordered, preCandidates...)
-	} else {
-		ordered = append(stableCandidates, preCandidates...)
-		sort.Slice(ordered, func(i, j int) bool {
-			return compareSemver(ordered[i], ordered[j]) > 0
-		})
-	}
-
-	out := make([]versionMeta, 0, len(ordered))
-	for _, ver := range ordered {
-		if vm, ok := versions[ver]; ok {
-			out = append(out, vm)
-		}
+		out = append(out, versions[ver])
 	}
 	return out
 }
@@ -745,84 +714,24 @@ func buildProxyTarballURL(baseURL, pkg, filename string) string {
 	return fmt.Sprintf("%s/%s/-/%s", base, pkg, filename)
 }
 
+// compareVersionPreference orders the candidates to replace a quarantined
+// dist-tags.latest: stable versions above prereleases and both above invalid
+// strings, then by precedence, with byte order breaking ties so that the
+// choice is deterministic.
 func compareVersionPreference(a, b string) int {
-	aPre := isPrerelease(a)
-	bPre := isPrerelease(b)
-	if aPre != bPre {
-		if !aPre {
-			return 1
-		}
-		return -1
-	}
-	return compareSemver(a, b)
+	return cmp.Or(
+		cmp.Compare(preferenceRank(a), preferenceRank(b)),
+		semver.Compare(a, b),
+		strings.Compare(a, b),
+	)
 }
 
-func isPrerelease(v string) bool {
-	core, _, _ := strings.Cut(strings.TrimPrefix(v, "v"), "+")
-	_, pre, hasPre := strings.Cut(core, "-")
-	return hasPre && pre != ""
-}
-
-// compareSemver compares two semver-like version strings, returning >0 if a > b,
-// <0 if a < b, and 0 if equal.
-func compareSemver(a, b string) int {
-	aCore, aPre, _ := strings.Cut(strings.TrimPrefix(a, "v"), "-")
-	bCore, bPre, _ := strings.Cut(strings.TrimPrefix(b, "v"), "-")
-
-	aCore, _, _ = strings.Cut(aCore, "+")
-	bCore, _, _ = strings.Cut(bCore, "+")
-
-	aParts := strings.Split(aCore, ".")
-	bParts := strings.Split(bCore, ".")
-	maxLen := len(aParts)
-	if len(bParts) > maxLen {
-		maxLen = len(bParts)
-	}
-
-	for i := range maxLen {
-		var av, bv int
-		var aErr, bErr error
-		if i < len(aParts) {
-			av, aErr = strconv.Atoi(aParts[i])
-		}
-		if i < len(bParts) {
-			bv, bErr = strconv.Atoi(bParts[i])
-		}
-		if aErr != nil || bErr != nil {
-			var as, bs string
-			if i < len(aParts) {
-				as = aParts[i]
-			}
-			if i < len(bParts) {
-				bs = bParts[i]
-			}
-			if as != bs {
-				if as > bs {
-					return 1
-				}
-				return -1
-			}
-			continue
-		}
-		if av != bv {
-			if av > bv {
-				return 1
-			}
-			return -1
-		}
-	}
-
-	if aPre == "" && bPre != "" {
+func preferenceRank(v string) int {
+	switch {
+	case semver.IsStable(v):
+		return 2
+	case semver.IsPrerelease(v):
 		return 1
-	}
-	if aPre != "" && bPre == "" {
-		return -1
-	}
-	if aPre > bPre {
-		return 1
-	}
-	if aPre < bPre {
-		return -1
 	}
 	return 0
 }
