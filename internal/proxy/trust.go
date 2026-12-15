@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/mcpdiff"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
+	"github.com/akhilkinnera01/douse/internal/semver"
 	"github.com/akhilkinnera01/douse/internal/store"
 	"github.com/akhilkinnera01/douse/internal/tarball"
 )
@@ -377,6 +379,17 @@ func (s *Server) recordCandidate(rec model.DecisionRecord, ifAbsent bool) error 
 	return nil
 }
 
+// approvesBaseline reports whether an approval lets pkg@version, recorded
+// with digest sha512Hex, serve as a baseline: a local approval that has not
+// expired and names that digest, or any digest for a record that names none,
+// or a project approval of that exact digest.
+func (s *Server) approvesBaseline(pkg, version, sha512Hex string) bool {
+	if app, err := s.cfg.Store.GetApproval(pkg, version); err == nil && app != nil && !app.IsExpired(time.Now()) && (sha512Hex == "" || app.SHA512 == sha512Hex) {
+		return true
+	}
+	return sha512Hex != "" && s.approvals.ApprovesProject(pkg, version, sha512Hex)
+}
+
 // isDisallowedBaseline reports whether pkg@version may not serve as a
 // baseline: it is quarantined, blocked or revoked, or it was only allowed with
 // a warning and has no SHA-512 approval.
@@ -388,10 +401,8 @@ func (s *Server) isDisallowedBaseline(p, v, h string) bool {
 		if rec.State == model.TrustRevoked || rec.State == model.TrustWarned {
 			// WARNED versions are never allowed to act as a trusted baseline
 			// unless explicitly approved via SHA-512 override.
-			if rec.State == model.TrustWarned {
-				if app, appErr := s.cfg.Store.GetApproval(p, v); appErr == nil && app != nil && !app.IsExpired(time.Now()) && (rec.SHA512 == "" || app.SHA512 == rec.SHA512) {
-					return false
-				}
+			if rec.State == model.TrustWarned && s.approvesBaseline(p, v, rec.SHA512) {
+				return false
 			}
 			return true
 		}
@@ -430,7 +441,7 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 	}
 	var aged []string
 	for ver, vm := range meta.versions {
-		if ver == targetVer || compareSemver(ver, targetVer) >= 0 {
+		if ver == targetVer || semver.Compare(ver, targetVer) >= 0 {
 			continue
 		}
 		if publishedOutsideWindow(vm.publishedAt) ||
@@ -438,7 +449,7 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 			aged = append(aged, ver)
 		}
 	}
-	slices.SortFunc(aged, func(a, b string) int { return compareSemver(b, a) })
+	slices.SortFunc(aged, func(a, b string) int { return cmp.Or(semver.Compare(b, a), strings.Compare(a, b)) })
 	looked := 0
 	for _, ver := range aged {
 		if s.isDisallowedBaseline(pkg, ver, "") {
@@ -482,8 +493,7 @@ func (s *Server) loadTrustedCachedFingerprint(pkg, version string, publishedAt t
 	src := "cached_admitted"
 	if rec.State == model.TrustApproved {
 		// Re-check that approval has not expired or been revoked.
-		approval, appErr := s.cfg.Store.GetApproval(pkg, version)
-		if appErr != nil || approval == nil || approval.IsExpired(time.Now()) || (rec.SHA512 != "" && approval.SHA512 != rec.SHA512) {
+		if !s.approvesBaseline(pkg, version, rec.SHA512) {
 			return nil, "", false
 		}
 		src = "cached_approved"
@@ -681,7 +691,7 @@ func (s *Server) fetchPredecessorFingerprint(
 			fp.AuthGated = true
 		}
 		_ = s.cfg.Store.PutFingerprint(fp)
-		// Mark OBSERVED only — inspecting a tarball never grants baseline trust.
+		// Mark OBSERVED only: inspecting a tarball never grants baseline trust.
 		_ = s.recordCandidate(model.DecisionRecord{
 			Package: pkg,
 			Version: prevMeta.version,
@@ -746,21 +756,22 @@ func (s *Server) verifyPredecessorTrust(
 	}
 
 	// 1. Explicit SHA-512 approval promotes predecessor directly to APPROVED.
-	if approval, err := s.cfg.Store.GetApproval(pkg, fp.Version); err == nil && approval != nil {
-		if !approval.IsExpired(time.Now()) && approval.SHA512 == fp.SHA512 &&
-			(approval.Version == "" || approval.Version == fp.Version) {
-			if err := s.recordCandidate(model.DecisionRecord{
-				Package:        pkg,
-				Version:        fp.Version,
-				SHA512:         fp.SHA512,
-				State:          model.TrustApproved,
-				BaselineSource: "cached_approved",
-				Reason:         "approved predecessor via SHA-512 override",
-			}, false); err != nil {
-				return false, false, "", err
-			}
-			return true, false, "cached_approved", nil
+	if approval := s.approvals.Covering(pkg, fp.Version, fp.SHA512); approval != nil {
+		reason := "approved predecessor via SHA-512 override"
+		if approval.Source != "" {
+			reason += " from project approvals in " + approval.Source
 		}
+		if err := s.recordCandidate(model.DecisionRecord{
+			Package:        pkg,
+			Version:        fp.Version,
+			SHA512:         fp.SHA512,
+			State:          model.TrustApproved,
+			BaselineSource: "cached_approved",
+			Reason:         reason,
+		}, false); err != nil {
+			return false, false, "", err
+		}
+		return true, false, "cached_approved", nil
 	}
 
 	// 2. Lockfile TOFU seed matching exact SHA-512 (populated via `douse seed --lockfile`).
@@ -999,7 +1010,7 @@ func publishedOutsideWindow(publishedAt time.Time) bool {
 
 func hasStrictlyOlderVersion(versions map[string]versionMeta, target string) bool {
 	for _, vm := range versions {
-		if compareSemver(vm.version, target) < 0 {
+		if semver.Compare(vm.version, target) < 0 {
 			return true
 		}
 	}
@@ -1075,7 +1086,7 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 		if w != nil && len(w.versions) > 0 && publishedOutsideWindow(anchorMeta.publishedAt) {
 			first := true
 			for version := range w.versions {
-				if compareSemver(version, anchorMeta.version) < 0 {
+				if semver.Compare(version, anchorMeta.version) < 0 {
 					first = false
 					break
 				}
@@ -1097,14 +1108,12 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 		if _, _, ok := s.loadTrustedCachedFingerprint(w.pkg, anchorMeta.version, anchorMeta.publishedAt); ok {
 			return "", nil
 		}
-		if approval, appErr := s.cfg.Store.GetApproval(w.pkg, anchorMeta.version); appErr == nil && approval != nil &&
-			!approval.IsExpired(time.Now()) && approval.SHA512 == anchor.SHA512 &&
-			(approval.Version == "" || approval.Version == anchorMeta.version) {
+		if s.approvals.Approves(w.pkg, anchorMeta.version, anchor.SHA512) {
 			return "", nil
 		}
 		var older []versionMeta
 		for _, vm := range w.versions {
-			if compareSemver(vm.version, anchorMeta.version) < 0 {
+			if semver.Compare(vm.version, anchorMeta.version) < 0 {
 				older = append(older, vm)
 			}
 		}
@@ -1112,7 +1121,9 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 			// Aged first release of a native-binary package can anchor on age alone.
 			return "", nil
 		}
-		slices.SortFunc(older, func(a, b versionMeta) int { return compareSemver(b.version, a.version) })
+		slices.SortFunc(older, func(a, b versionMeta) int {
+			return cmp.Or(semver.Compare(b.version, a.version), strings.Compare(a.version, b.version))
+		})
 		// Check the earliest published release FIRST (fail-fast against multi-copy
 		// binary injection like sameelf3 where 0.9.0 was binary-free) along with
 		// immediate predecessor(s). For pure OS+CPU platform-binary packages, check
@@ -1127,7 +1138,7 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 			// alpha-to-stable promotions.
 			earliest := older[len(older)-1]
 			for idx := len(older) - 1; idx >= 0; idx-- {
-				if !strings.Contains(older[idx].version, "-") && publishedOutsideWindow(older[idx].publishedAt) {
+				if semver.IsStable(older[idx].version) && publishedOutsideWindow(older[idx].publishedAt) {
 					earliest = older[idx]
 					break
 				}
@@ -1273,13 +1284,13 @@ func (s *Server) findWarnedFlowBaseline(pkg, targetVer string, meta *packumentMe
 		if rec.Package != pkg || rec.State != model.TrustWarned || rec.HasMalwareAdvisory() {
 			continue
 		}
-		if rec.Version == "" || rec.Version == targetVer || compareSemver(rec.Version, targetVer) >= 0 {
+		if rec.Version == "" || rec.Version == targetVer || semver.Compare(rec.Version, targetVer) >= 0 {
 			continue
 		}
 		if s.isVersionQuarantined(pkg, rec.Version, rec.SHA512) || s.cfg.Engine.IsBlocked(pkg, rec.Version) {
 			continue
 		}
-		if bestRec == nil || compareSemver(rec.Version, bestRec.Version) > 0 {
+		if bestRec == nil || semver.Compare(rec.Version, bestRec.Version) > 0 {
 			bestRec = rec
 		}
 	}

@@ -25,7 +25,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	lockfilePath := fs.String("lockfile", "package-lock.json", "path to package-lock.json to monitor")
+	lockfilePath := fs.String("lockfile", "", "lockfile to monitor: package-lock.json or pnpm-lock.yaml (default package-lock.json, or pnpm-lock.yaml when only that exists)")
 	enableOSV := fs.Bool("osv", true, "query OSV /v1/querybatch for newly disclosed malware (MAL-*) and CVE advisories")
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	osvTimeout := fs.Duration("osv-timeout", 15*time.Second, "per-request timeout for OSV batch and hydration queries")
@@ -41,10 +41,13 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 		return operationalExitError(err)
 	}
 	if len(pos) > 1 {
-		return operationalExitError(errors.New("usage: douse scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]"))
+		return operationalExitError(errors.New("usage: douse scan [--lockfile package-lock.json|pnpm-lock.yaml] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]"))
 	}
 	if len(pos) == 1 && strings.TrimSpace(pos[0]) != "" {
 		*lockfilePath = strings.TrimSpace(pos[0])
+	}
+	if strings.TrimSpace(*lockfilePath) == "" {
+		*lockfilePath = defaultProjectLockfile(".")
 	}
 
 	explicitDataDir := false
@@ -82,7 +85,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return operationalExitError(fmt.Errorf("read lockfile %s: %w", *lockfilePath, err))
 	}
-	lf, err := lockdiff.ParseLockfile(raw)
+	lf, err := lockdiff.ParseNamedLockfile(*lockfilePath, raw)
 	if err != nil {
 		return operationalExitError(fmt.Errorf("parse lockfile %s: %w", *lockfilePath, err))
 	}

@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Reproducible, strictly air-gapped Docker benchmark harness for douse vs GuardDog 3.2.0.
-# Zero malware touches the host filesystem; ephemeral Docker volume and evaluator image are
-# destroyed automatically on exit.
+# Decrypted samples stay in an ephemeral Docker volume and are never executed; the volume and
+# the evaluator image are destroyed automatically on exit.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -22,7 +22,7 @@ docker build -t douse:local "${REPO_ROOT}"
 echo "[2/4] Building hardened evaluator image (${IMG_NAME}, zero Node/npm)..."
 docker build -t "${IMG_NAME}" "${SCRIPT_DIR}"
 
-echo "[3/4] Stage A — Fetching pinned corpus into ephemeral Docker volume (${VOL_NAME})..."
+echo "[3/4] Stage A: Fetching pinned corpus into ephemeral Docker volume (${VOL_NAME})..."
 docker volume create "${VOL_NAME}" >/dev/null
 docker run --rm \
   --cap-drop=ALL \
@@ -33,7 +33,7 @@ docker run --rm \
   "${IMG_NAME}" \
   python3 /bench/fetch_corpus.py
 
-echo "[4/4] Stage B — Running air-gapped evaluation (--network=none --read-only)..."
+echo "[4/4] Stage B: Running air-gapped evaluation (--network=none --read-only)..."
 docker run --rm \
   --network=none \
   --read-only \

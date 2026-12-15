@@ -6,6 +6,12 @@ before:
   hooks:
     - go vet ./...
 
+# Snapshot builds get release names (douse_1.2.0_linux_amd64.tar.gz rather
+# than douse_1.2.0-SNAPSHOT-<commit>_linux_amd64.tar.gz), so release
+# validation can run the install scripts against the names they download.
+snapshot:
+  version_template: "{{ .Version }}"
+
 builds:
   - id: douse
     main: ./cmd/douse
@@ -14,8 +20,9 @@ builds:
       - CGO_ENABLED=0
     flags:
       - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Tag }}
     goos:
       - linux
       - darwin
@@ -26,6 +33,9 @@ builds:
     ignore:
       - goos: windows
         goarch: arm64
+    hooks:
+      post:
+        - cmd: sh scripts/release/check-binary.sh "{{ .Path }}" "{{ .Os }}" "{{ .Arch }}" "{{ .Tag }}" "{{ .IsGitDirty }}"
 
 archives:
   - id: default
@@ -36,14 +46,103 @@ archives:
         formats:
           - zip
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # Fixed owners, modes and commit-time mtimes keep the archives byte for
+    # byte reproducible from the tagged commit, whoever builds them.
+    builds_info:
+      owner: root
+      group: root
+      mtime: "{{ .CommitDate }}"
     files:
-      - LICENSE
-      - README.md
-      - CHANGELOG.md
+      - src: LICENSE
+        info: &file_info
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        info: *file_info
+      - src: README.md
+        info: *file_info
+      - src: CHANGELOG.md
+        info: *file_info
+
+# Each release carries the install scripts next to the archives.
+release:
+  extra_files:
+    - glob: scripts/install/install.sh
+    - glob: scripts/install/install.ps1
+
+# Package manager manifests. Every release writes them to dist/, but they are
+# not published (skip_upload) until the tap repository and the winget-pkgs
+# fork exist; docs/INSTALL.md lists what turning them on takes.
+homebrew_casks:
+  - name: douse
+    description: Differential supply-chain security gate for npm packages
+    homepage: https://github.com/akhilkinnera01/douse
+    repository:
+      owner: akhilkinnera01
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    skip_upload: "true"
+    # The release binaries are not notarized, so clear the quarantine flag
+    # that macOS puts on downloads, or Gatekeeper refuses to run douse.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/douse"]
+          end
+
+winget:
+  - name: douse
+    package_identifier: AkhilKinnera.Douse
+    publisher: Akhil Kinnera
+    publisher_url: https://github.com/akhilkinnera01
+    short_description: Differential supply-chain security gate for npm packages
+    homepage: https://github.com/akhilkinnera01/douse
+    license: Apache-2.0
+    license_url: https://github.com/akhilkinnera01/douse/blob/main/LICENSE
+    release_notes_url: "https://github.com/akhilkinnera01/douse/releases/tag/{{ .Tag }}"
+    tags:
+      - npm
+      - security
+      - supply-chain
+    skip_upload: "true"
+    repository:
+      owner: akhilkinnera01
+      name: winget-pkgs
+      branch: "douse-{{ .Version }}"
+      token: "{{ .Env.WINGET_GITHUB_TOKEN }}"
+      pull_request:
+        enabled: true
+        base:
+          owner: microsoft
+          name: winget-pkgs
+          branch: master
 
 checksum:
+  # The install scripts are listed too, so they can be checked before they run
+  # (docs/INSTALL.md).
+  extra_files:
+    - glob: scripts/install/install.sh
+    - glob: scripts/install/install.ps1
   name_template: "checksums.txt"
   algorithm: sha256
+
+# Keyless cosign signature for checksums.txt, which covers every archive and
+# SBOM. In the release workflow cosign signs with a short-lived certificate for
+# the workflow's GitHub OIDC identity and records the signature in the public
+# Rekor log. README.md shows how to verify it.
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "--yes"
+      - "${artifact}"
 
 sboms:
   - artifacts: archive
@@ -51,10 +150,13 @@ sboms:
     documents:
       - "{{ .ArtifactName }}.cdx.json"
 
+# Releases publish the tag's CHANGELOG.md entry as their notes
+# (--release-notes in release.yml). This commit list is only the fallback for a
+# run without that flag. Do not set disable: true, which also drops the notes
+# passed with --release-notes.
 changelog:
+  use: git
   sort: asc
   filters:
     exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
+      - "^Merge "

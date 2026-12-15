@@ -1,0 +1,3088 @@
+{
+  "kind": "douse-pilot-record",
+  "schema": 1,
+  "rehearsal": true,
+  "label": "public-app",
+  "created": "2026-12-14T17:31:12.148Z",
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "cpus": 4,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "memory_gib": 15.7,
+    "node": "v22.23.5",
+    "npm": "10.9.9",
+    "pnpm": null,
+    "douse": "douse v1.2.0",
+    "douse_sha256": "2136f669b9dfa27d197646a9ce65e2a6d7cfb10b65398f845dee7c05c7f6543e",
+    "ci": null
+  },
+  "project": {
+    "package_manager": "npm",
+    "declared_package_manager": "npm",
+    "lockfile": "package-lock.json",
+    "workspaces": 0,
+    "npmrc": {
+      "project_file": true,
+      "scoped_registries": 0,
+      "private_scoped_registries": 0,
+      "default_registry": {
+        "project": null,
+        "user": null,
+        "env": null
+      },
+      "auth_entries": 0
+    },
+    "lockfile_version": 3,
+    "packages": 172,
+    "links": 0,
+    "resolved_origins": {
+      "public": 172
+    },
+    "commit": "ef84aa1d1e80ba475d0b67945a79621fe7c6ce37"
+  },
+  "settings": {
+    "install": "npm ci",
+    "add": "npm install --save-exact is-number@7.0.0",
+    "check": null,
+    "scripts": "ignored",
+    "npm_audit_and_fund": "off",
+    "douse_mode": "run",
+    "douse_args": [
+      "--osv=false"
+    ],
+    "start_args": null,
+    "start_upstream": null,
+    "start_scope_routed": false,
+    "start_auth_routed": false,
+    "douse_data_dir": "temporary",
+    "seed": false,
+    "scope_data_dir": null,
+    "repeat": 3,
+    "phases": [
+      "baseline-cold",
+      "baseline-warm",
+      "douse-cold",
+      "douse-warm",
+      "douse-ci",
+      "baseline-add",
+      "douse-add",
+      "add-churn",
+      "add-ci",
+      "remove"
+    ]
+  },
+  "trials": [
+    {
+      "trial": 1,
+      "phases": [
+        {
+          "name": "baseline-cold",
+          "douse": false,
+          "cache": "cold",
+          "checkout": "fresh",
+          "exit_code": 0,
+          "install_ms": 2578.9,
+          "requests": {
+            "total": 147,
+            "by_origin": {
+              "public/tarball": 147
+            },
+            "by_status": {
+              "200": 147
+            },
+            "by_cache": {
+              "miss": 147
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 0
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 147,
+              "loopback_keys": 0,
+              "scanned_bytes": 101216
+            }
+          }
+        },
+        {
+          "name": "baseline-warm",
+          "douse": false,
+          "cache": "warm",
+          "checkout": "fresh",
+          "exit_code": 0,
+          "install_ms": 1572.2,
+          "requests": {
+            "total": 0,
+            "by_origin": {},
+            "by_status": {},
+            "by_cache": {},
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 144
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 147,
+              "loopback_keys": 0,
+              "scanned_bytes": 101216
+            }
+          }
+        },
+        {
+          "name": "douse-cold",
+          "douse": true,
+          "cache": "cold",
+          "checkout": "fresh",
+          "douse_data": "cold",
+          "exit_code": 1,
+          "install_ms": 7092.2,
+          "requests": {
+            "total": 147,
+            "by_origin": {
+              "douse/tarball": 147
+            },
+            "by_status": {
+              "200": 146,
+              "403": 1
+            },
+            "by_cache": {
+              "miss": 146,
+              "skip": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 0
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 147,
+              "cache_hits": 0,
+              "fast_lane_allows": 143,
+              "warns": 3,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 316,
+              "singleflight_shared": 3,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 147,
+            "observed": {
+              "observed_evaluated_fresh": 143,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 147
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 143,
+              "observed_evaluated_fresh": 143,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 7077.294,
+              "config_probe_ms": 122.053,
+              "proxy_startup_ms": 2.662,
+              "child_command_ms": 6951.514,
+              "proxy_shutdown_ms": 0.14,
+              "lockfile_normalize_ms": 0.459,
+              "coverage_audit_ms": 0.031
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [
+              {
+                "package": "eslint-scope",
+                "version": "9.1.0",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @types/esrecurse, @types/estree",
+                "prev_version": "9.0.0",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/node",
+                "version": "0.16.8",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.16.7",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/core",
+                "version": "0.19.2",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.19.1",
+                "osv_status": "disabled"
+              }
+            ],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 147,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 146,
+              "loopback_keys": 146,
+              "scanned_bytes": 77552
+            }
+          }
+        },
+        {
+          "name": "douse-warm",
+          "douse": true,
+          "cache": "warm",
+          "checkout": "fresh",
+          "douse_data": "warm",
+          "exit_code": 1,
+          "install_ms": 2062.1,
+          "requests": {
+            "total": 1,
+            "by_origin": {
+              "douse/tarball": 1
+            },
+            "by_status": {
+              "403": 1
+            },
+            "by_cache": {
+              "skip": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 143
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 1,
+              "cache_hits": 0,
+              "fast_lane_allows": 0,
+              "warns": 0,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 1,
+              "singleflight_shared": 0,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 1,
+            "observed": {
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 1
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 0,
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 2054.157,
+              "config_probe_ms": 174.68,
+              "proxy_startup_ms": 9.158,
+              "child_command_ms": 1869.227,
+              "proxy_shutdown_ms": 0.204,
+              "lockfile_normalize_ms": 0.379,
+              "coverage_audit_ms": 0.049
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 1,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 146,
+              "loopback_keys": 146,
+              "scanned_bytes": 77552
+            }
+          }
+        },
+        {
+          "name": "douse-ci",
+          "douse": true,
+          "cache": "cold",
+          "checkout": "fresh",
+          "douse_data": "warm",
+          "exit_code": 1,
+          "install_ms": 2796.6,
+          "requests": {
+            "total": 147,
+            "by_origin": {
+              "douse/tarball": 147
+            },
+            "by_status": {
+              "200": 146,
+              "403": 1
+            },
+            "by_cache": {
+              "miss": 146,
+              "skip": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 0
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 147,
+              "cache_hits": 146,
+              "fast_lane_allows": 143,
+              "warns": 3,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 1,
+              "singleflight_shared": 0,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 147,
+            "observed": {
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 143,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 147
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 143,
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 143,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 2786.325,
+              "config_probe_ms": 178.589,
+              "proxy_startup_ms": 12.614,
+              "child_command_ms": 2594.159,
+              "proxy_shutdown_ms": 0.217,
+              "lockfile_normalize_ms": 0.376,
+              "coverage_audit_ms": 0.037
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [
+              {
+                "package": "eslint-scope",
+                "version": "9.1.0",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @types/esrecurse, @types/estree",
+                "prev_version": "9.0.0",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/node",
+                "version": "0.16.8",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.16.7",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/core",
+                "version": "0.19.2",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.19.1",
+                "osv_status": "disabled"
+              }
+            ],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 147,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 146,
+              "loopback_keys": 146,
+              "scanned_bytes": 77552
+            }
+          }
+        },
+        {
+          "name": "baseline-add",
+          "douse": false,
+          "cache": "warm",
+          "checkout": "fresh",
+          "exit_code": 0,
+          "install_ms": 1715.2,
+          "requests": {
+            "total": 2,
+            "by_origin": {
+              "public/metadata": 1,
+              "public/tarball": 1
+            },
+            "by_status": {
+              "200": 2
+            },
+            "by_cache": {
+              "miss": 2
+            },
+            "tarball_cache_attempts": 148,
+            "tarballs_from_npm_cache": 144
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 10,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": false,
+            "modified": 2,
+            "untracked": 0,
+            "lockfile_changed": true,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": true,
+            "diff": {
+              "added": 1,
+              "removed": 0,
+              "version_changed": 0,
+              "integrity_changed": 0,
+              "resolved_changed": 0,
+              "other_changed": 11,
+              "resolved_origins_after_changes": {
+                "public": 11
+              },
+              "identical": false
+            }
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 149,
+              "loopback_keys": 0,
+              "scanned_bytes": 102585
+            }
+          }
+        },
+        {
+          "name": "douse-add",
+          "douse": true,
+          "cache": "warm",
+          "checkout": "fresh",
+          "douse_data": "warm",
+          "exit_code": 1,
+          "install_ms": 1975.8,
+          "requests": {
+            "total": 3,
+            "by_origin": {
+              "douse/metadata": 1,
+              "douse/tarball": 2
+            },
+            "by_status": {
+              "200": 2,
+              "403": 1
+            },
+            "by_cache": {
+              "miss": 2,
+              "skip": 1
+            },
+            "tarball_cache_attempts": 148,
+            "tarballs_from_npm_cache": 143
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 3,
+              "cache_hits": 0,
+              "fast_lane_allows": 1,
+              "warns": 0,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 3,
+              "singleflight_shared": 0,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 2,
+            "observed": {
+              "observed_evaluated_fresh": 1,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 2
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 1,
+              "observed_evaluated_fresh": 1,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 1968.424,
+              "config_probe_ms": 168.498,
+              "proxy_startup_ms": 17.413,
+              "child_command_ms": 1781.562,
+              "proxy_shutdown_ms": 0.083,
+              "lockfile_normalize_ms": 0.545,
+              "coverage_audit_ms": 0.034
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 3,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false,
+            "versus_other_add": {
+              "added": 0,
+              "removed": 1,
+              "version_changed": 0,
+              "integrity_changed": 0,
+              "resolved_changed": 0,
+              "other_changed": 11,
+              "resolved_origins_after_changes": {
+                "public": 10
+              },
+              "identical": false
+            }
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 148,
+              "loopback_keys": 148,
+              "scanned_bytes": 78612
+            }
+          }
+        },
+        {
+          "name": "add-churn",
+          "douse": false,
+          "skipped": "douse-add did not succeed"
+        },
+        {
+          "name": "add-ci",
+          "douse": false,
+          "skipped": "douse-add did not succeed"
+        },
+        {
+          "name": "remove",
+          "douse": false,
+          "cache": "warm",
+          "checkout": "reused from douse-warm",
+          "exit_code": 0,
+          "install_ms": 1595.7,
+          "requests": {
+            "total": 1,
+            "by_origin": {
+              "public/tarball": 1
+            },
+            "by_status": {
+              "200": 1
+            },
+            "by_cache": {
+              "miss": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 143
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 149,
+              "loopback_keys": 148,
+              "scanned_bytes": 79278
+            }
+          }
+        }
+      ],
+      "data_dir": {
+        "exists": true,
+        "bytes": 25009171,
+        "files": 609,
+        "entries": {
+          "audit.jsonl": {
+            "bytes": 234456,
+            "files": 1
+          },
+          "audit.jsonl.lock": {
+            "bytes": 0,
+            "files": 1
+          },
+          "decisions.json": {
+            "bytes": 121887,
+            "files": 1
+          },
+          "decisions.json.lock": {
+            "bytes": 0,
+            "files": 1
+          },
+          "fingerprints": {
+            "bytes": 990868,
+            "files": 318
+          },
+          "latest_index.json": {
+            "bytes": 48440,
+            "files": 1
+          },
+          "latest_index.json.lock": {
+            "bytes": 0,
+            "files": 1
+          },
+          "packuments": {
+            "bytes": 1557642,
+            "files": 141
+          },
+          "tarballs": {
+            "bytes": 22055878,
+            "files": 144
+          }
+        }
+      }
+    },
+    {
+      "trial": 2,
+      "phases": [
+        {
+          "name": "baseline-cold",
+          "douse": false,
+          "cache": "cold",
+          "checkout": "fresh",
+          "exit_code": 0,
+          "install_ms": 2450.7,
+          "requests": {
+            "total": 147,
+            "by_origin": {
+              "public/tarball": 147
+            },
+            "by_status": {
+              "200": 147
+            },
+            "by_cache": {
+              "miss": 147
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 0
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 147,
+              "loopback_keys": 0,
+              "scanned_bytes": 101216
+            }
+          }
+        },
+        {
+          "name": "baseline-warm",
+          "douse": false,
+          "cache": "warm",
+          "checkout": "fresh",
+          "exit_code": 0,
+          "install_ms": 1642.4,
+          "requests": {
+            "total": 0,
+            "by_origin": {},
+            "by_status": {},
+            "by_cache": {},
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 144
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 147,
+              "loopback_keys": 0,
+              "scanned_bytes": 101216
+            }
+          }
+        },
+        {
+          "name": "douse-cold",
+          "douse": true,
+          "cache": "cold",
+          "checkout": "fresh",
+          "douse_data": "cold",
+          "exit_code": 1,
+          "install_ms": 7357.2,
+          "requests": {
+            "total": 147,
+            "by_origin": {
+              "douse/tarball": 147
+            },
+            "by_status": {
+              "200": 146,
+              "403": 1
+            },
+            "by_cache": {
+              "miss": 146,
+              "skip": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 0
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 147,
+              "cache_hits": 0,
+              "fast_lane_allows": 143,
+              "warns": 3,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 316,
+              "singleflight_shared": 3,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 147,
+            "observed": {
+              "observed_evaluated_fresh": 143,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 147
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 143,
+              "observed_evaluated_fresh": 143,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 7339.676,
+              "config_probe_ms": 157.07,
+              "proxy_startup_ms": 0.623,
+              "child_command_ms": 7181.099,
+              "proxy_shutdown_ms": 0.071,
+              "lockfile_normalize_ms": 0.389,
+              "coverage_audit_ms": 0.03
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [
+              {
+                "package": "eslint-scope",
+                "version": "9.1.0",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @types/esrecurse, @types/estree",
+                "prev_version": "9.0.0",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/node",
+                "version": "0.16.8",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.16.7",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/core",
+                "version": "0.19.2",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.19.1",
+                "osv_status": "disabled"
+              }
+            ],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 147,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 146,
+              "loopback_keys": 146,
+              "scanned_bytes": 77552
+            }
+          }
+        },
+        {
+          "name": "douse-warm",
+          "douse": true,
+          "cache": "warm",
+          "checkout": "fresh",
+          "douse_data": "warm",
+          "exit_code": 1,
+          "install_ms": 2097,
+          "requests": {
+            "total": 1,
+            "by_origin": {
+              "douse/tarball": 1
+            },
+            "by_status": {
+              "403": 1
+            },
+            "by_cache": {
+              "skip": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 143
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 1,
+              "cache_hits": 0,
+              "fast_lane_allows": 0,
+              "warns": 0,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 1,
+              "singleflight_shared": 0,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 1,
+            "observed": {
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 1
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 0,
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 2088.046,
+              "config_probe_ms": 153.265,
+              "proxy_startup_ms": 13.58,
+              "child_command_ms": 1920.167,
+              "proxy_shutdown_ms": 0.107,
+              "lockfile_normalize_ms": 0.445,
+              "coverage_audit_ms": 0.052
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 1,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 146,
+              "loopback_keys": 146,
+              "scanned_bytes": 77552
+            }
+          }
+        },
+        {
+          "name": "douse-ci",
+          "douse": true,
+          "cache": "cold",
+          "checkout": "fresh",
+          "douse_data": "warm",
+          "exit_code": 1,
+          "install_ms": 2820.9,
+          "requests": {
+            "total": 147,
+            "by_origin": {
+              "douse/tarball": 147
+            },
+            "by_status": {
+              "200": 146,
+              "403": 1
+            },
+            "by_cache": {
+              "miss": 146,
+              "skip": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 0
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 147,
+              "cache_hits": 146,
+              "fast_lane_allows": 143,
+              "warns": 3,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 1,
+              "singleflight_shared": 0,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 147,
+            "observed": {
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 143,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 147
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 143,
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 143,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 2812.386,
+              "config_probe_ms": 179.427,
+              "proxy_startup_ms": 11.323,
+              "child_command_ms": 2620.755,
+              "proxy_shutdown_ms": 0.075,
+              "lockfile_normalize_ms": 0.49,
+              "coverage_audit_ms": 0.036
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [
+              {
+                "package": "eslint-scope",
+                "version": "9.1.0",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @types/esrecurse, @types/estree",
+                "prev_version": "9.0.0",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/node",
+                "version": "0.16.8",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.16.7",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/core",
+                "version": "0.19.2",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.19.1",
+                "osv_status": "disabled"
+              }
+            ],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 147,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 146,
+              "loopback_keys": 146,
+              "scanned_bytes": 77552
+            }
+          }
+        },
+        {
+          "name": "baseline-add",
+          "douse": false,
+          "cache": "warm",
+          "checkout": "fresh",
+          "exit_code": 0,
+          "install_ms": 2343.9,
+          "requests": {
+            "total": 2,
+            "by_origin": {
+              "public/metadata": 1,
+              "public/tarball": 1
+            },
+            "by_status": {
+              "200": 2
+            },
+            "by_cache": {
+              "miss": 2
+            },
+            "tarball_cache_attempts": 148,
+            "tarballs_from_npm_cache": 144
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 10,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": false,
+            "modified": 2,
+            "untracked": 0,
+            "lockfile_changed": true,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": true,
+            "diff": {
+              "added": 1,
+              "removed": 0,
+              "version_changed": 0,
+              "integrity_changed": 0,
+              "resolved_changed": 0,
+              "other_changed": 11,
+              "resolved_origins_after_changes": {
+                "public": 11
+              },
+              "identical": false
+            }
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 149,
+              "loopback_keys": 0,
+              "scanned_bytes": 102585
+            }
+          }
+        },
+        {
+          "name": "douse-add",
+          "douse": true,
+          "cache": "warm",
+          "checkout": "fresh",
+          "douse_data": "warm",
+          "exit_code": 1,
+          "install_ms": 2033.1,
+          "requests": {
+            "total": 3,
+            "by_origin": {
+              "douse/metadata": 1,
+              "douse/tarball": 2
+            },
+            "by_status": {
+              "200": 2,
+              "403": 1
+            },
+            "by_cache": {
+              "miss": 2,
+              "skip": 1
+            },
+            "tarball_cache_attempts": 148,
+            "tarballs_from_npm_cache": 143
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 3,
+              "cache_hits": 0,
+              "fast_lane_allows": 1,
+              "warns": 0,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 3,
+              "singleflight_shared": 0,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 2,
+            "observed": {
+              "observed_evaluated_fresh": 1,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 2
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 1,
+              "observed_evaluated_fresh": 1,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 2025.457,
+              "config_probe_ms": 165.168,
+              "proxy_startup_ms": 29.754,
+              "child_command_ms": 1829.245,
+              "proxy_shutdown_ms": 0.147,
+              "lockfile_normalize_ms": 0.671,
+              "coverage_audit_ms": 0.042
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 3,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false,
+            "versus_other_add": {
+              "added": 0,
+              "removed": 1,
+              "version_changed": 0,
+              "integrity_changed": 0,
+              "resolved_changed": 0,
+              "other_changed": 11,
+              "resolved_origins_after_changes": {
+                "public": 10
+              },
+              "identical": false
+            }
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 148,
+              "loopback_keys": 148,
+              "scanned_bytes": 78612
+            }
+          }
+        },
+        {
+          "name": "add-churn",
+          "douse": false,
+          "skipped": "douse-add did not succeed"
+        },
+        {
+          "name": "add-ci",
+          "douse": false,
+          "skipped": "douse-add did not succeed"
+        },
+        {
+          "name": "remove",
+          "douse": false,
+          "cache": "warm",
+          "checkout": "reused from douse-warm",
+          "exit_code": 0,
+          "install_ms": 1582.9,
+          "requests": {
+            "total": 1,
+            "by_origin": {
+              "public/tarball": 1
+            },
+            "by_status": {
+              "200": 1
+            },
+            "by_cache": {
+              "miss": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 143
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 149,
+              "loopback_keys": 148,
+              "scanned_bytes": 79278
+            }
+          }
+        }
+      ],
+      "data_dir": {
+        "exists": true,
+        "bytes": 25008140,
+        "files": 609,
+        "entries": {
+          "audit.jsonl": {
+            "bytes": 234449,
+            "files": 1
+          },
+          "audit.jsonl.lock": {
+            "bytes": 0,
+            "files": 1
+          },
+          "decisions.json": {
+            "bytes": 121891,
+            "files": 1
+          },
+          "decisions.json.lock": {
+            "bytes": 0,
+            "files": 1
+          },
+          "fingerprints": {
+            "bytes": 990869,
+            "files": 318
+          },
+          "latest_index.json": {
+            "bytes": 48440,
+            "files": 1
+          },
+          "latest_index.json.lock": {
+            "bytes": 0,
+            "files": 1
+          },
+          "packuments": {
+            "bytes": 1556613,
+            "files": 141
+          },
+          "tarballs": {
+            "bytes": 22055878,
+            "files": 144
+          }
+        }
+      }
+    },
+    {
+      "trial": 3,
+      "phases": [
+        {
+          "name": "baseline-cold",
+          "douse": false,
+          "cache": "cold",
+          "checkout": "fresh",
+          "exit_code": 0,
+          "install_ms": 2684.4,
+          "requests": {
+            "total": 147,
+            "by_origin": {
+              "public/tarball": 147
+            },
+            "by_status": {
+              "200": 147
+            },
+            "by_cache": {
+              "miss": 147
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 0
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 147,
+              "loopback_keys": 0,
+              "scanned_bytes": 101216
+            }
+          }
+        },
+        {
+          "name": "baseline-warm",
+          "douse": false,
+          "cache": "warm",
+          "checkout": "fresh",
+          "exit_code": 0,
+          "install_ms": 1630.7,
+          "requests": {
+            "total": 0,
+            "by_origin": {},
+            "by_status": {},
+            "by_cache": {},
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 144
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 147,
+              "loopback_keys": 0,
+              "scanned_bytes": 101216
+            }
+          }
+        },
+        {
+          "name": "douse-cold",
+          "douse": true,
+          "cache": "cold",
+          "checkout": "fresh",
+          "douse_data": "cold",
+          "exit_code": 1,
+          "install_ms": 6673,
+          "requests": {
+            "total": 147,
+            "by_origin": {
+              "douse/tarball": 147
+            },
+            "by_status": {
+              "200": 146,
+              "403": 1
+            },
+            "by_cache": {
+              "miss": 146,
+              "skip": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 0
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 147,
+              "cache_hits": 0,
+              "fast_lane_allows": 143,
+              "warns": 3,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 316,
+              "singleflight_shared": 3,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 147,
+            "observed": {
+              "observed_evaluated_fresh": 143,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 147
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 143,
+              "observed_evaluated_fresh": 143,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 6656.424,
+              "config_probe_ms": 156.189,
+              "proxy_startup_ms": 0.716,
+              "child_command_ms": 6497.772,
+              "proxy_shutdown_ms": 0.087,
+              "lockfile_normalize_ms": 0.358,
+              "coverage_audit_ms": 0.031
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [
+              {
+                "package": "eslint-scope",
+                "version": "9.1.0",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @types/esrecurse, @types/estree",
+                "prev_version": "9.0.0",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/node",
+                "version": "0.16.8",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.16.7",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/core",
+                "version": "0.19.2",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.19.1",
+                "osv_status": "disabled"
+              }
+            ],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 147,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 146,
+              "loopback_keys": 146,
+              "scanned_bytes": 77552
+            }
+          }
+        },
+        {
+          "name": "douse-warm",
+          "douse": true,
+          "cache": "warm",
+          "checkout": "fresh",
+          "douse_data": "warm",
+          "exit_code": 1,
+          "install_ms": 1788.7,
+          "requests": {
+            "total": 1,
+            "by_origin": {
+              "douse/tarball": 1
+            },
+            "by_status": {
+              "403": 1
+            },
+            "by_cache": {
+              "skip": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 143
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 1,
+              "cache_hits": 0,
+              "fast_lane_allows": 0,
+              "warns": 0,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 1,
+              "singleflight_shared": 0,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 1,
+            "observed": {
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 1
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 0,
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 1781.285,
+              "config_probe_ms": 129.932,
+              "proxy_startup_ms": 8.311,
+              "child_command_ms": 1642.224,
+              "proxy_shutdown_ms": 0.147,
+              "lockfile_normalize_ms": 0.353,
+              "coverage_audit_ms": 0.045
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 1,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 146,
+              "loopback_keys": 146,
+              "scanned_bytes": 77552
+            }
+          }
+        },
+        {
+          "name": "douse-ci",
+          "douse": true,
+          "cache": "cold",
+          "checkout": "fresh",
+          "douse_data": "warm",
+          "exit_code": 1,
+          "install_ms": 2689.9,
+          "requests": {
+            "total": 147,
+            "by_origin": {
+              "douse/tarball": 147
+            },
+            "by_status": {
+              "200": 146,
+              "403": 1
+            },
+            "by_cache": {
+              "miss": 146,
+              "skip": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 0
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 147,
+              "cache_hits": 146,
+              "fast_lane_allows": 143,
+              "warns": 3,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 1,
+              "singleflight_shared": 0,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 147,
+            "observed": {
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 143,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 147
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 143,
+              "observed_evaluated_fresh": 0,
+              "observed_evaluated_warm_cas": 143,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 2680.52,
+              "config_probe_ms": 136.322,
+              "proxy_startup_ms": 8.343,
+              "child_command_ms": 2534.858,
+              "proxy_shutdown_ms": 0.183,
+              "lockfile_normalize_ms": 0.437,
+              "coverage_audit_ms": 0.045
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [
+              {
+                "package": "eslint-scope",
+                "version": "9.1.0",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @types/esrecurse, @types/estree",
+                "prev_version": "9.0.0",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/node",
+                "version": "0.16.8",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.16.7",
+                "osv_status": "disabled"
+              },
+              {
+                "package": "@humanfs/core",
+                "version": "0.19.2",
+                "decision": "ALLOW_WARN",
+                "reason": "new registry dependencies without a static import: @humanfs/types",
+                "prev_version": "0.19.1",
+                "osv_status": "disabled"
+              }
+            ],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 147,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 146,
+              "loopback_keys": 146,
+              "scanned_bytes": 77552
+            }
+          }
+        },
+        {
+          "name": "baseline-add",
+          "douse": false,
+          "cache": "warm",
+          "checkout": "fresh",
+          "exit_code": 0,
+          "install_ms": 2138.2,
+          "requests": {
+            "total": 2,
+            "by_origin": {
+              "public/metadata": 1,
+              "public/tarball": 1
+            },
+            "by_status": {
+              "200": 2
+            },
+            "by_cache": {
+              "miss": 2
+            },
+            "tarball_cache_attempts": 148,
+            "tarballs_from_npm_cache": 144
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 10,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": false,
+            "modified": 2,
+            "untracked": 0,
+            "lockfile_changed": true,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": true,
+            "diff": {
+              "added": 1,
+              "removed": 0,
+              "version_changed": 0,
+              "integrity_changed": 0,
+              "resolved_changed": 0,
+              "other_changed": 11,
+              "resolved_origins_after_changes": {
+                "public": 11
+              },
+              "identical": false
+            }
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 149,
+              "loopback_keys": 0,
+              "scanned_bytes": 102585
+            }
+          }
+        },
+        {
+          "name": "douse-add",
+          "douse": true,
+          "cache": "warm",
+          "checkout": "fresh",
+          "douse_data": "warm",
+          "exit_code": 1,
+          "install_ms": 2184.2,
+          "requests": {
+            "total": 3,
+            "by_origin": {
+              "douse/metadata": 1,
+              "douse/tarball": 2
+            },
+            "by_status": {
+              "200": 2,
+              "403": 1
+            },
+            "by_cache": {
+              "miss": 2,
+              "skip": 1
+            },
+            "tarball_cache_attempts": 148,
+            "tarballs_from_npm_cache": 143
+          },
+          "errors": {
+            "E403": 1,
+            "npm:E403": 1
+          },
+          "douse_summary": {
+            "version": "v1.2.0",
+            "profile": "balanced",
+            "exit_code": 1,
+            "child_exit_code": 1,
+            "osv_enabled": false,
+            "unresolved_quarantines": 1,
+            "unresolved_refusals": 0,
+            "recovered_refusals": 0,
+            "metrics": {
+              "requests_total": 3,
+              "cache_hits": 0,
+              "fast_lane_allows": 1,
+              "warns": 0,
+              "approvals": 0,
+              "quarantines": 1,
+              "upstream_fetches": 3,
+              "singleflight_shared": 0,
+              "prev_fetch_errors": 0,
+              "osv_lookup_errors": 0
+            },
+            "tarball_decisions": 2,
+            "observed": {
+              "observed_evaluated_fresh": 1,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1
+            },
+            "osv": {
+              "osv_answered": 0,
+              "osv_unavailable": 0,
+              "osv_disabled": 2
+            },
+            "coverage": {
+              "observed_evaluated_current_policy": 1,
+              "observed_evaluated_fresh": 1,
+              "observed_evaluated_warm_cas": 0,
+              "observed_prior_verdict_reused": 0,
+              "observed_quarantined": 1,
+              "installed_tree_source": "none",
+              "installed_instances": 0,
+              "installed_artifacts": 0,
+              "installed_evaluated_current_policy": 0,
+              "installed_evaluated_fresh": 0,
+              "installed_evaluated_warm_cas": 0,
+              "installed_prior_verdict_reused": 0,
+              "installed_unobserved": 0
+            },
+            "timing": {
+              "total_ms": 2175.77,
+              "config_probe_ms": 199.756,
+              "proxy_startup_ms": 17.357,
+              "child_command_ms": 1957.463,
+              "proxy_shutdown_ms": 0.142,
+              "lockfile_normalize_ms": 0.547,
+              "coverage_audit_ms": 0.039
+            },
+            "quarantined": [
+              {
+                "package": "esutils",
+                "version": "2.0.3",
+                "decision": "QUARANTINE",
+                "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+                "prev_version": "1.1.6",
+                "added_caps": [
+                  "DYNAMIC_REFLECTION"
+                ],
+                "osv_status": "disabled"
+              }
+            ],
+            "warned": [],
+            "refusals": [],
+            "errors": [
+              "child_error: exit status 1"
+            ]
+          },
+          "douse_requests": 3,
+          "usable": {
+            "install_ok": false,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 9,
+              "missing_optional": 0
+            },
+            "ok": false
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false,
+            "versus_other_add": {
+              "added": 0,
+              "removed": 1,
+              "version_changed": 0,
+              "integrity_changed": 0,
+              "resolved_changed": 0,
+              "other_changed": 11,
+              "resolved_origins_after_changes": {
+                "public": 10
+              },
+              "identical": false
+            }
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 148,
+              "loopback_keys": 148,
+              "scanned_bytes": 78612
+            }
+          }
+        },
+        {
+          "name": "add-churn",
+          "douse": false,
+          "skipped": "douse-add did not succeed"
+        },
+        {
+          "name": "add-ci",
+          "douse": false,
+          "skipped": "douse-add did not succeed"
+        },
+        {
+          "name": "remove",
+          "douse": false,
+          "cache": "warm",
+          "checkout": "reused from douse-warm",
+          "exit_code": 0,
+          "install_ms": 1703.3,
+          "requests": {
+            "total": 1,
+            "by_origin": {
+              "public/tarball": 1
+            },
+            "by_status": {
+              "200": 1
+            },
+            "by_cache": {
+              "miss": 1
+            },
+            "tarball_cache_attempts": 147,
+            "tarballs_from_npm_cache": 143
+          },
+          "errors": {},
+          "usable": {
+            "install_ok": true,
+            "direct_dependencies": {
+              "importers": 1,
+              "total": 9,
+              "missing": 0,
+              "missing_optional": 0
+            },
+            "npm_ls": {
+              "exit_code": 0,
+              "problems": 0
+            },
+            "ok": true
+          },
+          "worktree": {
+            "clean": true,
+            "modified": 0,
+            "untracked": 0,
+            "lockfile_changed": false,
+            "npmrc_changed": false
+          },
+          "lockfile": {
+            "changed": false
+          },
+          "residue": {
+            "project": {
+              "package-lock.json": {
+                "loopback_urls": 0
+              },
+              "node_modules/.package-lock.json": {
+                "loopback_urls": 0
+              },
+              ".npmrc": {
+                "loopback_urls": 0,
+                "registry_lines_to_loopback": 0
+              }
+            },
+            "npm_cache": {
+              "index_entries": 149,
+              "loopback_keys": 148,
+              "scanned_bytes": 79278
+            }
+          }
+        }
+      ],
+      "data_dir": {
+        "exists": true,
+        "bytes": 25008504,
+        "files": 609,
+        "entries": {
+          "audit.jsonl": {
+            "bytes": 234446,
+            "files": 1
+          },
+          "audit.jsonl.lock": {
+            "bytes": 0,
+            "files": 1
+          },
+          "decisions.json": {
+            "bytes": 121897,
+            "files": 1
+          },
+          "decisions.json.lock": {
+            "bytes": 0,
+            "files": 1
+          },
+          "fingerprints": {
+            "bytes": 990868,
+            "files": 318
+          },
+          "latest_index.json": {
+            "bytes": 48440,
+            "files": 1
+          },
+          "latest_index.json.lock": {
+            "bytes": 0,
+            "files": 1
+          },
+          "packuments": {
+            "bytes": 1556975,
+            "files": 141
+          },
+          "tarballs": {
+            "bytes": 22055878,
+            "files": 144
+          }
+        }
+      }
+    }
+  ],
+  "summary": {
+    "phases": {
+      "baseline-cold": {
+        "runs": 3,
+        "skipped": 0,
+        "succeeded": 3,
+        "usable": 3,
+        "install_ms_median": 2578.9,
+        "install_ms_min": 2450.7,
+        "install_ms_max": 2684.4,
+        "install_ms_median_succeeded": 2578.9,
+        "requests_median": 147
+      },
+      "baseline-warm": {
+        "runs": 3,
+        "skipped": 0,
+        "succeeded": 3,
+        "usable": 3,
+        "install_ms_median": 1630.7,
+        "install_ms_min": 1572.2,
+        "install_ms_max": 1642.4,
+        "install_ms_median_succeeded": 1630.7,
+        "requests_median": 0
+      },
+      "douse-cold": {
+        "runs": 3,
+        "skipped": 0,
+        "succeeded": 0,
+        "usable": 0,
+        "install_ms_median": 7092.2,
+        "install_ms_min": 6673,
+        "install_ms_max": 7357.2,
+        "install_ms_median_succeeded": null,
+        "requests_median": 147
+      },
+      "douse-warm": {
+        "runs": 3,
+        "skipped": 0,
+        "succeeded": 0,
+        "usable": 0,
+        "install_ms_median": 2062.1,
+        "install_ms_min": 1788.7,
+        "install_ms_max": 2097,
+        "install_ms_median_succeeded": null,
+        "requests_median": 1
+      },
+      "douse-ci": {
+        "runs": 3,
+        "skipped": 0,
+        "succeeded": 0,
+        "usable": 0,
+        "install_ms_median": 2796.6,
+        "install_ms_min": 2689.9,
+        "install_ms_max": 2820.9,
+        "install_ms_median_succeeded": null,
+        "requests_median": 147
+      },
+      "baseline-add": {
+        "runs": 3,
+        "skipped": 0,
+        "succeeded": 3,
+        "usable": 3,
+        "install_ms_median": 2138.2,
+        "install_ms_min": 1715.2,
+        "install_ms_max": 2343.9,
+        "install_ms_median_succeeded": 2138.2,
+        "requests_median": 2
+      },
+      "douse-add": {
+        "runs": 3,
+        "skipped": 0,
+        "succeeded": 0,
+        "usable": 0,
+        "install_ms_median": 2033.1,
+        "install_ms_min": 1975.8,
+        "install_ms_max": 2184.2,
+        "install_ms_median_succeeded": null,
+        "requests_median": 3
+      },
+      "add-churn": {
+        "runs": 0,
+        "skipped": 3,
+        "succeeded": 0,
+        "usable": 0,
+        "install_ms_median": null,
+        "install_ms_min": null,
+        "install_ms_max": null,
+        "install_ms_median_succeeded": null,
+        "requests_median": null
+      },
+      "add-ci": {
+        "runs": 0,
+        "skipped": 3,
+        "succeeded": 0,
+        "usable": 0,
+        "install_ms_median": null,
+        "install_ms_min": null,
+        "install_ms_max": null,
+        "install_ms_median_succeeded": null,
+        "requests_median": null
+      },
+      "remove": {
+        "runs": 3,
+        "skipped": 0,
+        "succeeded": 3,
+        "usable": 3,
+        "install_ms_median": 1595.7,
+        "install_ms_min": 1582.9,
+        "install_ms_max": 1703.3,
+        "install_ms_median_succeeded": 1595.7,
+        "requests_median": 1
+      }
+    },
+    "douse_over_baseline": {
+      "cold": null,
+      "warm": null,
+      "ci_data_dir_only": null,
+      "add": null
+    },
+    "first_usable_douse_phase": [
+      {
+        "trial": 1,
+        "phase": null
+      },
+      {
+        "trial": 2,
+        "phase": null
+      },
+      {
+        "trial": 3,
+        "phase": null
+      }
+    ],
+    "quarantined": [
+      "esutils@2.0.3"
+    ]
+  }
+}
