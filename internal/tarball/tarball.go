@@ -312,15 +312,6 @@ func hasPositiveSelector(list PlatformList) bool {
 	return false
 }
 
-func normalizeBinTarget(raw string) string {
-	cleaned := path.Clean(strings.TrimSpace(raw))
-	cleaned = strings.TrimPrefix(cleaned, "./")
-	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
-		return ""
-	}
-	return cleaned
-}
-
 // Result contains all metadata, source files, native/WASM indicators, and
 // agent/MCP artifacts extracted from a streaming .tgz inspection.
 type Result struct {
