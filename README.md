@@ -29,7 +29,7 @@ Updates that add no new capabilities do not wait out a multi-day cooldown. No op
   <img alt="Douse terminal demo showing benign install, incident replay quarantine, and SHA-256 audit verification" src="assets/demo.gif" width="840" />
 </p>
 
-> Recorded from real runs of a pre-release `douse v1.2.0` build (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce` using synthetic incident reconstructions, and `douse audit --verify`). Flow diff `enforce` is opt-in: in the default `shadow` mode, the replay quarantines 7 of the 10 reconstructions and serves the `@solana/web3.js`, `xrpl` and `postmark-mcp` mirrors on the fast lane. Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
+> Recorded from real runs of an earlier pre-release `douse v1.2.0` build (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce` using synthetic incident reconstructions, and `douse audit --verify`). Flow diff `enforce` is opt-in: in `v1.2.0`'s default `shadow` mode, `douse replay` quarantines 15 of the 18 attack and evasion reconstructions (and serves the `@solana/web3.js`, `xrpl` and `postmark-mcp` flow-only mirrors on the fast lane until `--flow-diff enforce` is enabled). Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
 
 ## The problem
 
@@ -103,6 +103,15 @@ cosign verify-blob \
   checksums.txt
 ```
 
+### Install via npm (Node 18+)
+
+Starting with `v1.2.1`, `@akhilkinnera/douse` bundles the verified GoReleaser binaries directly from the release workflow with no install scripts (`npm publish --provenance`). Until `1.2.1` is published on npm, install `v1.2.0` from the GitHub release scripts above.
+
+```bash
+npm install --global @akhilkinnera/douse@latest
+douse version
+```
+
 ### Build from source (Go 1.26)
 
 ```bash
@@ -112,7 +121,7 @@ make build
 ./bin/douse version
 ```
 
-Or install directly with Go once the repository is public and the `v1.2.0` tag is published:
+Or install directly with Go:
 
 ```bash
 go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0

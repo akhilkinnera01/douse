@@ -24,11 +24,11 @@ Two findings change the order of work:
 
 ### 1. Merge #87
 
-Done. PR #87 merged as [`7bf6460`](https://github.com/akhilkinnera01/douse/commit/7bf646069cc5432245477b9989a54d5b87f5accd), and CI on `main` passed in run [47025683643](https://github.com/akhilkinnera01/douse/actions/runs/47025683643) (2026-12-03).
+Done. PR #87 merged as [`17288a1`](https://github.com/akhilkinnera01/douse/commit/17288a12efdfc4feaa4868bd700c714e33a7c54d) (pre-rewrite `7bf6460`), and CI on `main` passed in run [47025683643](https://github.com/akhilkinnera01/douse/actions/runs/47025683643) (2026-12-03).
 
 ### 2. Portable lockfiles and clean reinstalls (#88)
 
-Done. PR [#101](https://github.com/akhilkinnera01/douse/pull/101) (head `6e8df5e`) merged on 2026-12-06 as [`7d819c4`](https://github.com/akhilkinnera01/douse/commit/7d819c429be8da49d53b3dfad1d66acc6607ed75). The pull request asked for #88 and #90 to stay open until review; both were closed as completed on 2026-12-06, after the merge.
+Done. PR [#101](https://github.com/akhilkinnera01/douse/pull/101) merged on 2026-12-06 as [`528ad07`](https://github.com/akhilkinnera01/douse/commit/528ad078c0e88c26aa12187fc03549703a8861a7) (pre-rewrite `7d819c4`). The pull request asked for #88 and #90 to stay open until review; both were closed as completed on 2026-12-06, after the merge.
 
 - Release validation passed on the pull request's head: run [47625187376](https://github.com/akhilkinnera01/douse/actions/runs/47625187376).
 - CI passed on `main` after the merge: run [47625987087](https://github.com/akhilkinnera01/douse/actions/runs/47625987087).
@@ -36,7 +36,7 @@ Done. PR [#101](https://github.com/akhilkinnera01/douse/pull/101) (head `6e8df5e
 
 ### 3. Failing result for unresolved inspection refusals (#89)
 
-Done. PR [#102](https://github.com/akhilkinnera01/douse/pull/102) (head `bf518f1`, "Fixes #89") merged on 2026-12-06 as [`8daed3c`](https://github.com/akhilkinnera01/douse/commit/8daed3c5e2f46daa46f2e69797557917af601e07) and closed #89. CI passed on `main` after the merge: run [47615692356](https://github.com/akhilkinnera01/douse/actions/runs/47615692356). `TestCLIRunUnresolvedInspectionRefusals` and `TestCLIRunRealNPMOptionalRefusals` in [`cmd/douse/run_refusal_test.go`](../../cmd/douse/run_refusal_test.go) cover it, and passed again on the candidate.
+Done. PR [#102](https://github.com/akhilkinnera01/douse/pull/102) ("Fixes #89") merged on 2026-12-06 as [`4d5c4f0`](https://github.com/akhilkinnera01/douse/commit/4d5c4f0426819c0001af0cae96d92aef594b4915) (pre-rewrite `8daed3c`) and closed #89. CI passed on `main` after the merge: run [47615692356](https://github.com/akhilkinnera01/douse/actions/runs/47615692356). `TestCLIRunUnresolvedInspectionRefusals` and `TestCLIRunRealNPMOptionalRefusals` in [`cmd/douse/run_refusal_test.go`](../../cmd/douse/run_refusal_test.go) cover it, and passed again on the candidate.
 
 ### 4. Packaged installs on Windows, macOS and Linux (#90)
 
@@ -111,7 +111,9 @@ Then install with `install.sh` on Linux or macOS and `install.ps1` on Windows as
 
 ## The release candidate
 
-The candidate is `main` at `6dbdcf8` with the 30 pending branches below merged in this order, plus ten follow-up commits that the merges need. It was built and checked locally and not pushed: commit `1d06fa5`, tree `32384f14ea06930249a8f34f32059ecc2694acba`. Branch heads are those on GitHub on 2026-12-14. On a `main` that has these branches and follow-up commits and nothing else, `git rev-parse HEAD^{tree}` prints that tree, which shows that it is the checked candidate byte for byte; merge this page last, or it will differ by this file.
+> Historical note: the branch head SHAs in the 2026-12-14 sandbox merge table below were recorded before the 2026-12-15 mailmap history rewrite. The verified merged `main` commit after the rewrite is [`6269bec`](https://github.com/akhilkinnera01/douse/commit/6269beccc7349673658c3e38b06c5e3bd24ecb10) and the tagged `v1.2.0` commit is [`d1f1e66`](https://github.com/akhilkinnera01/douse/commit/d1f1e66ba375d45ee06cc5bd071baaf1ada267ea).
+
+The candidate is `main` at pre-rewrite `6dbdcf8` (rewritten as `cf2169f`) with the 30 pending branches below merged in this order, plus ten follow-up commits that the merges need. It was built and checked locally and not pushed: commit `1d06fa5`, tree `32384f14ea06930249a8f34f32059ecc2694acba`. Branch heads are those on GitHub on 2026-12-14. On a `main` that has these branches and follow-up commits and nothing else, `git rev-parse HEAD^{tree}` prints that tree, which shows that it is the checked candidate byte for byte; merge this page last, or it will differ by this file.
 
 ### Merge order
 
