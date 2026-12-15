@@ -1,6 +1,6 @@
 > [!NOTE]
 > **Historical Technical Report (`v0.8.0` / `AnalyzerVersion = 6`, originally published under the `capgate` name):**
-> This historical report includes a correction to the interpretation of the v0.8.0 evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 21` with streaming archive staging, streaming packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
+> This historical report includes a correction to the interpretation of the v0.8.0 evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 22` with streaming archive staging, streaming packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
 
 # `capgate`: Zero-Wait Structural Capability-Delta ($\Delta\text{Cap}^+$) Security Proxy for `npm` and MCP Ecosystems
 
@@ -68,7 +68,7 @@ Each `Fingerprint` persists:
 
 - **Per-File Capability Map:** $F(v): \text{path} \mapsto c \subseteq \mathcal{C}$
 - **Normalized External Egress Hosts:** $E(v)$ and **High-Risk Suspicious Egress Sinks:** $E_{\text{susp}}(v)$ (raw public IPv4/IPv6 URLs via `net/netip`, Discord/Telegram webhooks, OAST/Burp/Interactsh/Canarytoken domains, public tunnels, paste bins)
-- **Non-Registry Dependency Map:** $D_{\text{ext}}(v)$ (`https://`, `http://`, `git+`, `github:`, `file:`, `.tgz` specs across `dependencies` and `optionalDependencies`)
+- **Non-Registry Dependency Map:** $D_{\text{ext}}(v)$ (`https://`, `http://`, `git+`, `github:`, `file:`, `.tgz` specs across `dependencies`, `optionalDependencies` and `peerDependencies`)
 - **Registry-Executable Install Scripts:** $L(v)$ (`preinstall`, `install`, `postinstall` only—excluding publish/git-only `prepublish` and `prepare` per `npm/arborist`)
 - **Bundled Agent & Semantic MCP Artifacts:** $M(v)$ (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `copilot-instructions.md`, `llms.txt`, `mcp.json`, server `instructions`, and AST-extracted `server.tool(...)`/`registerTool(...)` descriptions, input/output schema fields, required params, and `readOnlyHint`/`destructiveHint`/`openWorldHint`/`idempotentHint` annotations)
 

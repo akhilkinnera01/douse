@@ -363,6 +363,8 @@ func FuzzDecodePackumentSecurityMeta(f *testing.F) {
 	f.Add([]byte(`{"versions":{"1.0.0":{"dist":{"tarball":"a","integrity":"i"},"dist":{"tarball":"b"}}}}`))
 	f.Add([]byte(`{}`))
 	f.Add([]byte(`{"x":[1,2,-3.4e-2,true,false,null]}`))
+	f.Add([]byte(`{"versions":{"1.0.0":{"name":"@s/a","dependencies":{"b":"git+https://x/b.git","b":"1"},"scripts":{"test":"t","install":"i"},"hasInstallScript":true,"bin":"cli.js","dist":{}}}}`))
+	f.Add([]byte(`{"versions":{"1.0.0":{"peerDependencies":{"p":"1"},"peerDependenciesMeta":{"p":{"optional":1}},"optionalDependencies":"x","scripts":"y","bin":["a/b"]}}}`))
 
 	// Reference last-value-wins extractor using Go's map[string]json.RawMessage
 	// (strictly case-sensitive and last-object-wins, matching Node.js JSON.parse).
@@ -479,6 +481,32 @@ func FuzzDecodePackumentSecurityMeta(f *testing.F) {
 		}
 		if !maps.Equal(doc.Versions, ref.Versions) {
 			t.Fatalf("versions mismatch: got %+v want %+v on %q", doc.Versions, ref.Versions, data)
+		}
+
+		// Keeping install fields accepts the same documents, and both
+		// packument parsers keep the same fields for a version they both
+		// read.
+		withManifests, err := decodePackumentSecurityMeta(bytes.NewReader(data), 1<<20, true)
+		if err != nil {
+			t.Fatalf("decoding with install fields failed: %v on %q", err, data)
+		}
+		_, meta, err := parseAndRewritePackument("fuzz", data, "http://127.0.0.1:1", nil)
+		if err != nil {
+			return
+		}
+		for ver, dist := range withManifests.Versions {
+			vm, ok := meta.versions[ver]
+			if !ok {
+				continue
+			}
+			if vm.manifest != dist.manifest {
+				t.Fatalf("version %q install fields differ: rewrite parser %q, stream decoder %q on %q", ver, vm.manifest, dist.manifest, data)
+			}
+			if dist.manifest != "" {
+				if _, err := parseRegistryManifest(dist.manifest); err != nil {
+					t.Fatalf("version %q install fields do not parse: %v on %q", ver, err, data)
+				}
+			}
 		}
 	})
 }

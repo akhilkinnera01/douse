@@ -12,7 +12,6 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/akhilkinnera01/douse/internal/capability"
 	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -439,14 +439,126 @@ type rawLockV1Dep struct {
 	Dependencies map[string]rawLockV1Dep `json:"dependencies"`
 }
 
+// decodeLockfile reads a lockfile with exact keys, as npm reads it with
+// JSON.parse. Struct decoding with encoding/json matches keys
+// case-insensitively, so a "Resolved" or "Link" key overrode the "resolved"
+// or "link" member npm installs from, and a trailing "Packages": null hid
+// every entry. npm never writes a key twice, and readers disagree on which
+// copy of a repeated key wins, so a repeated key fails the parse.
+//
+// The lockfile is read in one pass, so a v1 lockfile's nested dependencies
+// cost no more to read than a flat one.
+func decodeLockfile(data []byte) (rawLockfile, error) {
+	var lf rawLockfile
+	d := jsonobj.NewDecoder(data)
+	if _, err := d.Object(func(key string) error {
+		switch key {
+		case "name":
+			return d.String(&lf.Name)
+		case "lockfileVersion":
+			return d.Int(&lf.LockfileVersion)
+		case "packages":
+			return readLockMap(d, &lf.Packages, readLockPkg)
+		case "dependencies":
+			return readLockMap(d, &lf.Dependencies, readLockV1Dep)
+		}
+		return d.Skip()
+	}); err != nil {
+		return rawLockfile{}, err
+	}
+	return lf, d.End()
+}
+
+func readLockPkg(d *jsonobj.Decoder, p *rawLockPkg) error {
+	_, err := d.Object(func(key string) error {
+		switch key {
+		case "name":
+			return d.String(&p.Name)
+		case "version":
+			return d.String(&p.Version)
+		case "resolved":
+			return d.String(&p.Resolved)
+		case "integrity":
+			return d.String(&p.Integrity)
+		case "hasInstallScript":
+			return d.Bool(&p.HasInstallScript)
+		case "dev":
+			return d.Bool(&p.Dev)
+		case "optional":
+			return d.Bool(&p.Optional)
+		case "link":
+			return d.Bool(&p.Link)
+		case "dependencies":
+			return readLockMap(d, &p.Dependencies, readLockString)
+		case "optionalDependencies":
+			return readLockMap(d, &p.OptionalDependencies, readLockString)
+		case "devDependencies":
+			return readLockMap(d, &p.DevDependencies, readLockString)
+		case "peerDependencies":
+			return readLockMap(d, &p.PeerDependencies, readLockString)
+		}
+		return d.Skip()
+	})
+	return err
+}
+
+func readLockV1Dep(d *jsonobj.Decoder, dep *rawLockV1Dep) error {
+	_, err := d.Object(func(key string) error {
+		switch key {
+		case "version":
+			return d.String(&dep.Version)
+		case "resolved":
+			return d.String(&dep.Resolved)
+		case "integrity":
+			return d.String(&dep.Integrity)
+		case "dev":
+			return d.Bool(&dep.Dev)
+		case "optional":
+			return d.Bool(&dep.Optional)
+		case "requires":
+			return readLockMap(d, &dep.Requires, readLockString)
+		case "dependencies":
+			return readLockMap(d, &dep.Dependencies, readLockV1Dep)
+		}
+		return d.Skip()
+	})
+	return err
+}
+
+func readLockString(d *jsonobj.Decoder, s *string) error {
+	return d.String(s)
+}
+
+// readLockMap reads a lockfile object whose keys are package paths or
+// names. A null leaves the map nil, as encoding/json does.
+func readLockMap[V any](d *jsonobj.Decoder, dst *map[string]V, read func(*jsonobj.Decoder, *V) error) error {
+	m := make(map[string]V)
+	null, err := d.Object(func(key string) error {
+		var v V
+		if err := read(d, &v); err != nil {
+			return err
+		}
+		m[key] = v
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if null {
+		m = nil
+	}
+	*dst = m
+	return nil
+}
+
 // ParseLockfile parses and validates an npm package-lock.json (v1, v2, or v3).
 // Non-lockfile JSON documents and unsupported lockfile versions fail closed.
 func ParseLockfile(data []byte) (Lockfile, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return Lockfile{}, errors.New("parse package-lock.json: empty input")
 	}
-	var raw rawLockfile
-	if err := json.Unmarshal(data, &raw); err != nil {
+	raw, err := decodeLockfile(data)
+	if err != nil {
 		return Lockfile{}, fmt.Errorf("parse package-lock.json: %w", err)
 	}
 	if raw.Packages == nil && raw.Dependencies == nil {
@@ -1493,6 +1605,7 @@ func fetchAndFingerprint(
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		PeerDependencies:     res.PackageJSON.PeerDependencies,
 		SkipFlow:             skipFlow,
 	})
 }

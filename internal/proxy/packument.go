@@ -25,6 +25,9 @@ type packumentMeta struct {
 	upstreamLatest string
 	rewroteLatest  bool
 	fetchedAt      time.Time
+	// manifestBytes counts the bytes of the distinct manifests its versions
+	// share (see versionMeta.manifest).
+	manifestBytes int64
 }
 
 type versionMeta struct {
@@ -34,6 +37,10 @@ type versionMeta struct {
 	integrity   string
 	shasum      string
 	publishedAt time.Time
+	// manifest holds the install fields of the version's packument entry
+	// as manifestCapture encodes them, or is empty when the entry declares
+	// none. Versions whose fields encode alike share one string.
+	manifest string
 }
 
 func buildPackumentMetaFromSecurityDoc(pkg string, doc *PackumentSecurityDoc) *packumentMeta {
@@ -61,9 +68,11 @@ func buildPackumentMetaFromSecurityDoc(pkg string, doc *PackumentSecurityDoc) *p
 			integrity:   dist.Integrity,
 			shasum:      dist.Shasum,
 			publishedAt: pubTimes[ver],
+			manifest:    dist.manifest,
 		}
 		meta.versions[ver] = vm
 	}
+	meta.manifestBytes = doc.manifestBytes
 	return meta
 }
 
@@ -95,10 +104,10 @@ func (pc *patchCollector) add(start, end int, repl []byte) error {
 
 // parseAndRewritePackument performs a single-pass, zero-AST streaming rewrite
 // of an upstream npm packument JSON payload. It validates JSON syntax without
-// building a map[string]any tree, extracts only dist-tags, time, and
-// versions[*].dist metadata, splices rewritten versions[v].dist.tarball URLs
-// directly into a byte slice copy, and rewrites dist-tags.latest if it points
-// to a quarantined version.
+// building a map[string]any tree, extracts only dist-tags, time,
+// versions[*].dist metadata and each version's install manifest, splices
+// rewritten versions[v].dist.tarball URLs directly into a byte slice copy,
+// and rewrites dist-tags.latest if it points to a quarantined version.
 func parseAndRewritePackument(
 	pkg string,
 	raw []byte,
@@ -143,6 +152,7 @@ func parseAndRewritePackumentWithLimit(
 		maxOut: maxOutBytes,
 	}
 	latestSpan := [2]int{-1, -1}
+	var manifests manifestScan
 
 	for {
 		sc.skipWS()
@@ -185,7 +195,7 @@ func parseAndRewritePackumentWithLimit(
 
 		case "versions":
 			if sc.peek() == '{' {
-				if err := scanVersionsObject(&sc, pkg, baseURL, meta.versions, &pc); err != nil {
+				if err := scanVersionsObject(&sc, pkg, baseURL, meta.versions, &pc, &manifests); err != nil {
 					return nil, nil, fmt.Errorf("proxy: decode versions for %s: %w", pkg, err)
 				}
 			} else if _, _, ok := sc.skipValue(); !ok {
@@ -201,6 +211,8 @@ func parseAndRewritePackumentWithLimit(
 		sc.skipWS()
 		sc.consumeByte(',')
 	}
+
+	meta.manifestBytes = manifests.interner.bytes
 
 	// Attach publish timestamps even if "time" appeared after "versions".
 	meta.hasTimeMap = len(pubTimes) > 0
@@ -270,11 +282,19 @@ func scanDistTagsObject(sc *jsonByteScanner, dst map[string]string, latestSpan *
 	}
 }
 
+// manifestScan carries what scanning the versions of one packument needs to
+// keep each version's install manifest.
+type manifestScan struct {
+	capture  manifestCapture
+	interner manifestInterner
+}
+
 func scanVersionsObject(
 	sc *jsonByteScanner,
 	pkg, baseURL string,
 	versions map[string]versionMeta,
 	pc *patchCollector,
+	ms *manifestScan,
 ) error {
 	if !sc.consumeByte('{') {
 		return fmt.Errorf("expected '{'")
@@ -294,7 +314,7 @@ func scanVersionsObject(
 		}
 		sc.skipWS()
 		if sc.peek() == '{' {
-			vm, err := scanSingleVersionObject(sc, pkg, ver, baseURL, pc)
+			vm, err := scanSingleVersionObject(sc, pkg, ver, baseURL, pc, ms)
 			if err != nil {
 				return err
 			}
@@ -311,14 +331,21 @@ func scanSingleVersionObject(
 	sc *jsonByteScanner,
 	pkg, ver, baseURL string,
 	pc *patchCollector,
+	ms *manifestScan,
 ) (versionMeta, error) {
 	vm := versionMeta{version: ver}
 	if !sc.consumeByte('{') {
 		return vm, fmt.Errorf("expected '{'")
 	}
+	ms.capture.reset()
 	for {
 		sc.skipWS()
 		if sc.consumeByte('}') {
+			manifest, err := ms.capture.encode()
+			if err != nil {
+				return vm, err
+			}
+			vm.manifest = ms.interner.intern(manifest)
 			return vm, nil
 		}
 		_, _, key, ok := sc.scanString()
@@ -334,6 +361,12 @@ func scanSingleVersionObject(
 			if err := scanDistObject(sc, pkg, ver, baseURL, &vm, pc); err != nil {
 				return vm, err
 			}
+		} else if k, ok := manifestKeyIndex(key); ok {
+			start, end, ok := sc.skipValue()
+			if !ok {
+				return vm, fmt.Errorf("invalid value in version %s", ver)
+			}
+			ms.capture.set(k, sc.data[start:end], end-start > maxManifestFieldBytes)
 		} else if _, _, ok := sc.skipValue(); !ok {
 			return vm, fmt.Errorf("invalid value in version %s", ver)
 		}

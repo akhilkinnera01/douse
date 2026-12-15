@@ -7,6 +7,7 @@ package policy
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -232,10 +233,14 @@ func (e *Engine) EvaluateWithContext(
 		if len(flowW) > 0 {
 			warnings = append(warnings, flowReason(flowW))
 		}
+		if drift := manifestDriftReason(delta); drift != "" {
+			warnings = append(warnings, drift)
+		}
 		return model.PolicyDecision{Decision: model.DecisionAllowWarn, Reason: strings.Join(warnings, "; "), Delta: delta, ForensicLines: withFlowEvidence(flowW, buildEvidenceLines(delta, next, false))}
 	}
+	drift := manifestDriftReason(delta)
 	// 3. Zero-delta Fast Lane (0-minute instant allow).
-	if delta.Added == 0 && !delta.FileCouplingAdded && len(flowW) == 0 {
+	if delta.Added == 0 && !delta.FileCouplingAdded && len(flowW) == 0 && drift == "" {
 		reason := buildFastLaneReason(prev, delta, cves)
 		return model.PolicyDecision{
 			Decision: model.DecisionAllowFastLane,
@@ -251,6 +256,13 @@ func (e *Engine) EvaluateWithContext(
 	}
 	if len(flowW) > 0 {
 		warnReason = flowWarnReason(flowW, delta, warnReason)
+	}
+	if drift != "" {
+		if delta.Added == 0 && !delta.FileCouplingAdded && len(flowW) == 0 {
+			warnReason = drift + "; allowed with warning"
+		} else {
+			warnReason += "; " + drift
+		}
 	}
 	if unverifiedHistory(delta, prev) {
 		warnReason += "; " + unverifiedHistoryNote
@@ -373,12 +385,22 @@ func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerpri
 	if len(delta.YoungDependencies) > 0 {
 		reasons = append(reasons, "new registry dependency has no established release history: "+strings.Join(delta.YoungDependencies, ", "))
 	}
+	// A new dependency that no code in the release imports can still run:
+	// from its own install scripts, as a linked bin, or through a load the
+	// static import check cannot follow. Balanced warns; strict holds the
+	// release for review like any other addition.
+	if e.opts.QuarantineOnAnyAddedCapability && len(delta.UnimportedDependencies) > 0 {
+		reasons = append(reasons, fmt.Sprintf("strict policy: new registry dependency without a static import (%s) requires SHA-512 approval", strings.Join(delta.UnimportedDependencies, ", ")))
+	}
 	if len(delta.AddedNonRegistryDeps) > 0 {
 		keys := make([]string, 0, len(delta.AddedNonRegistryDeps))
 		for k := range delta.AddedNonRegistryDeps {
 			keys = append(keys, k)
 		}
 		reasons = append(reasons, fmt.Sprintf("non-registry URL/git dependency introduced or modified (%s)", strings.Join(sortedStrings(keys), ", ")))
+	}
+	if len(delta.ManifestConflicts) > 0 || delta.ManifestConflictsOmitted > 0 {
+		reasons = append(reasons, fmt.Sprintf("registry manifest disagrees with the tarball's package.json on what npm installs, runs or links (%s)", manifestFieldList(delta.ManifestConflicts, delta.ManifestConflictsOmitted)))
 	}
 	if delta.Added.Has(model.CapInstallHook) {
 		reasons = append(reasons, "install lifecycle hook introduced")
@@ -518,7 +540,7 @@ func matchAllowedEgressHost(host string, allowlist []string) bool {
 }
 
 func buildEvidenceLines(delta model.DeltaReport, next model.Fingerprint, includeContext bool) []string {
-	var lines []string
+	lines := manifestEvidenceLines(delta.ManifestConflicts, "disagrees with", maxManifestEvidenceLines)
 
 	evidence := delta.AddedEvidence
 	if len(evidence) == 0 {
@@ -555,7 +577,89 @@ func buildEvidenceLines(delta model.DeltaReport, next model.Fingerprint, include
 		lines = append(lines, fmt.Sprintf("package.json:1 — potential slopsquatting target %q (distance %d) [%s]", delta.SlopsquatMatch, delta.SlopsquatDist, next.Package))
 	}
 
+	room := min(maxManifestEvidenceLines, maxForensicEvidenceLines-len(lines))
+	return append(lines, manifestEvidenceLines(delta.ManifestDrift, "differs from", room)...)
+}
+
+const (
+	// maxManifestFields bounds the fields of the registry's manifest a
+	// reason names; it counts the rest.
+	maxManifestFields = 5
+	// maxManifestEvidenceLines bounds the evidence lines each kind of
+	// manifest difference takes, so that the capability evidence keeps
+	// room.
+	maxManifestEvidenceLines = 3
+	// maxManifestValueLen bounds each value a manifest evidence line
+	// quotes, so that both fit in a snippet (maxSnippetLen).
+	maxManifestValueLen = 30
+)
+
+// manifestFieldList names the fields of manifest differences for a reason,
+// then how many more there are.
+func manifestFieldList(diffs []model.ManifestDiff, omitted int) string {
+	fields := make([]string, 0, min(len(diffs), maxManifestFields))
+	for i, d := range diffs {
+		if i == maxManifestFields {
+			omitted += len(diffs) - i
+			break
+		}
+		fields = append(fields, d.Field)
+	}
+	switch {
+	case omitted == 0:
+		return strings.Join(fields, ", ")
+	case len(fields) == 0:
+		return fmt.Sprintf("%d fields", omitted)
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(fields, ", "), omitted)
+}
+
+// manifestDriftReason is the warning for the differences between the
+// registry's manifest and the tarball's package.json that change nothing
+// npm would install, run or link beyond what the tarball declares, or ""
+// when there are none.
+func manifestDriftReason(delta model.DeltaReport) string {
+	if len(delta.ManifestDrift) == 0 && delta.ManifestDriftOmitted == 0 {
+		return ""
+	}
+	return fmt.Sprintf("registry manifest differs from the tarball's package.json (%s)", manifestFieldList(delta.ManifestDrift, delta.ManifestDriftOmitted))
+}
+
+// manifestEvidenceLines describes up to max manifest differences, each with
+// the registry's and the tarball's value.
+func manifestEvidenceLines(diffs []model.ManifestDiff, verb string, max int) []string {
+	var lines []string
+	for _, d := range diffs {
+		if len(lines) >= max {
+			break
+		}
+		lines = append(lines, formatEvidenceLine(model.Evidence{
+			File:    "package.json",
+			Line:    1,
+			Reason:  fmt.Sprintf("registry manifest %s the tarball on %s", verb, d.Field),
+			Snippet: fmt.Sprintf("registry %s, tarball %s", manifestValue(d.Registry), manifestValue(d.Tarball)),
+		}))
+	}
 	return lines
+}
+
+// manifestValue quotes a manifest value for an evidence line, clipped, or
+// names its absence.
+func manifestValue(v string) string {
+	if v == "" {
+		return "none"
+	}
+	if q := strconv.QuoteToASCII(v); len(q) <= maxManifestValueLen {
+		return q
+	}
+	cut := 0
+	for i := range v {
+		if len(strconv.QuoteToASCII(v[:i]))+len("...") > maxManifestValueLen {
+			break
+		}
+		cut = i
+	}
+	return strconv.QuoteToASCII(v[:cut]) + "..."
 }
 
 func formatEvidenceLine(ev model.Evidence) string {
