@@ -228,7 +228,7 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 		}, &out, &errBuf); err != nil {
 			t.Fatalf("douse run failed: %v\nstderr:\n%s", err, errBuf.String())
 		}
-		if !strings.Contains(errBuf.String(), "npm made no registry requests. Douse inspected no downloads on this run.") {
+		if !strings.Contains(errBuf.String(), "The command made no registry requests through Douse, so Douse checked no package on this run.") {
 			t.Fatalf("expected explicit zero-request message, got:\n%s", errBuf.String())
 		}
 	})

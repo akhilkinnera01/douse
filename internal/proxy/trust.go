@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/mcpdiff"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
+	"github.com/akhilkinnera01/douse/internal/semver"
 	"github.com/akhilkinnera01/douse/internal/store"
 	"github.com/akhilkinnera01/douse/internal/tarball"
 )
@@ -430,7 +432,7 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 	}
 	var aged []string
 	for ver, vm := range meta.versions {
-		if ver == targetVer || compareSemver(ver, targetVer) >= 0 {
+		if ver == targetVer || semver.Compare(ver, targetVer) >= 0 {
 			continue
 		}
 		if publishedOutsideWindow(vm.publishedAt) ||
@@ -438,7 +440,7 @@ func (s *Server) hasAgedRelease(ctx context.Context, pkg, targetVer string, meta
 			aged = append(aged, ver)
 		}
 	}
-	slices.SortFunc(aged, func(a, b string) int { return compareSemver(b, a) })
+	slices.SortFunc(aged, func(a, b string) int { return cmp.Or(semver.Compare(b, a), strings.Compare(a, b)) })
 	looked := 0
 	for _, ver := range aged {
 		if s.isDisallowedBaseline(pkg, ver, "") {
@@ -999,7 +1001,7 @@ func publishedOutsideWindow(publishedAt time.Time) bool {
 
 func hasStrictlyOlderVersion(versions map[string]versionMeta, target string) bool {
 	for _, vm := range versions {
-		if compareSemver(vm.version, target) < 0 {
+		if semver.Compare(vm.version, target) < 0 {
 			return true
 		}
 	}
@@ -1075,7 +1077,7 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 		if w != nil && len(w.versions) > 0 && publishedOutsideWindow(anchorMeta.publishedAt) {
 			first := true
 			for version := range w.versions {
-				if compareSemver(version, anchorMeta.version) < 0 {
+				if semver.Compare(version, anchorMeta.version) < 0 {
 					first = false
 					break
 				}
@@ -1104,7 +1106,7 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 		}
 		var older []versionMeta
 		for _, vm := range w.versions {
-			if compareSemver(vm.version, anchorMeta.version) < 0 {
+			if semver.Compare(vm.version, anchorMeta.version) < 0 {
 				older = append(older, vm)
 			}
 		}
@@ -1112,7 +1114,9 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 			// Aged first release of a native-binary package can anchor on age alone.
 			return "", nil
 		}
-		slices.SortFunc(older, func(a, b versionMeta) int { return compareSemver(b.version, a.version) })
+		slices.SortFunc(older, func(a, b versionMeta) int {
+			return cmp.Or(semver.Compare(b.version, a.version), strings.Compare(a.version, b.version))
+		})
 		// Check the earliest published release FIRST (fail-fast against multi-copy
 		// binary injection like sameelf3 where 0.9.0 was binary-free) along with
 		// immediate predecessor(s). For pure OS+CPU platform-binary packages, check
@@ -1127,7 +1131,7 @@ func (s *Server) anchorVouches(ctx context.Context, w *predecessorWalk, fp *mode
 			// alpha-to-stable promotions.
 			earliest := older[len(older)-1]
 			for idx := len(older) - 1; idx >= 0; idx-- {
-				if !strings.Contains(older[idx].version, "-") && publishedOutsideWindow(older[idx].publishedAt) {
+				if semver.IsStable(older[idx].version) && publishedOutsideWindow(older[idx].publishedAt) {
 					earliest = older[idx]
 					break
 				}
@@ -1273,13 +1277,13 @@ func (s *Server) findWarnedFlowBaseline(pkg, targetVer string, meta *packumentMe
 		if rec.Package != pkg || rec.State != model.TrustWarned || rec.HasMalwareAdvisory() {
 			continue
 		}
-		if rec.Version == "" || rec.Version == targetVer || compareSemver(rec.Version, targetVer) >= 0 {
+		if rec.Version == "" || rec.Version == targetVer || semver.Compare(rec.Version, targetVer) >= 0 {
 			continue
 		}
 		if s.isVersionQuarantined(pkg, rec.Version, rec.SHA512) || s.cfg.Engine.IsBlocked(pkg, rec.Version) {
 			continue
 		}
-		if bestRec == nil || compareSemver(rec.Version, bestRec.Version) > 0 {
+		if bestRec == nil || semver.Compare(rec.Version, bestRec.Version) > 0 {
 			bestRec = rec
 		}
 	}

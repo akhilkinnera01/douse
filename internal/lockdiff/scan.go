@@ -1,6 +1,7 @@
 package lockdiff
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/sarif"
+	"github.com/akhilkinnera01/douse/internal/semver"
 	"github.com/akhilkinnera01/douse/internal/store"
 )
 
@@ -278,7 +280,7 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 		if a.Package != b.Package {
 			return strings.Compare(a.Package, b.Package)
 		}
-		return cmpSemver(a.Version, b.Version)
+		return cmp.Or(semver.Compare(a.Version, b.Version), strings.Compare(a.Version, b.Version))
 	})
 
 	rep.Passed = rep.BlockingCount == 0 && !(rep.OSVEnabled && rep.OSVUnavailable && opts.OSVFailClosed)

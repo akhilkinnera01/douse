@@ -316,6 +316,7 @@ func TestDatedAnchorRequiresVerifiedHistory(t *testing.T) {
 								SHA512:          sha,
 								AnalyzerVersion: capability.AnalyzerVersion,
 								PublishedAt:     when,
+								InstallManifest: &model.InstallManifest{},
 							}
 							if i > 0 {
 								fp.Capabilities = model.CapDownloadExec

@@ -15,6 +15,8 @@
   <a href="go.mod"><img alt="Go" src="https://img.shields.io/badge/Go-27272A?style=flat" /></a>
 </p>
 
+<p align="center"><strong>Public preview.</strong> CI tests npm 11 on Node 24 through <code>douse run</code>. The <a href="docs/BENCHMARKS.md">benchmarks</a> and the <a href="docs/THREAT_MODEL.md">threat model</a> describe what the current evidence does and does not show.</p>
+
 ```bash
 douse run -- npm install
 ```
@@ -92,6 +94,17 @@ $Actual = (Get-FileHash -Algorithm SHA256 $Archive).Hash.ToLower()
 if ($Expected -ne $Actual) { throw "SHA-256 mismatch: expected $Expected, got $Actual" }
 Expand-Archive -Path $Archive -DestinationPath .\douse-bin -Force
 .\douse-bin\douse.exe version
+```
+
+**Release signature (optional, needs [cosign](https://github.com/sigstore/cosign) v3):** the release workflow signs `checksums.txt` with keyless cosign. In the same shell as the Linux or macOS steps above, this checks that `checksums.txt` came from this repository's release workflow for that tag:
+
+```bash
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt.sigstore.json"
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/akhilkinnera01/douse/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
 ```
 
 ### Build from source (Go 1.26)
@@ -267,6 +280,8 @@ Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model,
 Contributions, false-positive reports, and evasion probes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local development, race/fuzz testing, and PR guidelines.
 
 To report a security vulnerability in Douse itself, please follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+
+Everyone taking part in the project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

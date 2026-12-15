@@ -90,11 +90,11 @@ func TestRunCalibrationOfflineMockRegistry(t *testing.T) {
 
 func TestClopperPearsonAndWilsonCI95(t *testing.T) {
 	cases := []struct {
-		k, n        int
-		wantCPLow   float64
-		wantCPHigh  float64
-		wantWLow    float64
-		wantWHigh   float64
+		k, n       int
+		wantCPLow  float64
+		wantCPHigh float64
+		wantWLow   float64
+		wantWHigh  float64
 	}{
 		{0, 60, 0.0, 0.0596, 0.0, 0.0602},
 		{0, 750, 0.0, 0.0049, 0.0, 0.0051},

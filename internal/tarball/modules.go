@@ -5,12 +5,14 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/lexer"
 )
 
@@ -29,9 +31,13 @@ type moduleGraph struct {
 	referenceBytes    int64
 	locations         map[string]moduleLocation
 	oversized         map[string]int64
-	oversizedSafe     map[string]bool
+	oversizedInert    map[string]bool
 	wanted            map[string]bool
 	queue             []string
+	patterns          map[string]bool
+	selfName          string
+	selfDir           string
+	selfSpecs         map[string]bool
 	hasDynamicRequire bool
 	dynamicExpanded   bool
 	err               error
@@ -47,6 +53,10 @@ type moduleGraph struct {
 //   - Binary media, font, and PDF formats must match real container/header
 //     fields AND hit a V8-fatal syntax byte before any comment, string,
 //     template, shebang, or line terminator can open.
+//
+// MP4 and AVIF are not accepted: their first four bytes are a box size the
+// publisher chooses freely, so nothing fixed stands before the bytes that
+// decide how V8 reads the file.
 func isOversizedSafeAsset(_ string, ext string, head []byte, totalSize int64) bool {
 	switch ext {
 	case ".map", ".tsbuildinfo":
@@ -90,8 +100,6 @@ func isOversizedSafeAsset(_ string, ext string, head []byte, totalSize int64) bo
 		return bytes.HasPrefix(head, []byte{0x00, 0x01, 0x00, 0x00}) && hasFatalJSSyntaxPrefix(head)
 	case ".otf":
 		return len(head) >= 12 && bytes.HasPrefix(head, []byte("OTTO")) && hasFatalJSSyntaxPrefix(head)
-	case ".mp4", ".avif":
-		return len(head) >= 12 && bytes.Equal(head[4:8], []byte("ftyp")) && hasFatalJSSyntaxPrefix(head)
 	case ".webm":
 		return bytes.HasPrefix(head, []byte{0x1a, 0x45, 0xdf, 0xa3}) && hasFatalJSSyntaxPrefix(head)
 	case ".ogg":
@@ -228,43 +236,100 @@ func hasFatalJSSyntaxPrefix(head []byte) bool {
 	if head[0] == '%' {
 		return true
 	}
+	lineStart := true
 	for i := 0; i < len(head); i++ {
-		b := head[i]
-		if (b < 0x20 && b != '\t' && b != '\n' && b != '\v' && b != '\f' && b != '\r') || b == 0x7f {
+		if rejectedOutsideLiterals(head[i:]) {
 			return true
 		}
-		if b >= 0x80 {
-			r, size := utf8.DecodeRune(head[i:])
-			if r == utf8.RuneError && size == 1 {
-				return true
-			}
-			// Valid non-ASCII UTF-8 (could be Unicode identifier or line separator U+2028/U+2029).
+		b := head[i]
+		if b >= utf8.RuneSelf {
+			// Valid non-ASCII UTF-8 (could be Unicode identifier or line
+			// separator U+2028/U+2029), or a sequence cut off by the end of
+			// head that later bytes could complete as either.
 			return false
 		}
 		switch b {
 		case '/', '<', '#', '\\', '\'', '"', '`', '\n', '\r':
 			// Any of these could open a comment, string, template, regex, shebang,
 			// HTML comment, escape, or end the first line before a fatal byte.
+			// '<' covers the Annex B `<!--` comment, valid anywhere in a script.
 			return false
+		case '-':
+			// Annex B `-->` is a comment when only whitespace precedes it on its
+			// line, and V8 treats the start of the source as a line start.
+			if lineStart {
+				return false
+			}
+		case ' ', '\t', '\v', '\f':
+			continue
 		}
+		lineStart = false
 	}
 	return false
+}
+
+// rejectedOutsideLiterals reports whether the character at the start of b is
+// one V8 rejects anywhere outside a comment, string, template or regular
+// expression: an ASCII control other than whitespace and line terminators,
+// DEL, or an invalid UTF-8 sequence (which Node.js decodes to U+FFFD). A
+// multi-byte sequence cut off by the end of b is undecided and reports false,
+// since the bytes after it could complete U+2028 or U+2029, which end a line.
+func rejectedOutsideLiterals(b []byte) bool {
+	c := b[0]
+	if c < utf8.RuneSelf {
+		return (c < 0x20 && c != '\t' && c != '\n' && c != '\v' && c != '\f' && c != '\r') || c == 0x7f
+	}
+	if !utf8.FullRune(b) {
+		return false
+	}
+	r, size := utf8.DecodeRune(b)
+	return r == utf8.RuneError && size == 1
+}
+
+// opensWithSyntaxError reports whether V8 rejects head by its opening tokens
+// alone, whatever the bytes after them hold: a strict JSON object prefix in a
+// .map or .tsbuildinfo file, a leading '%', or at most one ASCII identifier or
+// number (such as GIF89a or OggS) followed by a character no token accepts.
+// hasFatalJSSyntaxPrefix proves more files, but only by walking header bytes
+// the publisher chose, which holds only while it knows every way a comment,
+// string or template can open. Oversized files a computed require could load
+// must pass this stronger test instead.
+func opensWithSyntaxError(ext string, head []byte) bool {
+	if ext == ".map" || ext == ".tsbuildinfo" {
+		return isStrictJSONObjectPrefix(head)
+	}
+	if len(head) > 0 && head[0] == '%' {
+		return true
+	}
+	i := 0
+	for i < len(head) && isASCIIAlnum(head[i]) {
+		i++
+	}
+	return i < len(head) && rejectedOutsideLiterals(head[i:])
+}
+
+func isASCIIAlnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
 
 func newModuleGraph(limits Limits) *moduleGraph {
 	return &moduleGraph{limits: limits, locations: map[string]moduleLocation{}, wanted: map[string]bool{}}
 }
 
-func (g *moduleGraph) markOversized(name string, size int64, provablyNonJS bool) {
+// markOversized records an oversized file that was skipped without analysis.
+// inert says that its opening bytes alone are a syntax error, so it may sit
+// beside a computed require; any other oversized file fails closed when the
+// package has one.
+func (g *moduleGraph) markOversized(name string, size int64, inert bool) {
 	if g.oversized == nil {
 		g.oversized = make(map[string]int64, 4)
 	}
 	g.oversized[name] = size
-	if provablyNonJS {
-		if g.oversizedSafe == nil {
-			g.oversizedSafe = make(map[string]bool, 4)
+	if inert {
+		if g.oversizedInert == nil {
+			g.oversizedInert = make(map[string]bool, 4)
 		}
-		g.oversizedSafe[name] = true
+		g.oversizedInert[name] = true
 	}
 }
 
@@ -305,6 +370,44 @@ func (g *moduleGraph) want(name string) {
 	}
 	g.wanted[name] = true
 	g.queue = append(g.queue, name)
+}
+
+// wantRunnable queues every staged file that match accepts and that Node.js
+// could run as JavaScript, reading each through scratch. Node.js CommonJS
+// runs a file as JavaScript whatever its extension (.txt, .md, LICENSE,
+// dotfiles, .dat, .d.ts), even with invalid UTF-8 or control bytes inside
+// its comments or strings.
+func (g *moduleGraph) wantRunnable(match func(string) bool, scratch *[]byte) error {
+	if len(g.locations) == 0 || g.file == nil {
+		return nil
+	}
+	names := make([]string, 0, len(g.locations))
+	for name := range g.locations {
+		if !g.wanted[name] && match(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		member := g.locations[name]
+		if cap(*scratch) < member.size {
+			*scratch = make([]byte, member.size)
+		}
+		data := (*scratch)[:member.size]
+		if _, err := g.file.ReadAt(data, member.offset); err != nil {
+			return err
+		}
+		if lexer.MayBeExecutableJS(data) {
+			g.want(name)
+		}
+	}
+	return nil
+}
+
+// isBundledPath reports whether name lies in a node_modules directory of the
+// package, where npm puts bundled dependencies.
+func isBundledPath(name string) bool {
+	return strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/")
 }
 
 // Manifest exports can be conditional objects or fallback arrays. Object
@@ -349,31 +452,100 @@ func manifestStrings(raw json.RawMessage, browser bool, visit func(string)) erro
 	return walk(0)
 }
 
+// root queues a module that a package.json in dir names as an entry point,
+// or keeps it as a pattern if it holds a "*".
+func (g *moduleGraph) root(dir, raw string) {
+	raw = strings.TrimSpace(raw)
+	if g.err != nil || raw == "" || strings.HasPrefix(raw, "/") {
+		return
+	}
+	// A directory's "main" may climb out of that directory, but no entry
+	// point leaves the package.
+	name := path.Join(dir, raw)
+	top, _, _ := strings.Cut(dir, "/")
+	if name == dir || (top == "." && (name == ".." || strings.HasPrefix(name, "../"))) || (top != "." && !strings.HasPrefix(name, top+"/")) {
+		return
+	}
+	if strings.Contains(name, "*") {
+		if !g.patterns[name] {
+			g.referenceBytes += int64(len(name) + 128)
+			if g.referenceBytes > maxModuleReferenceBytes || len(name) > maxArchivePathLen {
+				g.err = fmt.Errorf("%w: export patterns exceed inspection limits", ErrLimitExceeded)
+				return
+			}
+			if g.patterns == nil {
+				g.patterns = map[string]bool{}
+			}
+			g.patterns[name] = true
+		}
+		return
+	}
+	g.want(name)
+}
+
+// bare follows a bare specifier that names the package itself, such as
+// require("pkg/lib/core.dat"). Installed, the package sits in a node_modules
+// directory, so Node.js finds it there and loads the file the subpath names.
+// Until the root package.json is read, a specifier with a subpath waits.
+func (g *moduleGraph) bare(spec string) {
+	if g.selfName != "" {
+		if sub, ok := strings.CutPrefix(spec, g.selfName+"/"); ok {
+			g.root(g.selfDir, sub)
+		}
+		return
+	}
+	if g.err != nil || !strings.Contains(spec, "/") || g.selfSpecs[spec] {
+		return
+	}
+	g.referenceBytes += int64(len(spec) + 128)
+	if g.referenceBytes > maxModuleReferenceBytes {
+		g.err = fmt.Errorf("%w: module references exceed inspection limits", ErrLimitExceeded)
+		return
+	}
+	if g.selfSpecs == nil {
+		g.selfSpecs = map[string]bool{}
+	}
+	g.selfSpecs[spec] = true
+}
+
+// setSelf records the root package.json's name and directory, and follows
+// the specifiers that waited for them.
+func (g *moduleGraph) setSelf(name, dir string) {
+	if name == "" || g.selfName != "" {
+		return
+	}
+	g.selfName, g.selfDir = name, dir
+	specs := slices.Sorted(maps.Keys(g.selfSpecs))
+	g.selfSpecs = nil
+	for _, spec := range specs {
+		g.bare(spec)
+	}
+}
+
+// manifestEntryPoints queues the entry points any package.json in the archive
+// names, relative to its directory. Node.js loads a directory's "main" when a
+// require names the directory, resolves a "#" specifier through the nearest
+// "imports", and loads a bundled dependency through its own fields. Every
+// copy of a repeated key counts, since tools disagree on which one wins, and
+// a package.json that is not valid JSON names nothing: Node.js fails to read
+// it.
+func (g *moduleGraph) manifestEntryPoints(dir string, data []byte) error {
+	if !json.Valid(data) {
+		return nil
+	}
+	return jsonobj.Members(data, func(key string, value []byte) error {
+		switch key {
+		case "main", "module", "bin", "exports", "imports", "browser":
+			return manifestStrings(value, key == "browser", func(raw string) { g.root(dir, raw) })
+		}
+		return nil
+	})
+}
+
 func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 	// The manifest supplies roots even when it is the last tar entry.
-	patterns := map[string]bool{}
-	root := func(raw string) {
-		if g.err != nil || raw == "" || raw == "." || strings.HasPrefix(raw, "/") {
-			return
-		}
-		rel := normalizeBinTarget(raw)
-		if rel == "" {
-			return
-		}
-		name := path.Join(dir, rel)
-		if strings.Contains(name, "*") {
-			if !patterns[name] {
-				g.referenceBytes += int64(len(name) + 128)
-				if g.referenceBytes > maxModuleReferenceBytes || len(name) > maxArchivePathLen {
-					g.err = fmt.Errorf("%w: export patterns exceed inspection limits", ErrLimitExceeded)
-					return
-				}
-				patterns[name] = true
-			}
-			return
-		}
-		g.want(name)
-	}
+	g.setSelf(r.PackageJSON.Name, dir)
+	root := func(raw string) { g.root(dir, raw) }
 	root(string(r.PackageJSON.Main))
 	root(string(r.PackageJSON.Module))
 	if err := manifestStrings(r.PackageJSON.Bin, false, root); err != nil {
@@ -385,10 +557,10 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 	if err := manifestStrings(r.PackageJSON.Browser, true, root); err != nil {
 		return err
 	}
-	if int64(len(patterns))*int64(len(g.locations)+len(g.oversized)) > 1_000_000 {
+	if int64(len(g.patterns))*int64(len(g.locations)+len(g.oversized)) > 1_000_000 {
 		return fmt.Errorf("%w: too many export pattern comparisons", ErrLimitExceeded)
 	}
-	for pattern := range patterns {
+	for pattern := range g.patterns {
 		prefix, suffix, _ := strings.Cut(pattern, "*")
 		for name := range g.locations {
 			if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
@@ -412,10 +584,13 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 			return nil
 		}
 		g.dynamicExpanded = true
+		// A computed require can load any file in the package, so an oversized
+		// file whose opening bytes alone are not a syntax error is wanted, and
+		// the queue below fails closed on it.
 		if len(g.oversized) > 0 {
 			overNames := make([]string, 0, len(g.oversized))
 			for name := range g.oversized {
-				if !g.oversizedSafe[name] && !g.wanted[name] {
+				if !g.oversizedInert[name] && !g.wanted[name] {
 					overNames = append(overNames, name)
 				}
 			}
@@ -424,33 +599,24 @@ func (g *moduleGraph) resolve(r *Result, dir string, keep bool) error {
 				g.want(name)
 			}
 		}
-		if len(g.locations) == 0 || g.file == nil {
-			return nil
+		return g.wantRunnable(func(string) bool { return true }, &scratch)
+	}
+	// A bare require such as require("helper/core.dat") loads any file of a
+	// bundled dependency, so each one that could run is analysed, and the
+	// queue below fails closed on an oversized one not proven safe, as it
+	// does for a computed require.
+	var bundledOver []string
+	for name := range g.oversized {
+		if isBundledPath(name) && !g.oversizedInert[name] && !g.wanted[name] {
+			bundledOver = append(bundledOver, name)
 		}
-		names := make([]string, 0, len(g.locations))
-		for name := range g.locations {
-			if !g.wanted[name] {
-				names = append(names, name)
-			}
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			member := g.locations[name]
-			if cap(scratch) < member.size {
-				scratch = make([]byte, member.size)
-			}
-			data := scratch[:member.size]
-			if _, err := g.file.ReadAt(data, member.offset); err != nil {
-				return err
-			}
-			// Any file Node.js CommonJS could execute as JS, regardless of
-			// extension (.txt, .md, LICENSE, dotfiles, .dat, .d.ts) or invalid
-			// UTF-8 / control bytes inside comments or strings, must be inspected.
-			if lexer.MayBeExecutableJS(data) {
-				g.want(name)
-			}
-		}
-		return nil
+	}
+	slices.Sort(bundledOver)
+	for _, name := range bundledOver {
+		g.want(name)
+	}
+	if err := g.wantRunnable(isBundledPath, &scratch); err != nil {
+		return err
 	}
 	if err := expandDynamic(); err != nil {
 		return err
