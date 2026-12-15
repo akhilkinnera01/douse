@@ -1,6 +1,6 @@
 > [!NOTE]
 > **Historical Technical Report (`v0.8.0` / `AnalyzerVersion = 6`, originally published under the `capgate` name):**
-> This historical report includes a correction to the interpretation of the v0.8.0 evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 21` with streaming archive staging, streaming packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
+> This historical report includes a correction to the interpretation of the v0.8.0 evaluation. The project has since been renamed to **Douse** and advanced to `AnalyzerVersion = 22` with streaming archive staging, streaming packument decoding, and expanded loader/flow-diff coverage. For current architecture, CLI usage, and verification history, see [ARCHITECTURE.md](ARCHITECTURE.md), [CLI.md](CLI.md), and [research/VERIFICATION_HISTORY.md](research/VERIFICATION_HISTORY.md#phase-1-verification).
 
 # `capgate`: Zero-Wait Structural Capability-Delta ($\Delta\text{Cap}^+$) Security Proxy for `npm` and MCP Ecosystems
 
@@ -68,7 +68,7 @@ Each `Fingerprint` persists:
 
 - **Per-File Capability Map:** $F(v): \text{path} \mapsto c \subseteq \mathcal{C}$
 - **Normalized External Egress Hosts:** $E(v)$ and **High-Risk Suspicious Egress Sinks:** $E_{\text{susp}}(v)$ (raw public IPv4/IPv6 URLs via `net/netip`, Discord/Telegram webhooks, OAST/Burp/Interactsh/Canarytoken domains, public tunnels, paste bins)
-- **Non-Registry Dependency Map:** $D_{\text{ext}}(v)$ (`https://`, `http://`, `git+`, `github:`, `file:`, `.tgz` specs across `dependencies` and `optionalDependencies`)
+- **Non-Registry Dependency Map:** $D_{\text{ext}}(v)$ (`https://`, `http://`, `git+`, `github:`, `file:`, `.tgz` specs across `dependencies`, `optionalDependencies` and `peerDependencies`)
 - **Registry-Executable Install Scripts:** $L(v)$ (`preinstall`, `install`, `postinstall` only—excluding publish/git-only `prepublish` and `prepare` per `npm/arborist`)
 - **Bundled Agent & Semantic MCP Artifacts:** $M(v)$ (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `copilot-instructions.md`, `llms.txt`, `mcp.json`, server `instructions`, and AST-extracted `server.tool(...)`/`registerTool(...)` descriptions, input/output schema fields, required params, and `readOnlyHint`/`destructiveHint`/`openWorldHint`/`idempotentHint` annotations)
 
@@ -239,7 +239,7 @@ The v0.8.0 run measured balanced and strict standalone malware recall at 87/100 
 | **200-Worker Thundering Herd** | 200 concurrent goroutines requesting same cold tarball + predecessor (`MaxConcurrentFetches=8`) | **200/200 `200 OK`**, `upstream_v101 = 1`, `upstream_v100 = 1` (**99.5% deduplication**), `p50 = 178.06 ms`, `p99 = 179.33 ms`, valid hash-chained audit |
 | **Mixed Chaos & Audit Tamper** | 100 concurrent mixed requests + 1-byte `audit.jsonl` mutation | **100/100 exact status codes**, 0 deadlocks, **1-byte tamper detected** at startup & via `VerifyAuditChain()` |
 | **Native Go Fuzzing (3 Targets)** | `FuzzExtractTokens` (921K), `FuzzInspectBytes` (1.47M), `FuzzDiffArtifacts` (700K) | **3,097,071 executions — 0 crashes, 0 panics, 0 resource escapes** |
-| **Container Footprint** | Digest-pinned `golang:1.26-alpine` → `gcr.io/distroless/static-debian12:nonroot` | **17.9 MB** (`17,891,246` bytes), zero shell, non-root UID, read-only rootfs verified |
+| **Container Footprint** | Digest-pinned `golang:1.26.12-alpine` → `gcr.io/distroless/static-debian12:nonroot` | **17.9 MB** (`17,891,246` bytes), zero shell, non-root UID, read-only rootfs verified |
 
 ---
 

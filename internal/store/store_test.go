@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -591,6 +592,68 @@ func TestStoreAuditPrefixTruncationAndMultiStoreConcurrency(t *testing.T) {
 	}
 	if _, err := s1.VerifyAuditChain(); !errors.Is(err, ErrAuditTampered) {
 		t.Fatalf("expected ErrAuditTampered after deleting prefix line, got %v", err)
+	}
+}
+
+// A record without a malware advisory that was written before the audit log
+// recorded a mark predates a verdict that decisions.json did not take, and
+// the mark takes its place. A record written after the mark, and a record
+// that holds an advisory, stay.
+func TestRestoreMissingMalwareDecisionsReplacesRecordThatPredatesMark(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := map[string]time.Time{}
+	for _, rec := range []model.DecisionRecord{
+		{Package: "sample", Version: "1", State: model.TrustAdmitted},
+		{Package: "sample", Version: "2", State: model.TrustAdmitted},
+		{Package: "sample", Version: "3", State: model.TrustQuarantined, Quarantined: true, MalwareAdvisories: []string{"MAL-2025-3"}},
+	} {
+		if err := s.PutDecisionAfterOSVAnswer(rec); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetDecision(rec.Package, rec.Version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		written[rec.Version] = got.UpdatedAt
+	}
+	mark := func(version string, at time.Time) model.DecisionRecord {
+		return model.DecisionRecord{Package: "sample", Version: version, State: model.TrustQuarantined, Quarantined: true, MalwareAdvisories: []string{"MAL-2025-1"}, UpdatedAt: at}
+	}
+	current, err := s.RestoreMissingMalwareDecisions(map[string]model.DecisionRecord{
+		"sample@1": mark("1", written["1"].Add(time.Second)),
+		"sample@2": mark("2", written["2"].Add(-time.Second)),
+		"sample@3": mark("3", written["3"].Add(time.Second)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]bool{}
+	for _, rec := range current {
+		kept[rec.Version] = true
+	}
+	if len(current) != 2 || !kept["2"] || !kept["3"] {
+		t.Fatalf("kept records = %+v, want versions 2 and 3", current)
+	}
+
+	reopened, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := reopened.GetDecision("sample", "1")
+	if err != nil || first.State != model.TrustQuarantined || !slices.Equal(first.MalwareAdvisories, []string{"MAL-2025-1"}) || !first.UpdatedAt.After(written["1"]) {
+		t.Fatalf("record that predates the mark = %+v, %v; want the mark in its place", first, err)
+	}
+	second, err := reopened.GetDecision("sample", "2")
+	if err != nil || second.State != model.TrustAdmitted || second.HasMalwareAdvisory() {
+		t.Fatalf("record written after the mark = %+v, %v; want it kept", second, err)
+	}
+	third, err := reopened.GetDecision("sample", "3")
+	if err != nil || !slices.Equal(third.MalwareAdvisories, []string{"MAL-2025-3"}) {
+		t.Fatalf("record with an advisory = %+v, %v; want it kept", third, err)
 	}
 }
 

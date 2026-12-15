@@ -8,12 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +42,7 @@ func (s *Server) sweepLoop() {
 			return
 		case <-ticker.C:
 			s.sweepExpiredPackuments()
+			s.flushAuditRepeats(false)
 		}
 	}
 }
@@ -108,8 +111,9 @@ func (s *Server) tryServeFromCAS(
 		return tarballEvalResult{}, false, err
 	}
 	// Re-analyze if cached fingerprint was produced by an older analyzer revision
-	// or built with flow_diff off while flow_diff is now active.
-	if !s.fingerprintUsable(fp) {
+	// or built with flow_diff off while flow_diff is now active, or if it lacks
+	// the tarball's install manifest that the registry's is reconciled with.
+	if !s.fingerprintUsable(fp) || fp.InstallManifest == nil {
 		return tarballEvalResult{}, false, nil
 	}
 
@@ -144,6 +148,17 @@ func (s *Server) tryServeFromCAS(
 	// integrity/shasum so fail-closed integrity holds identically on warm CAS hits.
 	verifiedSHA, verifiedSize, err := verifyTarballIntegrityReader(f, vm, s.cfg.FailMode == FailClosed)
 	if err != nil {
+		// A cached file that no longer hashes to its own name was damaged on
+		// disk. Remove it and treat the request as a cache miss, so that the
+		// archive is fetched, inspected and stored again, rather than failing
+		// every request for this version. An intact file that does not match
+		// the packument is a metadata conflict and still fails closed.
+		closeFile = false
+		_ = f.Close()
+		if removed, rmErr := s.cfg.Store.RemoveTarballIfDamaged(sha512Hex); rmErr == nil && removed {
+			s.logger.Warn("removed a damaged cached tarball", "pkg", pkg, "version", vm.version, "sha512", sha512Hex)
+			return tarballEvalResult{}, false, nil
+		}
 		return tarballEvalResult{}, false, &httpStatusError{
 			code: http.StatusBadGateway,
 			msg:  fmt.Sprintf("warm cache integrity verification failed for %s@%s: %v", pkg, vm.version, err),
@@ -202,6 +217,7 @@ func (s *Server) tryServeFromCAS(
 	fpCopy.Version = vm.version
 	fpCopy.SHA512 = verifiedSHA
 	delta := ComputeFullDelta(prevFP, &fpCopy)
+	reconcileRegistryManifest(&delta, vm.manifest, &fpCopy)
 	s.enrichWarnedFlowBaseline(&delta, fpCopy, prevFP, meta)
 	setStage("checking dependency history")
 	depHistStart := time.Now()
@@ -442,7 +458,7 @@ func fingerprintFromTarballResult(pkg, ver, sha512Hex string, res *tarball.Resul
 }
 
 func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.Result, skipFlow bool) (model.Fingerprint, error) {
-	return capability.BuildFingerprintFromInput(capability.FingerprintInput{
+	fp, err := capability.BuildFingerprintFromInput(capability.FingerprintInput{
 		Package:              pkg,
 		Version:              ver,
 		SHA512:               sha512Hex,
@@ -461,8 +477,14 @@ func fingerprintFromTarballResultOpts(pkg, ver, sha512Hex string, res *tarball.R
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		PeerDependencies:     res.PackageJSON.PeerDependencies,
 		SkipFlow:             skipFlow,
 	})
+	if err != nil {
+		return fp, err
+	}
+	fp.InstallManifest = installManifestFromPackageJSON(res.PackageJSON)
+	return fp, nil
 }
 
 func (s *Server) fetchAndEvaluateTarball(
@@ -607,6 +629,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		baselineOSV = ""
 	}
 	delta := ComputeFullDelta(prevFP, &fp)
+	reconcileRegistryManifest(&delta, vm.manifest, &fp)
 	s.enrichWarnedFlowBaseline(&delta, fp, prevFP, meta)
 	setStage("checking dependency history")
 	depHistStart := time.Now()
@@ -845,7 +868,7 @@ func findVersionByTarballFile(meta *packumentMeta, file string) (versionMeta, bo
 }
 
 func packCacheKeyForUpstream(upstreamURL, pkg string, headers http.Header) string {
-	scope := authScopeHashForUpstream(upstreamURL, headers)
+	scope := packumentScopeHashForUpstream(upstreamURL, headers)
 	if scope == "anon" {
 		return pkg
 	}
@@ -867,9 +890,19 @@ func (s *Server) canUseDiskPackumentCache(h http.Header) bool {
 		s.authScopeForRequest(h) == "anon"
 }
 
-func packumentMetaFromCached(c *store.CachedPackumentMeta) *packumentMeta {
+// packumentMetaFromCached rebuilds packument metadata from its disk cache
+// entry. It fails when a version refers to an install manifest the entry
+// does not hold, so that the caller refetches the packument rather than
+// deciding without it.
+func packumentMetaFromCached(c *store.CachedPackumentMeta) (*packumentMeta, error) {
 	if c == nil {
-		return nil
+		return nil, nil
+	}
+	manifests := make([]string, len(c.Manifests))
+	var manifestBytes int64
+	for i, raw := range c.Manifests {
+		manifests[i] = string(raw)
+		manifestBytes += int64(len(raw))
 	}
 	distTags := make(map[string]string, len(c.DistTags))
 	for k, v := range c.DistTags {
@@ -881,6 +914,13 @@ func packumentMetaFromCached(c *store.CachedPackumentMeta) *packumentMeta {
 		if cv.PublishedAt != 0 {
 			pub = time.Unix(0, cv.PublishedAt).UTC()
 		}
+		manifest := ""
+		if cv.Manifest != 0 {
+			if cv.Manifest < 0 || cv.Manifest > len(manifests) {
+				return nil, fmt.Errorf("proxy: cached packument %s: version %s refers to missing install manifest %d", c.Package, cv.Version, cv.Manifest)
+			}
+			manifest = manifests[cv.Manifest-1]
+		}
 		versions[cv.Version] = versionMeta{
 			version:     cv.Version,
 			tarballURL:  cv.TarballURL,
@@ -888,23 +928,36 @@ func packumentMetaFromCached(c *store.CachedPackumentMeta) *packumentMeta {
 			integrity:   cv.Integrity,
 			shasum:      cv.Shasum,
 			publishedAt: pub,
+			manifest:    manifest,
 		}
 	}
 	return &packumentMeta{
-		name:       c.Package,
-		distTags:   distTags,
-		versions:   versions,
-		hasTimeMap: c.HasTimeMap,
-		fetchedAt:  time.Now(),
-	}
+		name:          c.Package,
+		distTags:      distTags,
+		versions:      versions,
+		hasTimeMap:    c.HasTimeMap,
+		fetchedAt:     time.Now(),
+		manifestBytes: manifestBytes,
+	}, nil
 }
 
 func cachedFromPackumentMeta(origin, etag string, upstreamBytes int64, meta *packumentMeta) store.CachedPackumentMeta {
 	versions := make([]store.CachedPackumentVersion, 0, len(meta.versions))
+	var manifests []json.RawMessage
+	manifestIndex := make(map[string]int)
 	for _, vm := range meta.versions {
 		var pub int64
 		if !vm.publishedAt.IsZero() {
 			pub = vm.publishedAt.UTC().UnixNano()
+		}
+		manifest := 0
+		if vm.manifest != "" {
+			manifest = manifestIndex[vm.manifest]
+			if manifest == 0 {
+				manifests = append(manifests, json.RawMessage(vm.manifest))
+				manifest = len(manifests)
+				manifestIndex[vm.manifest] = manifest
+			}
 		}
 		versions = append(versions, store.CachedPackumentVersion{
 			Version:     vm.version,
@@ -913,6 +966,7 @@ func cachedFromPackumentMeta(origin, etag string, upstreamBytes int64, meta *pac
 			Integrity:   vm.integrity,
 			Shasum:      vm.shasum,
 			PublishedAt: pub,
+			Manifest:    manifest,
 		})
 	}
 	distTags := make(map[string]string, len(meta.distTags))
@@ -933,17 +987,18 @@ func cachedFromPackumentMeta(origin, etag string, upstreamBytes int64, meta *pac
 		HasTimeMap:     meta.hasTimeMap,
 		DistTags:       distTags,
 		Versions:       versions,
+		Manifests:      manifests,
 	}
 }
 
 func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders http.Header) (*packumentMeta, error) {
 	cacheKey := s.packCacheKey(pkg, reqHeaders)
-	if meta, ok := s.getPackumentCache(cacheKey); ok {
+	if meta, ok := s.getSecurityPackumentCache(cacheKey); ok {
 		return meta, nil
 	}
 
 	val, err, _ := s.sf.Do("packument:"+cacheKey, func() (any, error) {
-		if meta, ok := s.getPackumentCache(cacheKey); ok {
+		if meta, ok := s.getSecurityPackumentCache(cacheKey); ok {
 			return meta, nil
 		}
 		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
@@ -961,6 +1016,7 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		if err != nil {
 			return nil, err
 		}
+		meta.fullDocument = true
 		s.putPackumentCache(cacheKey, meta)
 		return meta, nil
 	})
@@ -968,6 +1024,18 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		return nil, err
 	}
 	return val.(*packumentMeta), nil
+}
+
+// getSecurityPackumentCache returns cached metadata only if it can back a
+// security decision: it has publish times, or douse requested the full
+// document itself. Anything else, such as the abbreviated view a client asked
+// for, counts as a miss, so the caller fetches the full document.
+func (s *Server) getSecurityPackumentCache(key string) (*packumentMeta, bool) {
+	meta, ok := s.getPackumentCache(key)
+	if !ok || (!meta.hasTimeMap && !meta.fullDocument) {
+		return nil, false
+	}
+	return meta, true
 }
 
 func (s *Server) getPackumentCache(pkg string) (*packumentMeta, bool) {
@@ -1035,12 +1103,12 @@ func estimatePackumentBytes(meta *packumentMeta) int64 {
 	if meta == nil {
 		return 0
 	}
-	var total int64 = 128 + int64(len(meta.name))
+	var total int64 = 128 + int64(len(meta.name)) + meta.manifestBytes
 	for k, v := range meta.distTags {
 		total += int64(len(k) + len(v) + 32)
 	}
 	for k, vm := range meta.versions {
-		total += int64(len(k) + len(vm.version) + len(vm.tarballURL) + len(vm.integrity) + len(vm.shasum) + 96)
+		total += int64(len(k) + len(vm.version) + len(vm.tarballURL) + len(vm.integrity) + len(vm.shasum) + 112)
 	}
 	return total
 }
@@ -1243,10 +1311,14 @@ func (s *Server) fetchSecurityPackumentStream(
 			}
 		}
 		diskEntry, diskErr := s.cfg.Store.GetPackumentMeta(s.upstreamOrigin, pkg, maxBytes, readCap)
+		var meta *packumentMeta
+		if diskErr == nil {
+			meta, diskErr = packumentMetaFromCached(diskEntry)
+		}
 		if diskErr != nil {
-			// File was evicted or invalidated between header peek and 304:
-			// release all reservations cleanly and fall back once to an
-			// unconditional 200 OK upstream fetch.
+			// File was evicted, invalidated or unreadable between header
+			// peek and 304: release all reservations cleanly and fall back
+			// once to an unconditional 200 OK upstream fetch.
 			if heldRelease != nil {
 				heldRelease()
 				heldRelease = nil
@@ -1254,7 +1326,6 @@ func (s *Server) fetchSecurityPackumentStream(
 			return s.fetchSecurityPackumentStream(ctx, pkg, targetURL, inHeaders, maxBytes, false)
 		}
 		s.telemetry.packumentRevalidated.Add(1)
-		meta := packumentMetaFromCached(diskEntry)
 		if respETag := strings.TrimSpace(resp.Header.Get("ETag")); allowDisk && respETag != "" && respETag != diskEntry.ETag {
 			updated := *diskEntry
 			updated.ETag = respETag
@@ -1279,7 +1350,7 @@ func (s *Server) fetchSecurityPackumentStream(
 	}
 
 	var secBytes atomic.Int64
-	doc, err := DecodePackumentSecurityMeta(&countingReader{r: resp.Body, counter: &secBytes}, maxBytes)
+	doc, err := decodePackumentSecurityMeta(&countingReader{r: resp.Body, counter: &secBytes}, maxBytes, true)
 	upstreamBytes := secBytes.Load()
 	if upstreamBytes > 0 {
 		s.telemetry.securityPackumentBytes.Add(upstreamBytes)
@@ -1688,7 +1759,86 @@ func (s *Server) requiresWarmTarballAuth(pkg string, vm versionMeta, authScope s
 	return false
 }
 
+// inertForwardedHeaders are request headers that the client packument path
+// forwards upstream and that carry no credential: content negotiation and
+// conditional requests, what npm and other package managers say about
+// themselves, and what HTTP proxies and tracing in front of douse add. So do
+// headers that start with "pacote-" or "x-b3-". They stay out of the
+// packument scope, so they do not split the caches.
+var inertForwardedHeaders = map[string]bool{
+	"accept":                true,
+	"accept-language":       true,
+	"cache-control":         true,
+	"pragma":                true,
+	"if-none-match":         true,
+	"if-modified-since":     true,
+	"content-type":          true,
+	"content-encoding":      true,
+	"user-agent":            true,
+	"referer":               true,
+	"npm-command":           true,
+	"npm-session":           true,
+	"npm-scope":             true,
+	"npm-in-ci":             true,
+	"proxy-connection":      true,
+	"forwarded":             true,
+	"via":                   true,
+	"x-forwarded-for":       true,
+	"x-forwarded-host":      true,
+	"x-forwarded-port":      true,
+	"x-forwarded-proto":     true,
+	"x-real-ip":             true,
+	"x-request-id":          true,
+	"x-correlation-id":      true,
+	"traceparent":           true,
+	"tracestate":            true,
+	"baggage":               true,
+	"b3":                    true,
+	"x-amzn-trace-id":       true,
+	"x-cloud-trace-context": true,
+}
+
+// otherForwardedCredentials returns the headers of h that the client
+// packument path forwards upstream and that may carry a credential, besides
+// those that authScopeHashForUpstream reads by name, as sorted "name: value"
+// lines. A registry can take an API key in a header of its own.
+func otherForwardedCredentials(h http.Header) []string {
+	var out []string
+	for name, vals := range h {
+		lower := strings.ToLower(name)
+		switch {
+		case shouldSkipForwardHeader(lower, true), inertForwardedHeaders[lower],
+			strings.HasPrefix(lower, "pacote-"), strings.HasPrefix(lower, "x-b3-"):
+			continue
+		case lower == "authorization", lower == "npm-auth-type", lower == "npm-otp":
+			continue
+		}
+		for _, v := range vals {
+			if v = strings.TrimSpace(v); v != "" {
+				out = append(out, lower+": "+v)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func authScopeHashForUpstream(upstreamURL string, h http.Header) string {
+	return scopeHashForUpstream(upstreamURL, h, nil)
+}
+
+// packumentScopeHashForUpstream is the scope of the in-memory packument
+// caches. The client packument path forwards the client's own headers
+// upstream, so this scope also covers every forwarded header that may carry a
+// credential: a packument that a registry gave for an API key in a header of
+// its own is not served to a request without that key. Tarball fetches and
+// douse's own packument fetch forward only Authorization and Npm-Auth-Type, so
+// the rest of the proxy keeps authScopeHashForUpstream.
+func packumentScopeHashForUpstream(upstreamURL string, h http.Header) string {
+	return scopeHashForUpstream(upstreamURL, h, otherForwardedCredentials(h))
+}
+
+func scopeHashForUpstream(upstreamURL string, h http.Header, other []string) string {
 	if h == nil {
 		return "anon"
 	}
@@ -1700,7 +1850,7 @@ func authScopeHashForUpstream(upstreamURL string, h http.Header) string {
 	// Only on the canonical public npm registry is Npm-Auth-Type alone
 	// (e.g. "web", emitted by npm on every public read) classified as anonymous.
 	// Custom/private upstreams preserve conservative Npm-Auth-Type auth scoping.
-	if len(auth) == 0 && len(cookie) == 0 && len(otp) == 0 && len(proxyAuth) == 0 {
+	if len(auth) == 0 && len(cookie) == 0 && len(otp) == 0 && len(proxyAuth) == 0 && len(other) == 0 {
 		if len(authType) == 0 || IsCanonicalPublicNPMRegistry(upstreamURL) {
 			return "anon"
 		}
@@ -1721,6 +1871,11 @@ func authScopeHashForUpstream(upstreamURL string, h http.Header) string {
 	writeField(cookie)
 	writeField(otp)
 	writeField(proxyAuth)
+	if len(other) > 0 {
+		// Left out when empty, so the scope of a request without such headers
+		// is its authentication scope.
+		writeField(other)
+	}
 	var sum [sha256.Size]byte
 	hasher.Sum(sum[:0])
 	return hex.EncodeToString(sum[:16])

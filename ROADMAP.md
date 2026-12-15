@@ -4,7 +4,7 @@ This document tracks Douse's active engineering and product roadmap. Historical 
 
 ---
 
-## Foundation (`v1.2.0`, `AnalyzerVersion = 21`)
+## Foundation (`v1.2.0`, `AnalyzerVersion = 22`)
 
 - **Core differential engine:** Local zero-dependency Go registry proxy (`douse run`, `douse start`), 11-bit capability lattice (`ΔCap`), behavioral source-sink coupling, `DOWNLOAD_EXEC`, `DYNAMIC_REFLECTION`, `PHANTOM_GYP`, binary magic + per-path SHA-256 `BinaryDigests`, and semantic MCP/agent instruction diffing.
 - **Streaming & constant-memory pipeline:** 1 MiB hybrid spill-to-disk `StagedTarball` with streaming SHA-512 verification, open-fd inspection, zero-leak pooled gzip readers, 32 KiB RFC 8259 streaming packument metadata decoding (`FuzzDecodePackumentSecurityMeta` fuzzed in CI), streaming binary SHA-256 hashing (`> 64 KiB`), and soft heap ceilings (`--max-memory-mb` / `GOMEMLIMIT`).
