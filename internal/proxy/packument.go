@@ -18,10 +18,15 @@ import (
 var ErrPackumentRewriteLimit = errors.New("proxy: rewritten packument exceeds size limit")
 
 type packumentMeta struct {
-	name           string
-	distTags       map[string]string
-	versions       map[string]versionMeta
-	hasTimeMap     bool
+	name       string
+	distTags   map[string]string
+	versions   map[string]versionMeta
+	hasTimeMap bool
+	// fullDocument marks metadata from douse's own request for the full
+	// packument (cloneFullPackumentHeaders). If it has no time map, the
+	// registry keeps no publish times: it is not the abbreviated view a client
+	// may ask for, which leaves them out.
+	fullDocument   bool
 	upstreamLatest string
 	rewroteLatest  bool
 	fetchedAt      time.Time

@@ -112,7 +112,7 @@ only mapping that keeps a private package name on its intended registry.
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials) |
 | `--osv-fail-mode` | `open` | Behavior on OSV lookup failure (`open` records `unavailable`; `closed` returns HTTP `503`) |
 | `--fail-mode` | `closed` | Predecessor fetch failure policy (`closed` or `open`) |
-| `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors (set `false` for private registries lacking a `time` map) |
+| `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors and for dependencies an upgrade adds, where a dependency with no publish time counts as younger than 72h (set `false` for private registries lacking a `time` map; such a dependency then only warns) |
 | `--max-cache-mb` | `1024` | CAS tarball disk quota in MiB (`<= 0` disables) |
 | `--max-audit-mb` | `10` | `audit.jsonl` rotation threshold in MiB (`<= 0` disables) |
 | `--audit-webhook` | `""` | Optional HTTP/HTTPS webhook URL for hash-chained audit events |

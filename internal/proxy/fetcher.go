@@ -981,12 +981,12 @@ func cachedFromPackumentMeta(origin, etag string, upstreamBytes int64, meta *pac
 
 func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders http.Header) (*packumentMeta, error) {
 	cacheKey := s.packCacheKey(pkg, reqHeaders)
-	if meta, ok := s.getPackumentCache(cacheKey); ok {
+	if meta, ok := s.getSecurityPackumentCache(cacheKey); ok {
 		return meta, nil
 	}
 
 	val, err, _ := s.sf.Do("packument:"+cacheKey, func() (any, error) {
-		if meta, ok := s.getPackumentCache(cacheKey); ok {
+		if meta, ok := s.getSecurityPackumentCache(cacheKey); ok {
 			return meta, nil
 		}
 		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
@@ -1004,6 +1004,7 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		if err != nil {
 			return nil, err
 		}
+		meta.fullDocument = true
 		s.putPackumentCache(cacheKey, meta)
 		return meta, nil
 	})
@@ -1011,6 +1012,18 @@ func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders
 		return nil, err
 	}
 	return val.(*packumentMeta), nil
+}
+
+// getSecurityPackumentCache returns cached metadata only if it can back a
+// security decision: it has publish times, or douse requested the full
+// document itself. Anything else, such as the abbreviated view a client asked
+// for, counts as a miss, so the caller fetches the full document.
+func (s *Server) getSecurityPackumentCache(key string) (*packumentMeta, bool) {
+	meta, ok := s.getPackumentCache(key)
+	if !ok || (!meta.hasTimeMap && !meta.fullDocument) {
+		return nil, false
+	}
+	return meta, true
 }
 
 func (s *Server) getPackumentCache(pkg string) (*packumentMeta, bool) {
