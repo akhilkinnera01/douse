@@ -1012,8 +1012,6 @@ var errYoungPredecessorUnverifiable = errors.New("young predecessor could not be
 // anchor trust on its own: long enough for OSV and the community to flag it.
 const ContinuityWindow = 72 * time.Hour
 
-const continuityWindow = ContinuityWindow
-
 // PublishedOutsideWindowAt reports whether publishedAt is known to be at least
 // ContinuityWindow before now. An unknown publish time counts as inside the
 // window.
