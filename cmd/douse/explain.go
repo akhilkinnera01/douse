@@ -411,7 +411,7 @@ func formatExplainEvidence(fe model.Evidence) string {
 		snip = snip[:90] + "..."
 	}
 	if snip != "" {
-		return fmt.Sprintf("%s:%d [%s] %s — %s", fe.File, fe.Line, fe.CapName, fe.Reason, snip)
+		return fmt.Sprintf("%s:%d [%s] %s: %s", fe.File, fe.Line, fe.CapName, fe.Reason, snip)
 	}
 	return fmt.Sprintf("%s:%d [%s] %s", fe.File, fe.Line, fe.CapName, fe.Reason)
 }
@@ -430,11 +430,11 @@ func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd st
 		}
 		if hasLiveMalware {
 			return "osv_malware",
-				fmt.Sprintf("Do not install %s — OSV lists malware advisory %s. SHA-512 approvals do not override malware advisories; switch to a clean version.", pkgVer, ids),
+				fmt.Sprintf("Do not install %s: OSV lists malware advisory %s. SHA-512 approvals do not override malware advisories; switch to a clean version.", pkgVer, ids),
 				""
 		}
 		return "osv_malware_on_record",
-			fmt.Sprintf("Do not install %s — OSV malware advisory %s is on record and OSV did not answer this check. Switch to a clean version, or if OSV has withdrawn the advisory while offline, clear it with `douse clear-malware-mark %s --reason \"...\"`.", pkgVer, ids, pkgVer),
+			fmt.Sprintf("Do not install %s: OSV malware advisory %s is on record and OSV did not answer this check. Switch to a clean version, or if OSV has withdrawn the advisory while offline, clear it with `douse clear-malware-mark %s --reason \"...\"`.", pkgVer, ids, pkgVer),
 			""
 	}
 
@@ -553,12 +553,12 @@ func printExplainReport(w io.Writer, rep explainReport) {
 			osvSummary = "not recorded"
 		}
 		if len(e.MalwareAdvisories) > 0 || e.MalwareOmitted > 0 {
-			osvSummary += " — MALWARE: " + policy.FormatAdvisoryIDs(e.MalwareAdvisories, e.MalwareOmitted)
+			osvSummary += "; MALWARE: " + policy.FormatAdvisoryIDs(e.MalwareAdvisories, e.MalwareOmitted)
 		} else if len(e.MalwareOnRecord) > 0 || e.OnRecordOmitted > 0 {
-			osvSummary += " — MALWARE ON RECORD: " + policy.FormatAdvisoryIDs(e.MalwareOnRecord, e.OnRecordOmitted)
+			osvSummary += "; MALWARE ON RECORD: " + policy.FormatAdvisoryIDs(e.MalwareOnRecord, e.OnRecordOmitted)
 		}
 		if len(e.NewVersionCVEs) > 0 || e.NewCVEsOmitted > 0 {
-			osvSummary += " — CVEs: " + policy.FormatAdvisoryIDs(e.NewVersionCVEs, e.NewCVEsOmitted)
+			osvSummary += "; CVEs: " + policy.FormatAdvisoryIDs(e.NewVersionCVEs, e.NewCVEsOmitted)
 		}
 		fmt.Fprintf(w, "OSV Check:  %s\n", osvSummary)
 		if e.SHA512 != "" {

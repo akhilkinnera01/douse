@@ -120,9 +120,7 @@ func TestCG08_FingerprintDiskQuotaAndIndexCap(t *testing.T) {
 	}
 
 	// Verify latest_index.json stayed capped at <= 3 entries.
-	st.indexMu.RLock()
-	idx, err := st.loadLatestIndexLocked()
-	st.indexMu.RUnlock()
+	idx, err := st.readLatestIndexFromDisk(filepath.Join(dir, latestIndexFile))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,3 +46,29 @@ func acquireFileLock(targetPath string) (func(), error) {
 		time.Sleep(fileLockRetryWait)
 	}
 }
+
+// runDirLocks reports whether lockFileNoWait can tell a live holder from a dead
+// one, which removing abandoned run directories relies on.
+const runDirLocks = true
+
+// lockFileNoWait tries once to take an exclusive flock on f. It reports false,
+// with no error, when another open file holds the lock.
+func lockFileNoWait(f *os.File) (bool, error) {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return true, nil
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN):
+			return false, nil
+		default:
+			return false, err
+		}
+	}
+}
+
+func unlockFile(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+}

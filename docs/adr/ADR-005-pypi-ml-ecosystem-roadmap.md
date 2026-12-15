@@ -2,13 +2,14 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-29
+- **Note:** Written under the project's former name, `capgate`. The command is now `douse` (for example, `douse approve`), and the default data directory is `~/.douse`.
 - **Component:** Future `internal/pypi`, `internal/pylexer`, `internal/wheel` (post-`v1.0.0`)
 
 ---
 
 ## Context
 
-`capgate` `v1.0.0` focuses exclusively on the npm registry ecosystem (JavaScript, TypeScript, native Node.js `.node` addons, WASM modules, and npm-distributed MCP/agent packages). However, Python/PyPI — and especially the machine-learning (ML) supply chain — suffers from the same class of zero-day compromises where cooldown-only defenses fail to protect fast-moving CI/training pipelines and single-version static scanners drown engineers in false positives.
+`capgate` `v1.0.0` focuses exclusively on the npm registry ecosystem (JavaScript, TypeScript, native Node.js `.node` addons, WASM modules, and npm-distributed MCP/agent packages). However, Python/PyPI, and especially the machine-learning (ML) supply chain, suffers from the same class of zero-day compromises where cooldown-only defenses fail to protect fast-moving CI/training pipelines and single-version static scanners drown engineers in false positives.
 
 Two landmark ML ecosystem incidents illustrate why capability-delta (`ΔCap+`) analysis generalizes cleanly to PyPI:
 
@@ -26,7 +27,7 @@ Two landmark ML ecosystem incidents illustrate why capability-delta (`ΔCap+`) a
 
 ## Proposed Architecture (Post-`v1.0.0`)
 
-To preserve `capgate`'s core invariants — **zero third-party Go dependencies**, **bounded streaming memory**, **zero code execution during inspection**, and **deterministic sub-50 ms analysis** — PyPI support should be added as a parallel registry adapter sharing `internal/model`, `internal/policy`, `internal/store`, and `internal/osv`:
+To preserve `capgate`'s core invariants (**zero third-party Go dependencies**, **bounded streaming memory**, **zero code execution during inspection**, and **deterministic analysis within fixed work budgets**), PyPI support should be added as a parallel registry adapter sharing `internal/model`, `internal/policy`, `internal/store`, and `internal/osv`:
 
 1. **PyPI Simple Repository API Proxy (PEP 503 & PEP 691):**
    - Implement an HTTP handler supporting both PEP 691 JSON (`application/vnd.pypi.simple.v1+json`) and PEP 503 HTML simple index responses, rewriting artifact download URLs (`.whl` and `.tar.gz`) to point through `capgate` while verifying SHA-256 digests (`hashes.sha256` / `#sha256=...`) identically to npm SRI.
@@ -57,7 +58,7 @@ To preserve `capgate`'s core invariants — **zero third-party Go dependencies**
 ## Consequences
 
 ### Positive
-- Extends zero-wait capability-delta protection to Python/ML CI pipelines (`pip`, `uv`, `poetry`) via `UV_DEFAULT_INDEX` / `PIP_INDEX_URL`, directly countering `ultralytics`- and `torchtriton`-class attacks.
+- Extends capability-delta protection to Python/ML CI pipelines (`pip`, `uv`, `poetry`) via `UV_DEFAULT_INDEX` / `PIP_INDEX_URL`, directly countering `ultralytics`- and `torchtriton`-class attacks.
 - Reuses >70% of `capgate`'s hardened proxy, trust state machine, singleflight, `byteBudget`, OSV client, and audit-chain infrastructure.
 
 ### Trade-offs & Scope Boundary

@@ -1,0 +1,23 @@
+version: 2
+updates:
+  # Workflow actions are pinned to commit SHAs with the version in a comment.
+  # Dependabot moves both, and one weekly pull request carries all of them.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # The module has no dependencies today; this covers any that are added.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Base image digests in the Dockerfile at the repository root.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

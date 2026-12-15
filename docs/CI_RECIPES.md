@@ -6,7 +6,7 @@ Ready-to-copy workflows for running Douse in pull requests, scheduled lockfile m
 
 The v1.2.0 archives and module tag become available at publication. For candidate validation, build the checked-out PR revision with `make build`. Pin an explicit release tag rather than `@latest` so CI always runs a CLI that supports `--markdown`, `--compare-profile`, `scan`, and exit-code separation (`0` clean / `1` blocking findings / `2` operational error).
 
-**Option A — Prebuilt GitHub Release tarball + SHA-256 verification (fastest, no Go toolchain required):**
+**Option A: Prebuilt GitHub Release tarball + SHA-256 verification (fastest, no Go toolchain required)**
 
 ```bash
 VERSION=1.2.0
@@ -16,13 +16,13 @@ grep "douse_${VERSION}_linux_amd64.tar.gz" checksums.txt | sed "s/douse_${VERSIO
 tar -xzf douse.tar.gz douse && sudo mv douse /usr/local/bin/douse
 ```
 
-**Option B — `go install` (requires public repository access or `GOPRIVATE` authentication):**
+**Option B: `go install` (requires public repository access or `GOPRIVATE` authentication)**
 
 ```bash
 go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
 ```
 
-**Option C — Build from a pinned source checkout (private forks or runners with access to the source; Go 1.26, zero external Go modules):**
+**Option C: Build from a pinned source checkout (private forks or runners with access to the source; Go 1.26, zero external Go modules)**
 
 ```bash
 git clone --depth 1 --branch v1.2.0 https://github.com/akhilkinnera01/douse.git /tmp/douse-src

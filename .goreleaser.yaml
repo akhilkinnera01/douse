@@ -14,8 +14,9 @@ builds:
       - CGO_ENABLED=0
     flags:
       - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Tag }}
     goos:
       - linux
       - darwin
@@ -26,6 +27,9 @@ builds:
     ignore:
       - goos: windows
         goarch: arm64
+    hooks:
+      post:
+        - cmd: sh scripts/release/check-binary.sh "{{ .Path }}" "{{ .Os }}" "{{ .Arch }}" "{{ .Tag }}" "{{ .IsGitDirty }}"
 
 archives:
   - id: default
@@ -36,14 +40,44 @@ archives:
         formats:
           - zip
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # Fixed owners, modes and commit-time mtimes keep the archives byte for
+    # byte reproducible from the tagged commit, whoever builds them.
+    builds_info:
+      owner: root
+      group: root
+      mtime: "{{ .CommitDate }}"
     files:
-      - LICENSE
-      - README.md
-      - CHANGELOG.md
+      - src: LICENSE
+        info: &file_info
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        info: *file_info
+      - src: README.md
+        info: *file_info
+      - src: CHANGELOG.md
+        info: *file_info
 
 checksum:
   name_template: "checksums.txt"
   algorithm: sha256
+
+# Keyless cosign signature for checksums.txt, which covers every archive and
+# SBOM. In the release workflow cosign signs with a short-lived certificate for
+# the workflow's GitHub OIDC identity and records the signature in the public
+# Rekor log. README.md shows how to verify it.
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "--yes"
+      - "${artifact}"
 
 sboms:
   - artifacts: archive
@@ -51,10 +85,13 @@ sboms:
     documents:
       - "{{ .ArtifactName }}.cdx.json"
 
+# Releases publish the tag's CHANGELOG.md entry as their notes
+# (--release-notes in release.yml). This commit list is only the fallback for a
+# run without that flag. Do not set disable: true, which also drops the notes
+# passed with --release-notes.
 changelog:
+  use: git
   sort: asc
   filters:
     exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
+      - "^Merge "
