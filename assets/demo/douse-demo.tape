@@ -20,7 +20,7 @@ Set Framerate 24
 Set Theme { "name": "Douse Obsidian", "background": "#111111", "foreground": "#F4F4F5", "cursor": "#5EEAD4", "selectionBackground": "#27272A", "black": "#18181B", "red": "#FF694D", "green": "#5EEAD4", "yellow": "#FBBF24", "blue": "#60A5FA", "magenta": "#C084FC", "cyan": "#5EEAD4", "white": "#F4F4F5", "brightBlack": "#94A3B8", "brightRed": "#FF694D", "brightGreen": "#5EEAD4", "brightWhite": "#FFFFFF" }
 
 Hide
-Type "TMPDIR=$(mktemp -d) && export HOME=\"$TMPDIR\" && cd \"$TMPDIR\" && printf '{\"name\":\"demo\",\"version\":\"1.0.0\",\"private\":true}\n' > package.json && export PS1='\\[\\e[36m\\]$\\[\\e[0m\\] ' && clear"
+Type `TMPDIR=$(mktemp -d) && export HOME="$TMPDIR" && cd "$TMPDIR" && printf '{"name":"demo","version":"1.0.0","private":true}\n' > package.json && export PS1='$ ' && clear`
 Enter
 Sleep 500ms
 Show
