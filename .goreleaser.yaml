@@ -53,6 +53,8 @@ archives:
           group: root
           mode: 0644
           mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        info: *file_info
       - src: README.md
         info: *file_info
       - src: CHANGELOG.md
