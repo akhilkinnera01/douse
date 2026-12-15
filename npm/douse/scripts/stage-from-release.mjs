@@ -90,11 +90,16 @@ function extractArchive(archivePath, kind, binName, destDir) {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($args[0], $args[1])",
-        archivePath,
-        destDir,
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:DOUSE_ZIP_SRC, $env:DOUSE_ZIP_DST)",
       ],
-      { stdio: "inherit" },
+      {
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          DOUSE_ZIP_SRC: archivePath,
+          DOUSE_ZIP_DST: destDir,
+        },
+      },
     );
     return;
   }
