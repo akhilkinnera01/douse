@@ -112,7 +112,7 @@ only mapping that keeps a private package name on its intended registry.
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials) |
 | `--osv-fail-mode` | `open` | Behavior on OSV lookup failure (`open` records `unavailable`; `closed` returns HTTP `503`) |
 | `--fail-mode` | `closed` | Predecessor fetch failure policy (`closed` or `open`) |
-| `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors (set `false` for private registries lacking a `time` map) |
+| `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors and for dependencies an upgrade adds, where a dependency with no publish time counts as younger than 72h (set `false` for private registries lacking a `time` map; such a dependency then only warns) |
 | `--max-cache-mb` | `1024` | CAS tarball disk quota in MiB (`<= 0` disables) |
 | `--max-audit-mb` | `10` | `audit.jsonl` rotation threshold in MiB (`<= 0` disables) |
 | `--audit-webhook` | `""` | Optional HTTP/HTTPS webhook URL for hash-chained audit events |
@@ -340,7 +340,12 @@ Displays recent events from `audit.jsonl` or cryptographically verifies the full
 
 ```bash
 douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
+douse audit repair [--json] [--data-dir ~/.douse]
 ```
+
+With `--verify`, it also reports what the retained log no longer holds: where the retained history starts and how many events rotation deleted and recorded (`AUDIT_HISTORY_DROPPED` events), a warning when older events were deleted without such a record, and how many events have text or lists cut to the line limit (`"truncated": true`). It exits with an error only when the chain of the retained events fails to verify, or when the log ends in an incomplete line (below). `--json` gives the same report as `history_dropped`, `dropped_events`, `unrecorded_drop`, `oldest_event` and `truncated_events`.
+
+A crash or a full disk during a write can leave `audit.jsonl` ending in an incomplete line. `--verify` then fails with "audit log ends in an incomplete line" (not "integrity check failed"), and appends fail until the line is gone. `douse audit repair` moves that line to `audit.jsonl.torn-<time>-<random>` next to the log and records the repair, with the line's length and SHA-256, as an `AUDIT_TAIL_REPAIRED` event. It only does so when every complete line verifies, and refuses otherwise, so it never removes more than the incomplete line and cannot hide a changed event. `douse start` and `douse run` make the same repair when they start and log it at error level. A write that fails while the proxy runs is taken back right away, so the log only ends in an incomplete line after a crash or when taking it back fails.
 
 ---
 

@@ -10,7 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
+	"time"
 
 	"github.com/akhilkinnera01/douse/internal/model"
 )
@@ -24,12 +24,26 @@ const (
 var ErrAuditTampered = errors.New("store: audit log integrity check failed")
 
 // AuditVerifyResult summarizes the cryptographic verification of audit.jsonl.
+//
+// Valid covers the retained events only. HistoryDropped reports that older
+// events were deleted, which rotation does to keep the log within its limit.
+// DroppedEvents is the number of deleted events rotation put on record, and
+// UnrecordedDrop is set when the retained chain does not start where the
+// newest record says the deleted history ended: the events were deleted by
+// a version that wrote no record, by hand, or by tampering. OldestEvent is
+// the timestamp of the oldest retained event, and TruncatedEvents counts the
+// events whose text or lists the store cut to the line limit.
 type AuditVerifyResult struct {
-	Valid         bool   `json:"valid"`
-	TotalEvents   int    `json:"total_events"`
-	ChainedEvents int    `json:"chained_events"`
-	LegacyEvents  int    `json:"legacy_events"`
-	HeadHash      string `json:"head_hash,omitempty"`
+	Valid           bool      `json:"valid"`
+	TotalEvents     int       `json:"total_events"`
+	ChainedEvents   int       `json:"chained_events"`
+	LegacyEvents    int       `json:"legacy_events"`
+	HeadHash        string    `json:"head_hash,omitempty"`
+	HistoryDropped  bool      `json:"history_dropped"`
+	DroppedEvents   int       `json:"dropped_events"`
+	UnrecordedDrop  bool      `json:"unrecorded_drop"`
+	OldestEvent     time.Time `json:"oldest_event,omitzero"`
+	TruncatedEvents int       `json:"truncated_events"`
 }
 
 func computeAuditEntryHash(ev model.AuditEvent) (string, error) {
@@ -121,77 +135,119 @@ func validateStrippedAuditObject(stripped []byte) bool {
 // VerifyAuditChain validates the SHA-256 hash chain across all retained audit
 // files (rotated backups in oldest-to-newest order followed by audit.jsonl).
 // When no rotated backups exist, the first chained entry MUST anchor to
-// genesisAuditHash so silent prefix truncation of the active log is detected.
+// genesisAuditHash so silent prefix truncation of the active log is detected,
+// unless it is the record of a rotation that deleted the log before it.
+// With backups, it reports whether the deleted history is on record (see
+// AuditVerifyResult).
+// It reads one line at a time, so its memory does not grow with the log. When
+// it fails, the counts cover the events read before the failure.
+// A log whose complete lines all verify but that ends in an incomplete line
+// fails with ErrAuditTornTail rather than ErrAuditTampered.
 func (s *Store) VerifyAuditChain() (AuditVerifyResult, error) {
 	s.auditMu.RLock()
 	defer s.auditMu.RUnlock()
+	return s.verifyAuditChainLocked()
+}
 
-	type rawEntry struct {
-		ev  model.AuditEvent
-		raw []byte
-	}
-	var entries []rawEntry
-	if err := s.walkAuditRawLocked(func(ev model.AuditEvent, raw []byte) {
-		entries = append(entries, rawEntry{ev: ev, raw: bytes.Clone(raw)})
-	}); err != nil {
-		return AuditVerifyResult{}, err
-	}
-
+func (s *Store) verifyAuditChainLocked() (AuditVerifyResult, error) {
 	hasRotatedBackups := s.hasRotatedAuditBackupsLocked()
 
-	res := AuditVerifyResult{
-		Valid:       true,
-		TotalEvents: len(entries),
-	}
-
-	var prevHash string
+	res := AuditVerifyResult{Valid: true}
+	var prevHash, anchor string
+	var lastDrop *model.AuditDrop
 	chainStarted := false
+	idx := -1
 
-	for idx, entry := range entries {
-		ev := entry.ev
+	err := s.walkAuditRawLocked(func(ev model.AuditEvent, raw []byte) error {
+		idx++
+		res.TotalEvents++
+		if idx == 0 {
+			res.OldestEvent = ev.Timestamp
+		}
 		if ev.EntryHash == "" {
 			if chainStarted {
-				res.Valid = false
-				return res, fmt.Errorf("%w: unchained entry at index %d after chain started", ErrAuditTampered, idx)
+				return fmt.Errorf("%w: unchained entry at index %d after chain started", ErrAuditTampered, idx)
 			}
 			res.LegacyEvents++
-			continue
+			return nil
 		}
 
 		if !chainStarted {
 			if ev.PrevHash == "" {
-				res.Valid = false
-				return res, fmt.Errorf("%w: entry %d missing prev_hash", ErrAuditTampered, idx)
+				return fmt.Errorf("%w: entry %d missing prev_hash", ErrAuditTampered, idx)
 			}
 			// Without rotated backups, the chain MUST begin at genesisAuditHash;
-			// accepting an arbitrary hash would hide prefix deletion.
-			if !hasRotatedBackups && ev.PrevHash != genesisAuditHash {
-				res.Valid = false
-				return res, fmt.Errorf("%w: entry %d prev_hash %s does not anchor to genesis (possible prefix truncation)", ErrAuditTampered, idx, ev.PrevHash)
+			// accepting an arbitrary hash would hide prefix deletion. A log
+			// kept without backups instead starts again after each rotation
+			// with the record of the log it deleted, chained to its last event.
+			if !hasRotatedBackups && ev.PrevHash != genesisAuditHash && !recordsDeletedLog(ev) {
+				return fmt.Errorf("%w: entry %d prev_hash %s does not anchor to genesis (possible prefix truncation)", ErrAuditTampered, idx, ev.PrevHash)
 			}
+			anchor = ev.PrevHash
 		} else if ev.PrevHash != prevHash {
-			res.Valid = false
-			return res, fmt.Errorf("%w: entry %d prev_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.PrevHash, prevHash)
+			return fmt.Errorf("%w: entry %d prev_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.PrevHash, prevHash)
 		}
 
 		// Always authenticate the exact serialized JSON line bytes rather than
 		// re-marshaling the decoded struct, so injected unknown fields,
 		// duplicate keys, and raw whitespace mutations are detected fail-closed
 		// while preserving forward/backward schema compatibility.
-		rawHash, ok := computeRawAuditEntryHash(entry.raw, ev.PrevHash, ev.EntryHash)
+		rawHash, ok := computeRawAuditEntryHash(raw, ev.PrevHash, ev.EntryHash)
 		if !ok || ev.EntryHash != rawHash {
-			res.Valid = false
-			return res, fmt.Errorf("%w: entry %d entry_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.EntryHash, rawHash)
+			return fmt.Errorf("%w: entry %d entry_hash mismatch (got %s, want %s)", ErrAuditTampered, idx, ev.EntryHash, rawHash)
 		}
-		wantHash := rawHash
 
 		chainStarted = true
-		prevHash = wantHash
+		prevHash = rawHash
 		res.ChainedEvents++
-		res.HeadHash = wantHash
+		res.HeadHash = rawHash
+		if ev.Truncated {
+			res.TruncatedEvents++
+		}
+		if ev.Decision == model.DecisionAuditHistoryDropped && ev.Dropped != nil {
+			drop := *ev.Dropped
+			lastDrop = &drop
+		}
+		return nil
+	})
+	if errors.Is(err, ErrAuditTampered) {
+		res.Valid = false
+		return res, err
 	}
-
+	var torn *tornAuditTailError
+	if err != nil && !errors.As(err, &torn) {
+		return AuditVerifyResult{}, err
+	}
+	if lastDrop != nil {
+		res.HistoryDropped = true
+		res.DroppedEvents = lastDrop.Total
+	}
+	if chainStarted && anchor != genesisAuditHash {
+		res.HistoryDropped = true
+		// The newest record names the last event it deleted, which the oldest
+		// retained event chains to. A record that could not read that event
+		// leaves the hash empty and is taken at its word.
+		if lastDrop == nil || (lastDrop.LastHash != "" && lastDrop.LastHash != anchor) {
+			res.UnrecordedDrop = true
+		}
+	}
+	if torn != nil {
+		// Every complete line verifies; only the incomplete one after them
+		// is wrong.
+		res.Valid = false
+		return res, err
+	}
 	return res, nil
+}
+
+// recordsDeletedLog reports whether ev is the record a rotation without
+// backups writes first in the new log: it chains to the last event of the
+// log it deleted and names that event, unless it could not read it.
+func recordsDeletedLog(ev model.AuditEvent) bool {
+	if ev.Decision != model.DecisionAuditHistoryDropped || ev.Dropped == nil {
+		return false
+	}
+	return ev.Dropped.LastHash == "" || ev.Dropped.LastHash == ev.PrevHash
 }
 
 func (s *Store) hasRotatedAuditBackupsLocked() bool {
@@ -208,8 +264,10 @@ func (s *Store) hasRotatedAuditBackupsLocked() bool {
 }
 
 // readLastAuditEventFromFile reads the final non-empty JSON line of an audit
-// file by seeking backward from EOF in bounded chunks (O(1) per append, CG-10)
-// and returns any I/O or JSON corruption error immediately (CG-05).
+// file by seeking backward from EOF in growing windows (O(1) per append for
+// lines AppendAudit writes, CG-10) and returns any I/O or JSON corruption
+// error immediately (CG-05). A line that older versions wrote longer than
+// MaxAuditLineBytes is read whole, up to maxLegacyAuditLineBytes.
 func readLastAuditEventFromFile(path string) (model.AuditEvent, bool, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -229,7 +287,6 @@ func readLastAuditEventFromFile(path string) (model.AuditEvent, bool, error) {
 		return model.AuditEvent{}, false, nil
 	}
 
-	const maxTailWindow int64 = 1 << 20 // 1 MiB ceiling for a single audit line
 	var window int64 = 4096
 	for {
 		if window > size {
@@ -241,37 +298,21 @@ func readLastAuditEventFromFile(path string) (model.AuditEvent, bool, error) {
 			return model.AuditEvent{}, false, fmt.Errorf("store: read audit tail %s: %w", path, err)
 		}
 
-		trimmed := strings.TrimRight(string(buf), " \t\r\n")
-		if trimmed == "" {
-			if offset == 0 {
-				return model.AuditEvent{}, false, nil
+		trimmed := bytes.TrimRight(buf, " \t\r\n")
+		if len(trimmed) > 0 {
+			if lastNL := bytes.LastIndexByte(trimmed, '\n'); lastNL >= 0 || offset == 0 {
+				line := bytes.TrimSpace(trimmed[lastNL+1:])
+				var ev model.AuditEvent
+				if err := json.Unmarshal(line, &ev); err != nil {
+					return model.AuditEvent{}, false, corruptAuditTail(path, buf, offset, err)
+				}
+				return ev, true, nil
 			}
-			if window >= maxTailWindow {
-				return model.AuditEvent{}, false, fmt.Errorf("%w: audit tail exceeds %d bytes", ErrAuditTampered, maxTailWindow)
-			}
-			window *= 2
-			continue
+		} else if offset == 0 {
+			return model.AuditEvent{}, false, nil
 		}
-
-		lastNL := strings.LastIndexByte(trimmed, '\n')
-		if lastNL >= 0 {
-			line := strings.TrimSpace(trimmed[lastNL+1:])
-			var ev model.AuditEvent
-			if err := json.Unmarshal([]byte(line), &ev); err != nil {
-				return model.AuditEvent{}, false, fmt.Errorf("%w: corrupt audit tail in %s: %v", ErrAuditTampered, path, err)
-			}
-			return ev, true, nil
-		}
-		if offset == 0 {
-			line := strings.TrimSpace(trimmed)
-			var ev model.AuditEvent
-			if err := json.Unmarshal([]byte(line), &ev); err != nil {
-				return model.AuditEvent{}, false, fmt.Errorf("%w: corrupt audit tail in %s: %v", ErrAuditTampered, path, err)
-			}
-			return ev, true, nil
-		}
-		if window >= maxTailWindow {
-			return model.AuditEvent{}, false, fmt.Errorf("%w: audit line exceeds %d bytes", ErrAuditTampered, maxTailWindow)
+		if window >= maxLegacyAuditLineBytes {
+			return model.AuditEvent{}, false, fmt.Errorf("store: the last audit line in %s exceeds %d bytes", path, maxLegacyAuditLineBytes)
 		}
 		window *= 2
 	}

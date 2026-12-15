@@ -11,7 +11,7 @@ Select a built-in profile with `--profile <name>` or `"profile"` inside a JSON p
 | Profile | Behavior | Recommended use |
 |---|---|---|
 | `balanced` *(default)* | Allows zero-delta updates on the fast lane; quarantines behavioral coupling (secret/env + net/exec), new install hooks (`preinstall`/`install`/`postinstall`), `binding.gyp`, `DOWNLOAD_EXEC`, `OBFUSCATION + CODE_EXEC`, MCP rug-pull diffs, slopsquatting, young (`<72h`) platform-binary recompiles, blocklists, and OSV `MAL-*` advisories; allows non-coupled single-capability additions with `ALLOW_WARN`. | Everyday developer workstations and initial CI rollouts |
-| `strict` | Enables `quarantine_on_any_added_capability`, `quarantine_brand_new_with_any_cap`, and `quarantine_platform_binary_recompile` (quarantining any newly added capability, brand-new package with capabilities, or platform-binary recompile regardless of age). | High-security CI pipelines, production release locks, sensitive internal repos |
+| `strict` | Enables `quarantine_on_any_added_capability`, `quarantine_brand_new_with_any_cap`, and `quarantine_platform_binary_recompile` (quarantining any newly added capability, new registry dependency that no code imports, brand-new package with capabilities, or platform-binary recompile regardless of age). | High-security CI pipelines, production release locks, sensitive internal repos |
 | `audit-only` | Downgrades capability/policy quarantines to `ALLOW_WARN` (`[audit-only] would quarantine: ...`) so teams can evaluate signal before blocking. **Hard exceptions:** explicit `blocked_packages` and OSV `MAL-*` malware advisories still quarantine even in `audit-only`. | Shadow rollouts and baseline observation |
 
 ---
@@ -27,7 +27,7 @@ Pass a JSON policy file with `--policy path/to/policy.json`. The loader uses `Di
 | `profile` | `string` | `"balanced"` | Base profile: `"balanced"`, `"strict"`, or `"audit-only"`. Applied first; remaining fields in the file override the base profile. |
 | `blocked_packages` | `string[]` | `[]` | Exact package names (`"evil-pkg"`), version pins (`"event-stream@3.3.6"`), or prefix wildcards (`"@bad-org/*"`). Always quarantines ahead of approvals and `audit-only`. |
 | `deny_capabilities` | `string[]` | `[]` | Capabilities that always trigger quarantine if present (even when inherited from a predecessor). See [Capability Names](#capability-names). |
-| `quarantine_on_any_added_capability` | `bool` | `false` (`true` in `strict`) | Quarantine whenever `delta.Added != 0` instead of emitting `ALLOW_WARN` for non-coupled additions. |
+| `quarantine_on_any_added_capability` | `bool` | `false` (`true` in `strict`) | Quarantine whenever `delta.Added != 0`, or a release adds a registry dependency that no code imports, instead of emitting `ALLOW_WARN`. |
 | `quarantine_brand_new_with_any_cap` | `bool` | `false` (`true` in `strict`) | Quarantine any brand-new package (no aged predecessor) that declares any tracked capability. |
 | `quarantine_new_egress_hosts` | `bool` | `false` | Quarantine when a release introduces a previously unseen static egress host not covered by `allowed_egress_hosts`. |
 | `allowed_egress_hosts` | `string[]` | `[]` | Egress hostnames allowed under `quarantine_new_egress_hosts` and downgraded to Tier 3 in `flow_diff`. |
@@ -88,7 +88,7 @@ Douse enforces strict bounds against zip bombs, giant packuments, and concurrent
 | `--max-tarball-mb` | `48` | Maximum compressed `.tgz` size accepted. |
 | `--max-uncompressed-mb` | `256` | Maximum decompressed archive bytes. |
 | `--max-files` | `12000` | Maximum archive entries. |
-| `--max-file-mb` | `16` | Maximum single extracted text/source file size (verified native/WASM binaries and provably non-JS assets stream directly without buffering whole). |
+| `--max-file-mb` | `16` | Maximum single extracted text/source file size. Verified native/WASM binaries, and assets whose opening bytes V8 cannot parse, stream through without being buffered whole. Larger `.mp4` and `.avif` files are refused, and next to a computed `require()` an asset passes only when its opening bytes alone are a syntax error. |
 | `--max-file-tokens` | `4000000` | Maximum lexer tokens in one source file. |
 | `--max-archive-tokens` | `32000000` | Maximum total lexer tokens across a tarball. |
 
@@ -110,6 +110,14 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 | `audit.jsonl` (+ `.1`..`.3`) | Append-only SHA-256 hash-chained audit events | `10 MiB` rotation (`--max-audit-mb`), 3 backups |
 
 > **Audit integrity boundary:** Local SHA-256 hash chaining (`douse audit --verify`) is **tamper-evident** against accidental corruption, truncation, or partial edits. It is **not tamper-proof** against a local attacker with write access to `--data-dir` who rewrites the entire file from genesis. To detect full-log replacement, ship events or head hashes externally via `--audit-webhook` to a SIEM or WORM store.
+
+> **Bounded records:** A line of `audit.jsonl` is at most 64 KiB, and a reason in `audit.jsonl` or `decisions.json` at most 4 KiB, however much a package makes the policy engine report. A longer reason keeps its start and ends in `[truncated: <bytes> bytes, sha256 <hex>]`, the length and SHA-256 of the full reason, which the `403` response still carries. A longer list keeps its first entries and ends in `+N more`. An event cut this way has `"truncated": true`.
+
+> **Repeated refusals:** Each request for a quarantined version is refused, but the proxy logs the quarantine verdict for an artifact once in any 10 minutes. It counts the identical refusals that follow and logs them in one record with `"repeated": <count>` when the 10 minutes end or the proxy stops, so requests for one quarantined version cannot push earlier history out of the retained log. A verdict that differs in any recorded field is logged in full.
+
+> **Retention:** When the active log reaches its limit, rotation renames it to `audit.jsonl.1`, shifts the backups and deletes the oldest one. It counts the events of the file it deletes and writes an `AUDIT_HISTORY_DROPPED` event first in the new log, chained like any other. The event's `dropped` object gives the number of events the file held (`events`), the number deleted on record so far (`total`), and the hash and timestamp of the file's last event (`last_hash`, `through`). `douse audit --verify` reports where the retained history starts and how many events rotation deleted. It also warns when the oldest retained event does not chain to the last event the newest record names, which means events were deleted without a record: by a version before these records, by hand, or by tampering. The chain of the retained events still verifies in that case, so the warning does not change the exit status.
+
+> **Incomplete last line:** A crash or a full disk during a write can leave `audit.jsonl` ending in an incomplete line. Verification reports it as `audit log ends in an incomplete line`, separately from tampering, and the proxy moves the line to `audit.jsonl.torn-*` and records an `AUDIT_TAIL_REPAIRED` event when it starts. `douse audit repair` does the same by hand (see [CLI](CLI.md#douse-audit)). A complete line that was changed, or removed from between two others, still fails verification as tampering.
 
 > **OSV outage behavior:** By default, `douse run` and `douse start` use `--osv-fail-mode open`: if `api.osv.dev` is unreachable, evaluation continues and logs `osv_status: unavailable` (while keeping any version with an already-recorded durable `MAL-*` mark quarantined). For strict CI enforcement where an OSV outage must fail the job, pass `--osv-fail-mode closed` (returns HTTP `503`). `douse scan` defaults to `--osv-fail-mode closed` (exits `2`).
 
