@@ -7,7 +7,7 @@ Douse inspects untrusted package tarballs and decides whether npm may install th
 | Version | Supported |
 |---|---|
 | `v1.2.x` (`main`) | Yes |
-| `v1.1.x` (published as `capgate`) | Security fixes only until `v1.2.0` is released |
+| `v1.1.x` (published as `capgate`) | No (superseded by `v1.2.x`) |
 | `< v1.1.0` | No |
 
 ## Reporting a Vulnerability

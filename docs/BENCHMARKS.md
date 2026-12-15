@@ -2,7 +2,7 @@
 
 # Douse benchmarks
 
-douse v1.2.0 · Analyzer 21. This report combines a pinned scanner evaluation, synthetic fixtures and live npm measurements. Each section links its source data.
+Pre-release `douse v1.2.0` builds (Analyzer 21, measured prior to the final `v1.2.0` `AnalyzerVersion = 22` cutover and the 2026-12-15 history rewrite). This report combines a pinned scanner evaluation, synthetic fixtures and live npm measurements. Each section links its source data, runner metadata and recorded timestamp or commit.
 
 ## Detection
 
@@ -204,9 +204,9 @@ Before and after Douse stopped rewriting a cached packument when a 304 repeats i
 
 Before: `175176f7ab06`. After: `1cc26f362a19`. OSV was answered by a local stub with no added latency, so live OSV round trips are not in these times. [repeat_install_etag_ab.json](../bench/results/repeat_install_etag_ab.json)
 
-### Unmerged branches
+### Empty-cache and OSV-batching runs (merged in v1.2.0)
 
-The same matrix on a local merge of this tree with fix/run-npx-cache, which gives npm an empty cache of its own on every douse run, and perf/osv-microbatching-v2. With it, a restored npm cache no longer keeps archives away from Douse; an existing node_modules still does. Times move between result files with the registry's latency, so compare each Douse row with the plain npm row of the same file.
+Measured on a pre-release merge combining `fix/run-npx-cache` (which gives npm an empty cache of its own on every `douse run`) and OSV microbatching (`#108`); both are merged in `v1.2.0`. With an empty npm cache per run, a restored npm cache no longer keeps archives away from Douse; an existing `node_modules` still does. Times move between result files with the registry's latency, so compare each Douse row with the plain npm row of the same file.
 
 | Workload | State | Median (s) | Douse coverage | With both branches: median (s) | Douse coverage |
 | --- | --- | --- | --- | --- | --- |
@@ -248,13 +248,13 @@ Each row runs in a fresh process against a separate fixture registry with 16 pac
 | Workload | Version · soft limit | Peak RSS (MiB) | Sampled peak heap (MiB) | Wall time (ms) | Staging files left |
 | --- | --- | --- | --- | --- | --- |
 | lockdiff | v1.1.0 · 384 MiB | 389.1 | 356.7 | 1656 | 0 |
-| lockdiff | v1.2.0 · 384 MiB | 17.4 | 4.3 | 1664 | 0 |
+| lockdiff | pre-v1.2.0 · 384 MiB | 17.4 | 4.3 | 1664 | 0 |
 | lockdiff | v1.1.0 · unlimited | 382.1 | 288.4 | 1706 | 0 |
-| lockdiff | v1.2.0 · unlimited | 17.5 | 4.3 | 1426 | 0 |
+| lockdiff | pre-v1.2.0 · unlimited | 17.5 | 4.3 | 1426 | 0 |
 | proxy | v1.1.0 · 512 MiB | 279.8 | 238.8 | 2844 | 0 |
-| proxy | v1.2.0 · 512 MiB | 229.4 | 179.5 | 2401 | 0 |
+| proxy | pre-v1.2.0 · 512 MiB | 229.4 | 179.5 | 2401 | 0 |
 | proxy | v1.1.0 · unlimited | 269.8 | 239.0 | 2846 | 0 |
-| proxy | v1.2.0 · unlimited | 183.8 | 161.2 | 2390 | 0 |
+| proxy | pre-v1.2.0 · unlimited | 183.8 | 161.2 | 2390 | 0 |
 
 Baseline commit `79634c62ab2f`. Both builds use the same fixture code and toolchain. Measured at commit `d64ea1c41f3b`. Ubuntu 24.04.5 LTS x86_64, AMD EPYC 9V74 80-Core Processor (2 logical CPUs), go version go1.26.11 linux/amd64. [Measurement run 46962369207](https://github.com/akhilkinnera01/douse/actions/runs/46962369207)
 

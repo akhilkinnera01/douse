@@ -246,11 +246,11 @@ Stop the pilot for a project, and tell the coordinator, when:
 - Each observed defect gets one issue written with [templates/defect-issue.md](templates/defect-issue.md), reproduced with public packages or the stub registry in `scripts/pilot/stub-registry.mjs`, never with the participant's private packages. The outcome links to each issue.
 - Aggregated numbers are reported as medians and ranges over projects, never as a single averaged score.
 
-## 15. Dependencies on unmerged work
+## 15. Capabilities landed in `v1.2.0`
 
-The protocol is written against `main` and says where a step changes once these branches merge:
+The protocol was drafted against pre-`v1.2.0` `main` and accounts for the following capabilities, all of which are now merged on `main` and shipped in `v1.2.0`:
 
-| Branch | Changes for the pilot |
+| Feature (originally branched as) | Active behavior in `v1.2.0` |
 |---|---|
 | `fix/project-approvals` (#91) | Approval handoff through `douse-approvals.json` (`douse approvals add/list/revoke`, `--approvals-ref`) instead of per-machine `douse approve` |
 | `fix/install-on-path` (#92) | Install and uninstall scripts with checksum checks; `docs/INSTALL.md` |

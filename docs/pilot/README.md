@@ -46,6 +46,6 @@ It prints its URL and serves `@pilot-fixture/greeting` in three versions (1.0.0,
 
 `go test ./scripts/pilot` checks the redaction (including the refusal to write a record with a surviving secret), the lockfile comparison, the residue scan, the stub registry, option validation, and complete measurements through `douse run` and `douse start` with the stub registry. The measurements build Douse from the checkout and need node, npm and git; `go test -short` skips them.
 
-## Unmerged work the kit accounts for
+## `v1.2.0` capabilities the kit accounts for
 
-The kit is written against `main`. The protocol says which steps change, and how, once these branches merge: `fix/project-approvals` (#91, approvals shared through `douse-approvals.json`), `fix/install-on-path` (#92, install and uninstall scripts), `fix/repeat-install-coverage` (#93, coverage of what npm installs from its own cache), `fix/pnpm-lockfile-review` (#94, pnpm projects) and `fix/run-npx-cache` (an npm cache per run). See section 15 of [PROTOCOL.md](PROTOCOL.md).
+The kit was drafted before `v1.2.0` merged and covers the capabilities now shipped in `v1.2.0`: project approvals (`#91`, `douse-approvals.json`), verified install/uninstall scripts (`#92`), repeat-install coverage reporting (`#93`), pnpm lockfile review (`#94`), and per-run empty npm caches (`fix/run-npx-cache`). See section 15 of [PROTOCOL.md](PROTOCOL.md).
