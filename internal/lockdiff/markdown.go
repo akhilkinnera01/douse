@@ -44,7 +44,7 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 		statusBadge = fmt.Sprintf("Passed with %d warning(s)", rep.Warned)
 	}
 
-	fmt.Fprintf(&b, "## Douse Lockfile Review — %s\n\n", statusBadge)
+	fmt.Fprintf(&b, "## Douse Lockfile Review: %s\n\n", statusBadge)
 	fmt.Fprintf(&b, "`douse %s` · mode: `%s` · profile: `%s` · flow-diff: `%s`  \n",
 		douseVersion, rep.Mode, rep.Profile, rep.FlowDiff)
 	fmt.Fprintf(&b, "Diff: `%s` → `%s` · **%d changed** (%d added, %d upgraded, %d downgraded, %d integrity mutations, %d removed)\n\n",
@@ -77,7 +77,7 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 		for _, it := range blocked {
 			pkgVer := it.Change.Package + "@" + it.Change.NextVersion
 			if hasMalwarePolicyResult(it.PolicyResult) {
-				fmt.Fprintf(&b, "- `%s` (`%s`): **OSV malware advisory** — do not install or approve; switch to a clean version.\n",
+				fmt.Fprintf(&b, "- `%s` (`%s`): **OSV malware advisory**. Do not install or approve; switch to a clean version.\n",
 					escapeMDInline(pkgVer), it.ReviewID)
 			} else if it.Error != "" {
 				fmt.Fprintf(&b, "- `%s`: resolve fetch/verification error (`%s`) and re-run.\n",
@@ -117,7 +117,7 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 					if len(d.DependencyPaths) > 0 {
 						pathNote = " (`" + escapeMDInline(d.DependencyPaths[0]) + "`)"
 					}
-					fmt.Fprintf(&b, "  - `%s@%s` (`%s` → `%s`)%s — %s\n",
+					fmt.Fprintf(&b, "  - `%s@%s` (`%s` → `%s`)%s: %s\n",
 						escapeMDInline(d.Package), escapeMDInline(d.Version), d.BaseDecision, d.CompareDecision, pathNote, escapeMDCell(d.CompareReason))
 				}
 			}
@@ -219,7 +219,7 @@ func writeMarkdownItemTable(b *strings.Builder, items []ItemResult) {
 		if it.Change.PrevVersion != "" {
 			trans = it.Change.PrevVersion + " → " + it.Change.NextVersion
 		}
-		pathCell := "—"
+		pathCell := "n/a"
 		if len(it.DependencyPaths) > 0 {
 			pathCell = "`" + escapeMDCell(it.DependencyPaths[0]) + "`"
 			if len(it.DependencyPaths) > 1 {
@@ -232,11 +232,11 @@ func writeMarkdownItemTable(b *strings.Builder, items []ItemResult) {
 		if it.Error != "" {
 			detail = "ERROR: " + it.Error
 		}
-		reviewCell := "—"
+		reviewCell := "n/a"
 		if it.ReviewID != "" {
 			reviewCell = "`" + it.ReviewID + "`"
 		}
-		fmt.Fprintf(b, "| `%s` | %s (`%s`) | %s | **%s** — %s | %s |\n",
+		fmt.Fprintf(b, "| `%s` | %s (`%s`) | %s | **%s**: %s | %s |\n",
 			escapeMDCell(it.Change.Package),
 			it.Change.Kind,
 			escapeMDCell(trans),

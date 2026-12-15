@@ -456,6 +456,64 @@ func TestValidateEffectiveNPMRunConfigRealNPM(t *testing.T) {
 			t.Fatalf("lockRoot = %q, want parent project dir %q", gotRoot, wantRoot)
 		}
 	})
+
+	t.Run("cli_cache_overrides_rejected", func(t *testing.T) {
+		// douse run sets NPM_CONFIG_CACHE to an empty cache of its own. A
+		// CLI flag outranks it and would hand npm a cache filled outside
+		// the run; .npmrc files do not outrank it.
+		dir := t.TempDir()
+		t.Chdir(dir)
+		if err := os.WriteFile("package.json", []byte(`{"name":"cache-app","version":"1.0.0"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(".npmrc", []byte("cache="+filepath.Join(dir, "project-cache")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runCache := filepath.Join(dir, "run-cache")
+		otherCache := filepath.Join(dir, "other-cache")
+		env := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"), "NPM_CONFIG_CACHE="+runCache)
+		for _, args := range [][]string{
+			{npmBin, "ci", "--cache", otherCache},
+			{npmBin, "install", "--cache=" + otherCache},
+			{npmBin, "install", "-cache", otherCache},
+			{npxBin, "--yes", "--cache", otherCache, "semver"},
+		} {
+			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", args, env); err == nil {
+				t.Fatalf("expected CLI cache override %v to be rejected", args[1:])
+			}
+		}
+		for _, args := range [][]string{
+			{npmBin, "ci"},
+			{npmBin, "install", "--cache", runCache},
+			{npxBin, "--yes", "--", "semver", "--cache", otherCache},
+		} {
+			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", args, env); err != nil {
+				t.Fatalf("expected %v to keep the cache that douse run set, got %v", args[1:], err)
+			}
+		}
+	})
+
+	t.Run("configured_logs_dir_detected", func(t *testing.T) {
+		// douse run moves npm's debug logs out of its per-run cache only
+		// when no logs-dir is configured.
+		dir := t.TempDir()
+		t.Chdir(dir)
+		if err := os.WriteFile("package.json", []byte(`{"name":"logs-app","version":"1.0.0"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"))
+		plan, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "ci"}, env)
+		if err != nil || plan.logsDirSet {
+			t.Fatalf("without a logs-dir setting: logsDirSet=%v err=%v", plan.logsDirSet, err)
+		}
+		if err := os.WriteFile(".npmrc", []byte("logs-dir="+filepath.Join(dir, "logs")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		plan, err = validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "ci"}, env)
+		if err != nil || !plan.logsDirSet {
+			t.Fatalf("with logs-dir in .npmrc: logsDirSet=%v err=%v", plan.logsDirSet, err)
+		}
+	})
 }
 
 func TestSetNPMConfigEnvVarReplacesMixedCase(t *testing.T) {

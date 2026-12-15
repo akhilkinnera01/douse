@@ -490,15 +490,23 @@ func TestStrictLockfileParsingAndSemverAndSARIFAndBudget(t *testing.T) {
 		t.Fatalf("expected empty v3 lockfile to parse cleanly, got lf=%+v err=%v", lf, err)
 	}
 
-	// SemVer prerelease precedence.
-	if cmpSemver("1.0.0-alpha.1", "1.0.0") >= 0 {
-		t.Fatal("expected 1.0.0-alpha.1 < 1.0.0")
-	}
-	if cmpSemver("1.0.0-alpha.2", "1.0.0-alpha.10") >= 0 {
-		t.Fatal("expected numeric prerelease 1.0.0-alpha.2 < 1.0.0-alpha.10")
-	}
-	if cmpSemver("1.0.0-beta", "1.0.0-alpha.9") <= 0 {
-		t.Fatal("expected 1.0.0-beta > 1.0.0-alpha.9")
+	// Upgrades and downgrades follow SemVer prerelease precedence.
+	for _, tc := range []struct {
+		from, to string
+		want     ChangeKind
+	}{
+		{"1.0.0-alpha.1", "1.0.0", ChangeUpgrade},
+		{"1.0.0-alpha.10", "1.0.0-alpha.2", ChangeDowngrade},
+		{"1.0.0-alpha.9", "1.0.0-beta", ChangeUpgrade},
+	} {
+		entry := func(ver string) Entry {
+			sri := fakeSRI("pre-" + ver)
+			return Entry{Package: "pre", Version: ver, Resolved: "https://registry.npmjs.org/pre/-/pre-" + ver + ".tgz", Integrity: sri, SHA512: ParseIntegritySHA512(sri)}
+		}
+		changes, _ := ComputeChanges(Lockfile{Entries: []Entry{entry(tc.from)}}, Lockfile{Entries: []Entry{entry(tc.to)}}, "", nil)
+		if len(changes) != 1 || changes[0].Kind != tc.want {
+			t.Fatalf("%s -> %s: got %+v, want %s", tc.from, tc.to, changes, tc.want)
+		}
 	}
 
 	// SARIF must include DOUSE020 (install script) and DOUSE021 (missing integrity).

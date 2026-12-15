@@ -368,9 +368,9 @@ func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 			line += " [" + it.ReviewID + "]"
 		}
 		if it.Error != "" {
-			line += " — ERROR: " + it.Error
+			line += ": ERROR: " + it.Error
 		} else if strings.TrimSpace(it.Reason) != "" {
-			line += " — " + it.Reason
+			line += ": " + it.Reason
 		}
 		fmt.Fprintln(w, line)
 		if len(it.DependencyPaths) > 0 {

@@ -6,7 +6,7 @@ old=$(docker volume create)
 new=$(docker volume create)
 trap 'docker volume rm "$old" "$new" >/dev/null; rm -rf "$work"' EXIT
 mkdir -p "$work/old" "$work/new"
-git archive 79634c62ab2f5e43b33983fcc42863eae6814837 | tar -x -C "$work/old"
+git archive 9aa9fd74afae98b7d48aa8659e1eefb9da931680 | tar -x -C "$work/old"
 git archive HEAD | tar -x -C "$work/new"
 for version in old new; do
   src="$work/$version"

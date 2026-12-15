@@ -13,8 +13,9 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/Apache_2.0-27272A?style=flat" /></a>
   <a href="go.mod"><img alt="Go" src="https://img.shields.io/badge/Go-27272A?style=flat" /></a>
-  <a href="https://www.npmjs.com/"><img alt="npm" src="https://img.shields.io/badge/npm-27272A?style=flat" /></a>
 </p>
+
+<p align="center"><strong>Public preview.</strong> CI tests npm 11 on Node 24 through <code>douse run</code>. The <a href="docs/BENCHMARKS.md">benchmarks</a> and the <a href="docs/THREAT_MODEL.md">threat model</a> describe what the current evidence does and does not show.</p>
 
 ```bash
 douse run -- npm install
@@ -22,13 +23,13 @@ douse run -- npm install
 
 Douse (rhymes with *house*) is an open-source security gate that examines security-relevant changes between npm package releases, including updates to npm-distributed MCP servers. Before installation, it decides whether to allow the update, issue a warning, or quarantine it.
 
-No mandatory multi-day waiting period for every update. No opaque verdicts. Just inspectable local evidence, digest-bound approvals, and configurable trust decisions in a single zero-dependency Go binary.
+Updates that add no new capabilities do not wait out a multi-day cooldown. No opaque verdicts. Just inspectable local evidence, digest-bound approvals, and configurable trust decisions in a single zero-dependency Go binary.
 
 <p align="center">
   <img alt="Douse terminal demo showing benign install, incident replay quarantine, and SHA-256 audit verification" src="assets/demo.gif" width="840" />
 </p>
 
-> Recorded from real runs of a pre-release `douse v1.2.0` build (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce` using synthetic incident reconstructions, and `douse audit --verify`). Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
+> Recorded from real runs of a pre-release `douse v1.2.0` build (`douse run -- npm install zod@3.24.2`, `douse replay --flow-diff enforce` using synthetic incident reconstructions, and `douse audit --verify`). Flow diff `enforce` is opt-in: in the default `shadow` mode, the replay quarantines 7 of the 10 reconstructions and serves the `@solana/web3.js`, `xrpl` and `postmark-mcp` mirrors on the fast lane. Reproducible VHS tape and 60–90s video script live in [`assets/demo/`](assets/demo/VIDEO_STORYBOARD.md).
 
 ## The problem
 
@@ -48,7 +49,7 @@ Existing security layers help, but each leaves a distinct gap:
 
 Instead of flagging every package that legitimately uses `child_process` or `fetch`, Douse compares the requested release (`v_next`) against an eligible trusted predecessor (`v_prev`) before `npm` installs it:
 
-- **Zero-delta updates** (bug fixes and clean CVE patches introducing no new security-relevant primitives) take the **fast lane** without a forced 72-hour cooldown once tarball integrity, OSV advisory checks, predecessor trust rules, and configured policy checks pass.
+- **Zero-delta updates** (bug fixes and clean CVE patches introducing no new security-relevant primitives) take the **fast lane** without a forced 72-hour cooldown once tarball integrity, OSV advisory checks, predecessor trust rules, and configured policy checks pass. Age still matters in three cases: a package with no local baseline and no older release public for at least 72 hours is judged as brand-new rather than by its changes; a newly added dependency with no release older than 72 hours is quarantined; and in `balanced`, a platform binary package recompiled in a release younger than 72 hours is quarantined unless `--allow-young-platform-binary` is set.
 - Douse **quarantines** updates with **suspicious capability jumps** and reports exact `file:line` forensic evidence with a digest-bound approval command. Examples include newly introduced `postinstall` hooks, `binding.gyp` native builds, credential/env access coupled with network egress or execution, recognized download-and-execute patterns, obfuscation + execution, changed native/WASM binaries, or mutated bundled MCP tool instructions.
 
 ## Installation
@@ -95,6 +96,17 @@ Expand-Archive -Path $Archive -DestinationPath .\douse-bin -Force
 .\douse-bin\douse.exe version
 ```
 
+**Release signature (optional, needs [cosign](https://github.com/sigstore/cosign) v3):** the release workflow signs `checksums.txt` with keyless cosign. In the same shell as the Linux or macOS steps above, this checks that `checksums.txt` came from this repository's release workflow for that tag:
+
+```bash
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt.sigstore.json"
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/akhilkinnera01/douse/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+```
+
 ### Build from source (Go 1.26)
 
 ```bash
@@ -104,7 +116,7 @@ make build
 ./bin/douse version
 ```
 
-Or install directly with Go once the public `v1.2.0` release tag is published:
+Or install directly with Go once the repository is public and the `v1.2.0` tag is published:
 
 ```bash
 go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
@@ -112,11 +124,13 @@ go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
 
 ### Docker (non-root distroless container)
 
+No prebuilt image is published; `make docker` builds `douse:local` from the Dockerfile.
+
 ```bash
 make docker && docker compose up -d
 ```
 
-> Upgrading from `capgate` (`capgate-data` Docker volume, `~/.capgate`, or renamed metrics/webhook headers)? See [Upgrading from capgate](CHANGELOG.md#upgrading-from-capgate). Homebrew and additional package-manager distributions will follow after public release workflows are live.
+> Upgrading from `capgate` (`capgate-data` Docker volume, `~/.capgate`, or renamed metrics/webhook headers)? See [Upgrading from capgate](CHANGELOG.md#upgrading-from-capgate).
 
 ## Quick start
 
@@ -133,7 +147,7 @@ douse lockdiff --base origin/main --compare-profile strict
 douse replay
 ```
 
-> **Package-manager coverage & bypass caveats:** Live CI tests exercise `npm` 11.x (Node 24) through `douse run`. `npx`, `pnpm`, and Yarn can also route through Douse via `douse run` or `douse start` (`registry=http://127.0.0.1:4873/`), while `douse lockdiff` and `douse scan` currently parse npm `package-lock.json` (v1/v2/v3). Scoped `.npmrc` registry overrides, direct `git+`/`https://` tarball URLs, or pre-populated package-manager caches can bypass a registry proxy unless routed explicitly or checked with `douse doctor` and `douse lockdiff` (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
+> **Package-manager coverage & bypass caveats:** Live CI tests exercise `npm` 11.x (Node 24) through `douse run`, and release validation also covers `npx`. `douse run` only sets `NPM_CONFIG_*` variables, which pnpm 11 and later and Yarn 2 and later ignore, so point those at `douse start` instead; pnpm and Yarn setups are not covered by tests. `douse lockdiff` and `douse scan` currently parse npm `package-lock.json` (v1/v2/v3). Scoped `.npmrc` registry overrides (reported by `douse doctor`), direct `git+`/`https://` tarball URLs (flagged by `douse lockdiff`), and packages installed from a pre-populated package-manager cache bypass a registry proxy; the `douse run` coverage line counts the last as `unobserved` (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
 
 ### Common developer workflows
 
@@ -259,13 +273,15 @@ Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model,
 | [docs/research/VERIFICATION_HISTORY.md](docs/research/VERIFICATION_HISTORY.md) | Archived Phase 1 verification tables and `v0.4.0`–`v0.8.0` milestones |
 | [ROADMAP.md](ROADMAP.md) | Active engineering and public launch roadmap |
 | [CHANGELOG.md](CHANGELOG.md) | Chronological release history (`v0.4.0`–`v1.2.0`) |
-| **Architecture Decision Records** | [ADR-001](docs/adr/ADR-001-zero-wait-capability-delta.md) · [ADR-002](docs/adr/ADR-002-go-zero-dep-cas-jsonl.md) · [ADR-003](docs/adr/ADR-003-static-lexer-over-sandbox.md) · [ADR-004](docs/adr/ADR-004-mcp-rugpull-defense.md) · [ADR-005](docs/adr/ADR-005-pypi-ml-ecosystem-roadmap.md) · [ADR-006](docs/adr/ADR-006-project-approvals.md) |
+| **Architecture Decision Records** | [ADR-001](docs/adr/ADR-001-capability-delta-over-cooldowns.md) · [ADR-002](docs/adr/ADR-002-go-zero-dep-cas-jsonl.md) · [ADR-003](docs/adr/ADR-003-static-lexer-over-sandbox.md) · [ADR-004](docs/adr/ADR-004-mcp-rugpull-defense.md) · [ADR-005](docs/adr/ADR-005-pypi-ml-ecosystem-roadmap.md) · [ADR-006](docs/adr/ADR-006-project-approvals.md) |
 
 ## Contributing
 
 Contributions, false-positive reports, and evasion probes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local development, race/fuzz testing, and PR guidelines.
 
 To report a security vulnerability in Douse itself, please follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+
+Everyone taking part in the project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
