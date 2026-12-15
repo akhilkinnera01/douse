@@ -1,0 +1,26 @@
+{
+  "kind": "douse-pilot-step",
+  "schema": 1,
+  "rehearsal": true,
+  "label": "contributor-a-approve",
+  "created": "2026-12-14T17:30:29.882Z",
+  "command": "/home/<user>/pilot96/bin/douse approve ds-0783b2413b3e --data-dir /home/<user>/pilot96/rehearsal/triage2/data-a --by contributor-a --reason String.fromCharCode lines are surrogate-pair handling present since 2.0.0; 2.0.3 only updates Unicode tables",
+  "exit_code": 0,
+  "ms": 14.8,
+  "requests": {
+    "total": 0,
+    "by_origin": {},
+    "by_status": {},
+    "by_cache": {},
+    "tarball_cache_attempts": 0,
+    "tarballs_from_npm_cache": 0
+  },
+  "errors": {},
+  "douse_summary": null,
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "ci": null
+  }
+}

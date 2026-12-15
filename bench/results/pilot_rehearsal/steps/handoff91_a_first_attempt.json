@@ -1,0 +1,137 @@
+{
+  "kind": "douse-pilot-step",
+  "schema": 1,
+  "rehearsal": true,
+  "label": "handoff91-a-first-attempt",
+  "created": "2026-12-14T17:30:47.649Z",
+  "command": "/home/<user>/pilot96/bin/douse-approvals run --data-dir /home/<user>/pilot96/rehearsal/triage2/data-a91 --osv=false --approvals-ref origin/main --log-format json -- npm ci",
+  "exit_code": 1,
+  "ms": 6843.6,
+  "requests": {
+    "total": 147,
+    "by_origin": {
+      "douse/tarball": 147
+    },
+    "by_status": {
+      "200": 146,
+      "403": 1
+    },
+    "by_cache": {
+      "miss": 146,
+      "skip": 1
+    },
+    "tarball_cache_attempts": 147,
+    "tarballs_from_npm_cache": 0
+  },
+  "errors": {
+    "E403": 1,
+    "npm:E403": 1
+  },
+  "douse_summary": {
+    "version": "v1.2.0",
+    "profile": "balanced",
+    "exit_code": 1,
+    "child_exit_code": 1,
+    "osv_enabled": false,
+    "unresolved_quarantines": 1,
+    "unresolved_refusals": 0,
+    "recovered_refusals": 0,
+    "metrics": {
+      "requests_total": 147,
+      "cache_hits": 0,
+      "fast_lane_allows": 143,
+      "warns": 3,
+      "approvals": 0,
+      "quarantines": 1,
+      "upstream_fetches": 316,
+      "singleflight_shared": 3,
+      "prev_fetch_errors": 0,
+      "osv_lookup_errors": 0
+    },
+    "tarball_decisions": 147,
+    "observed": {
+      "observed_evaluated_fresh": 143,
+      "observed_evaluated_warm_cas": 0,
+      "observed_prior_verdict_reused": 0,
+      "observed_quarantined": 1
+    },
+    "osv": {
+      "osv_answered": 0,
+      "osv_unavailable": 0,
+      "osv_disabled": 147
+    },
+    "coverage": {
+      "observed_evaluated_current_policy": 143,
+      "observed_evaluated_fresh": 143,
+      "observed_evaluated_warm_cas": 0,
+      "observed_prior_verdict_reused": 0,
+      "observed_quarantined": 1,
+      "installed_tree_source": "none",
+      "installed_instances": 0,
+      "installed_artifacts": 0,
+      "installed_evaluated_current_policy": 0,
+      "installed_evaluated_fresh": 0,
+      "installed_evaluated_warm_cas": 0,
+      "installed_prior_verdict_reused": 0,
+      "installed_unobserved": 0
+    },
+    "timing": {
+      "total_ms": 6819.895,
+      "config_probe_ms": 159.388,
+      "proxy_startup_ms": 0.512,
+      "child_command_ms": 6650.868,
+      "proxy_shutdown_ms": 0.106,
+      "lockfile_normalize_ms": 0.535,
+      "coverage_audit_ms": 0.08
+    },
+    "quarantined": [
+      {
+        "package": "esutils",
+        "version": "2.0.3",
+        "decision": "QUARANTINE",
+        "reason": "dynamic runtime reflection paired with obfuscation or sensitive capability",
+        "prev_version": "1.1.6",
+        "added_caps": [
+          "DYNAMIC_REFLECTION"
+        ],
+        "osv_status": "disabled"
+      }
+    ],
+    "warned": [
+      {
+        "package": "eslint-scope",
+        "version": "9.1.0",
+        "decision": "ALLOW_WARN",
+        "reason": "new registry dependencies without a static import: @types/esrecurse, @types/estree",
+        "prev_version": "9.0.0",
+        "osv_status": "disabled"
+      },
+      {
+        "package": "@humanfs/core",
+        "version": "0.19.2",
+        "decision": "ALLOW_WARN",
+        "reason": "new registry dependencies without a static import: @humanfs/types",
+        "prev_version": "0.19.1",
+        "osv_status": "disabled"
+      },
+      {
+        "package": "@humanfs/node",
+        "version": "0.16.8",
+        "decision": "ALLOW_WARN",
+        "reason": "new registry dependencies without a static import: @humanfs/types",
+        "prev_version": "0.16.7",
+        "osv_status": "disabled"
+      }
+    ],
+    "refusals": [],
+    "errors": [
+      "child_error: exit status 1"
+    ]
+  },
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "ci": null
+  }
+}
