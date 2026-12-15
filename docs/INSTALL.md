@@ -6,16 +6,28 @@ Douse is a single static binary. From v1.2.0 on, each [GitHub release](https://g
 - the install scripts: `install.sh` for Linux and macOS, and `install.ps1` for Windows;
 - `checksums.txt`, which lists the SHA-256 of every archive and of both install scripts.
 
-An install script downloads the archive for your system, checks it against `checksums.txt`, and puts `douse` in a directory you own, so it never needs root or administrator rights. Until the v1.2.0 release is published, [build Douse from source](../README.md#build-from-source-go-126).
+An install script downloads the archive for your system, checks it against `checksums.txt`, and puts `douse` in a directory you own, so it never needs root or administrator rights. You can also install the verified release binaries through [npm (`@akhilkinnera/douse`)](#npm-node-18).
 
+- [npm (Node 18+)](#npm-node-18)
 - [Linux and macOS](#linux-and-macos)
 - [Windows](#windows)
 - [Check the signature on `checksums.txt`](#check-the-signature-on-checksumstxt)
 - [Install from the archive by hand](#install-from-the-archive-by-hand)
 - [Mirrors](#mirrors)
 - [Troubleshooting](#troubleshooting)
-- [Package managers (planned)](#package-managers-planned)
+- [Other package managers (planned)](#other-package-managers-planned)
 - [How the install scripts are tested](#how-the-install-scripts-are-tested)
+
+## npm (Node 18+)
+
+`@akhilkinnera/douse` bundles the verified GoReleaser binaries directly from the GitHub release workflow (zero install scripts, published with npm SLSA provenance) and verifies the binary's SHA-256 digest before every run:
+
+```bash
+npm install --global @akhilkinnera/douse@1.2.1
+douse version
+```
+
+For Linux (`amd64` / `arm64`), macOS (`amd64` / `arm64`), and Windows (`amd64`).
 
 ## Linux and macOS
 
@@ -24,7 +36,7 @@ An install script downloads the archive for your system, checks it against `chec
 Download `install.sh` and `checksums.txt` from the release, and run the script only if its checksum matches:
 
 ```bash
-VERSION=1.2.0
+VERSION=1.2.1
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
 grep ' install.sh$' checksums.txt | sha256sum -c - && sh install.sh --version "v${VERSION}"
@@ -52,7 +64,7 @@ It needs `curl` or `wget`, `tar` with gzip, and `sha256sum`, `shasum` or `openss
 
 | Option | What it does |
 | --- | --- |
-| `--version VERSION` | Installs this release, such as `v1.2.0`. Without it, the script asks the GitHub API for the latest release. |
+| `--version VERSION` | Installs this release, such as `v1.2.1`. Without it, the script asks the GitHub API for the latest release. |
 | `--dir DIR` | Installs into `DIR` instead of `~/.local/bin`. |
 | `--uninstall` | Removes `douse` from the install directory. |
 | `--verify-signature` | Requires a valid cosign signature on `checksums.txt`: a missing signature, or a `cosign` that is missing or older than v3, is an error. |
@@ -111,7 +123,7 @@ Pass the same `--dir` if you installed somewhere else. Deleting `~/.local/bin/do
 In PowerShell (Windows PowerShell 5.1 or PowerShell 7), download `install.ps1` and `checksums.txt` from the release, and run the script only if its checksum matches:
 
 ```powershell
-$Version = "1.2.0"
+$Version = "1.2.1"
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/install.ps1" -OutFile install.ps1 -UseBasicParsing
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/checksums.txt" -OutFile checksums.txt -UseBasicParsing
 $Hash = (Get-FileHash -Algorithm SHA256 install.ps1).Hash.ToLower()
@@ -128,7 +140,7 @@ The script works like `install.sh`: it downloads `checksums.txt`, checks its sig
 
 | Parameter | What it does |
 | --- | --- |
-| `-Version VERSION` | Installs this release, such as `v1.2.0`. Without it, the script asks the GitHub API for the latest release. |
+| `-Version VERSION` | Installs this release, such as `v1.2.1`. Without it, the script asks the GitHub API for the latest release. |
 | `-Dir DIR` | Installs into `DIR` instead of `%LOCALAPPDATA%\Programs\douse\bin`. |
 | `-AddToPath` | Adds the install directory to the front of your user `PATH` if it is not on `PATH` yet. |
 | `-Uninstall` | Removes `douse.exe`. An install directory left empty is deleted and taken off your user `PATH`. |
@@ -178,7 +190,7 @@ In PowerShell, download the bundle with `Invoke-WebRequest` as above, and run th
 
 When `cosign` is on your `PATH`, the install scripts run the same check on the `checksums.txt` they download, and stop if it fails. If the release has no signature, or the `cosign` on your `PATH` is older than v3 (older versions do not read the signature format that cosign v3 writes by default), they say so and rely on the SHA-256 checks. `--verify-signature` (`-VerifySignature`) makes a missing signature, or a missing or older `cosign`, an error, and `--no-verify-signature` (`-NoVerifySignature`) skips the check.
 
-When the repository is public, the release workflow also records build provenance for the archives and `checksums.txt`. With the GitHub CLI, `gh attestation verify checksums.txt --repo akhilkinnera01/douse` checks it.
+The release workflow also records GitHub build provenance attestations for the archives and `checksums.txt`. With the GitHub CLI, `gh attestation verify checksums.txt --repo akhilkinnera01/douse` checks it.
 
 ## Install from the archive by hand
 
@@ -187,7 +199,7 @@ Without the scripts, check the archive against `checksums.txt` yourself, and put
 On Linux (on macOS, use a `darwin` archive and `shasum -a 256 -c -`):
 
 ```bash
-VERSION=1.2.0
+VERSION=1.2.1
 ARCHIVE="douse_${VERSION}_linux_amd64.tar.gz" # or douse_${VERSION}_linux_arm64.tar.gz
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/${ARCHIVE}"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
@@ -199,7 +211,7 @@ Then [put `~/.local/bin` on your `PATH`](#put-the-install-directory-on-path).
 On Windows:
 
 ```powershell
-$Version = "1.2.0"
+$Version = "1.2.1"
 $Archive = "douse_${Version}_windows_amd64.zip"
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/$Archive" -OutFile $Archive -UseBasicParsing
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/checksums.txt" -OutFile checksums.txt -UseBasicParsing
@@ -215,7 +227,7 @@ Then add `%LOCALAPPDATA%\Programs\douse\bin` to your user `PATH` under Settings 
 
 ## Mirrors
 
-`--base-url` (`-BaseUrl`) downloads from a mirror laid out like GitHub's release downloads: `<URL>/v1.2.0/checksums.txt`, `<URL>/v1.2.0/douse_1.2.0_linux_amd64.tar.gz`, and so on. Name the release with `--version` (`-Version`), or point `--api-url` (`-ApiUrl`) at a JSON document whose `tag_name` field holds the latest tag. Mirror URLs must use https, except on `127.0.0.1`, `[::1]` and `localhost`.
+`--base-url` (`-BaseUrl`) downloads from a mirror laid out like GitHub's release downloads: `<URL>/v1.2.1/checksums.txt`, `<URL>/v1.2.1/douse_1.2.1_linux_amd64.tar.gz`, and so on. Name the release with `--version` (`-Version`), or point `--api-url` (`-ApiUrl`) at a JSON document whose `tag_name` field holds the latest tag. Mirror URLs must use https, except on `127.0.0.1`, `[::1]` and `localhost`.
 
 The signature check still requires Douse's release workflow as the signer, so a mirror cannot swap in its own `checksums.txt` when the check runs. With a mirror that you do not control, pass `--verify-signature` (`-VerifySignature`), so that a mirror without the signature fails instead of falling back to the SHA-256 checks alone.
 
@@ -230,9 +242,9 @@ The signature check still requires Douse's release workflow as the signer, so a 
 - **Windows: `running scripts is disabled on this system`**: use the command above, which passes `-ExecutionPolicy Bypass` for that one run. When an organization sets the execution policy through Group Policy, `-ExecutionPolicy Bypass` does not override it; [install from the archive by hand](#install-from-the-archive-by-hand) instead.
 - **Windows PowerShell 5.1: `Could not create SSL/TLS secure channel`**: older Windows PowerShell may offer only TLS 1.0, which GitHub refuses. Run `[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12` in that window first. `install.ps1` does this itself for its own downloads.
 
-## Package managers (planned)
+## Other package managers (planned)
 
-Homebrew and WinGet packages are planned but not published, so there is no `brew` or `winget` command to run yet. This page and the README will list each command once it has installed a published release.
+npm (`@akhilkinnera/douse`) is published; see [npm (Node 18+)](#npm-node-18) above. Homebrew and WinGet packages are planned but not published yet, so there is no `brew` or `winget` command to run yet. This page and the README will list each command once it has installed a published release.
 
 `.goreleaser.yaml` already describes both. Every release build writes a Homebrew cask to `dist/homebrew/Casks/douse.rb` and WinGet manifests to `dist/winget/manifests/a/AkhilKinnera/Douse/<version>/`, but `skip_upload` keeps them from being published. Publishing them takes:
 

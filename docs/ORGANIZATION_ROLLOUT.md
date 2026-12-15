@@ -209,7 +209,7 @@ In every stage the job fails when the install fails (a blocklisted or malware re
 
 ## 8. Version Pinning
 
-**The Douse release.** Pin the version and the SHA-256 of its `checksums.txt`. Each job checks that digest, verifies the cosign signature on `checksums.txt` (once signed releases exist; set `DOUSE_ORG_VERIFY_SIGNATURE=false` until then), and checks the archive against `checksums.txt`. To pin a release, verify it once and record the digest:
+**The Douse release.** Pin the version and the SHA-256 of its `checksums.txt`. Each job checks that digest, verifies the keyless cosign signature on `checksums.txt` (`checksums.txt.sigstore.json`, published with releases from v1.2.0 on), and checks the archive against `checksums.txt`. To pin a release, verify it once and record the digest:
 
 ```bash
 VERSION=1.2.0
