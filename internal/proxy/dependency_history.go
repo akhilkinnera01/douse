@@ -13,6 +13,12 @@ var dependencyName = regexp.MustCompile(`^(?:@[A-Za-z0-9_~-][A-Za-z0-9._~-]*/)?[
 
 // Look up package age only for edges added by an upgrade. The ordinary
 // authenticated packument cache shares these reads with installation requests.
+//
+// A dependency is young unless one of its releases has been public for 72h.
+// A release without a publish time shows no age, so a dependency none of
+// whose releases has one is young too, as an undated continuity anchor is
+// refused. Only when missing publish timestamps are allowed, for registries
+// that keep none, is its history reported as unverified instead.
 func (s *Server) checkDependencyHistory(ctx context.Context, d *model.DeltaReport, next *model.Fingerprint, h http.Header) error {
 	const maxLookups = 128
 	if len(d.AddedRegistryDependencies) > maxLookups {
@@ -50,7 +56,7 @@ func (s *Server) checkDependencyHistory(ctx context.Context, d *model.DeltaRepor
 			}
 		}
 		if !established {
-			if len(meta.versions) > 0 && !dated {
+			if len(meta.versions) > 0 && !dated && s.cfg.AllowMissingPublishTimestamps {
 				d.UnverifiedDependencies = append(d.UnverifiedDependencies, name)
 			} else {
 				d.YoungDependencies = append(d.YoungDependencies, name)

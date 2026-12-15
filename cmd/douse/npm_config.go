@@ -70,12 +70,15 @@ type npmRunPlan struct {
 	isGlobal        bool
 	lockRoot        string
 	scopeRegistries map[string]string
+	logsDirSet      bool // npm's logs-dir is set by a flag, the environment or a config file
 }
 
 type npmEffectiveConfig struct {
 	Registry            string `json:"registry"`
 	Global              bool   `json:"global"`
 	ReplaceRegistryHost string `json:"replace-registry-host"`
+	Cache               string `json:"cache"`
+	LogsDir             string `json:"logs-dir"`
 }
 
 type npmProbeResult struct {
@@ -491,11 +494,22 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 		)
 	}
 
+	// douse run puts its own empty cache in NPM_CONFIG_CACHE. Only a CLI
+	// flag outranks the environment, and it would bring back packages that
+	// npm cached outside this run.
+	if want := envValueCaseInsensitive(env, "NPM_CONFIG_CACHE"); want != "" && !sameLocalPath(res.effective.Cache, want) {
+		return npmRunPlan{}, fmt.Errorf(
+			"CLI arguments override NPM_CONFIG_CACHE (effective cache %q): douse run gives npm an empty cache of its own so that every package comes through Douse, and another cache would let npm install or run packages it cached without Douse; remove CLI cache flags (or separate executed-command flags after '--' for npx)",
+			redactDiagnosticText(res.effective.Cache),
+		)
+	}
+
 	return npmRunPlan{
 		isNPM:           true,
 		isGlobal:        res.effective.Global,
 		lockRoot:        res.prefix,
 		scopeRegistries: res.scopeRegistries,
+		logsDirSet:      strings.TrimSpace(res.effective.LogsDir) != "",
 	}, nil
 }
 
@@ -573,6 +587,33 @@ func validateOSVURL(raw string) (string, error) {
 		return "", errors.New("invalid --osv-url: embedded URL credentials are not permitted")
 	}
 	return trimmed, nil
+}
+
+// envValueCaseInsensitive returns the value of the last entry of env named
+// key, ignoring case, or "" if there is none.
+func envValueCaseInsensitive(env []string, key string) string {
+	val := ""
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(k, key) {
+			val = v
+		}
+	}
+	return val
+}
+
+// sameLocalPath reports whether two absolute paths name the same location,
+// ignoring case on Windows.
+func sameLocalPath(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func hasEnvVarCaseInsensitive(env []string, key string) bool {
