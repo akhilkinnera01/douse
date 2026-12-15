@@ -44,8 +44,9 @@ const maxUnobservedCoverageSample = 10
 // are split by why Douse did not see them:
 //
 //   - npm_fulfilled: from Douse's own upstream registry, but no tarball
-//     request for that version reached Douse during the run (npm took it
-//     from its own cache or left an existing node_modules entry in place).
+//     request for that version reached Douse during the run (npm left an
+//     existing node_modules entry in place, or another package manager used
+//     its own store; douse run gives npm an empty cache of its own).
 //     These are further split by the verdict Douse holds on record for the
 //     same SHA-512 (proxy.RecordedVerdict): current, stale, refused or none.
 //   - other_registry: resolved from a registry that Douse does not proxy.
