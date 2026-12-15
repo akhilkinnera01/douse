@@ -21,12 +21,15 @@ function runInstall(mode, pkgs, warmNpmCache, warmDouseDir) {
   const dataDir = mode === "douse_warm_cas" ? warmDouseDir : path.join(work, "douse-data");
   fs.mkdirSync(dataDir, { recursive: true });
 
-  const baseNpm = ["install", "--no-audit", "--no-fund", "--ignore-scripts", "--cache", npmCache, ...pkgs];
+  const baseNpm = ["install", "--no-audit", "--no-fund", "--ignore-scripts", ...pkgs];
 
+  // Plain npm gets the cache directory for its mode. douse run refuses a
+  // --cache flag and gives npm an empty cache of its own, so the Douse modes
+  // pass none.
   let cmd, args;
   if (mode === "npm_cold_cache" || mode === "npm_warm_cache") {
     cmd = "npm";
-    args = baseNpm;
+    args = [...baseNpm, "--cache", npmCache];
   } else {
     cmd = DOUSE_BIN;
     args = ["run", "--data-dir", dataDir, "--profile", "balanced", "--", "npm", ...baseNpm];
@@ -74,7 +77,7 @@ function summarize(samples) {
 }
 
 const out = {
-  methodology: `${ITERS} interleaved runs per mode with a fresh install directory and identical npm flags. Each workload has separate primed npm and Douse stores. Douse runs use an empty npm cache. Times include process startup and registry access.`,
+  methodology: `${ITERS} interleaved runs per mode with a fresh install directory and identical npm flags. Each workload has separate primed npm and Douse stores. Douse runs use the empty npm cache that douse run creates for each run. Times include process startup and registry access.`,
   environment: {
     node: process.version,
     npm: spawnSync("npm", ["-v"], { encoding: "utf8" }).stdout.trim(),

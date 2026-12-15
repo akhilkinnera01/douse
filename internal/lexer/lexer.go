@@ -1568,7 +1568,9 @@ func (s *scanner) emitModule(tok Token) {
 		s.requireDotPending = false
 		if tok.Kind == TokenIdent && s.onDynamicModule != nil {
 			prop := decodeIdentRaw(s.src[s.tokenStart:s.pos], tok.EscapedIdent)
-			if prop == "call" || prop == "apply" || prop == "bind" {
+			// `require.extensions` can register a loader for any extension, after
+			// which `require("./payload")` runs payload.dat.
+			if prop == "call" || prop == "apply" || prop == "bind" || prop == "extensions" {
 				s.onDynamicModule()
 			}
 		}
@@ -1645,7 +1647,7 @@ func (s *scanner) emitModule(tok Token) {
 			} else if s.previousModuleWord != "function" && s.previousModuleWord != "get" && s.previousModuleWord != "set" && s.previousModuleWord != "class" {
 				isRequireRef = true
 			}
-		case "createRequire", "_load", "_compile":
+		case "createRequire", "_load", "_compile", "_extensions":
 			word = ident
 			if s.previousModuleWord != "function" && s.previousModuleWord != "get" && s.previousModuleWord != "set" && s.onDynamicModule != nil {
 				s.onDynamicModule()
@@ -1661,7 +1663,7 @@ func (s *scanner) emitModule(tok Token) {
 		// `Module["prototype"]["require"](x)`.
 		if key, ok := decodeRawStringLiteral(s.src[s.tokenStart:s.pos]); ok {
 			switch key {
-			case "require", "createRequire", "_load", "_compile":
+			case "require", "createRequire", "_load", "_compile", "_extensions":
 				s.onDynamicModule()
 			}
 		}

@@ -20,6 +20,10 @@ type PackumentVersionDist struct {
 	Tarball   string
 	Integrity string
 	Shasum    string
+
+	// manifest holds the version's install fields (see versionMeta), kept
+	// only when the proxy decodes a packument for its own decisions.
+	manifest string
 }
 
 // PackumentSecurityDoc holds only the security-relevant fields extracted from
@@ -30,6 +34,10 @@ type PackumentSecurityDoc struct {
 	DistTags map[string]string
 	Time     map[string]string
 	Versions map[string]PackumentVersionDist
+
+	// manifestBytes counts the bytes of the distinct manifests its versions
+	// share.
+	manifestBytes int64
 }
 
 const (
@@ -49,6 +57,13 @@ var packStreamBufPool = sync.Pool{
 // trees) are RFC 8259 syntax-validated and skipped byte-by-byte through a pooled
 // 32 KiB buffer with zero heap allocations.
 func DecodePackumentSecurityMeta(r io.Reader, maxBytes int64) (*PackumentSecurityDoc, error) {
+	return decodePackumentSecurityMeta(r, maxBytes, false)
+}
+
+// decodePackumentSecurityMeta is DecodePackumentSecurityMeta that also keeps
+// each version's install fields (see versionMeta.manifest) when
+// withManifests is set.
+func decodePackumentSecurityMeta(r io.Reader, maxBytes int64, withManifests bool) (*PackumentSecurityDoc, error) {
 	if r == nil {
 		return nil, errors.New("proxy: nil packument reader")
 	}
@@ -70,6 +85,9 @@ func DecodePackumentSecurityMeta(r io.Reader, maxBytes int64) (*PackumentSecurit
 		br:  br,
 		lr:  lr,
 		buf: make([]byte, 0, 256),
+	}
+	if withManifests {
+		sc.manifests = &manifestScan{}
 	}
 
 	if err := sc.skipWS(); err != nil {
@@ -101,6 +119,9 @@ func DecodePackumentSecurityMeta(r io.Reader, maxBytes int64) (*PackumentSecurit
 	if lr != nil && lr.N <= 0 {
 		return nil, ErrPackumentTooLarge
 	}
+	if sc.manifests != nil {
+		doc.manifestBytes = sc.manifests.interner.bytes
+	}
 	return doc, nil
 }
 
@@ -108,6 +129,17 @@ type jsonStreamScanner struct {
 	br  *bufio.Reader
 	lr  *io.LimitedReader
 	buf []byte
+
+	// manifests is set when the caller keeps each version's install
+	// fields; nil skips them like any other field.
+	manifests *manifestScan
+	// While capturing, every byte the scanner consumes is copied to capture,
+	// unless the value grows past captureLimit bytes, which sets
+	// captureOver and drops the copy.
+	capturing    bool
+	capture      []byte
+	captureLimit int
+	captureOver  bool
 }
 
 func (s *jsonStreamScanner) classifyErr(err error) error {
@@ -128,7 +160,38 @@ func (s *jsonStreamScanner) readByte() (byte, error) {
 	if s.lr != nil && s.lr.N <= 0 {
 		return 0, ErrPackumentTooLarge
 	}
+	if s.capturing {
+		s.captureBytes([]byte{b})
+	}
 	return b, nil
+}
+
+func (s *jsonStreamScanner) captureBytes(p []byte) {
+	if s.captureOver {
+		return
+	}
+	if len(s.capture)+len(p) > s.captureLimit {
+		s.captureOver = true
+		s.capture = s.capture[:0]
+		return
+	}
+	s.capture = append(s.capture, p...)
+}
+
+// captureValue consumes and validates the JSON value at the scanner's
+// position as skipValue does and returns its bytes, which stay valid until
+// the next capture, or reports that it is longer than limit bytes.
+func (s *jsonStreamScanner) captureValue(depth, limit int) ([]byte, bool, error) {
+	s.capturing = true
+	s.capture = s.capture[:0]
+	s.captureLimit = limit
+	s.captureOver = false
+	err := s.skipValue(depth)
+	s.capturing = false
+	if err != nil {
+		return nil, false, err
+	}
+	return s.capture, s.captureOver, nil
 }
 
 func (s *jsonStreamScanner) peekByte() (byte, error) {
@@ -256,6 +319,9 @@ func (s *jsonStreamScanner) skipString() error {
 					advance++
 				}
 				if advance > 0 {
+					if s.capturing {
+						s.captureBytes(chunk[:advance])
+					}
 					if _, err := s.br.Discard(advance); err != nil {
 						return err
 					}
@@ -836,6 +902,9 @@ func (s *jsonStreamScanner) readVersionEntry() (PackumentVersionDist, error) {
 	if err := s.expectByte('{'); err != nil {
 		return dist, err
 	}
+	if s.manifests != nil {
+		s.manifests.capture.reset()
+	}
 	if err := s.skipWS(); err != nil {
 		return dist, err
 	}
@@ -871,6 +940,12 @@ func (s *jsonStreamScanner) readVersionEntry() (PackumentVersionDist, error) {
 			if err := s.readDistObject(&dist); err != nil {
 				return dist, err
 			}
+		} else if k, ok := s.manifestKey(key); ok {
+			raw, over, err := s.captureValue(3, maxManifestFieldBytes)
+			if err != nil {
+				return dist, err
+			}
+			s.manifests.capture.set(k, raw, over)
 		} else {
 			if err := s.skipValue(3); err != nil {
 				return dist, err
@@ -884,12 +959,28 @@ func (s *jsonStreamScanner) readVersionEntry() (PackumentVersionDist, error) {
 			return dist, err
 		}
 		if sep == '}' {
+			if s.manifests != nil {
+				manifest, err := s.manifests.capture.encode()
+				if err != nil {
+					return dist, err
+				}
+				dist.manifest = s.manifests.interner.intern(manifest)
+			}
 			return dist, nil
 		}
 		if sep != ',' {
 			return dist, fmt.Errorf("expected ',' or '}', got %q", sep)
 		}
 	}
+}
+
+// manifestKey reports which install field a version entry key names, when
+// the scanner keeps manifests.
+func (s *jsonStreamScanner) manifestKey(key []byte) (manifestKey, bool) {
+	if s.manifests == nil {
+		return 0, false
+	}
+	return manifestKeyIndex(key)
 }
 
 func (s *jsonStreamScanner) readDistObject(dist *PackumentVersionDist) error {

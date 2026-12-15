@@ -632,24 +632,26 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 		t.Fatalf("cold_npm_warm_cas coverage mismatch: %+v", rec.Coverage)
 	}
 
-	// Mode 3: warm npm / cold CAS (`npm ci` with canonical lockfile) -> pacote
-	// short-circuits via cacache by digest when resolved + integrity are set!
+	// Mode 3: warm npm / cold CAS (`npm ci` with canonical lockfile). With its
+	// own cache, pacote would take the archive by digest without asking the
+	// registry, since resolved and integrity are set. douse run gives npm an
+	// empty cache instead, so the public package comes through Douse.
 	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), warmNPMCache, t.TempDir(), "ci")
 	if err != nil {
 		t.Fatalf("warm_npm_cold_cas npm ci failed: %v", err)
 	}
-	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 2 {
-		t.Fatalf("warm_npm_cold_cas must report all 2 unobserved: %+v", rec.Coverage)
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedFresh != 1 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("warm_npm_cold_cas coverage mismatch (expected 1 public fresh + 1 scoped unobserved): %+v", rec.Coverage)
 	}
 
-	// Mode 4: warm npm / warm CAS (`npm ci` with canonical lockfile) -> npm still
-	// skips Douse; coverage MUST report unobserved=2 (never inferred from cache).
+	// Mode 4: warm npm / warm CAS (`npm ci` with canonical lockfile): the public
+	// package again comes through Douse, from its warm CAS.
 	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), warmNPMCache, warmCASDir, "ci")
 	if err != nil {
 		t.Fatalf("warm_npm_warm_cas npm ci failed: %v", err)
 	}
-	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 2 {
-		t.Fatalf("warm_npm_warm_cas must report all 2 unobserved (never inferred from cache): %+v", rec.Coverage)
+	if rec.Coverage.InstalledArtifacts != 2 || rec.Coverage.InstalledEvaluatedWarmCAS != 1 || rec.Coverage.InstalledPriorVerdict != 0 || rec.Coverage.InstalledUnobserved != 1 {
+		t.Fatalf("warm_npm_warm_cas coverage mismatch (expected 1 public warm_cas + 1 scoped unobserved): %+v", rec.Coverage)
 	}
 
 	// Mode 4b: warm npm / warm CAS with Douse-omitted `resolved` lockfile ->
@@ -694,23 +696,23 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 		t.Fatalf("repeat existing node_modules must report all 2 unobserved: %+v", rec.Coverage)
 	}
 
-	// OSV advisory flip: blocks cold_npm_warm_cas, whereas warm_npm_warm_cas
-	// with canonical lockfile bypasses Douse via npm's cache and is truthfully
-	// audited as unobserved=2.
+	// OSV advisory flip: blocks the package whether or not npm cached it
+	// before, since npm cannot take it from its own cache under douse run.
 	osvFlagged.Store(true)
-	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), t.TempDir(), warmCASDir, "ci")
-	if err == nil {
-		t.Fatalf("expected OSV malware advisory to block cold_npm_warm_cas npm ci, got coverage=%+v", rec.Coverage)
-	}
-	if rec.Summary.UnresolvedQuarantines != 1 || rec.Coverage.ObservedQuarantined != 1 {
-		t.Fatalf("expected quarantine recorded for OSV-flagged warm CAS package, got summary=%+v cov=%+v", rec.Summary, rec.Coverage)
-	}
-	rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), warmNPMCache, warmCASDir, "ci")
-	if err != nil {
-		t.Fatalf("warm_npm_warm_cas should complete from npm cache and audit unobserved, got %v", err)
-	}
-	if rec.Coverage.InstalledEvaluatedCurrent != 0 || rec.Coverage.InstalledUnobserved != 2 {
-		t.Fatalf("warm_npm_warm_cas after OSV flip must truthfully report unobserved=2, got %+v", rec.Coverage)
+	for _, mode := range []struct {
+		name     string
+		npmCache string
+	}{
+		{"cold_npm_warm_cas", t.TempDir()},
+		{"warm_npm_warm_cas", warmNPMCache},
+	} {
+		rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), mode.npmCache, warmCASDir, "ci")
+		if err == nil {
+			t.Fatalf("%s: expected OSV malware advisory to block npm ci, got coverage=%+v", mode.name, rec.Coverage)
+		}
+		if rec.Summary.UnresolvedQuarantines != 1 || rec.Coverage.ObservedQuarantined != 1 {
+			t.Fatalf("%s: expected quarantine recorded for OSV-flagged package, got summary=%+v cov=%+v", mode.name, rec.Summary, rec.Coverage)
+		}
 	}
 }
 

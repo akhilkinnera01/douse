@@ -988,12 +988,16 @@ func TestPackumentSweeperAndPrometheusMetrics(t *testing.T) {
 		errCh <- srv.StartListener(ln)
 	}()
 
-	// Populate packCache via packument request.
+	// The mock registry sends no publish times, so this packument request
+	// leaves packCache empty. Populate it the way the security checks do.
 	resp, err := http.Get(baseURL + "/sweep-pkg")
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
+	if _, err := srv.getOrFetchPackument(context.Background(), "sweep-pkg", nil); err != nil {
+		t.Fatal(err)
+	}
 
 	srv.packMu.RLock()
 	initialCount := len(srv.packCache)

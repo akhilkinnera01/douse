@@ -234,6 +234,116 @@ func TestCLIApproveAllowlistAuditBenchVersion(t *testing.T) {
 	}
 }
 
+func TestCLIAuditVerifyReportsDeletedHistory(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.NewWithOptions(dataDir, store.Options{MaxAuditBytes: 4000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 150 {
+		if err := st.AppendAudit(model.AuditEvent{
+			Package:    "rot-pkg",
+			NewVersion: fmt.Sprintf("1.0.%d", i),
+			Decision:   model.DecisionAllowFastLane,
+			Reason:     "fast lane",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"audit", "--verify", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit --verify: %v (stderr=%s)", err, errBuf.String())
+	}
+	for _, want := range []string{"Audit chain valid:", "Retained history starts at ", "Rotation deleted "} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("audit --verify output lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "Warning:") {
+		t.Fatalf("audit --verify warns about history on record:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := run([]string{"audit", "--limit", "500", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	if !strings.Contains(out.String(), "\t-\tprev=\tbaseline=\tdecision=AUDIT_HISTORY_DROPPED\t") {
+		t.Fatalf("audit output lacks the rotation record:\n%s", out.String())
+	}
+
+	// A backup removed by hand leaves deleted history that no record covers.
+	if err := os.Remove(filepath.Join(dataDir, "audit.jsonl.3")); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run([]string{"audit", "--verify", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit --verify: %v (stderr=%s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Warning: the oldest retained event does not follow the deleted history on record") {
+		t.Fatalf("audit --verify does not warn about the removed backup:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := run([]string{"audit", "--verify", "--json", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit --verify --json: %v", err)
+	}
+	var res store.AuditVerifyResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal audit --verify --json: %v\n%s", err, out.String())
+	}
+	if !res.Valid || !res.HistoryDropped || !res.UnrecordedDrop || res.DroppedEvents == 0 {
+		t.Fatalf("audit --verify --json = %+v", res)
+	}
+}
+
+func TestCLIAuditRepair(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendAudit(model.AuditEvent{Package: "pkg", NewVersion: "1.0.0", Decision: model.DecisionAllowFastLane}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dataDir, "audit.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"timestamp":"2026-12`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"audit", "--verify", "--data-dir", dataDir}, &out, &errBuf); !errors.Is(err, store.ErrAuditTornTail) {
+		t.Fatalf("audit --verify on a torn log = %v, want ErrAuditTornTail", err)
+	}
+	if err := run([]string{"audit", "repair", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit repair: %v (stderr=%s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Moved an incomplete last line of 21 bytes") {
+		t.Fatalf("unexpected audit repair output: %s", out.String())
+	}
+	out.Reset()
+	if err := run([]string{"audit", "--verify", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit --verify after repair: %v", err)
+	}
+	out.Reset()
+	if err := run([]string{"audit", "repair", "--json", "--data-dir", dataDir}, &out, &errBuf); err != nil {
+		t.Fatalf("audit repair --json: %v", err)
+	}
+	var res store.AuditTailRepair
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || res.Repaired {
+		t.Fatalf("audit repair --json on a complete log = %s (%v), want nothing repaired", out.String(), err)
+	}
+	if err := run([]string{"audit", "repiar", "--data-dir", dataDir}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "usage: douse audit") {
+		t.Fatalf("audit with an unknown argument = %v, want the usage", err)
+	}
+}
+
 func TestCLIBench(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if err := run([]string{"bench", "--concurrency", "10"}, &out, &errBuf); err != nil {
