@@ -403,3 +403,9 @@ bash scripts/ci/installer-smoke.sh dist "$tag"
 ```
 
 `installer-smoke.ps1` changes the user `PATH` of the account that runs it, so it runs only where `CI=true`, such as a disposable GitHub Actions runner.
+
+---
+
+## Rolling Out One Policy Across Many Repositories
+
+To make Douse a required check in many repositories, keep the policy in a central repository, pin it in every repository by commit and SHA-256 (`--policy-ref`, `--policy-sha256`), honor each repository's project approvals from its base branch, and move repositories through audit, warn and enforce stages. [ORGANIZATION_ROLLOUT.md](ORGANIZATION_ROLLOUT.md) describes the roles and procedures, and `scripts/org-rollout/` holds a reference organization job and a check for the policy repository. It is a proposal that has been rehearsed in a sandbox and not yet piloted.

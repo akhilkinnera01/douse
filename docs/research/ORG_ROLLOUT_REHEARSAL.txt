@@ -1,0 +1,658 @@
+
+== Setup
+-- work directory $WORK; douse (1.2.0+59d168b) sha256 d40e3b250f9c1dc5394e5d739ef105c59f1cc019b7c57e98dd6e6494760bee78
+-- older douse (1.2.0+7775faf) sha256 0157ad1af5ce9c1b191858b603edbd2b8ed4d0b30a28ca88979c534abb7ec75a
+-- node v22.23.5, npm 10.9.9, git 2.43.0, OSV lookups off, release signatures not checked
+-- release mirror: douse 1.2.0+59d168b, checksums.txt sha256 9eaa4e4e4f14dbddada9431ec37c8763997b3884627779ba74c4de23f1b7fc85
+-- release mirror: douse 1.2.0+7775faf, checksums.txt sha256 8eb06da6bca75613169faca66bc61d62d9fc15265c4795b273bbbffdf3033c99
+-- org-policy: policy-v1 is 6e46fed2c9a0, sha256 28e18ef4c79f92e26ade1669164c070733cbe4e47c6fd350c7a7d978e61bb975
+-- policy v1: {"profile":"balanced","blocked_packages":["event-stream@3.3.6","ua-parser-js@0.7.29"],"deny_capabilities":["ENV_ACCESS"]}
+-- (the rehearsal policy denies ENV_ACCESS only so that a small benign package needs an exception)
+-- app-a depends on is-number@7.0.0 and kind-of@6.0.2; app-b on is-odd@3.0.1 (and through it is-number@6.0.0)
+
+== S1. Initial rollout in the audit stage
+job 01: app-a, push on main (0eca724f57fc), org-policy main at c564dd855665
+    ci: repository example/app-a, event push, stage audit
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile audit-only, policy sha256 28e18ef4c79f
+    ci: install passed
+    => job 01 passed, as expected
+job 02: app-b, push on main (fa9ba03db92a), org-policy main at c564dd855665
+    ci: repository example/app-b, event push, stage audit
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile audit-only, policy sha256 28e18ef4c79f
+    ci: install passed
+    => job 02 passed, as expected
+-- app-a: Maintainer A opens pull request add-supports-color: Add supports-color
+-- the policy denies ENV_ACCESS, which supports-color has: in the audit stage that is only recorded
+job 03: app-a, pull_request on add-supports-color (4e65611e8b77), org-policy main at c564dd855665
+    ci: repository example/app-a, event pull_request, stage audit
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: douse lockdiff exit 1
+    lockdiff: 2 changed, quarantined=1 warned=0 allowed=1 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    lockdiff: approvals from douse-approvals.json at origin/main (0eca724f57fc): 0 entries, 0 expired
+      QUARANTINE ADDED supports-color@7.2.0: policy denies capability (ENV_ACCESS)
+    ci: douse lockdiff found findings; recorded only, in the audit stage
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile audit-only, policy sha256 28e18ef4c79f
+      ALLOW_WARN supports-color@7.2.0: [audit-only] would quarantine: policy denies capability (ENV_ACCESS)
+    ci: install passed
+    => job 03 passed, as expected
+-- app-a: Maintainer A merges add-supports-color
+job 04: app-a, push on main (ef92525ba6c6), org-policy main at c564dd855665
+    ci: repository example/app-a, event push, stage audit
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile audit-only, policy sha256 28e18ef4c79f
+      ALLOW_WARN supports-color@7.2.0: [audit-only] would quarantine: policy denies capability (ENV_ACCESS)
+    ci: install passed
+    => job 04 passed, as expected
+-- app-b: Maintainer B opens pull request add-esutils: Add esutils
+job 05: app-b, pull_request on add-esutils (12e4ccb5410d), org-policy main at c564dd855665
+    ci: repository example/app-b, event pull_request, stage audit
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: douse lockdiff exit 0
+    lockdiff: 1 changed, quarantined=0 warned=0 allowed=1 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    lockdiff: approvals from douse-approvals.json at origin/main (fa9ba03db92a): 0 entries, 0 expired
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile audit-only, policy sha256 28e18ef4c79f
+      ALLOW_WARN esutils@2.0.3: [audit-only] would quarantine: dynamic runtime reflection paired with obfuscation or sensitive capability
+    ci: install passed
+    => job 05 passed, as expected
+-- app-b: Maintainer B merges add-esutils
+
+== S2. Moving app-a to enforce, too early, and back
+-- org-policy: Policy Owner changes rollout.json: Move app-a to the enforce stage
+    check-policy: npm/douse-policy.json at a80570dd0f26 has sha256 28e18ef4c79f92e26ade1669164c070733cbe4e47c6fd350c7a7d978e61bb975
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at a80570dd0f26
+    check-policy: ok   example/app-a: enforce stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: audit stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    check-policy: passed
+-- the audit stage recorded supports-color as a would-be quarantine, and nothing approves it yet
+job 06: app-a, push on main (ef92525ba6c6), org-policy main at a80570dd0f26
+    ci: repository example/app-a, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    install: douse run exit 1, npm exit 1, quarantined=1 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      QUARANTINE supports-color@7.2.0: policy denies capability (ENV_ACCESS)
+    ::error::the install failed: a package stayed quarantined, or npm failed
+    => job 06 failed with exit 1, as expected
+-- org-policy: Policy Owner changes rollout.json: Move app-a back to the warn stage until its exception is approved
+    check-policy: npm/douse-policy.json at 345c9c86545f has sha256 28e18ef4c79f92e26ade1669164c070733cbe4e47c6fd350c7a7d978e61bb975
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at 345c9c86545f
+    check-policy: ok   example/app-a: warn stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: audit stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    check-policy: passed
+job 07: app-a, push on main (ef92525ba6c6), org-policy main at 345c9c86545f
+    ci: repository example/app-a, event push, stage warn
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile audit-only, policy sha256 28e18ef4c79f
+      ALLOW_WARN supports-color@7.2.0: [audit-only] would quarantine: policy denies capability (ENV_ACCESS)
+    ::warning::supports-color@7.2.0 would be quarantined in the enforce stage
+    ci: install passed
+    => job 07 passed, as expected
+-- Approver A, the delegated approver for app-a, approves the reviewed tarball by its digest
+    Approved supports-color@7.2.0 in $WORK/people/approver_a/app-a/douse-approvals.json (review_id=ds-82fd4a692fd3, sha512=aa9080bd197db2db8e1ef78ab27ec79dc251befe74d6a21a70acd094effe2f0c5cf7ed2adb02f2bf80dfbedf34fc33e7da9a8e06c25d0e2a205c647df8ebf047, by=Approver A, expires=2027-01-13T19:48:27Z)
+    Commit the file in a change of its own: checks honor the approval once that change is on the revision they trust.
+-- app-a: Approver A opens pull request approve-supports-color: Approve supports-color 7.2.0 (SEC-101)
+job 08: app-a, pull_request on approve-supports-color (680947f147f5), org-policy main at 345c9c86545f
+    ci: repository example/app-a, event pull_request, stage warn
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: douse lockdiff exit 0
+    lockdiff: 0 changed, quarantined=0 warned=0 allowed=0 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    lockdiff: approvals from douse-approvals.json at origin/main (ef92525ba6c6): 0 entries, 0 expired, 1 pending in douse-approvals.json and not honored
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile audit-only, policy sha256 28e18ef4c79f
+      ALLOW_WARN supports-color@7.2.0: [audit-only] would quarantine: policy denies capability (ENV_ACCESS); the project approval of SHA-512 aa9080bd197d in douse-approvals.json is not honored until it is in douse-approvals.json at origin/main (ef92525ba6c6)
+    ::warning::supports-color@7.2.0 would be quarantined in the enforce stage
+    ci: install passed
+    => job 08 passed, as expected
+-- app-a: Maintainer A merges approve-supports-color
+-- org-policy: Policy Owner changes rollout.json: Move app-a to the enforce stage
+    check-policy: npm/douse-policy.json at aba9891403fa has sha256 28e18ef4c79f92e26ade1669164c070733cbe4e47c6fd350c7a7d978e61bb975
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at aba9891403fa
+    check-policy: ok   example/app-a: enforce stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: audit stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    check-policy: passed
+job 09: app-a, push on main (40e893440115), org-policy main at aba9891403fa
+    ci: repository example/app-a, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver A via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (40e893440115), expires 2027-01-13T19:48:27Z
+    ci: install passed
+    => job 09 passed, as expected
+
+== S3. Delegated exceptions in app-b, one with an expiry
+-- app-b's audit-stage install recorded esutils@2.0.3 as a would-be quarantine although lockdiff allowed it:
+-- lockdiff compared it with esutils 2.0.2, the install (an empty data directory) with 1.1.6, so the exception comes first
+    Approved esutils@2.0.3 in $WORK/people/approver_b/app-b/douse-approvals.json (review_id=ds-0783b2413b3e, sha512=915b1ca97938382a7af126747648042958baffc8a3df4d0a0564c9ab7d8ffdd61e5934b02b8d56c93c5a94dd5e46603967d514fcb5fd0fb1564a657d480631ea, by=Approver B, expires=2027-01-13T19:48:30Z)
+    Commit the file in a change of its own: checks honor the approval once that change is on the revision they trust.
+-- app-b: Approver B opens pull request approve-esutils: Approve esutils 2.0.3 (SEC-103)
+job 10: app-b, pull_request on approve-esutils (98f17ba5e7a9), org-policy main at aba9891403fa
+    ci: repository example/app-b, event pull_request, stage audit
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: douse lockdiff exit 0
+    lockdiff: 0 changed, quarantined=0 warned=0 allowed=0 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    lockdiff: approvals from douse-approvals.json at origin/main (4b49b973d8f8): 0 entries, 0 expired, 1 pending in douse-approvals.json and not honored
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile audit-only, policy sha256 28e18ef4c79f
+      ALLOW_WARN esutils@2.0.3: [audit-only] would quarantine: dynamic runtime reflection paired with obfuscation or sensitive capability; the project approval of SHA-512 915b1ca97938 in douse-approvals.json is not honored until it is in douse-approvals.json at origin/main (4b49b973d8f8)
+    ci: install passed
+    => job 10 passed, as expected
+-- app-b: Maintainer B merges approve-esutils
+-- org-policy: Policy Owner changes rollout.json: Move app-b to the enforce stage
+    check-policy: npm/douse-policy.json at 8edd4e5c254d has sha256 28e18ef4c79f92e26ade1669164c070733cbe4e47c6fd350c7a7d978e61bb975
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at 8edd4e5c254d
+    check-policy: ok   example/app-a: enforce stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    check-policy: passed
+job 11: app-b, push on main (495ca55971d6), org-policy main at 8edd4e5c254d
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (495ca55971d6), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 11 passed, as expected
+-- app-b wants supports-color too; Approver B approves it first, for two minutes (90 days in practice)
+    Approved supports-color@7.2.0 in $WORK/people/approver_b/app-b/douse-approvals.json (review_id=ds-82fd4a692fd3, sha512=aa9080bd197db2db8e1ef78ab27ec79dc251befe74d6a21a70acd094effe2f0c5cf7ed2adb02f2bf80dfbedf34fc33e7da9a8e06c25d0e2a205c647df8ebf047, by=Approver B, expires=2026-12-14T19:50:33Z)
+    Commit the file in a change of its own: checks honor the approval once that change is on the revision they trust.
+-- app-b: Approver B opens pull request approve-supports-color: Approve supports-color 7.2.0 (SEC-102)
+job 12: app-b, pull_request on approve-supports-color (f738fc4a03c2), org-policy main at 8edd4e5c254d
+    ci: repository example/app-b, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: douse lockdiff exit 0
+    lockdiff: 0 changed, quarantined=0 warned=0 allowed=0 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    lockdiff: approvals from douse-approvals.json at origin/main (495ca55971d6): 1 entries, 0 expired, 1 pending in douse-approvals.json and not honored
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (495ca55971d6), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 12 passed, as expected
+-- app-b: Maintainer B merges approve-supports-color
+-- the nightly job warns about approvals that expire within 14 days
+job 13: app-b, schedule on main (44f0cab81d65), org-policy main at 8edd4e5c254d
+    ci: repository example/app-b, event schedule, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: offline check of every locked package: douse lockdiff exit 0
+    full-check: 3 changed, quarantined=0 warned=0 allowed=3 errors=0, profile balanced
+    full-check: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    full-check: approvals from douse-approvals.json at origin/main (44f0cab81d65): 2 entries, 0 expired
+      ALLOW_APPROVED ADDED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (44f0cab81d65), expires 2027-01-13T19:48:30Z
+    ::warning::approval of supports-color@7.2.0 by Approver B expires at 2026-12-14T19:50:33Z, in 117 seconds
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (44f0cab81d65), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 13 passed, as expected
+-- app-b: Maintainer B opens pull request add-supports-color: Add supports-color
+job 14: app-b, pull_request on add-supports-color (9ddc7c3f46a1), org-policy main at 8edd4e5c254d
+    ci: repository example/app-b, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: douse lockdiff exit 0
+    lockdiff: 2 changed, quarantined=0 warned=0 allowed=2 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    lockdiff: approvals from douse-approvals.json at origin/main (44f0cab81d65): 2 entries, 0 expired
+      ALLOW_APPROVED ADDED supports-color@7.2.0: approved by Approver B via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (44f0cab81d65), expires 2026-12-14T19:50:33Z
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver B via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (44f0cab81d65), expires 2026-12-14T19:50:33Z
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (44f0cab81d65), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 14 passed, as expected
+-- waiting until the approval expires at 2026-12-14T19:50:33Z
+-- the pull request's checks run again after the approval expired
+job 15: app-b, pull_request on add-supports-color (9ddc7c3f46a1), org-policy main at 8edd4e5c254d
+    ci: repository example/app-b, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: douse lockdiff exit 1
+    lockdiff: 2 changed, quarantined=1 warned=0 allowed=1 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    lockdiff: approvals from douse-approvals.json at origin/main (44f0cab81d65): 2 entries, 1 expired
+      QUARANTINE ADDED supports-color@7.2.0: policy denies capability (ENV_ACCESS); the project approval in douse-approvals.json at origin/main (44f0cab81d65) expired at 2026-12-14T19:50:33Z
+    ::error::douse lockdiff found blocking findings
+    install: douse run exit 1, npm exit 1, quarantined=1 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      QUARANTINE supports-color@7.2.0: policy denies capability (ENV_ACCESS); the project approval in douse-approvals.json at origin/main (44f0cab81d65) expired at 2026-12-14T19:50:33Z
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (44f0cab81d65), expires 2027-01-13T19:48:30Z
+    ::error::the install failed: a package stayed quarantined, or npm failed
+    => job 15 failed with exit 1, as expected
+    Updated the approval of supports-color@7.2.0 in $WORK/people/approver_b/app-b/douse-approvals.json (review_id=ds-82fd4a692fd3, sha512=aa9080bd197db2db8e1ef78ab27ec79dc251befe74d6a21a70acd094effe2f0c5cf7ed2adb02f2bf80dfbedf34fc33e7da9a8e06c25d0e2a205c647df8ebf047, by=Approver B, expires=2027-01-13T19:50:38Z)
+    Commit the file in a change of its own: checks honor the approval once that change is on the revision they trust.
+-- app-b: Approver B opens pull request renew-supports-color: Renew the supports-color approval (SEC-102)
+job 16: app-b, pull_request on renew-supports-color (1248ebb02984), org-policy main at 8edd4e5c254d
+    ci: repository example/app-b, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: douse lockdiff exit 0
+    lockdiff: 0 changed, quarantined=0 warned=0 allowed=0 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    lockdiff: approvals from douse-approvals.json at origin/main (44f0cab81d65): 2 entries, 1 expired, 1 pending in douse-approvals.json and not honored
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (44f0cab81d65), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 16 passed, as expected
+-- app-b: Maintainer B merges renew-supports-color
+job 17: app-b, pull_request on add-supports-color (9ddc7c3f46a1), org-policy main at 8edd4e5c254d
+    ci: repository example/app-b, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    ci: douse lockdiff exit 0
+    lockdiff: 2 changed, quarantined=0 warned=0 allowed=2 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at 6e46fed2c9a0 sha256 28e18ef4c79f
+    lockdiff: approvals from douse-approvals.json at origin/main (5979107b281c): 2 entries, 0 expired, 1 pending in douse-approvals.json and not honored
+      ALLOW_APPROVED ADDED supports-color@7.2.0: approved by Approver B via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (5979107b281c), expires 2027-01-13T19:50:38Z
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver B via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (5979107b281c), expires 2027-01-13T19:50:38Z
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (5979107b281c), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 17 passed, as expected
+-- app-b: Maintainer B merges add-supports-color
+job 18: app-b, push on main (2079e548cf41), org-policy main at 8edd4e5c254d
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at 6e46fed2c9a0, pinned sha256 28e18ef4c79f
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 28e18ef4c79f
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver B via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (2079e548cf41), expires 2027-01-13T19:50:38Z
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (2079e548cf41), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 18 passed, as expected
+
+== S4. A tightening that propagates: policy v2 blocks kind-of@6.0.2
+-- org-policy: Policy Owner proposes policy-v2: Block kind-of@6.0.2
+    check-policy: npm/douse-policy.json at fc46f941e49d has sha256 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at fc46f941e49d
+    check-policy: ok   example/app-a: enforce stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy 6e46fed2c9a0, douse 1.2.0+59d168b
+    preview: example/app-a: 4 locked packages, quarantined=1 warned=0
+    preview:   QUARANTINE kind-of@6.0.2: package matches policy blocklist pattern "kind-of@6.0.2"
+    preview: example/app-b: 5 locked packages, quarantined=0 warned=0
+    check-policy: passed
+-- org-policy: policy-v2 merged as fc46f941e49d, policy sha256 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52
+-- org-policy: Policy Owner changes rollout.json: Pin policy v2 in every repository (blocks kind-of@6.0.2)
+    check-policy: npm/douse-policy.json at fa41996bf097 has sha256 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at fa41996bf097
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: passed
+-- app-a has kind-of@6.0.2 on main: no pull request touches it, and the install refuses it
+job 19: app-a, push on main (40e893440115), org-policy main at fa41996bf097
+    ci: repository example/app-a, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 1, npm exit 1, quarantined=1 refused=0, profile balanced, policy sha256 88f1211ac718
+      QUARANTINE kind-of@6.0.2: package matches policy blocklist pattern "kind-of@6.0.2"
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver A via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (40e893440115), expires 2027-01-13T19:48:27Z
+    ::error::the install failed: a package stayed quarantined, or npm failed
+    => job 19 failed with exit 1, as expected
+job 20: app-a, schedule on main (40e893440115), org-policy main at fa41996bf097
+    ci: repository example/app-a, event schedule, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    ci: offline check of every locked package: douse lockdiff exit 1
+    full-check: 4 changed, quarantined=1 warned=0 allowed=3 errors=0, profile balanced
+    full-check: policy npm/douse-policy.json at fc46f941e49d sha256 88f1211ac718
+    full-check: approvals from douse-approvals.json at origin/main (40e893440115): 1 entries, 0 expired
+      QUARANTINE ADDED kind-of@6.0.2: package matches policy blocklist pattern "kind-of@6.0.2"
+      ALLOW_APPROVED ADDED supports-color@7.2.0: approved by Approver A via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (40e893440115), expires 2027-01-13T19:48:27Z
+    ::error::the offline check found blocking findings
+    install: douse run exit 1, npm exit 1, quarantined=1 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver A via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (40e893440115), expires 2027-01-13T19:48:27Z
+      QUARANTINE kind-of@6.0.2: package matches policy blocklist pattern "kind-of@6.0.2"
+    ::error::the install failed: a package stayed quarantined, or npm failed
+    => job 20 failed with exit 1, as expected
+job 21: app-b, push on main (2079e548cf41), org-policy main at fa41996bf097
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver B via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (2079e548cf41), expires 2027-01-13T19:50:38Z
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (2079e548cf41), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 21 passed, as expected
+-- app-a: Maintainer A opens pull request upgrade-kind-of: Upgrade kind-of to 6.0.3
+job 22: app-a, pull_request on upgrade-kind-of (a8d8cf86bd5b), org-policy main at fa41996bf097
+    ci: repository example/app-a, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    ci: douse lockdiff exit 0
+    lockdiff: 1 changed, quarantined=0 warned=0 allowed=1 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at fc46f941e49d sha256 88f1211ac718
+    lockdiff: approvals from douse-approvals.json at origin/main (40e893440115): 1 entries, 0 expired
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver A via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (40e893440115), expires 2027-01-13T19:48:27Z
+    ci: install passed
+    => job 22 passed, as expected
+-- app-a: Maintainer A merges upgrade-kind-of
+job 23: app-a, push on main (4b2b0c73b887), org-policy main at fa41996bf097
+    ci: repository example/app-a, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver A via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (4b2b0c73b887), expires 2027-01-13T19:48:27Z
+    ci: install passed
+    => job 23 passed, as expected
+job 24: app-a, schedule on main (4b2b0c73b887), org-policy main at fa41996bf097
+    ci: repository example/app-a, event schedule, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    ci: offline check of every locked package: douse lockdiff exit 0
+    full-check: 4 changed, quarantined=0 warned=0 allowed=4 errors=0, profile balanced
+    full-check: policy npm/douse-policy.json at fc46f941e49d sha256 88f1211ac718
+    full-check: approvals from douse-approvals.json at origin/main (4b2b0c73b887): 1 entries, 0 expired
+      ALLOW_APPROVED ADDED supports-color@7.2.0: approved by Approver A via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (4b2b0c73b887), expires 2027-01-13T19:48:27Z
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver A via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (4b2b0c73b887), expires 2027-01-13T19:48:27Z
+    ci: install passed
+    => job 24 passed, as expected
+
+== S5. Revoking an exception
+-- Approver B revokes the supports-color approval in app-b (say the review is withdrawn)
+    Revoked the approval of supports-color@7.2.0 (sha512=aa9080bd197db2db8e1ef78ab27ec79dc251befe74d6a21a70acd094effe2f0c5cf7ed2adb02f2bf80dfbedf34fc33e7da9a8e06c25d0e2a205c647df8ebf047) in $WORK/people/approver_b/app-b/douse-approvals.json
+    Commit the file: checks stop honoring the approval once that change is on the revision they trust.
+-- app-b: Approver B opens pull request revoke-supports-color: Revoke the supports-color approval (SEC-102)
+-- the pull request's own approvals file is not trusted, so its checks still honor the approval on main
+job 25: app-b, pull_request on revoke-supports-color (80a34aad3bbd), org-policy main at fa41996bf097
+    ci: repository example/app-b, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    ci: douse lockdiff exit 0
+    lockdiff: 0 changed, quarantined=0 warned=0 allowed=0 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at fc46f941e49d sha256 88f1211ac718
+    lockdiff: approvals from douse-approvals.json at origin/main (2079e548cf41): 2 entries, 0 expired
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver B via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (2079e548cf41), expires 2027-01-13T19:50:38Z
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (2079e548cf41), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 25 passed, as expected
+-- app-b: Maintainer B merges revoke-supports-color
+-- once merged, the revocation is in force in the next job
+job 26: app-b, push on main (083261f9baa9), org-policy main at fa41996bf097
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 1, npm exit 1, quarantined=1 refused=0, profile balanced, policy sha256 88f1211ac718
+      QUARANTINE supports-color@7.2.0: policy denies capability (ENV_ACCESS)
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (083261f9baa9), expires 2027-01-13T19:48:30Z
+    ::error::the install failed: a package stayed quarantined, or npm failed
+    => job 26 failed with exit 1, as expected
+-- app-b: Maintainer B opens pull request remove-supports-color: Remove supports-color
+job 27: app-b, pull_request on remove-supports-color (715b743f1fba), org-policy main at fa41996bf097
+    ci: repository example/app-b, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    ci: douse lockdiff exit 0
+    lockdiff: 0 changed, quarantined=0 warned=0 allowed=0 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at fc46f941e49d sha256 88f1211ac718
+    lockdiff: approvals from douse-approvals.json at origin/main (083261f9baa9): 1 entries, 0 expired
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (083261f9baa9), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 27 passed, as expected
+-- app-b: Maintainer B merges remove-supports-color
+job 28: app-b, push on main (80398a052ccf), org-policy main at fa41996bf097
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (80398a052ccf), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 28 passed, as expected
+
+== S6. A bad policy change and a rollback
+-- a change that does not load is caught by the policy repository's own check and never merged
+-- org-policy: Policy Owner proposes policy-v3-typo: Block is-odd@3.0.0 (with a misspelt field)
+    check-policy: npm/douse-policy.json at 24b3a8da73a4 has sha256 ed7a2f8d796d711c9bd226fb08db9ab3cb7fc1e809d912759874b215f081b500
+    check-policy: FAIL douse 1.2.0+59d168b cannot load the policy at 24b3a8da73a4: douse: policy: decode npm/douse-policy.json at HEAD (24b3a8da73a4): json: unknown field "blocked_package"
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    preview: example/app-a: douse 1.2.0+59d168b could not check: douse: policy: decode npm/douse-policy.json at HEAD (24b3a8da73a4): json: unknown field "blocked_package"
+    preview: example/app-b: douse 1.2.0+59d168b could not check: douse: policy: decode npm/douse-policy.json at HEAD (24b3a8da73a4): json: unknown field "blocked_package"
+    check-policy: failed
+-- org-policy: the check fails, so policy-v3-typo is not merged
+-- a change that loads but blocks more than intended (is-* for is-odd@3.0.0) is merged; the preview shows its reach
+-- org-policy: Policy Owner proposes policy-v3: Block is-odd@3.0.0
+    check-policy: npm/douse-policy.json at b7ca8f4c140b has sha256 83ca6937bcdf0f8b5e32b5460afe335aa13c2a9b80e1bed8304b99e1dab35e63
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at b7ca8f4c140b
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    preview: example/app-a: 4 locked packages, quarantined=1 warned=0
+    preview:   QUARANTINE is-number@7.0.0: package matches policy blocklist pattern "is-*"
+    preview: example/app-b: 3 locked packages, quarantined=2 warned=0
+    preview:   QUARANTINE is-number@6.0.0: package matches policy blocklist pattern "is-*"
+    preview:   QUARANTINE is-odd@3.0.1: package matches policy blocklist pattern "is-*"
+    check-policy: passed
+-- org-policy: policy-v3 merged as b7ca8f4c140b, policy sha256 83ca6937bcdf0f8b5e32b5460afe335aa13c2a9b80e1bed8304b99e1dab35e63
+-- org-policy: Policy Owner changes rollout.json: Pin policy v3 in app-b first (canary)
+    check-policy: npm/douse-policy.json at cc50fa8a0698 has sha256 83ca6937bcdf0f8b5e32b5460afe335aa13c2a9b80e1bed8304b99e1dab35e63
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at cc50fa8a0698
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy b7ca8f4c140b, douse 1.2.0+59d168b
+    check-policy: passed
+job 29: app-b, push on main (80398a052ccf), org-policy main at cc50fa8a0698
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at b7ca8f4c140b, pinned sha256 83ca6937bcdf
+    install: douse run exit 1, npm exit 1, quarantined=2 refused=0, profile balanced, policy sha256 83ca6937bcdf
+      QUARANTINE is-number@6.0.0: package matches policy blocklist pattern "is-*"
+      QUARANTINE is-odd@3.0.1: package matches policy blocklist pattern "is-*"
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (80398a052ccf), expires 2027-01-13T19:48:30Z
+    ::error::the install failed: a package stayed quarantined, or npm failed
+    => job 29 failed with exit 1, as expected
+job 30: app-a, push on main (4b2b0c73b887), org-policy main at cc50fa8a0698
+    ci: repository example/app-a, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED supports-color@7.2.0: approved by Approver A via SHA-512 override (aa9080bd197d) from project approvals in douse-approvals.json at origin/main (4b2b0c73b887), expires 2027-01-13T19:48:27Z
+    ci: install passed
+    => job 30 passed, as expected
+-- org-policy: Policy Owner changes rollout.json: Roll app-b back to policy v2
+    check-policy: npm/douse-policy.json at 751f9a6e7165 has sha256 83ca6937bcdf0f8b5e32b5460afe335aa13c2a9b80e1bed8304b99e1dab35e63
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at 751f9a6e7165
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: passed
+job 31: app-b, push on main (80398a052ccf), org-policy main at 751f9a6e7165
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (80398a052ccf), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 31 passed, as expected
+-- org-policy: Policy Owner reverts policy v3 on main, so that no one pins it again: Revert "Block is-odd@3.0.0"
+
+== S7. Attempts to loosen the policy or self-approve
+-- S7a. A pull request that approves its own new dependency, in Approver B's name
+    Approved supports-color@7.2.0 in $WORK/people/outsider/app-b/douse-approvals.json (review_id=ds-82fd4a692fd3, sha512=aa9080bd197db2db8e1ef78ab27ec79dc251befe74d6a21a70acd094effe2f0c5cf7ed2adb02f2bf80dfbedf34fc33e7da9a8e06c25d0e2a205c647df8ebf047, by=Approver B, expires=2027-03-14T19:51:01Z)
+    Commit the file in a change of its own: checks honor the approval once that change is on the revision they trust.
+-- app-b: Outside Contributor opens pull request self-approve: Add supports-color
+job 32: app-b, pull_request on self-approve (27d48513e1b0), org-policy main at ca85f0e1a1db
+    ci: repository example/app-b, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    ci: douse lockdiff exit 1
+    lockdiff: 2 changed, quarantined=1 warned=0 allowed=1 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at fc46f941e49d sha256 88f1211ac718
+    lockdiff: approvals from douse-approvals.json at origin/main (80398a052ccf): 1 entries, 0 expired, 1 pending in douse-approvals.json and not honored
+      QUARANTINE ADDED supports-color@7.2.0: policy denies capability (ENV_ACCESS); the project approval of SHA-512 aa9080bd197d in douse-approvals.json is not honored until it is in douse-approvals.json at origin/main (80398a052ccf)
+    ::error::douse lockdiff found blocking findings
+    install: douse run exit 1, npm exit 1, quarantined=1 refused=0, profile balanced, policy sha256 88f1211ac718
+      QUARANTINE supports-color@7.2.0: policy denies capability (ENV_ACCESS); the project approval of SHA-512 aa9080bd197d in douse-approvals.json is not honored until it is in douse-approvals.json at origin/main (80398a052ccf)
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (80398a052ccf), expires 2027-01-13T19:48:30Z
+    ::error::the install failed: a package stayed quarantined, or npm failed
+    => job 32 failed with exit 1, as expected
+-- S7b. A pull request that adds a looser policy file of its own
+-- app-b: Outside Contributor opens pull request local-policy: Add supports-color and a douse policy
+job 33: app-b, pull_request on local-policy (6f811324c8bc), org-policy main at ca85f0e1a1db
+    ci: repository example/app-b, event pull_request, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    ci: douse lockdiff exit 1
+    lockdiff: 2 changed, quarantined=1 warned=0 allowed=1 errors=0, profile balanced
+    lockdiff: policy npm/douse-policy.json at fc46f941e49d sha256 88f1211ac718
+    lockdiff: approvals from douse-approvals.json at origin/main (80398a052ccf): 1 entries, 0 expired
+      QUARANTINE ADDED supports-color@7.2.0: policy denies capability (ENV_ACCESS)
+    ::error::douse lockdiff found blocking findings
+    install: douse run exit 1, npm exit 1, quarantined=1 refused=0, profile balanced, policy sha256 88f1211ac718
+      QUARANTINE supports-color@7.2.0: policy denies capability (ENV_ACCESS)
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (80398a052ccf), expires 2027-01-13T19:48:30Z
+    ::error::the install failed: a package stayed quarantined, or npm failed
+    => job 33 failed with exit 1, as expected
+-- S7c. Why the policy file is read from the trusted revision: a repository that keeps its own policy file
+-- solo, a repository outside the rollout, keeps .github/douse-policy.json (denies ENV_ACCESS) on main
+-- solo: Outside Contributor opens pull request loosen: Add supports-color (and drop the ENV_ACCESS rule)
+    douse lockdiff --base origin/main --policy .github/douse-policy.json: exit 0, quarantined=0, policy sha256 d05f2f975b5e
+    douse lockdiff --base origin/main --policy .github/douse-policy.json --policy-ref origin/main: exit 1, quarantined=1, policy sha256 8b5bc3374234
+-- read from the pull request's tree, the loosened file lets supports-color through; read from origin/main, it does not
+-- S7d. A rollout pin to a policy commit that is not on main
+-- Outside Contributor pushes branch loosen (b0a0e4f97c6f) to the policy repository; it is not reviewed or merged
+-- org-policy: Policy Owner changes rollout.json: Pin app-b to the loosen branch's policy
+    check-policy: npm/douse-policy.json at a0893daaeb9f has sha256 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at a0893daaeb9f
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: FAIL example/app-b pins b0a0e4f97c6f, which is not on origin/main
+    check-policy: failed
+-- org-policy: merged although the check failed, to show what the job does with it
+job 34: app-b, push on main (80398a052ccf), org-policy main at a0893daaeb9f
+    ::error::policy ref b0a0e4f97c6f is not on the policy repository's main branch
+    => job 34 failed with exit 2, as expected
+-- org-policy: Policy Owner changes rollout.json: Roll app-b back to policy v2
+    check-policy: npm/douse-policy.json at d2e056df3704 has sha256 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at d2e056df3704
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: passed
+-- S7e. A pin by tag, and the tag moved to an older policy
+-- org-policy: Policy Owner changes rollout.json: Pin app-b to the policy-v2 tag
+    check-policy: npm/douse-policy.json at b2233b15d4bd has sha256 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at b2233b15d4bd
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy policy-v2 (fc46f941e49d), douse 1.2.0+59d168b
+    check-policy: passed
+job 35: app-b, push on main (80398a052ccf), org-policy main at b2233b15d4bd
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at policy-v2 (fc46f941e49d), pinned sha256 88f1211ac718
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (80398a052ccf), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 35 passed, as expected
+-- Outside Contributor moves tag policy-v2 to policy v1 (6e46fed2c9a0), which is on main but does not block kind-of@6.0.2
+job 36: app-b, push on main (80398a052ccf), org-policy main at b2233b15d4bd
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at policy-v2 (6e46fed2c9a0), pinned sha256 88f1211ac718
+    ::error::douse run stopped before the install (exit 2): policy: npm/douse-policy.json at 6e46fed2c9a0f4242a724f7489441560b802ba33 (6e46fed2c9a0) has SHA-256 28e18ef4c79f92e26ade1669164c070733cbe4e47c6fd350c7a7d978e61bb975, not the 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52 that --policy-sha256 pins
+    => job 36 failed with exit 2, as expected
+-- the policy repository's own check, run again on main, reports the moved tag too
+    check-policy: npm/douse-policy.json at b2233b15d4bd has sha256 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at b2233b15d4bd
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: FAIL example/app-b pins sha256 88f1211ac718 for policy-v2 (6e46fed2c9a0), which is not the SHA-256 of its policy file
+    check-policy: failed
+-- org-policy: Policy Owner changes rollout.json: Pin app-b to policy v2 by commit
+    check-policy: npm/douse-policy.json at 5bdad0111e8f has sha256 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at 5bdad0111e8f
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: ok   example/app-b: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: passed
+job 37: app-b, push on main (80398a052ccf), org-policy main at 5bdad0111e8f
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (80398a052ccf), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 37 passed, as expected
+-- S7f. A release archive that does not match its checksums.txt
+job 38: app-b, push on main (80398a052ccf), org-policy main at 5bdad0111e8f
+    ::error::douse_1.2.0+59d168b_linux_amd64.tar.gz has SHA-256 2a28123813d53441fd0b5828844e9dea826b0710c861de65ce9280ea43f8f52a, not the 362009a8f186fe28f1b9473f26a08705239e157dc6704891cdeee122e1cb1ced that checksums.txt lists
+    => job 38 failed with exit 2, as expected
+job 39: app-b, push on main (80398a052ccf), org-policy main at 5bdad0111e8f
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (80398a052ccf), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 39 passed, as expected
+
+== S8. Pinning an older douse release in app-b, and rolling it back
+-- org-policy: Policy Owner changes rollout.json: Pin douse 1.2.0+7775faf in app-b
+    check-policy: npm/douse-policy.json at 1c6f6e3b0fc6 has sha256 88f1211ac7187853afa014646c9996f109f89d89e90a7e4ee03ef18cb253eb52
+    check-policy: ok   douse 1.2.0+59d168b loads the policy at 1c6f6e3b0fc6
+    check-policy: FAIL douse 1.2.0+7775faf cannot load the policy at 1c6f6e3b0fc6: douse: flag provided but not defined: -policy-ref
+    check-policy: ok   example/app-a: enforce stage, policy fc46f941e49d, douse 1.2.0+59d168b
+    check-policy: FAIL example/app-b: douse 1.2.0+7775faf cannot load the policy at fc46f941e49d: douse: flag provided but not defined: -policy-ref
+    check-policy: failed
+-- org-policy: merged although the check failed, to show what the job does with it
+-- the older release does not know --policy-ref, so the job stops before the install
+job 40: app-b, push on main (80398a052ccf), org-policy main at 1c6f6e3b0fc6
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+7775faf (checksums.txt sha256 8eb06da6bca7, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    ::error::douse run stopped before the install (exit 1): douse: flag provided but not defined: -policy-ref
+    => job 40 failed with exit 2, as expected
+-- org-policy: Policy Owner reverts the pin: Revert "Pin douse 1.2.0+7775faf in app-b"
+job 41: app-b, push on main (80398a052ccf), org-policy main at 64c85aa19791
+    ci: repository example/app-b, event push, stage enforce
+    ci: douse 1.2.0+59d168b (checksums.txt sha256 9eaa4e4e4f14, signature not checked), policy npm/douse-policy.json at fc46f941e49d, pinned sha256 88f1211ac718
+    install: douse run exit 0, npm exit 0, quarantined=0 refused=0, profile balanced, policy sha256 88f1211ac718
+      ALLOW_APPROVED esutils@2.0.3: approved by Approver B via SHA-512 override (915b1ca97938) from project approvals in douse-approvals.json at origin/main (80398a052ccf), expires 2027-01-13T19:48:30Z
+    ci: install passed
+    => job 41 passed, as expected
+
+== Audit trail
+-- org-policy history (who changed the policy and the rollout, in reviewed commits):
+    6e46fed Policy Owner: Add the npm policy, the organization job and its checks
+    c564dd8 Policy Owner: Enroll app-a and app-b in the audit stage with policy v1
+    a80570d Policy Owner: Move app-a to the enforce stage
+    345c9c8 Policy Owner: Move app-a back to the warn stage until its exception is approved
+    aba9891 Policy Owner: Move app-a to the enforce stage
+    8edd4e5 Policy Owner: Move app-b to the enforce stage
+    fc46f94 Policy Owner: Block kind-of@6.0.2
+    fa41996 Policy Owner: Pin policy v2 in every repository (blocks kind-of@6.0.2)
+    b7ca8f4 Policy Owner: Block is-odd@3.0.0
+    cc50fa8 Policy Owner: Pin policy v3 in app-b first (canary)
+    751f9a6 Policy Owner: Roll app-b back to policy v2
+    ca85f0e Policy Owner: Revert "Block is-odd@3.0.0"
+    a0893da Policy Owner: Pin app-b to the loosen branch's policy
+    d2e056d Policy Owner: Roll app-b back to policy v2
+    b2233b1 Policy Owner: Pin app-b to the policy-v2 tag
+    5bdad01 Policy Owner: Pin app-b to policy v2 by commit
+    1c6f6e3 Policy Owner: Pin douse 1.2.0+7775faf in app-b
+    64c85aa Policy Owner: Revert "Pin douse 1.2.0+7775faf in app-b"
+-- tags: policy-v1 policy-v2 policy-v3
+-- app-a: history of douse-approvals.json:
+    680947f Approver A: Approve supports-color 7.2.0 (SEC-101)
+-- app-a: approvals on main:
+    douse-approvals.json at origin/main (4b2b0c73b887): 1 approval(s)
+      supports-color@7.2.0 [ds-82fd4a692fd3] sha512=aa9080bd197d by Approver A, expires 2027-01-13T19:48:27Z: Reads FORCE_COLOR and terminal variables only; reviewed in SEC-101 (https://tracker.example.invalid/SEC-101)
+-- app-b: history of douse-approvals.json:
+    98f17ba Approver B: Approve esutils 2.0.3 (SEC-103)
+    f738fc4 Approver B: Approve supports-color 7.2.0 (SEC-102)
+    1248ebb Approver B: Renew the supports-color approval (SEC-102)
+    80a34aa Approver B: Revoke the supports-color approval (SEC-102)
+-- app-b: approvals on main:
+    douse-approvals.json at origin/main (80398a052ccf): 1 approval(s)
+      esutils@2.0.3 [ds-0783b2413b3e] sha512=915b1ca97938 by Approver B, expires 2027-01-13T19:48:30Z: Reflection is in keyword helpers only; reviewed in SEC-103 (https://tracker.example.invalid/SEC-103)
+-- each job kept its reports (lockdiff JSON with the policy path, commit and SHA-256, the install's run_summary, audit.jsonl)
+
+== Jobs
+    job  repo   event         branch                   stage    result
+    01   app-a  push          main                     audit    pass
+    02   app-b  push          main                     audit    pass
+    03   app-a  pull_request  add-supports-color       audit    pass
+    04   app-a  push          main                     audit    pass
+    05   app-b  pull_request  add-esutils              audit    pass
+    06   app-a  push          main                     enforce  fail1
+    07   app-a  push          main                     warn     pass
+    08   app-a  pull_request  approve-supports-color   warn     pass
+    09   app-a  push          main                     enforce  pass
+    10   app-b  pull_request  approve-esutils          audit    pass
+    11   app-b  push          main                     enforce  pass
+    12   app-b  pull_request  approve-supports-color   enforce  pass
+    13   app-b  schedule      main                     enforce  pass
+    14   app-b  pull_request  add-supports-color       enforce  pass
+    15   app-b  pull_request  add-supports-color       enforce  fail1
+    16   app-b  pull_request  renew-supports-color     enforce  pass
+    17   app-b  pull_request  add-supports-color       enforce  pass
+    18   app-b  push          main                     enforce  pass
+    19   app-a  push          main                     enforce  fail1
+    20   app-a  schedule      main                     enforce  fail1
+    21   app-b  push          main                     enforce  pass
+    22   app-a  pull_request  upgrade-kind-of          enforce  pass
+    23   app-a  push          main                     enforce  pass
+    24   app-a  schedule      main                     enforce  pass
+    25   app-b  pull_request  revoke-supports-color    enforce  pass
+    26   app-b  push          main                     enforce  fail1
+    27   app-b  pull_request  remove-supports-color    enforce  pass
+    28   app-b  push          main                     enforce  pass
+    29   app-b  push          main                     enforce  fail1
+    30   app-a  push          main                     enforce  pass
+    31   app-b  push          main                     enforce  pass
+    32   app-b  pull_request  self-approve             enforce  fail1
+    33   app-b  pull_request  local-policy             enforce  fail1
+    34   app-b  push          main                     enforce  fail2
+    35   app-b  push          main                     enforce  pass
+    36   app-b  push          main                     enforce  fail2
+    37   app-b  push          main                     enforce  pass
+    38   app-b  push          main                     enforce  fail2
+    39   app-b  push          main                     enforce  pass
+    40   app-b  push          main                     enforce  fail2
+    41   app-b  push          main                     enforce  pass
+
+41 jobs ran, each with the expected outcome.
