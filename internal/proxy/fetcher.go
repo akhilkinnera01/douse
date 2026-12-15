@@ -251,8 +251,8 @@ func (s *Server) tryServeFromCAS(
 		}
 	}
 
-	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	approval, err := s.approvals.Resolve(pkg, vm.version, fpCopy.SHA512)
+	if err != nil {
 		return tarballEvalResult{}, false, err
 	}
 
@@ -663,8 +663,8 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	approval, err := s.cfg.Store.GetApproval(pkg, vm.version)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	approval, err := s.approvals.Resolve(pkg, vm.version, fp.SHA512)
+	if err != nil {
 		return tarballEvalResult{}, &httpStatusError{
 			code: http.StatusInternalServerError,
 			msg:  fmt.Sprintf("read approval state: %v", err),

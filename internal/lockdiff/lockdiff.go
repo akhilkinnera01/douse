@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/capability"
 	"github.com/akhilkinnera01/douse/internal/flowdiff"
 	"github.com/akhilkinnera01/douse/internal/jsonobj"
@@ -316,6 +317,10 @@ type Options struct {
 	Now              func() time.Time
 	BasePath         string
 	HeadPath         string
+	// Approvals are the project approvals to honor, read from a trusted
+	// source such as the base revision of the change under review. Nil
+	// means that no release is approved.
+	Approvals *approvals.Project
 }
 
 // ItemResult records the security verdict for one changed transitive package.
@@ -327,6 +332,7 @@ type ItemResult struct {
 	BaselineSource   string                `json:"baseline_source,omitempty"`
 	Decision         model.DecisionKind    `json:"decision"`
 	Reason           string                `json:"reason,omitempty"`
+	ApprovalSource   string                `json:"approval_source,omitempty"`
 	CompareDecision  model.DecisionKind    `json:"compare_decision,omitempty"`
 	CompareReason    string                `json:"compare_reason,omitempty"`
 	PolicyResult     *model.PolicyDecision `json:"policy_decision,omitempty"`
@@ -379,7 +385,11 @@ type Report struct {
 	OperationalErrors  int               `json:"operational_errors,omitempty"`
 	Passed             bool              `json:"passed"`
 	PolicyComparison   *PolicyComparison `json:"policy_comparison,omitempty"`
-	Items              []ItemResult      `json:"items"`
+	// ProjectApprovals describes the project approvals the check honored,
+	// and those that only the change under review holds. It is nil when no
+	// project approvals were read.
+	ProjectApprovals *approvals.Summary `json:"project_approvals,omitempty"`
+	Items            []ItemResult       `json:"items"`
 }
 
 // HasSecurityBlockingFindings reports whether any item was quarantined due to
@@ -897,6 +907,10 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		Removed:      removed,
 		Items:        make([]ItemResult, len(changes)),
 	}
+	if opts.Approvals != nil {
+		sum := opts.Approvals.Summary(opts.Now())
+		rep.ProjectApprovals = &sum
+	}
 
 	var state *evalState
 	if !opts.Offline && len(changes) > 0 {
@@ -1092,8 +1106,20 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		}
 		lockReasons = append(lockReasons, "missing sha512 integrity hash in head lockfile")
 	}
+	approval := headApproval(c, opts)
 
 	if opts.Offline || c.NonRegistry {
+		// Offline, nothing is inspected, and a project approval of the
+		// digest the lockfile pins is what allows the release, unless the
+		// blocklist names it. A release from outside the registry is never
+		// approved.
+		approvedBy := func(e *policy.Engine) bool {
+			return approval.Approval != nil && !c.NonRegistry && !e.IsBlocked(c.Package, c.NextVersion)
+		}
+		approved := approvedBy(opts.Engine)
+		if approved {
+			lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(withoutApprovedScript(c), opts.Profile)
+		}
 		dec := model.DecisionAllowFastLane
 		reason := "offline metadata check: no lockfile-level violations"
 		if lockQuarantine {
@@ -1102,14 +1128,25 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		} else if lockWarn {
 			dec = model.DecisionAllowWarn
 			reason = strings.Join(lockReasons, "; ")
+		} else if approved {
+			dec = model.DecisionAllowApproved
+			reason = policy.ApprovedReason(approval.Approval, c.NextSHA512)
 		}
 		item := ItemResult{
 			Change:   c,
 			Decision: dec,
-			Reason:   reason,
+			Reason:   approvals.WithNotes(reason, approval.NotesFor(dec)),
+		}
+		if dec == model.DecisionAllowApproved {
+			item.ApprovalSource = approval.Approval.Source
 		}
 		if opts.CompareProfile != "" {
-			cmpQ, cmpW, cmpReasons := recomputeLockFlags(c, opts.CompareProfile)
+			cmpApproved := approvedBy(opts.CompareEngine)
+			cmpChange := c
+			if cmpApproved {
+				cmpChange = withoutApprovedScript(c)
+			}
+			cmpQ, cmpW, cmpReasons := recomputeLockFlags(cmpChange, opts.CompareProfile)
 			item.CompareDecision = model.DecisionAllowFastLane
 			item.CompareReason = "offline metadata check: no lockfile-level violations"
 			if cmpQ {
@@ -1118,7 +1155,11 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 			} else if cmpW {
 				item.CompareDecision = model.DecisionAllowWarn
 				item.CompareReason = strings.Join(cmpReasons, "; ")
+			} else if cmpApproved {
+				item.CompareDecision = model.DecisionAllowApproved
+				item.CompareReason = policy.ApprovedReason(approval.Approval, c.NextSHA512)
 			}
+			item.CompareReason = approvals.WithNotes(item.CompareReason, approval.NotesFor(item.CompareDecision))
 		}
 		return item
 	}
@@ -1268,7 +1309,10 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		case <-ctx.Done():
 		}
 	}
-	polDec := opts.Engine.EvaluateWithContext(ctx, delta, nextFP, prevFP, nil, nil)
+	polDec := opts.Engine.EvaluateWithContext(ctx, delta, nextFP, prevFP, approval.Approval, nil)
+	if polDec.Decision == model.DecisionAllowApproved {
+		lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(withoutApprovedScript(c), opts.Profile)
+	}
 
 	finalDec := polDec.Decision
 	reason := polDec.Reason
@@ -1284,14 +1328,21 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		Change:         c,
 		BaselineSource: baselineSource,
 		Decision:       finalDec,
-		Reason:         reason,
+		Reason:         approvals.WithNotes(reason, approval.NotesFor(finalDec)),
 		PolicyResult:   &polDec,
+	}
+	if finalDec == model.DecisionAllowApproved {
+		item.ApprovalSource = polDec.ApprovalSource
 	}
 	if opts.CompareEngine != nil && opts.CompareProfile != "" {
 		// Reuse polDec.Delta (already carrying OSVStatus & advisories) so
 		// policy dry-run comparison performs zero extra tarball or OSV fetches.
-		cmpPol := opts.CompareEngine.EvaluateWithContext(ctx, polDec.Delta, nextFP, prevFP, nil, nil)
-		cmpQ, cmpW, cmpLockReasons := recomputeLockFlags(c, opts.CompareProfile)
+		cmpPol := opts.CompareEngine.EvaluateWithContext(ctx, polDec.Delta, nextFP, prevFP, approval.Approval, nil)
+		cmpChange := c
+		if cmpPol.Decision == model.DecisionAllowApproved {
+			cmpChange = withoutApprovedScript(c)
+		}
+		cmpQ, cmpW, cmpLockReasons := recomputeLockFlags(cmpChange, opts.CompareProfile)
 		cmpDec := cmpPol.Decision
 		cmpReason := cmpPol.Reason
 		if cmpQ && cmpDec != model.DecisionQuarantine {
@@ -1302,7 +1353,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 			cmpReason = strings.Join(append(cmpLockReasons, cmpPol.Reason), "; ")
 		}
 		item.CompareDecision = cmpDec
-		item.CompareReason = cmpReason
+		item.CompareReason = approvals.WithNotes(cmpReason, approval.NotesFor(cmpDec))
 	}
 	return item
 }

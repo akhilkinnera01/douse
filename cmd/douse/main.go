@@ -131,6 +131,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runApprove(rest, stdout, stderr)
 	case "revoke":
 		return runRevoke(rest, stdout, stderr)
+	case "approvals":
+		return runApprovals(rest, stdout, stderr)
 	case "clear-malware-mark":
 		return runClearMalwareMark(rest, stdout, stderr)
 	case "allowlist":
@@ -161,17 +163,20 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `douse: capability-delta security proxy for npm
 
 Usage:
-  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
+  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--approvals-ref origin/main] [--approvals douse-approvals.json] [--log-format text|json]
+  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] [--approvals-ref origin/main] [--approvals douse-approvals.json] -- <cmd> [args...]
   douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--json|--sarif|--markdown]
+  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]
   douse scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]
   douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.douse]
   douse doctor [--data-dir ~/.douse] [--osv=true] [--json]
   douse seed --lockfile package-lock.json [--data-dir ~/.douse] [--json]
   douse approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.douse]
   douse revoke <pkg>@<ver> [--data-dir ~/.douse]
+  douse approvals add (<pkg>@<ver> | <review-id>) --reason "..." [--sha512 <hex>] [--ttl 90d | --expires YYYY-MM-DD] [--by name] [--reference URL] [--replace] [--file douse-approvals.json] [--data-dir ~/.douse]
+  douse approvals list [--ref <git-ref>] [--file douse-approvals.json] [--json]
+  douse approvals revoke (<pkg>@<ver> | <review-id>) [--file douse-approvals.json]
   douse clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.douse]   # after checking an OSV malware advisory; restart douse afterwards
   douse allowlist [--json] [--data-dir ~/.douse]
   douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
@@ -223,6 +228,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	publicBaseURL := fs.String("public-base-url", "", "fixed public origin URL (e.g. https://douse.internal) used when rewriting packument tarball URLs")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
 	verifyWarmCacheAuth := fs.Bool("verify-warm-cache-auth", false, "verify upstream archive download entitlement on every warm cache hit, even for unauthenticated requests")
+	approvalsRef := fs.String("approvals-ref", "", "git revision whose project approvals file douse honors, read once at startup, such as origin/main (off when empty)")
+	approvalsFile := fs.String("approvals", "", approvalsFileFlagUsage)
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
@@ -234,6 +241,10 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 
 	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles, *maxFileTokens, *maxArchiveTokens)
+	if err != nil {
+		return err
+	}
+	projectApprovals, err := proxyApprovals(*approvalsFile, *approvalsRef)
 	if err != nil {
 		return err
 	}
@@ -297,6 +308,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
 		TrustProxyHeaders:             *trustProxy,
 		VerifyWarmCacheAuth:           *verifyWarmCacheAuth,
+		Approvals:                     projectApprovals,
 		Logger:                        logger,
 	})
 	if err != nil {
@@ -305,6 +317,11 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 
 	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
 	fmt.Fprintf(stdout, "douse listening on %s -> %s (data-dir: %s, osv: %v, osv-fail-mode: %s, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, effectiveOSVFailMode, effectiveFailMode)
+	if projectApprovals != nil {
+		for _, line := range describeProjectApprovals(projectApprovals.Summary(time.Now())) {
+			fmt.Fprintln(stdout, line)
+		}
+	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -369,6 +386,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
+	approvalsRef := fs.String("approvals-ref", "", "git revision whose project approvals file douse honors, such as origin/main (off when empty)")
+	approvalsFile := fs.String("approvals", "", approvalsFileFlagUsage)
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
 	cmdArgs, err := splitFlagsAndCommand(fs, args)
@@ -404,6 +423,25 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 				return exitCodeError{code: 2}
 			}
 			return exitCodeError{code: 2, msg: err.Error()}
+		}
+	}
+	projectApprovals, err := proxyApprovals(*approvalsFile, *approvalsRef)
+	if err != nil {
+		if jsonLogs {
+			logger.Error("douse run rejected configuration", "event", "run_config_rejected", "exit_code", 2, "error", err.Error())
+			return exitCodeError{code: 2}
+		}
+		return exitCodeError{code: 2, msg: err.Error()}
+	}
+	if projectApprovals != nil {
+		sum := projectApprovals.Summary(time.Now())
+		if jsonLogs {
+			logger.Info("project approvals", "event", "project_approvals", "source", sum.Source, "found", sum.Found,
+				"entries", sum.Entries, "expired", sum.Expired, "pending", len(sum.Pending))
+		} else {
+			for _, line := range describeProjectApprovals(sum) {
+				fmt.Fprintf(safeStderr, "[douse] %s\n", line)
+			}
 		}
 	}
 
@@ -504,6 +542,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		TarballLimits:                 tarballLimits,
 		AllowPrivateUpstream:          *allowPrivate,
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
+		Approvals:                     projectApprovals,
 		TrackRunSummary:               true,
 		SlowCheckAfter:                runSlowCheckAfter,
 		OnSlowCheck: func(pkg, ver, stage string) {
@@ -1357,13 +1396,27 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// A project approval lives in the reviewed approvals file, not in this
+	// store, so the next check honors it again: say so rather than let the
+	// revocation look complete.
+	var projectNote string
+	if rec, err := st.GetDecision(pkg, ver); err == nil && rec.State == model.TrustApproved && rec.ApprovalSource != "" {
+		projectNote = fmt.Sprintf("the project approval in %s allowed %s@%s, and checks that read it keep honoring it: run `douse approvals revoke %s@%s` in a change of its own to withdraw it",
+			rec.ApprovalSource, pkg, ver, pkg, ver)
+	}
 	if err := st.DeleteApproval(pkg, ver); err != nil {
+		if errors.Is(err, store.ErrNotFound) && projectNote != "" {
+			return fmt.Errorf("no local approval of %s@%s to revoke: %s", pkg, ver, projectNote)
+		}
 		return err
 	}
 	if err := st.MarkRevoked(pkg, ver, "approval revoked via CLI"); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Revoked approval for %s@%s\n", pkg, ver)
+	if projectNote != "" {
+		fmt.Fprintf(stdout, "Note: %s.\n", projectNote)
+	}
 	return nil
 }
 

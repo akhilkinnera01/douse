@@ -61,6 +61,7 @@ type explainEntry struct {
 	UnverifiedDependencies    []string           `json:"unverified_dependencies,omitempty"`
 	Evidence                  []string           `json:"evidence,omitempty"`
 	ApprovalStatus            string             `json:"approval_status"`
+	ApprovalSource            string             `json:"approval_source,omitempty"`
 	RootCause                 string             `json:"root_cause"`
 	NextStep                  string             `json:"next_step"`
 	ApproveCommand            string             `json:"approve_command,omitempty"`
@@ -241,6 +242,7 @@ func buildExplainForPackage(st *store.Store, events []model.AuditEvent, graph *l
 		Reason:            rec.Reason,
 		MalwareAdvisories: rec.MalwareAdvisories,
 		MalwareOmitted:    rec.MalwareOmitted,
+		ApprovalSource:    rec.ApprovalSource,
 	}
 	return buildExplainFromEvent(st, graph, ev), true, nil
 }
@@ -342,6 +344,7 @@ func buildExplainFromEvent(st *store.Store, graph *lockdiff.Graph, ev model.Audi
 		UnimportedDependencies:    append([]string(nil), ev.UnimportedDependencies...),
 		UnverifiedDependencies:    append([]string(nil), ev.UnverifiedDependencies...),
 		ApprovalStatus:            "none",
+		ApprovalSource:            ev.ApprovalSource,
 	}
 
 	if rec, err := st.GetDecision(ev.Package, ev.NewVersion); err == nil && rec != nil {
@@ -360,14 +363,23 @@ func buildExplainFromEvent(st *store.Store, graph *lockdiff.Graph, ev model.Audi
 		entry.DependencyPaths, entry.Workspaces = graph.TracePaths(entry.Package, entry.Version, 3)
 	}
 
+	if entry.ApprovalSource != "" {
+		entry.ApprovalStatus = "project approval in " + entry.ApprovalSource
+	}
 	if app, err := st.GetApproval(ev.Package, ev.NewVersion); err == nil && app != nil {
 		now := time.Now().UTC()
+		var local string
 		if app.IsExpired(now) {
-			entry.ApprovalStatus = fmt.Sprintf("expired (approved by %s, expired %s)", app.ApprovedBy, app.ExpiresAt.Format(time.RFC3339))
+			local = fmt.Sprintf("expired (approved by %s, expired %s)", app.ApprovedBy, app.ExpiresAt.Format(time.RFC3339))
 		} else if entry.SHA512 != "" && app.SHA512 != entry.SHA512 {
-			entry.ApprovalStatus = fmt.Sprintf("digest mismatch (approved %s, recorded %s)", shortExplainHash(app.SHA512), shortExplainHash(entry.SHA512))
+			local = fmt.Sprintf("digest mismatch (approved %s, recorded %s)", shortExplainHash(app.SHA512), shortExplainHash(entry.SHA512))
 		} else {
-			entry.ApprovalStatus = fmt.Sprintf("active (approved by %s)", app.ApprovedBy)
+			local = fmt.Sprintf("active (approved by %s)", app.ApprovedBy)
+		}
+		if entry.ApprovalSource != "" {
+			entry.ApprovalStatus += "; local approval " + local
+		} else {
+			entry.ApprovalStatus = local
 		}
 	}
 
@@ -473,6 +485,11 @@ func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd st
 			""
 
 	case model.DecisionAllowApproved:
+		if e.ApprovalSource != "" {
+			return "project_approved",
+				fmt.Sprintf("%s was allowed by the project approval in %s. To withdraw it, run `douse approvals revoke %s` in a change of its own: checks stop honoring the approval once that change is on the revision they trust.", pkgVer, e.ApprovalSource, pkgVer),
+				""
+		}
 		return "approved",
 			fmt.Sprintf("%s was allowed via an explicit SHA-512 approval. Use `douse revoke %s` to remove the approval.", pkgVer, pkgVer),
 			""

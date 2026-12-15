@@ -109,6 +109,8 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 | `approvals.json` | Digest-bound human approvals (`douse approve` / `douse revoke`) | Atomic temp+fsync+rename |
 | `audit.jsonl` (+ `.1`..`.3`) | Append-only SHA-256 hash-chained audit events | `10 MiB` rotation (`--max-audit-mb`), 3 backups |
 
+Project approvals are not kept in the data directory: they live in the repository, in the file that [section 8](#8-project-approvals-douse-approvalsjson) describes.
+
 > **Audit integrity boundary:** Local SHA-256 hash chaining (`douse audit --verify`) is **tamper-evident** against accidental corruption, truncation, or partial edits. It is **not tamper-proof** against a local attacker with write access to `--data-dir` who rewrites the entire file from genesis. To detect full-log replacement, ship events or head hashes externally via `--audit-webhook` to a SIEM or WORM store.
 
 > **Bounded records:** A line of `audit.jsonl` is at most 64 KiB, and a reason in `audit.jsonl` or `decisions.json` at most 4 KiB, however much a package makes the policy engine report. A longer reason keeps its start and ends in `[truncated: <bytes> bytes, sha256 <hex>]`, the length and SHA-256 of the full reason, which the `403` response still carries. A longer list keeps its first entries and ends in `+N more`. An event cut this way has `"truncated": true`.
@@ -158,3 +160,63 @@ When running `douse start`:
 - **`GET /metrics`**: JSON snapshot of proxy counters; **`GET /metrics?format=prometheus`** emits Prometheus text exposition (`douse_requests_total`, `douse_cache_hits_total`, `douse_decisions_total{decision=...}`, `douse_upstream_fetches_total`, `douse_osv_lookup_errors_total`, `douse_audit_sink_sent_total`, etc.).
 - **Requests from web pages:** A request with an `Origin` header or a `Sec-Fetch-Site` other than `none` gets `403`, and on a loopback `--addr` so does one whose `Host` is not `localhost`, a loopback IP address or the `--public-base-url` host, which stops DNS rebinding. Package managers send none of these. Refusals are counted in `douse_refused_requests_total` and logged at most once every 10 seconds; see [`douse start`](CLI.md#douse-start).
 - **Response headers:** `X-Douse-Decision` (`ALLOW_FAST_LANE`, `ALLOW_WARN`, `ALLOW_APPROVED`, `QUARANTINE`) on tarball responses, and `X-Douse-Packument-Cache` (`HIT`, `REVALIDATED`, `MISS`) on packument responses.
+
+---
+
+## 8. Project Approvals (`douse-approvals.json`)
+
+A project approvals file carries SHA-512 approvals through the repository, so that a release approved once is allowed on every workstation and in every CI job that checks the project, while each approval stays a reviewed change. It lives at the root of the git repository as `douse-approvals.json`; `--approvals` on `douse lockdiff`, `douse run` and `douse start`, and `--file` on `douse approvals`, name another path inside the repository. Edit it with [`douse approvals`](CLI.md#douse-approvals), which validates it and writes it sorted, so that the same approvals always give the same bytes.
+
+```json
+{
+  "schema_version": 1,
+  "approvals": [
+    {
+      "package": "color-pad",
+      "version": "1.0.1",
+      "sha512": "51e5836c781d2276792e1f94d5f18f8a6f3b54a91a0f8f0826ebab61a09aeb724b5b0f7b289651fa33c05d8320092f43e1ee125833acd005f6b9b0df05459b43",
+      "reason": "Reviewed the new postinstall script: it only builds the native addon",
+      "approved_by": "Ada Reviewer",
+      "created_at": "2026-12-14T12:00:00Z",
+      "expires_at": "2027-03-14T12:00:00Z",
+      "reference": "https://github.com/example/app/pull/1234"
+    }
+  ]
+}
+```
+
+| JSON key | Type | Description |
+|---|---|---|
+| `schema_version` | `int` | Must be `1`. |
+| `approvals` | `object[]` | One entry per release. |
+| `package` | `string` | npm package name, unscoped or `@scope/name`. |
+| `version` | `string` | Exact semver version; ranges and dist-tags are refused. |
+| `sha512` | `string` | SHA-512 of the reviewed tarball as 128 lowercase hex characters: the digest that the lockfile's `sha512-...` integrity pins. |
+| `reason` | `string` | Required. What was reviewed and why the release is safe (at most 2048 bytes). |
+| `approved_by` | `string` | Required. Who reviewed and approved the release (at most 256 bytes). |
+| `created_at` | RFC 3339 time | When the approval was made. |
+| `expires_at` | RFC 3339 time | Required, and after `created_at`. The approval holds up to this instant. |
+| `reference` | `string` | Optional ticket, review or pull request (at most 2048 bytes). |
+
+**Strict reading.** What a reviewer reads is what Douse applies, so the file is refused when it is not UTF-8 JSON with exactly these keys, each spelled exactly and given once, or when it holds a `\u` escape, text with control, format or line separator characters or with white space at either end, an invalid entry, two entries for one release, or more than 4 MiB. A refused file in the revision that checks trust stops the check (`douse lockdiff` exits `2`; `douse run` exits `2` and `douse start` does not start) rather than being ignored.
+
+**Where approvals are honored from.** Approvals are read only from a git revision that the check trusts, never from the working tree or from the change under review, so that a change cannot approve its own dependencies:
+
+| Command | Revision read | Copy only reported |
+|---|---|---|
+| `douse lockdiff --base <ref>` | `--approvals-ref`, by default the `--base` ref | the `--head` revision, or the working tree |
+| `douse lockdiff <base-lockfile> <head-lockfile>` | `--approvals-ref` when given; otherwise none | the working tree |
+| `douse run`, `douse start` | `--approvals-ref` when given (read once at startup); otherwise none | the working tree |
+
+An approval that only the reported copy holds is named in the reason of the decision it would change and listed in the report, so that reviewers see it, but it is honored only once it is on the trusted revision.
+
+**Precedence.** For each release, Douse applies, in order:
+
+1. A policy `blocked_packages` match or an OSV `MAL-*` advisory for the exact version: quarantined, whatever approves it.
+2. A local approval (`douse approve`) that has not expired and names the tarball's SHA-512.
+3. A project approval from the trusted revision that has not expired and names the tarball's SHA-512.
+4. Otherwise the policy decides as if no approval existed. When that leaves the release warned or quarantined, the reason names a project approval that has expired or names another digest (or, in `douse lockdiff`, an approval of a release whose lockfile entry pins no SHA-512), and a quarantine that a covering project approval does not lift says so.
+
+In `douse lockdiff`, an approval also lifts an install script that the lockfile shows the approved release adds, but never an integrity mutation, a missing integrity hash or a non-registry source, which concern the lockfile rather than the reviewed tarball. A release a project approval allows is recorded with the approval's source (`approval_source` in audit events, decisions, `douse explain --json` and lockdiff JSON), as `douse-approvals.json at origin/main (<commit>)`.
+
+**Revoking.** Remove the entry with `douse approvals revoke <pkg>@<ver>` (or delete it by hand) and merge the change: every check stops honoring the approval once the change is on the revision it trusts. A running `douse start` reads the file at startup, so restart it to pick up an approval or a revocation. `douse revoke` edits only the local data directory and does not withdraw a project approval; to refuse a release on one workstation whatever the project approves, add it to the policy's `blocked_packages`.

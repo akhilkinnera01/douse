@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -71,6 +72,11 @@ type Config struct {
 	MaxConcurrentFetches int
 	TarballLimits        tarball.Limits
 	FailMode             FailMode
+	// Approvals are the project approvals to honor beside the local ledger,
+	// read once from a trusted source such as the repository's default
+	// branch. A local approval that covers a release comes first. Nil means
+	// that only the local ledger approves releases.
+	Approvals *approvals.Project
 	// OSVFailMode decides what happens when an OSV advisory lookup that a
 	// verdict depends on fails: the one for the requested version, or the
 	// malware check on an older release, which is a baseline candidate, the
@@ -243,6 +249,10 @@ type Server struct {
 	hosts               hostCheck       // Host names served; see refuseForeignRequest
 	foreign             foreignRequests // requests refuseForeignRequest turned away
 
+	// approvals finds the approval that covers a release: one in the local
+	// ledger, then one in cfg.Approvals.
+	approvals approvals.Resolver
+
 	// inspectTarball is tarball.Inspect. Tests replace it to make
 	// inspection fail in ways no real archive can.
 	inspectTarball func(io.Reader, tarball.Limits) (*tarball.Result, error)
@@ -389,6 +399,7 @@ func NewServer(cfg Config) (*Server, error) {
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),
 		quarantined:    make(map[string]quarantineEntry),
+		approvals:      approvals.Resolver{Local: localApproval(cfg.Store), Project: cfg.Approvals},
 		auditRepeats:   newAuditRepeatTracker(auditRepeatWindow),
 	}
 	if cfg.TrackRunSummary {
