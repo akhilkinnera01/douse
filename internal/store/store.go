@@ -257,6 +257,8 @@ func (s *Store) FingerprintPath(sha512Hex string) (string, error) {
 
 // PutTarball verifies that data matches sha512Hex and atomically persists it
 // at tarballs/sha512/<2hex>/<hex>.tgz, enforcing LRU disk quota eviction if configured.
+// A file already at that path is kept only if it hashes to sha512Hex, and is
+// replaced otherwise.
 func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 	norm, err := normalizeSHA512Hex(sha512Hex)
 	if err != nil {
@@ -273,9 +275,8 @@ func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 	s.tarballMu.Lock()
 	defer s.tarballMu.Unlock()
 
-	if _, err := os.Stat(path); err == nil {
-		now := time.Now()
-		_ = os.Chtimes(path, now, now)
+	oldSize, intact := keepIntactTarballLocked(path, norm)
+	if intact {
 		return path, nil
 	}
 	if err := writeFileAtomic(path, data, filePerm); err != nil {
@@ -288,7 +289,7 @@ func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 				s.cacheSizeKnown = true
 			}
 		} else {
-			s.cacheBytes += int64(len(data))
+			s.cacheBytes += int64(len(data)) - oldSize
 		}
 		if !s.cacheSizeKnown || s.cacheBytes > s.opts.MaxTarballCacheBytes {
 			if err := s.evictTarballsLocked(path); err != nil {
@@ -301,7 +302,9 @@ func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 
 // PutTarballFromReader streams r into a temporary CAS file using a bounded
 // 32 KiB buffer, verifies its SHA-512 digest matches sha512Hex, and atomically
-// commits it to tarballs/sha512/<2hex>/<hex>.tgz with LRU eviction.
+// commits it to tarballs/sha512/<2hex>/<hex>.tgz with LRU eviction. A file
+// already at that path is kept only if it hashes to sha512Hex, and is replaced
+// otherwise, so the path never holds bytes that were not verified.
 func (s *Store) PutTarballFromReader(sha512Hex string, r io.Reader) (string, int64, error) {
 	norm, err := normalizeSHA512Hex(sha512Hex)
 	if err != nil {
@@ -355,9 +358,8 @@ func (s *Store) PutTarballFromReader(sha512Hex string, r io.Reader) (string, int
 	s.tarballMu.Lock()
 	defer s.tarballMu.Unlock()
 
-	if _, err := os.Stat(path); err == nil {
-		now := time.Now()
-		_ = os.Chtimes(path, now, now)
+	oldSize, intact := keepIntactTarballLocked(path, norm)
+	if intact {
 		return path, written, nil
 	}
 	if err := os.Rename(tmpName, path); err != nil {
@@ -372,7 +374,7 @@ func (s *Store) PutTarballFromReader(sha512Hex string, r io.Reader) (string, int
 				s.cacheSizeKnown = true
 			}
 		} else {
-			s.cacheBytes += written
+			s.cacheBytes += written - oldSize
 		}
 		if !s.cacheSizeKnown || s.cacheBytes > s.opts.MaxTarballCacheBytes {
 			if err := s.evictTarballsLocked(path); err != nil {
@@ -381,6 +383,65 @@ func (s *Store) PutTarballFromReader(sha512Hex string, r io.Reader) (string, int
 		}
 	}
 	return path, written, nil
+}
+
+// keepIntactTarballLocked reports whether path already holds the archive whose
+// SHA-512 is norm, and touches its LRU mtime if so. A file there that does not
+// hash to norm, because it was damaged on disk or written by something other
+// than the store, is reported with its size, so that the caller replaces it
+// with the verified archive and keeps the cache size right. Callers hold
+// tarballMu for writing.
+func keepIntactTarballLocked(path, norm string) (size int64, intact bool) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, false
+	}
+	size = fi.Size()
+	f, err := os.Open(path)
+	if err != nil {
+		return size, false
+	}
+	got, _, err := SHA512HexReader(f)
+	_ = f.Close()
+	if err != nil || subtle.ConstantTimeCompare([]byte(got), []byte(norm)) != 1 {
+		return size, false
+	}
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+	return size, true
+}
+
+// RemoveTarballIfDamaged deletes the cached archive for sha512Hex if its bytes
+// no longer hash to sha512Hex, so that the next request fetches, inspects and
+// stores it again instead of failing on the damaged copy. It reports whether
+// it deleted the file, and leaves an intact or missing file as it is.
+func (s *Store) RemoveTarballIfDamaged(sha512Hex string) (bool, error) {
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return false, err
+	}
+	path, err := s.TarballPath(norm)
+	if err != nil {
+		return false, err
+	}
+
+	s.tarballMu.Lock()
+	defer s.tarballMu.Unlock()
+
+	size, intact := keepIntactTarballLocked(path, norm)
+	if intact {
+		return false, nil
+	}
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("store: remove damaged tarball: %w", err)
+	}
+	if s.cacheSizeKnown {
+		s.cacheBytes = max(s.cacheBytes-size, 0)
+	}
+	return true, nil
 }
 
 // OpenTarball opens the cached .tgz file for sha512Hex for bounded streaming

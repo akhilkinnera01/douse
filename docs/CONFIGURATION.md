@@ -102,7 +102,7 @@ Default directory: `~/.douse` (permissions `0700` dirs, `0600` files; OS advisor
 
 | Path inside `--data-dir` | Purpose | Default limit |
 |---|---|---|
-| `tarballs/sha512/<2hex>/<hex>.tgz` | Content-addressed verified tarballs (re-verified on read) | `1024 MiB` LRU (`--max-cache-mb`) |
+| `tarballs/sha512/<2hex>/<hex>.tgz` | Content-addressed verified tarballs (re-verified on read; a file that no longer matches its digest is replaced or fetched again) | `1024 MiB` LRU (`--max-cache-mb`) |
 | `fingerprints/sha512/<2hex>/<hex>.json` | Static fingerprints stamped with `AnalyzerVersion` | `256 MiB` LRU |
 | `latest_index.json` | `pkg@ver → sha512` lookup index | `50,000` entries |
 | `decisions.json` | Durable `TrustState` ledger (`OBSERVED`, `ADMITTED`, `APPROVED`, `QUARANTINED`, `REVOKED`) & malware marks | Compact sorted JSON |
