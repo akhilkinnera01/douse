@@ -189,3 +189,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/ci/installer-smoke.ps1 -Release "$env:RUNNER_TEMP/release" -Tag $env:EXPECTED_VERSION
+      - name: Stage and smoke-test the @akhilkinnera/douse npm launcher
+        shell: bash
+        run: |
+          node --test npm/douse/cli/douse.test.mjs
+          node npm/douse/scripts/stage-from-release.mjs --release-dir "$RUNNER_TEMP/release" --version "$EXPECTED_VERSION"
+          node npm/douse/cli/douse.js version | tr -d '\r' | grep -Fx "douse $EXPECTED_VERSION"
+          npm --prefix npm/douse pack --dry-run
