@@ -19,7 +19,7 @@ const digestRevision = 1
 // out: it only ever refuses the versions it names, so a reader of a verdict
 // checks it live with IsBlocked instead, and a new entry does not make every
 // other verdict look as if it had been reached under another policy. The
-// OSV client and the clock are not settings.
+// OSV client, clock, and policy file Source metadata do not shape verdicts.
 type digestInput struct {
 	Revision                          int              `json:"revision"`
 	Profile                           Profile          `json:"profile"`

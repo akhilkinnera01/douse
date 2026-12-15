@@ -36,6 +36,9 @@ func TestDigestTracksVerdictShapingOptionsOnly(t *testing.T) {
 			o.Now = nil
 			o.OSVClient = nil
 		},
+		"policy file source": func(o *Options) {
+			o.Source = &Source{Path: "policy.json", Revision: "origin/main", Commit: "abc123", SHA256: "0000"}
+		},
 	}
 	for name, mut := range same {
 		opts := base()
@@ -96,7 +99,7 @@ func TestDigestTracksVerdictShapingOptionsOnly(t *testing.T) {
 // Every option is either in the digest or left out on purpose, so a new
 // option cannot change verdicts without changing the digest unnoticed.
 func TestDigestCoversEveryOption(t *testing.T) {
-	leftOut := map[string]bool{"BlockedPackages": true, "OSVClient": true, "Now": true}
+	leftOut := map[string]bool{"BlockedPackages": true, "OSVClient": true, "Now": true, "Source": true}
 	digested := map[string]bool{}
 	in := reflect.TypeOf(digestInput{})
 	for i := 0; i < in.NumField(); i++ {
