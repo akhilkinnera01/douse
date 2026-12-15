@@ -2,7 +2,9 @@
 
 All notable changes to `douse` (formerly `capgate`) are documented in this file. The project follows [Semantic Versioning](https://semver.org/).
 
-## [v1.2.0] - Unreleased
+## [v1.2.0] - 2026-12-15
+
+Public preview. CI runs `douse run` with npm 11 on Node 24 on Linux, macOS and Windows: protected installs, clean `npm ci` reinstalls from a committed lockfile with and without Douse, and `npx`, plus mixed registries and OSV outages with the packaged binary. pnpm, Yarn and Bun were run only outside CI. The detection figures come from synthetic attack fixtures, reconstructions of past incidents and a labeled set of release pairs; [docs/BENCHMARKS.md](https://github.com/akhilkinnera01/douse/blob/v1.2.0/docs/BENCHMARKS.md) and [docs/THREAT_MODEL.md](https://github.com/akhilkinnera01/douse/blob/v1.2.0/docs/THREAT_MODEL.md) describe what they do and do not show.
 
 ### Breaking Changes (Brand & Module Rename: `capgate` → `douse`)
 - **Repository, Go module & CLI renamed to `douse`:** Renamed the GitHub repository to `github.com/akhilkinnera01/douse`, updated `go.mod` and all Go imports, moved `cmd/capgate` → `cmd/douse` (`bin/douse`), renamed `policy/capgate.strict.json` → `policy/douse.strict.json`, and updated Docker, Compose, GoReleaser, CI workflows, HTTP headers (`X-Douse-*`), Prometheus metrics (`douse_*`), SARIF rules (`DOUSE000`–`DOUSE022`), PR comment markers (`<!-- douse-lockdiff-comment -->`), and Review IDs (`ds-<12hex>`).
