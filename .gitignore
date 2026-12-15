@@ -15,3 +15,6 @@ coverage.out
 .env.*
 .DS_Store
 Thumbs.db
+npm/douse/vendor/
+npm/douse/LICENSE
+npm/douse/NOTICE
