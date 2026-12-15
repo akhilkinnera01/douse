@@ -4,11 +4,18 @@ All notable changes to `douse` (formerly `capgate`) are documented in this file.
 
 ## [Unreleased]
 
+---
+
+## [v1.2.1] - 2026-12-15
+
 ### Security
-- Enforced exact case-sensitive JSON key matching and duplicate-key rejection in policy files (`--policy`) and `douse seed` lockfile parsing.
+- **Exact-key JSON decoding in policy files and `douse seed` (`#177`):** `internal/policy.ParsePolicyFile` and `cmd/douse/seed.go` now decode JSON via `internal/jsonobj.Decoder`, matching field names case-sensitively and rejecting duplicate keys (`ErrDuplicateKey`) and top-level `null`. Case-variant keys such as `"Profile": "audit-only"` next to `"profile": "strict"`, or `"Packages": null` / `"Integrity"` in a lockfile, can no longer override or hide real settings.
 
 ### Added
-- Brought the `@akhilkinnera/douse` npm launcher source into `npm/douse/` with signal forwarding, reliable temp-directory cleanup, unit tests, and an OIDC Trusted Publishing `npm-publish` release job.
+- **In-repo `@akhilkinnera/douse` npm package & OIDC release publishing (`#178`):** Brought the `@akhilkinnera/douse` launcher source into `npm/douse/`, switched execution from `spawnSync` to async `spawn` with `SIGINT`/`SIGTERM`/`SIGHUP` forwarding and idempotent temp-directory cleanup, added automated Node tests, staged binaries directly from SHA-256-verified GoReleaser archives, and wired `npm publish --provenance --access public` (OIDC Trusted Publishing) into `.github/workflows/release.yml`.
+
+### Fixed & Changed
+- **Post-`v1.2.0` documentation, CLI usage, and benchmark labels (`#179`):** Updated `README.md` (`@akhilkinnera/douse` installation, `douse replay` shadow-mode counts, removed pre-public phrasing), `SECURITY.md` (marked `v1.1.x` superseded), `CODE_OF_CONDUCT.md` (routed conduct reports away from the software vulnerability advisory form), `ROADMAP.md`, fixed dead pre-rewrite commit links in `docs/release/V1_2_0_READINESS.md`, replaced hard-coded memory chart labels in `bench/results/generate_charts.py`, and added `--policy-ref` and `--policy-sha256` to top-level `douse start` and `douse run` usage.
 
 ---
 
