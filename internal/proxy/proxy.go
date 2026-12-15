@@ -257,6 +257,10 @@ type Server struct {
 	quarMu      sync.RWMutex
 	quarantined map[string]quarantineEntry // keyed by pkg@version
 
+	// auditRepeats counts quarantine verdicts reached again for the same
+	// artifact instead of logging each one (see appendVerdictAudit).
+	auditRepeats *auditRepeatTracker
+
 	// versionLocks order the commit of a verdict and the writes of the
 	// predecessor walk for one version; see lockVersion.
 	versionLocks [versionLockStripes]sync.Mutex
@@ -378,9 +382,20 @@ func NewServer(cfg Config) (*Server, error) {
 		packCache:      make(map[string]cachedPackument),
 		packRespCache:  make(map[string]cachedPackResp),
 		quarantined:    make(map[string]quarantineEntry),
+		auditRepeats:   newAuditRepeatTracker(auditRepeatWindow),
 	}
 	if cfg.TrackRunSummary {
 		s.runTracker = newRunSummaryTracker()
+	}
+
+	// A crash or a full disk during a write can leave audit.jsonl ending in an
+	// incomplete line, which would fail every later append. Move it aside,
+	// next to the log, before anything else reads the log.
+	if repair, err := cfg.Store.RepairAuditTail(); err != nil {
+		s.logger.Error("failed to repair the audit log", "error", err)
+	} else if repair.Repaired {
+		s.logger.Error("the audit log ended in an incomplete line, as a crash or a full disk leaves it; moved the line aside and recorded the repair in the log",
+			"bytes", repair.Bytes, "sha256", repair.SHA256, "saved_to", repair.SavedTo)
 	}
 
 	// CG-05 / CG-15: Verify existing audit chain integrity on fail-closed startup
@@ -450,7 +465,9 @@ func (s *Server) StartListener(ln net.Listener) error {
 	return err
 }
 
-// Shutdown gracefully shuts down the HTTP server and background sweeper using ctx.
+// Shutdown gracefully shuts down the HTTP server and background sweeper using
+// ctx, then logs the quarantine refusals counted since their verdicts were
+// logged.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
@@ -465,6 +482,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		err = srv.Shutdown(ctx)
 	}
 	s.wg.Wait()
+	s.flushAuditRepeats(true)
 	return err
 }
 
