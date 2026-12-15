@@ -397,39 +397,46 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	approvalsFile := fs.String("approvals", "", approvalsFileFlagUsage)
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
+	// Until the wrapped command starts, every failure is a setting or a
+	// startup failure: exit 2, so that CI tells it from a quarantine (1).
 	cmdArgs, err := splitFlagsAndCommand(fs, args)
 	if err != nil {
-		return err
+		return operationalExitError(err)
 	}
 	if err := validateQuotaLimits(*maxCacheMB, *maxAuditMB, *maxInFlightMB); err != nil {
-		return err
+		return operationalExitError(err)
 	}
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 	if len(cmdArgs) == 0 {
-		return errors.New("usage: douse run [flags] -- <cmd> [args...]")
+		return operationalExitError(errors.New("usage: douse run [flags] -- <cmd> [args...]"))
 	}
 
 	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles, *maxFileTokens, *maxArchiveTokens)
 	if err != nil {
-		return err
+		return operationalExitError(err)
 	}
 
 	safeStderr := &lockedWriter{w: stderr}
 	jsonLogs := strings.EqualFold(strings.TrimSpace(*logFormat), "json")
 	logger, err := buildLogger(safeStderr, *logFormat)
 	if err != nil {
-		return err
+		return operationalExitError(err)
+	}
+	// rejectConfig ends the run with exit 2, and with --log-format json
+	// reports why as a JSON event rather than as plain text on stderr.
+	rejectConfig := func(err error) error {
+		if jsonLogs {
+			logger.Error("douse run rejected configuration", "event", "run_config_rejected", "exit_code", 2, "error", err.Error())
+			return exitCodeError{code: 2}
+		}
+		return exitCodeError{code: 2, msg: err.Error()}
 	}
 
 	var validOSVURL string
 	if *enableOSV {
 		validOSVURL, err = validateOSVURL(*osvURL)
 		if err != nil {
-			if jsonLogs {
-				logger.Error("douse run rejected configuration", "event", "run_config_rejected", "exit_code", 2, "error", err.Error())
-				return exitCodeError{code: 2}
-			}
-			return exitCodeError{code: 2, msg: err.Error()}
+			return rejectConfig(err)
 		}
 	}
 	projectApprovals, err := proxyApprovals(*approvalsFile, *approvalsRef)
@@ -458,7 +465,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	callerEnv := os.Environ()
 	absDataDir, err := filepath.Abs(*dataDir)
 	if err != nil {
-		return fmt.Errorf("resolve --data-dir: %w", err)
+		return rejectConfig(fmt.Errorf("resolve --data-dir: %w", err))
 	}
 	// npm and npx get an empty cache of their own for each run, so that every
 	// package the command installs or runs is fetched through Douse and checked
@@ -467,7 +474,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	// registry, whether or not they ever came through Douse.
 	npmCache, err := store.NewRunDir(absDataDir, "npm-cache")
 	if err != nil {
-		return fmt.Errorf("create an npm cache for this run: %w", err)
+		return rejectConfig(fmt.Errorf("create an npm cache for this run: %w", err))
 	}
 	defer func() { _ = npmCache.Remove() }()
 	runEnv := setNPMConfigEnvVar(callerEnv, "NPM_CONFIG_CACHE", npmCache.Path())
@@ -476,11 +483,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	runPlan, err := validateEffectiveNPMRunConfig(sigCtx, *upstream, cmdArgs, runEnv)
 	probeDur := time.Since(probeStart)
 	if err != nil {
-		if jsonLogs {
-			logger.Error("douse run rejected configuration", "event", "run_config_rejected", "exit_code", 2, "error", err.Error())
-			return exitCodeError{code: 2}
-		}
-		return exitCodeError{code: 2, msg: err.Error()}
+		return rejectConfig(err)
 	}
 	// npm writes its debug logs into its cache unless logs-dir is set, and the
 	// run's cache is removed when the command exits. Keep the logs, whose path
@@ -497,7 +500,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	startupStart := time.Now()
 	auditSink, err := buildAuditSink(*auditWebhook, *auditWebhookSecretEnv, *auditWebhookTokenEnv, *auditWebhookAllowPrivate, logger)
 	if err != nil {
-		return err
+		return rejectConfig(err)
 	}
 	defer func() {
 		if auditSink != nil {
@@ -513,7 +516,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		AuditSink:            auditSink,
 	})
 	if err != nil {
-		return err
+		return rejectConfig(err)
 	}
 
 	var osvClient *osv.Client
@@ -522,7 +525,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
 	if err != nil {
-		return err
+		return rejectConfig(err)
 	}
 	if src := engine.Source(); src != nil {
 		if jsonLogs {
@@ -534,7 +537,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return fmt.Errorf("bind ephemeral loopback proxy: %w", err)
+		return rejectConfig(fmt.Errorf("bind ephemeral loopback proxy: %w", err))
 	}
 	proxyURL := "http://" + ln.Addr().String()
 
@@ -571,7 +574,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	})
 	if err != nil {
 		_ = ln.Close()
-		return err
+		return rejectConfig(err)
 	}
 	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
 

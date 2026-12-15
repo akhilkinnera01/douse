@@ -20,7 +20,7 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 - If the wrapped command exits non-zero, `douse run` propagates that child exit code (so an `npm` network/script/syntax failure returns whatever non-zero code `npm` returned).
 - If the wrapped command exits `0` and `--fail-on-quarantine=true` (the default) with one or more still-unresolved quarantined packages, `douse run` exits `1` (for example, after `npm` skips a quarantined optional dependency).
 - If the wrapped command exits `0` and one or more requested artifacts still have unresolved inspection refusals (such as persistent HTTP `502`/`503` upstream, OSV fail-closed, budget, or delivery failures that did not recover on retry), `douse run` exits `2`.
-- Otherwise, `douse run` exits `0`, or exits `2` on proxy startup/configuration errors.
+- Otherwise, `douse run` exits `0`, or exits `2` on proxy startup/configuration errors: anything that stops it before the wrapped command starts, such as a flag or a `--policy` file that does not load, an unusable `--data-dir`, or a proxy that fails to start. With `--log-format json` the reason is a `run_config_rejected` event on stderr.
 
 ### Default Data Directory
 
