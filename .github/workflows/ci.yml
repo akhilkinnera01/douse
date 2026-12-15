@@ -190,6 +190,23 @@ jobs:
         run: |
           docker compose config --quiet
           docker build -t douse:ci .
+      - name: Check the image binary was built with the go.mod toolchain or newer
+        run: |
+          # The golang image sets GOTOOLCHAIN=local, so the toolchain line in
+          # go.mod does not apply inside Docker. Read the Go version recorded
+          # in the shipped binary and fail if it is older than go.mod asks for.
+          want=$(awk '$1 == "toolchain" { print $2 }' go.mod)
+          test -n "$want"
+          id=$(docker create douse:ci)
+          docker cp "$id:/douse" "$RUNNER_TEMP/douse-image"
+          docker rm "$id" >/dev/null
+          got=$(go version "$RUNNER_TEMP/douse-image" | awk '{ print $2 }')
+          echo "image binary built with $got, go.mod toolchain is $want"
+          oldest=$(printf '%s\n%s\n' "$want" "$got" | sort -V | head -n 1)
+          if [ "$oldest" != "$want" ]; then
+            echo "::error file=Dockerfile::the builder image ships $got, older than the go.mod toolchain $want"
+            exit 1
+          fi
       - name: Verify read-only cap-drop=ALL strict policy enforcement (including 403 block)
         run: |
           # Wait up to 30 seconds for the proxy to answer its health check.
