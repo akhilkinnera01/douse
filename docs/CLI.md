@@ -71,20 +71,20 @@ effort (events dropped from a full queue stay in `audit.jsonl`).
 
 ### `douse run`
 
-Runs a package-manager command (tested with `npm` and `npx`) through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY`, an empty npm cache of its own in `NPM_CONFIG_CACHE`, and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
+Runs a package-manager command (`npm`, `npx`, `pnpm`, `pnpx`, or Yarn 1; see [PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) for what is tested with each) through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` (plus `PNPM_CONFIG_REGISTRY` for pnpm), an empty npm cache of its own in `NPM_CONFIG_CACHE`, and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true` (`PNPM_CONFIG_IGNORE_SCRIPTS=true` for pnpm), emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
 
 ```bash
 douse run [flags] -- <command> [args...]
 ```
 
-**Package managers.** `douse run` routes a command only by setting
-`NPM_CONFIG_*` environment variables. npm and npx read them, and Douse
-validates their effective configuration before the run (below). pnpm 10 and
-Yarn 1 also read `npm_config_*` variables, but they are not covered by tests
-and are not validated. pnpm 11 and later and Yarn 2 and later ignore these
-variables, so `douse run` does not route their installs at all, and the run
-summary reports that Douse inspected no downloads. Point those package managers
-at `douse start` with their own registry setting instead (see
+**Package managers.** `douse run` routes npm, npx and Yarn 1 through
+`NPM_CONFIG_*` environment variables, and pnpm/pnpx through both `NPM_CONFIG_*`
+and `PNPM_CONFIG_*` (which pnpm 11 and later read). Douse validates effective
+registry configuration before starting npm, npx, pnpm or pnpx (below). Yarn 2
+and later ignore `NPM_CONFIG_*` and `.npmrc`, so `douse run` does not route
+their installs at all; point Yarn 2 and later (and Bun) at `douse start` with
+their own registry setting instead (see
+[PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) and
 [CONFIGURATION.md](CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
 
 **Public npm scope & pre-run validation (v1.2.0).** For wrapped `npm` and `npx`
