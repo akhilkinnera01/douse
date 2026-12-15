@@ -158,6 +158,7 @@ type Store struct {
 	testBeforeDecisionBatch func()
 	testAuditSyncHook       func(f *os.File) error
 	testBeforeAuditBatch    func()
+	testSyncDirHook         func(dir string) error
 
 	// Stat-validated in-memory cache for latest_index.json (guarded by indexMu).
 	latestStamp fileStatStamp
@@ -1186,7 +1187,7 @@ func (s *Store) PutApproval(rec model.ApprovalRecord) error {
 		s.invalidateApprovalsCacheLocked()
 		return fmt.Errorf("store: marshal approvals: %w", err)
 	}
-	if err := writeFileAtomic(targetPath, encoded, filePerm); err != nil {
+	if err := s.writeFileDurable(targetPath, encoded, filePerm); err != nil {
 		s.invalidateApprovalsCacheLocked()
 		return fmt.Errorf("store: write approvals: %w", err)
 	}
@@ -1244,7 +1245,7 @@ func (s *Store) DeleteApproval(pkg, version string) error {
 		s.invalidateApprovalsCacheLocked()
 		return fmt.Errorf("store: marshal approvals: %w", err)
 	}
-	if err := writeFileAtomic(targetPath, encoded, filePerm); err != nil {
+	if err := s.writeFileDurable(targetPath, encoded, filePerm); err != nil {
 		s.invalidateApprovalsCacheLocked()
 		return fmt.Errorf("store: write approvals: %w", err)
 	}
@@ -1494,7 +1495,7 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 		if buf.Len() == 0 {
 			return nil
 		}
-		f, openErr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm)
+		f, openErr := s.openAuditForAppend(path)
 		if openErr != nil {
 			s.auditHeadKnown = false
 			s.auditHeadStamp = fileStatStamp{}
@@ -1886,6 +1887,49 @@ func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
 	}
 	cleanup = false
 	return nil
+}
+
+// writeFileDurable is writeFileAtomic for records that must survive a power
+// loss, decisions.json and approvals.json: it then syncs the directory, so
+// that the rename is durable too. The caches that writeFileAtomic writes skip
+// that cost, since douse can fetch and inspect again what they lose.
+func (s *Store) writeFileDurable(targetPath string, data []byte, perm os.FileMode) error {
+	if err := writeFileAtomic(targetPath, data, perm); err != nil {
+		return err
+	}
+	return s.syncDir(filepath.Dir(targetPath))
+}
+
+// openAuditForAppend opens the audit log at path to append to it. When it
+// creates the file, the first log or the next one after a rotation, it syncs
+// the directory, so that the new log and the renames of the rotation survive
+// a power loss.
+func (s *Store) openAuditForAppend(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, filePerm)
+	if !errors.Is(err, os.ErrNotExist) {
+		return f, err
+	}
+	if f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, filePerm); err != nil {
+		return nil, err
+	}
+	if err := s.syncDir(filepath.Dir(path)); err != nil {
+		// Leave no log whose directory entry may not be durable, so that the
+		// next append creates it and syncs the directory again. The caller
+		// holds the audit lock, so the file is still empty.
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return f, nil
+}
+
+// syncDir syncs the directory dir with fsyncDir, or calls testSyncDirHook in
+// its place when a test sets it.
+func (s *Store) syncDir(dir string) error {
+	if hook := s.testSyncDirHook; hook != nil {
+		return hook(dir)
+	}
+	return fsyncDir(dir)
 }
 
 func pkgVersionKey(pkg, version string) string {

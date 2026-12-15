@@ -646,7 +646,7 @@ func (s *Store) persistDecisionsLocked(path string, modifiedKeys, modifiedPkgs [
 		data = append(data, '}')
 	}
 
-	writeFn := writeFileAtomic
+	writeFn := s.writeFileDurable
 	if s.testWriteDecisionsHook != nil {
 		writeFn = s.testWriteDecisionsHook
 	}
