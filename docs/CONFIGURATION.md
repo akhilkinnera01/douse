@@ -153,4 +153,5 @@ When running `douse start`:
 
 - **`GET /healthz`** — Liveness/readiness check (`200 OK`).
 - **`GET /metrics`** — JSON snapshot of proxy counters; **`GET /metrics?format=prometheus`** emits Prometheus text exposition (`douse_requests_total`, `douse_cache_hits_total`, `douse_decisions_total{decision=...}`, `douse_upstream_fetches_total`, `douse_osv_lookup_errors_total`, `douse_audit_sink_sent_total`, etc.).
+- **Requests from web pages:** A request with an `Origin` header or a `Sec-Fetch-Site` other than `none` gets `403`, and on a loopback `--addr` so does one whose `Host` is not `localhost`, a loopback IP address or the `--public-base-url` host, which stops DNS rebinding. Package managers send none of these. Refusals are counted in `douse_refused_requests_total` and logged at most once every 10 seconds; see [`douse start`](CLI.md#douse-start).
 - **Response headers:** `X-Douse-Decision` (`ALLOW_FAST_LANE`, `ALLOW_WARN`, `ALLOW_APPROVED`, `QUARANTINE`) on tarball responses, and `X-Douse-Packument-Cache` (`HIT`, `REVALIDATED`, `MISS`) on packument responses.
