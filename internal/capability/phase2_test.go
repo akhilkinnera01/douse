@@ -100,15 +100,15 @@ func TestCalibrationRefinements_RollupHashesDTSAndScalarFromCharCode(t *testing.
 	// 1. Rollup/Vite/esbuild 8-char Base64URL chunk hash rotations (tsx, vitest, playwright-core)
 	src := []byte(`const https = require("https"); const p = process.env.HTTP_PROXY; module.exports = (u) => https.get(u);`)
 	prev := capability.BuildFingerprint("vite-app", "1.0.0", "sha-prev", nil, false, map[string][]byte{
-		"dist/chunks/base.CYbb9pQW.js":                          src,
-		"dist/register-loq3nxmB.mjs":                            src,
-		"dist/register-Ciecs-Zx.cjs":                            src,
+		"dist/chunks/base.CYbb9pQW.js":                                src,
+		"dist/register-loq3nxmB.mjs":                                  src,
+		"dist/register-Ciecs-Zx.cjs":                                  src,
 		"lib/vite/traceViewer/assets/defaultSettingsView-D-g2vrvf.js": src,
 	}, nil)
 	next := capability.BuildFingerprint("vite-app", "1.0.1", "sha-next", nil, false, map[string][]byte{
-		"dist/chunks/base.CzXt2BO_.js":                          src,
-		"dist/register-C4vWVmug.mjs":                            src,
-		"dist/register-DjPW2kSr.cjs":                            src,
+		"dist/chunks/base.CzXt2BO_.js":                                src,
+		"dist/register-C4vWVmug.mjs":                                  src,
+		"dist/register-DjPW2kSr.cjs":                                  src,
 		"lib/vite/traceViewer/assets/defaultSettingsView-C_gcIYdA.js": src,
 	}, nil)
 	delta := capability.ComputeDelta(&prev, next)

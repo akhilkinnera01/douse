@@ -12,25 +12,26 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/capability"
 	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
 	"github.com/akhilkinnera01/douse/internal/proxy"
 	"github.com/akhilkinnera01/douse/internal/sarif"
+	"github.com/akhilkinnera01/douse/internal/semver"
 	"github.com/akhilkinnera01/douse/internal/singleflight"
 	"github.com/akhilkinnera01/douse/internal/store"
 	"github.com/akhilkinnera01/douse/internal/tarball"
@@ -316,6 +317,10 @@ type Options struct {
 	Now              func() time.Time
 	BasePath         string
 	HeadPath         string
+	// Approvals are the project approvals to honor, read from a trusted
+	// source such as the base revision of the change under review. Nil
+	// means that no release is approved.
+	Approvals *approvals.Project
 }
 
 // ItemResult records the security verdict for one changed transitive package.
@@ -327,6 +332,7 @@ type ItemResult struct {
 	BaselineSource   string                `json:"baseline_source,omitempty"`
 	Decision         model.DecisionKind    `json:"decision"`
 	Reason           string                `json:"reason,omitempty"`
+	ApprovalSource   string                `json:"approval_source,omitempty"`
 	CompareDecision  model.DecisionKind    `json:"compare_decision,omitempty"`
 	CompareReason    string                `json:"compare_reason,omitempty"`
 	PolicyResult     *model.PolicyDecision `json:"policy_decision,omitempty"`
@@ -379,7 +385,14 @@ type Report struct {
 	OperationalErrors  int               `json:"operational_errors,omitempty"`
 	Passed             bool              `json:"passed"`
 	PolicyComparison   *PolicyComparison `json:"policy_comparison,omitempty"`
-	Items              []ItemResult      `json:"items"`
+	// Policy names the policy file the check enforced: where it was read,
+	// and its SHA-256. It is nil when the check enforced a profile alone.
+	Policy *policy.Source `json:"policy,omitempty"`
+	// ProjectApprovals describes the project approvals the check honored,
+	// and those that only the change under review holds. It is nil when no
+	// project approvals were read.
+	ProjectApprovals *approvals.Summary `json:"project_approvals,omitempty"`
+	Items            []ItemResult       `json:"items"`
 }
 
 // HasSecurityBlockingFindings reports whether any item was quarantined due to
@@ -439,14 +452,126 @@ type rawLockV1Dep struct {
 	Dependencies map[string]rawLockV1Dep `json:"dependencies"`
 }
 
+// decodeLockfile reads a lockfile with exact keys, as npm reads it with
+// JSON.parse. Struct decoding with encoding/json matches keys
+// case-insensitively, so a "Resolved" or "Link" key overrode the "resolved"
+// or "link" member npm installs from, and a trailing "Packages": null hid
+// every entry. npm never writes a key twice, and readers disagree on which
+// copy of a repeated key wins, so a repeated key fails the parse.
+//
+// The lockfile is read in one pass, so a v1 lockfile's nested dependencies
+// cost no more to read than a flat one.
+func decodeLockfile(data []byte) (rawLockfile, error) {
+	var lf rawLockfile
+	d := jsonobj.NewDecoder(data)
+	if _, err := d.Object(func(key string) error {
+		switch key {
+		case "name":
+			return d.String(&lf.Name)
+		case "lockfileVersion":
+			return d.Int(&lf.LockfileVersion)
+		case "packages":
+			return readLockMap(d, &lf.Packages, readLockPkg)
+		case "dependencies":
+			return readLockMap(d, &lf.Dependencies, readLockV1Dep)
+		}
+		return d.Skip()
+	}); err != nil {
+		return rawLockfile{}, err
+	}
+	return lf, d.End()
+}
+
+func readLockPkg(d *jsonobj.Decoder, p *rawLockPkg) error {
+	_, err := d.Object(func(key string) error {
+		switch key {
+		case "name":
+			return d.String(&p.Name)
+		case "version":
+			return d.String(&p.Version)
+		case "resolved":
+			return d.String(&p.Resolved)
+		case "integrity":
+			return d.String(&p.Integrity)
+		case "hasInstallScript":
+			return d.Bool(&p.HasInstallScript)
+		case "dev":
+			return d.Bool(&p.Dev)
+		case "optional":
+			return d.Bool(&p.Optional)
+		case "link":
+			return d.Bool(&p.Link)
+		case "dependencies":
+			return readLockMap(d, &p.Dependencies, readLockString)
+		case "optionalDependencies":
+			return readLockMap(d, &p.OptionalDependencies, readLockString)
+		case "devDependencies":
+			return readLockMap(d, &p.DevDependencies, readLockString)
+		case "peerDependencies":
+			return readLockMap(d, &p.PeerDependencies, readLockString)
+		}
+		return d.Skip()
+	})
+	return err
+}
+
+func readLockV1Dep(d *jsonobj.Decoder, dep *rawLockV1Dep) error {
+	_, err := d.Object(func(key string) error {
+		switch key {
+		case "version":
+			return d.String(&dep.Version)
+		case "resolved":
+			return d.String(&dep.Resolved)
+		case "integrity":
+			return d.String(&dep.Integrity)
+		case "dev":
+			return d.Bool(&dep.Dev)
+		case "optional":
+			return d.Bool(&dep.Optional)
+		case "requires":
+			return readLockMap(d, &dep.Requires, readLockString)
+		case "dependencies":
+			return readLockMap(d, &dep.Dependencies, readLockV1Dep)
+		}
+		return d.Skip()
+	})
+	return err
+}
+
+func readLockString(d *jsonobj.Decoder, s *string) error {
+	return d.String(s)
+}
+
+// readLockMap reads a lockfile object whose keys are package paths or
+// names. A null leaves the map nil, as encoding/json does.
+func readLockMap[V any](d *jsonobj.Decoder, dst *map[string]V, read func(*jsonobj.Decoder, *V) error) error {
+	m := make(map[string]V)
+	null, err := d.Object(func(key string) error {
+		var v V
+		if err := read(d, &v); err != nil {
+			return err
+		}
+		m[key] = v
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if null {
+		m = nil
+	}
+	*dst = m
+	return nil
+}
+
 // ParseLockfile parses and validates an npm package-lock.json (v1, v2, or v3).
 // Non-lockfile JSON documents and unsupported lockfile versions fail closed.
 func ParseLockfile(data []byte) (Lockfile, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return Lockfile{}, errors.New("parse package-lock.json: empty input")
 	}
-	var raw rawLockfile
-	if err := json.Unmarshal(data, &raw); err != nil {
+	raw, err := decodeLockfile(data)
+	if err != nil {
 		return Lockfile{}, fmt.Errorf("parse package-lock.json: %w", err)
 	}
 	if raw.Packages == nil && raw.Dependencies == nil {
@@ -660,7 +785,7 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 
 		prev := pickClosestBaseline(baseList, he.Version)
 		kind := ChangeUpgrade
-		if cmpSemver(he.Version, prev.Version) < 0 {
+		if semver.Compare(he.Version, prev.Version) < 0 {
 			kind = ChangeDowngrade
 		}
 		changes = append(changes, Change{
@@ -704,11 +829,11 @@ func pickClosestBaseline(baseList []Entry, targetVer string) Entry {
 	bestAny := baseList[0]
 	for i := range baseList {
 		cand := baseList[i]
-		if cmpSemver(cand.Version, bestAny.Version) > 0 {
+		if semver.Compare(cand.Version, bestAny.Version) > 0 {
 			bestAny = cand
 		}
-		if cmpSemver(cand.Version, targetVer) < 0 {
-			if bestOlder == nil || cmpSemver(cand.Version, bestOlder.Version) > 0 {
+		if semver.Compare(cand.Version, targetVer) < 0 {
+			if bestOlder == nil || semver.Compare(cand.Version, bestOlder.Version) > 0 {
 				c := cand
 				bestOlder = &c
 			}
@@ -781,9 +906,14 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		Mode:         mode,
 		Profile:      opts.Profile,
 		FlowDiff:     opts.FlowDiff,
+		Policy:       opts.Engine.Source(),
 		TotalChanged: len(changes),
 		Removed:      removed,
 		Items:        make([]ItemResult, len(changes)),
+	}
+	if opts.Approvals != nil {
+		sum := opts.Approvals.Summary(opts.Now())
+		rep.ProjectApprovals = &sum
 	}
 
 	var state *evalState
@@ -1006,20 +1136,50 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		}
 		lockReasons = append(lockReasons, "missing sha512 integrity hash in head lockfile")
 	}
+	approval := headApproval(c, opts)
 
 	lockQuarantine, lockReasons = withBlocklist(c, opts.Engine, lockQuarantine, lockReasons)
 
 	if opts.Offline || c.NonRegistry {
+		// Offline, nothing is inspected, and a project approval of the
+		// digest the lockfile pins is what allows the release, unless the
+		// blocklist names it. A release from outside the registry is never
+		// approved.
+		approvedBy := func(e *policy.Engine) bool {
+			return approval.Approval != nil && !c.NonRegistry && !e.IsBlocked(c.Package, c.NextVersion)
+		}
+		approved := approvedBy(opts.Engine)
+		if approved {
+			lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(withoutApprovedScript(c), opts.Profile)
+			lockQuarantine, lockReasons = withBlocklist(c, opts.Engine, lockQuarantine, lockReasons)
+		}
 		dec, reason := uninspectedVerdict(lockQuarantine, lockWarn, lockReasons)
+		if dec == model.DecisionAllowFastLane && approved {
+			dec = model.DecisionAllowApproved
+			reason = policy.ApprovedReason(approval.Approval, c.NextSHA512)
+		}
 		item := ItemResult{
 			Change:   c,
 			Decision: dec,
-			Reason:   reason,
+			Reason:   approvals.WithNotes(reason, approval.NotesFor(dec)),
+		}
+		if dec == model.DecisionAllowApproved {
+			item.ApprovalSource = approval.Approval.Source
 		}
 		if opts.CompareProfile != "" {
-			cmpQ, cmpW, cmpReasons := recomputeLockFlags(c, opts.CompareProfile)
+			cmpApproved := approvedBy(opts.CompareEngine)
+			cmpChange := c
+			if cmpApproved {
+				cmpChange = withoutApprovedScript(c)
+			}
+			cmpQ, cmpW, cmpReasons := recomputeLockFlags(cmpChange, opts.CompareProfile)
 			cmpQ, cmpReasons = withBlocklist(c, opts.CompareEngine, cmpQ, cmpReasons)
 			item.CompareDecision, item.CompareReason = uninspectedVerdict(cmpQ, cmpW, cmpReasons)
+			if item.CompareDecision == model.DecisionAllowFastLane && cmpApproved {
+				item.CompareDecision = model.DecisionAllowApproved
+				item.CompareReason = policy.ApprovedReason(approval.Approval, c.NextSHA512)
+			}
+			item.CompareReason = approvals.WithNotes(item.CompareReason, approval.NotesFor(item.CompareDecision))
 		}
 		return item
 	}
@@ -1169,7 +1329,10 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		case <-ctx.Done():
 		}
 	}
-	polDec := opts.Engine.EvaluateWithContext(ctx, delta, nextFP, prevFP, nil, nil)
+	polDec := opts.Engine.EvaluateWithContext(ctx, delta, nextFP, prevFP, approval.Approval, nil)
+	if polDec.Decision == model.DecisionAllowApproved {
+		lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(withoutApprovedScript(c), opts.Profile)
+	}
 
 	finalDec := polDec.Decision
 	reason := polDec.Reason
@@ -1185,14 +1348,21 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		Change:         c,
 		BaselineSource: baselineSource,
 		Decision:       finalDec,
-		Reason:         reason,
+		Reason:         approvals.WithNotes(reason, approval.NotesFor(finalDec)),
 		PolicyResult:   &polDec,
+	}
+	if finalDec == model.DecisionAllowApproved {
+		item.ApprovalSource = polDec.ApprovalSource
 	}
 	if opts.CompareEngine != nil && opts.CompareProfile != "" {
 		// Reuse polDec.Delta (already carrying OSVStatus & advisories) so
 		// policy dry-run comparison performs zero extra tarball or OSV fetches.
-		cmpPol := opts.CompareEngine.EvaluateWithContext(ctx, polDec.Delta, nextFP, prevFP, nil, nil)
-		cmpQ, cmpW, cmpLockReasons := recomputeLockFlags(c, opts.CompareProfile)
+		cmpPol := opts.CompareEngine.EvaluateWithContext(ctx, polDec.Delta, nextFP, prevFP, approval.Approval, nil)
+		cmpChange := c
+		if cmpPol.Decision == model.DecisionAllowApproved {
+			cmpChange = withoutApprovedScript(c)
+		}
+		cmpQ, cmpW, cmpLockReasons := recomputeLockFlags(cmpChange, opts.CompareProfile)
 		cmpDec := cmpPol.Decision
 		cmpReason := cmpPol.Reason
 		if cmpQ && cmpDec != model.DecisionQuarantine {
@@ -1203,7 +1373,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 			cmpReason = strings.Join(append(cmpLockReasons, cmpPol.Reason), "; ")
 		}
 		item.CompareDecision = cmpDec
-		item.CompareReason = cmpReason
+		item.CompareReason = approvals.WithNotes(cmpReason, approval.NotesFor(cmpDec))
 	}
 	return item
 }
@@ -1315,66 +1485,41 @@ func selectAgedPredecessor(
 	}
 
 	now := opts.Now().UTC()
-	type candidate struct {
-		version     string
-		tarball     string
-		sha512Hex   string
-		publishedAt time.Time
+	versions := make([]string, 0, len(doc.Versions))
+	for ver := range doc.Versions {
+		versions = append(versions, ver)
 	}
-	var cands []candidate
-	for ver, meta := range doc.Versions {
-		if ver == targetVer || cmpSemver(ver, targetVer) >= 0 {
-			continue
+	// Try the newest strictly older aged releases first, in the order the
+	// proxy walks predecessors: stable releases ahead of prereleases when the
+	// target itself is stable, so that e.g. 0.35.6 diffs against 0.35.5
+	// rather than 0.35.6-rc.0.
+	tried := 0
+	for _, ver := range semver.Predecessors(targetVer, versions) {
+		if tried == maxAgedCandidates {
+			break
 		}
 		pubAt, ok := parsePackumentTime(doc, ver)
 		if !ok || now.Sub(pubAt) < agedPredecessorWindow {
 			continue
 		}
+		meta := doc.Versions[ver]
 		tarURL := strings.TrimSpace(meta.Tarball)
-		shaHex := ParseIntegritySHA512(meta.Integrity)
 		if tarURL == "" {
 			continue
 		}
-		cands = append(cands, candidate{version: ver, tarball: tarURL, sha512Hex: shaHex, publishedAt: pubAt})
-	}
-	if len(cands) == 0 {
-		return model.Fingerprint{}, "", false
-	}
-	// Try newest strictly-older aged candidates first, preferring stable
-	// releases ahead of prereleases when the target itself is stable (matching
-	// proxy predecessor selection so e.g. 0.35.6 diffs against 0.35.5 rather
-	// than 0.35.6-rc.0).
-	targetStable := !strings.Contains(targetVer, "-")
-	slices.SortFunc(cands, func(a, b candidate) int {
-		if targetStable {
-			aPre := strings.Contains(a.version, "-")
-			bPre := strings.Contains(b.version, "-")
-			if aPre != bPre {
-				if !aPre {
-					return -1
-				}
-				return 1
-			}
-		}
-		return cmpSemver(b.version, a.version)
-	})
-	if len(cands) > maxAgedCandidates {
-		cands = cands[:maxAgedCandidates]
-	}
-
-	skipFlow := opts.Engine.FlowDiffMode() == flowdiff.ModeOff
-	for _, cand := range cands {
+		tried++
 		if opts.OSVClient != nil {
-			if _, hasMal, _ := opts.OSVClient.HasMalwareAdvisory(ctx, pkg, cand.version); hasMal {
+			if _, hasMal, _ := opts.OSVClient.HasMalwareAdvisory(ctx, pkg, ver); hasMal {
 				continue
 			}
 		}
-		fp, err := state.getFingerprint(ctx, cand.tarball, pkg, cand.version, cand.sha512Hex, opts.TarballLimits, skipFlow)
+		skipFlow := opts.Engine.FlowDiffMode() == flowdiff.ModeOff
+		fp, err := state.getFingerprint(ctx, tarURL, pkg, ver, ParseIntegritySHA512(meta.Integrity), opts.TarballLimits, skipFlow)
 		if err != nil {
 			continue
 		}
-		fp.PublishedAt = cand.publishedAt
-		return fp, cand.version, true
+		fp.PublishedAt = pubAt
+		return fp, ver, true
 	}
 	return model.Fingerprint{}, "", false
 }
@@ -1506,6 +1651,7 @@ func fetchAndFingerprint(
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		PeerDependencies:     res.PackageJSON.PeerDependencies,
 		SkipFlow:             skipFlow,
 	})
 }
@@ -1721,77 +1867,4 @@ func ToSARIF(toolVersion string, rep *Report) sarif.Log {
 			Results: results,
 		}},
 	}
-}
-
-// cmpSemver compares two semantic versions according to SemVer 2.0.0 core +
-// prerelease precedence (1.0.0-alpha.1 < 1.0.0-alpha.2 < 1.0.0-beta < 1.0.0).
-func cmpSemver(a, b string) int {
-	pa, preA := parseSemver(a)
-	pb, preB := parseSemver(b)
-	for i := 0; i < 3; i++ {
-		if pa[i] != pb[i] {
-			if pa[i] < pb[i] {
-				return -1
-			}
-			return 1
-		}
-	}
-	if preA == "" && preB == "" {
-		return 0
-	}
-	if preA == "" {
-		return 1 // release > prerelease
-	}
-	if preB == "" {
-		return -1
-	}
-	partsA := strings.Split(preA, ".")
-	partsB := strings.Split(preB, ".")
-	for i := 0; i < len(partsA) && i < len(partsB); i++ {
-		if partsA[i] == partsB[i] {
-			continue
-		}
-		na, errA := strconv.Atoi(partsA[i])
-		nb, errB := strconv.Atoi(partsB[i])
-		switch {
-		case errA == nil && errB == nil:
-			if na < nb {
-				return -1
-			}
-			return 1
-		case errA == nil:
-			return -1 // numeric identifiers always have lower precedence than non-numeric
-		case errB == nil:
-			return 1
-		default:
-			return strings.Compare(partsA[i], partsB[i])
-		}
-	}
-	if len(partsA) != len(partsB) {
-		if len(partsA) < len(partsB) {
-			return -1
-		}
-		return 1
-	}
-	return 0
-}
-
-func parseSemver(v string) ([3]int, string) {
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if idx := strings.IndexByte(v, '+'); idx >= 0 {
-		v = v[:idx] // build metadata does not affect precedence
-	}
-	var pre string
-	if idx := strings.IndexByte(v, '-'); idx >= 0 {
-		pre = v[idx+1:]
-		v = v[:idx]
-	}
-	parts := strings.Split(v, ".")
-	var core [3]int
-	for i := 0; i < len(parts) && i < 3; i++ {
-		if n, err := strconv.Atoi(parts[i]); err == nil {
-			core[i] = n
-		}
-	}
-	return core, pre
 }

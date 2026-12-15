@@ -1,4 +1,4 @@
-// Command douse provides the CLI for the douse zero-wait npm security proxy,
+// Command douse provides the CLI for the douse npm security proxy,
 // local tarball capability inspection/diffing, human SHA-512 approvals, and audit logs.
 package main
 
@@ -35,7 +35,12 @@ import (
 	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
-const version = "v1.2.0"
+// version is the release this binary reports in `douse version`, its reports
+// and its logs. Release builds set it from the git tag with
+// -ldflags "-X main.version=<tag>". Source builds, go install and the container
+// image keep this default, so the release workflow refuses a tag that does not
+// match it.
+var version = "v1.2.0"
 
 // runSlowCheckAfter controls how long a single package check in `douse run`
 // may take before printing a single-line progress message on stderr.
@@ -126,6 +131,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runApprove(rest, stdout, stderr)
 	case "revoke":
 		return runRevoke(rest, stdout, stderr)
+	case "approvals":
+		return runApprovals(rest, stdout, stderr)
 	case "clear-malware-mark":
 		return runClearMalwareMark(rest, stdout, stderr)
 	case "allowlist":
@@ -153,23 +160,27 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `douse — zero-wait capability-delta security proxy for npm
+	fmt.Fprint(w, `douse: capability-delta security proxy for npm
 
 Usage:
-  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--log-format text|json]
-  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] -- <cmd> [args...]
+  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--approvals-ref origin/main] [--approvals douse-approvals.json] [--log-format text|json]
+  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] [--approvals-ref origin/main] [--approvals douse-approvals.json] -- <cmd> [args...]
   douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--json|--sarif|--markdown]
+  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]
   douse scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]
   douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.douse]
   douse doctor [--data-dir ~/.douse] [--osv=true] [--json]
   douse seed --lockfile package-lock.json [--data-dir ~/.douse] [--json]
   douse approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.douse]
   douse revoke <pkg>@<ver> [--data-dir ~/.douse]
+  douse approvals add (<pkg>@<ver> | <review-id>) --reason "..." [--sha512 <hex>] [--ttl 90d | --expires YYYY-MM-DD] [--by name] [--reference URL] [--replace] [--file douse-approvals.json] [--data-dir ~/.douse]
+  douse approvals list [--ref <git-ref>] [--file douse-approvals.json] [--json]
+  douse approvals revoke (<pkg>@<ver> | <review-id>) [--file douse-approvals.json]
   douse clear-malware-mark <pkg>@<ver> --reason "..." [--by user] [--data-dir ~/.douse]   # after checking an OSV malware advisory; restart douse afterwards
   douse allowlist [--json] [--data-dir ~/.douse]
   douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
+  douse audit repair [--json] [--data-dir ~/.douse]   # move an incomplete last line, as a crash leaves it, out of audit.jsonl
   douse bench [--concurrency 50] [--json]   # offline fixture smoke & latency tier suite
   douse replay [--profile balanced|strict] [--flow-diff off|shadow|warn|enforce] [--json]   # end-to-end real-proxy incident & benign replay suite
   douse calibrate [--packages "lodash,axios,..."] [--packages-file list.txt] [--pairs 3] [--concurrency 8] [--profile balanced|strict] [--registry https://registry.npmjs.org] [--json]
@@ -185,17 +196,19 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	addr := fs.String("addr", "127.0.0.1:4873", "listen address")
+	addr := fs.String("addr", "127.0.0.1:4873", "listen address (on a loopback address, only requests to localhost, a loopback IP or the --public-base-url host are answered)")
 	upstream := fs.String("upstream", "https://registry.npmjs.org", "upstream npm registry URL")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.String("policy-ref", "", policyRefFlagUsage)
+	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
-	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
+	failMode := fs.String("fail-mode", string(proxy.FailClosed), "what to do when a check that a verdict depends on cannot complete (closed|open): closed refuses the request, open carries on without the check")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
-	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
+	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors and new dependencies (set false for private registries without time map)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	auditWebhook := fs.String("audit-webhook", "", "optional external HTTP/HTTPS webhook URL for hash-chained audit events")
@@ -217,6 +230,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	publicBaseURL := fs.String("public-base-url", "", "fixed public origin URL (e.g. https://douse.internal) used when rewriting packument tarball URLs")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
 	verifyWarmCacheAuth := fs.Bool("verify-warm-cache-auth", false, "verify upstream archive download entitlement on every warm cache hit, even for unauthenticated requests")
+	approvalsRef := fs.String("approvals-ref", "", "git revision whose project approvals file douse honors, read once at startup, such as origin/main (off when empty)")
+	approvalsFile := fs.String("approvals", "", approvalsFileFlagUsage)
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
@@ -228,6 +243,10 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 
 	maxPackBytes, tarballLimits, err := parseArchiveLimits(*maxPackumentMB, *maxTarballMB, *maxUncompressedMB, *maxFileMB, *maxFiles, *maxFileTokens, *maxArchiveTokens)
+	if err != nil {
+		return err
+	}
+	projectApprovals, err := proxyApprovals(*approvalsFile, *approvalsRef)
 	if err != nil {
 		return err
 	}
@@ -291,6 +310,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
 		TrustProxyHeaders:             *trustProxy,
 		VerifyWarmCacheAuth:           *verifyWarmCacheAuth,
+		Approvals:                     projectApprovals,
 		Logger:                        logger,
 	})
 	if err != nil {
@@ -299,6 +319,14 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 
 	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
 	fmt.Fprintf(stdout, "douse listening on %s -> %s (data-dir: %s, osv: %v, osv-fail-mode: %s, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, effectiveOSVFailMode, effectiveFailMode)
+	if src := engine.Source(); src != nil {
+		fmt.Fprintln(stdout, describePolicySource(*src))
+	}
+	if projectApprovals != nil {
+		for _, line := range describeProjectApprovals(projectApprovals.Summary(time.Now())) {
+			fmt.Fprintln(stdout, line)
+		}
+	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -339,10 +367,12 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.String("policy-ref", "", policyRefFlagUsage)
+	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
-	failMode := fs.String("fail-mode", string(proxy.FailClosed), "predecessor fetch failure policy (closed|open)")
+	failMode := fs.String("fail-mode", string(proxy.FailClosed), "what to do when a check that a verdict depends on cannot complete (closed|open): closed refuses the request, open carries on without the check")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
-	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors (set false for private registries without time map)")
+	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors and new dependencies (set false for private registries without time map)")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
 	failOnQuarantine := fs.Bool("fail-on-quarantine", true, "exit 1 if Douse quarantined any package during the run even when the wrapped command exited 0 (set false to explicitly accept an incomplete install)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
@@ -363,6 +393,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
+	approvalsRef := fs.String("approvals-ref", "", "git revision whose project approvals file douse honors, such as origin/main (off when empty)")
+	approvalsFile := fs.String("approvals", "", approvalsFileFlagUsage)
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
 
 	cmdArgs, err := splitFlagsAndCommand(fs, args)
@@ -400,13 +432,48 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 			return exitCodeError{code: 2, msg: err.Error()}
 		}
 	}
+	projectApprovals, err := proxyApprovals(*approvalsFile, *approvalsRef)
+	if err != nil {
+		if jsonLogs {
+			logger.Error("douse run rejected configuration", "event", "run_config_rejected", "exit_code", 2, "error", err.Error())
+			return exitCodeError{code: 2}
+		}
+		return exitCodeError{code: 2, msg: err.Error()}
+	}
+	if projectApprovals != nil {
+		sum := projectApprovals.Summary(time.Now())
+		if jsonLogs {
+			logger.Info("project approvals", "event", "project_approvals", "source", sum.Source, "found", sum.Found,
+				"entries", sum.Entries, "expired", sum.Expired, "pending", len(sum.Pending))
+		} else {
+			for _, line := range describeProjectApprovals(sum) {
+				fmt.Fprintf(safeStderr, "[douse] %s\n", line)
+			}
+		}
+	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	callerEnv := os.Environ()
+	absDataDir, err := filepath.Abs(*dataDir)
+	if err != nil {
+		return fmt.Errorf("resolve --data-dir: %w", err)
+	}
+	// npm and npx get an empty cache of their own for each run, so that every
+	// package the command installs or runs is fetched through Douse and checked
+	// on this run. With the user's cache, npx runs a package it installed
+	// earlier, and npm takes archives it already has, without asking the
+	// registry, whether or not they ever came through Douse.
+	npmCache, err := store.NewRunDir(absDataDir, "npm-cache")
+	if err != nil {
+		return fmt.Errorf("create an npm cache for this run: %w", err)
+	}
+	defer func() { _ = npmCache.Remove() }()
+	runEnv := setNPMConfigEnvVar(callerEnv, "NPM_CONFIG_CACHE", npmCache.Path())
+
 	probeStart := time.Now()
-	runPlan, err := validateEffectiveNPMRunConfig(sigCtx, *upstream, cmdArgs, callerEnv)
+	runPlan, err := validateEffectiveNPMRunConfig(sigCtx, *upstream, cmdArgs, runEnv)
 	probeDur := time.Since(probeStart)
 	if err != nil {
 		if jsonLogs {
@@ -414,6 +481,12 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 			return exitCodeError{code: 2}
 		}
 		return exitCodeError{code: 2, msg: err.Error()}
+	}
+	// npm writes its debug logs into its cache unless logs-dir is set, and the
+	// run's cache is removed when the command exits. Keep the logs, whose path
+	// npm prints when a command fails, in the data directory instead.
+	if !runPlan.logsDirSet && envValueCaseInsensitive(callerEnv, "NPM_CONFIG_LOGS_DIR") == "" {
+		runEnv = setNPMConfigEnvVar(runEnv, "NPM_CONFIG_LOGS_DIR", filepath.Join(absDataDir, "npm-logs"))
 	}
 
 	effectiveUpstream := *upstream
@@ -451,6 +524,13 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if src := engine.Source(); src != nil {
+		if jsonLogs {
+			logger.Info("policy file", "event", "policy_file", "policy", src)
+		} else {
+			fmt.Fprintf(safeStderr, "[douse] %s\n", describePolicySource(*src))
+		}
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -476,6 +556,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		TarballLimits:                 tarballLimits,
 		AllowPrivateUpstream:          *allowPrivate,
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
+		Approvals:                     projectApprovals,
 		TrackRunSummary:               true,
 		SlowCheckAfter:                runSlowCheckAfter,
 		OnSlowCheck: func(pkg, ver, stage string) {
@@ -504,7 +585,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = safeStderr
-	env := setNPMConfigEnvVar(callerEnv, "NPM_CONFIG_REGISTRY", proxyURL)
+	env := setNPMConfigEnvVar(runEnv, "NPM_CONFIG_REGISTRY", proxyURL)
 	if *ignoreScripts {
 		env = setNPMConfigEnvVar(env, "NPM_CONFIG_IGNORE_SCRIPTS", "true")
 	}
@@ -563,6 +644,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, *failOnQuarantine)
 	summaryCtx := runSummaryContext{
+		NPMCommand:       runPlan.isNPM,
 		Profile:          string(engine.Profile()),
 		FlowDiff:         string(engine.FlowDiffMode()),
 		OSVEnabled:       *enableOSV,
@@ -577,6 +659,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		Coverage:         coverage,
 		Timing:           timing,
 		Resources:        resources,
+		Policy:           engine.Source(),
 	}
 	if jsonLogs {
 		logRunSummaryJSON(logger, summary, summaryCtx, cmdErr)
@@ -611,6 +694,7 @@ func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, f
 }
 
 type runSummaryContext struct {
+	NPMCommand       bool // the wrapped command is npm or npx
 	Profile          string
 	FlowDiff         string
 	OSVEnabled       bool
@@ -625,6 +709,9 @@ type runSummaryContext struct {
 	Coverage         RunCoverage
 	Timing           RunTiming
 	Resources        RunResources
+	// Policy is the policy file the run enforced, or nil when it enforced
+	// a profile alone.
+	Policy *policy.Source
 }
 
 func formatRunRefusalTarget(ref proxy.RunRefusal) string {
@@ -668,6 +755,9 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 		slog.Any("resources", ctx.Resources),
 		slog.Any("summary", summary),
 	}
+	if ctx.Policy != nil {
+		attrs = append(attrs, slog.Any("policy", ctx.Policy))
+	}
 	if cmdErr != nil {
 		attrs = append(attrs, slog.String("child_error", cmdErr.Error()))
 	}
@@ -702,9 +792,16 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	printRunCoverageLine(w, ctx.Coverage)
 
 	if summary.TarballDecisions == 0 && !hasRefusals && !hasQuarantines && ctx.ProxyErr == nil && ctx.LockfileErr == nil {
-		if m.RequestsTotal == 0 {
+		switch {
+		case m.RequestsTotal == 0 && ctx.NPMCommand:
 			fmt.Fprintln(w, "[douse] npm made no registry requests. Douse inspected no downloads on this run.")
-		} else {
+		case m.RequestsTotal == 0:
+			fmt.Fprintln(w, "[douse] The command made no registry requests through Douse, so Douse checked no package on this run. Yarn 2 and later ignore NPM_CONFIG_REGISTRY, and package managers take the packages they already have from their own caches.")
+		case ctx.NPMCommand:
+			// npm starts every run with an empty cache, so there is no
+			// cache it could have taken archives from.
+			fmt.Fprintln(w, "[douse] No package tarballs were downloaded through Douse on this run (metadata requests only).")
+		default:
 			fmt.Fprintln(w, "[douse] No package tarballs were downloaded through Douse on this run (metadata requests only; package-manager cache may have satisfied archives).")
 		}
 		return
@@ -719,7 +816,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	quarCount := max(summary.UnresolvedQuarantines, len(summary.Quarantined))
 	if hasQuarantines {
 		if cmdErr == nil {
-			fmt.Fprintf(w, "[douse] WARNING: Install incomplete — command exited 0, but Douse blocked %d package(s) (likely optional dependencies):\n", quarCount)
+			fmt.Fprintf(w, "[douse] WARNING: Install incomplete. The command exited 0, but Douse blocked %d package(s) (likely optional dependencies):\n", quarCount)
 		} else {
 			fmt.Fprintf(w, "[douse] Install blocked by Douse (%d quarantined package(s)):\n", quarCount)
 		}
@@ -733,7 +830,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 			if rid != "" {
 				ridSuffix = " [" + rid + "]"
 			}
-			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s) — %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
+			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s): %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
 			if lfGraph != nil {
 				if paths, _ := lfGraph.TracePaths(ev.Package, ev.Version, 1); len(paths) > 0 {
 					fmt.Fprintf(w, "    via: %s\n", paths[0])
@@ -760,12 +857,12 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 
 	if hasRefusals {
 		if cmdErr == nil {
-			fmt.Fprintf(w, "[douse] ERROR: Install incomplete — command exited 0, but Douse could not complete inspection for %d package(s):\n", refCount)
+			fmt.Fprintf(w, "[douse] ERROR: Install incomplete. The command exited 0, but Douse could not complete inspection for %d package(s):\n", refCount)
 		} else {
 			fmt.Fprintf(w, "[douse] Inspection failed for %d package(s):\n", refCount)
 		}
 		for _, ref := range summary.Refusals {
-			fmt.Fprintf(w, "  - %s (HTTP %d) — %s\n", formatRunRefusalTarget(ref), ref.StatusCode, ref.Message)
+			fmt.Fprintf(w, "  - %s (HTTP %d): %s\n", formatRunRefusalTarget(ref), ref.StatusCode, ref.Message)
 		}
 		if summary.RefusalsOmitted > 0 {
 			fmt.Fprintf(w, "  ... and %d more unresolved refusal(s) omitted\n", summary.RefusalsOmitted)
@@ -804,7 +901,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 			if rid != "" {
 				ridSuffix = " [" + rid + "]"
 			}
-			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s) — %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
+			fmt.Fprintf(w, "  - %s@%s%s (baseline: %s): %s\n", ev.Package, ev.Version, ridSuffix, base, ev.Reason)
 			if lfGraph != nil {
 				if paths, _ := lfGraph.TracePaths(ev.Package, ev.Version, 1); len(paths) > 0 {
 					fmt.Fprintf(w, "    via: %s\n", paths[0])
@@ -964,6 +1061,8 @@ func buildAuditSink(rawURL, secretEnv, tokenEnv string, allowPrivate bool, logge
 		return nil, nil
 	}
 	var secret, token string
+	// The CAPGATE_ names are read for installations from before the rename.
+	// They will be removed in v2.0.0.
 	if name := strings.TrimSpace(secretEnv); name != "" {
 		secret = os.Getenv(name)
 		if secret == "" && name == "DOUSE_AUDIT_WEBHOOK_SECRET" {
@@ -1045,7 +1144,7 @@ func runInspect(args []string, stdout, stderr io.Writer) error {
 	if len(fp.Evidence) > 0 {
 		fmt.Fprintf(stdout, "Evidence (%d):\n", len(fp.Evidence))
 		for _, ev := range fp.Evidence {
-			fmt.Fprintf(stdout, "  %s:%d — [%s] %s (%s)\n", ev.File, ev.Line, ev.CapName, ev.Reason, strings.TrimSpace(ev.Snippet))
+			fmt.Fprintf(stdout, "  %s:%d [%s] %s (%s)\n", ev.File, ev.Line, ev.CapName, ev.Reason, strings.TrimSpace(ev.Snippet))
 		}
 	}
 
@@ -1318,13 +1417,27 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// A project approval lives in the reviewed approvals file, not in this
+	// store, so the next check honors it again: say so rather than let the
+	// revocation look complete.
+	var projectNote string
+	if rec, err := st.GetDecision(pkg, ver); err == nil && rec.State == model.TrustApproved && rec.ApprovalSource != "" {
+		projectNote = fmt.Sprintf("the project approval in %s allowed %s@%s, and checks that read it keep honoring it: run `douse approvals revoke %s@%s` in a change of its own to withdraw it",
+			rec.ApprovalSource, pkg, ver, pkg, ver)
+	}
 	if err := st.DeleteApproval(pkg, ver); err != nil {
+		if errors.Is(err, store.ErrNotFound) && projectNote != "" {
+			return fmt.Errorf("no local approval of %s@%s to revoke: %s", pkg, ver, projectNote)
+		}
 		return err
 	}
 	if err := st.MarkRevoked(pkg, ver, "approval revoked via CLI"); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Revoked approval for %s@%s\n", pkg, ver)
+	if projectNote != "" {
+		fmt.Fprintf(stdout, "Note: %s.\n", projectNote)
+	}
 	return nil
 }
 
@@ -1388,7 +1501,11 @@ func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
 }
 
 func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClient *osv.Client) (*policy.Engine, error) {
-	return newPolicyEngine(readPolicySettings(fs, profileName, policyPath), osvClient)
+	s, err := readPolicySettings(fs, profileName, policyPath)
+	if err != nil {
+		return nil, err
+	}
+	return newPolicyEngine(s, osvClient)
 }
 
 // policySettings are the command-line settings a policy engine is built from.
@@ -1397,13 +1514,14 @@ type policySettings struct {
 	// explicitProfile is set when --profile was given: it then replaces the
 	// policy file's profile.
 	explicitProfile bool
-	policyPath      string
+	policyData      []byte
+	policySource    *policy.Source
 	// allowYoungBin is --allow-young-platform-binary, when it was given.
 	allowYoungBin *bool
 }
 
-func readPolicySettings(fs *flag.FlagSet, profileName, policyPath string) policySettings {
-	s := policySettings{profile: profileName, policyPath: policyPath}
+func readPolicySettings(fs *flag.FlagSet, profileName, policyPath string) (policySettings, error) {
+	s := policySettings{profile: profileName}
 	if fs != nil {
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
@@ -1415,7 +1533,19 @@ func readPolicySettings(fs *flag.FlagSet, profileName, policyPath string) policy
 			}
 		})
 	}
-	return s
+	pin, err := policyPinFlags(fs, policyPath)
+	if err != nil {
+		return s, err
+	}
+	if strings.TrimSpace(policyPath) != "" {
+		data, src, err := readPolicySource(policyPath, pin)
+		if err != nil {
+			return s, err
+		}
+		s.policyData = data
+		s.policySource = &src
+	}
+	return s, nil
 }
 
 func newPolicyEngine(s policySettings, osvClient *osv.Client) (*policy.Engine, error) {
@@ -1424,11 +1554,13 @@ func newPolicyEngine(s policySettings, osvClient *osv.Client) (*policy.Engine, e
 		return nil, err
 	}
 	opts.OSVClient = osvClient
-	if strings.TrimSpace(s.policyPath) != "" {
-		opts, err = policy.LoadPolicyFile(s.policyPath, opts)
+	if s.policySource != nil {
+		opts, err = policy.ParsePolicyFile(s.policyData, s.policySource.String(), opts)
 		if err != nil {
 			return nil, err
 		}
+		src := *s.policySource
+		opts.Source = &src
 		if s.explicitProfile {
 			// Explicit CLI --profile takes precedence over the policy file's default profile
 			// while preserving blocklists, deny_capabilities, and slopsquat settings.
@@ -1507,13 +1639,36 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 	jsonOut := fs.Bool("json", false, "output JSON")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 
-	if _, err := parseInterspersedFlags(fs, args); err != nil {
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
 		return err
+	}
+	repair := len(pos) == 1 && pos[0] == "repair"
+	if len(pos) > 0 && !repair {
+		return errors.New("usage: douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse] | douse audit repair [--json] [--data-dir ~/.douse]")
 	}
 
 	st, err := store.New(*dataDir)
 	if err != nil {
 		return err
+	}
+
+	if repair {
+		res, err := st.RepairAuditTail()
+		if *jsonOut {
+			_ = writePrettyJSON(stdout, res)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if !res.Repaired {
+			fmt.Fprintln(stdout, "The audit log ends in a complete line; nothing to repair.")
+			return nil
+		}
+		fmt.Fprintf(stdout, "Moved an incomplete last line of %d bytes (sha256 %s) from audit.jsonl to %s, and recorded the repair in the log.\n",
+			res.Bytes, res.SHA256, res.SavedTo)
+		return nil
 	}
 
 	if *verify {
@@ -1527,6 +1682,7 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "Audit chain valid: %d events (%d chained, %d legacy, head=%s)\n",
 			res.TotalEvents, res.ChainedEvents, res.LegacyEvents, res.HeadHash)
+		printAuditRetention(stdout, res)
 		return nil
 	}
 
@@ -1552,10 +1708,14 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 		if len(ev.AddedCaps) > 0 {
 			caps = strings.Join(ev.AddedCaps, ",")
 		}
-		fmt.Fprintf(stdout, "%s\t%s@%s\tprev=%s\tbaseline=%s\tdecision=%s\tadded=%s\tcache_hit=%v\tlatency=%.2fms\t%s\n",
+		target := ev.Package + "@" + ev.NewVersion
+		if ev.Package == "" {
+			// Not about a package, such as the record of a rotation.
+			target = "-"
+		}
+		fmt.Fprintf(stdout, "%s\t%s\tprev=%s\tbaseline=%s\tdecision=%s\tadded=%s\tcache_hit=%v\tlatency=%.2fms\t%s\n",
 			ev.Timestamp.Format(time.RFC3339),
-			ev.Package,
-			ev.NewVersion,
+			target,
 			ev.PrevVersion,
 			ev.BaselineSource,
 			ev.Decision,
@@ -1566,6 +1726,26 @@ func runAudit(args []string, stdout, stderr io.Writer) error {
 		)
 	}
 	return nil
+}
+
+// printAuditRetention reports what the retained audit log no longer holds:
+// events rotation deleted, with or without a record, and events whose text
+// or lists were cut to the line limit.
+func printAuditRetention(w io.Writer, res store.AuditVerifyResult) {
+	if res.HistoryDropped {
+		if !res.OldestEvent.IsZero() {
+			fmt.Fprintf(w, "Retained history starts at %s; older events were deleted.\n", res.OldestEvent.UTC().Format(time.RFC3339))
+		}
+		if res.DroppedEvents > 0 {
+			fmt.Fprintf(w, "Rotation deleted %d events and recorded each deletion in the log.\n", res.DroppedEvents)
+		}
+		if res.UnrecordedDrop {
+			fmt.Fprintln(w, "Warning: the oldest retained event does not follow the deleted history on record, so events were deleted without a record: by a douse version that wrote none, by hand, or by tampering.")
+		}
+	}
+	if res.TruncatedEvents > 0 {
+		fmt.Fprintf(w, "%d events have text or lists cut to the audit line limit (marked \"truncated\").\n", res.TruncatedEvents)
+	}
 }
 
 func runBench(args []string, stdout, stderr io.Writer) error {
@@ -1749,6 +1929,7 @@ func inspectTarballFileOpts(path string, limits tarball.Limits, skipFlow bool) (
 		WasmModules:          res.WasmModules,
 		Dependencies:         res.PackageJSON.Dependencies,
 		OptionalDependencies: res.PackageJSON.OptionalDependencies,
+		PeerDependencies:     res.PackageJSON.PeerDependencies,
 		SkipFlow:             skipFlow,
 	})
 }

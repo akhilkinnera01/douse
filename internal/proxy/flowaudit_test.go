@@ -223,7 +223,7 @@ func TestFlowOffSkipsSummaryAndRecomputesWhenEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Phase 1: run with flow_diff=off — all tarballs are admitted and cached
+	// Phase 1: run with flow_diff=off. All tarballs are admitted and cached
 	// with Flow==nil and FlowSkipped==true.
 	offOpts := policy.DefaultOptions()
 	offOpts.FlowDiff = flowdiff.ModeOff
@@ -249,7 +249,7 @@ func TestFlowOffSkipsSummaryAndRecomputesWhenEnabled(t *testing.T) {
 		}
 	}
 
-	// Phase 2: restart against the same store with flow_diff=enforce — stale
+	// Phase 2: restart against the same store with flow_diff=enforce. Stale
 	// FlowSkipped fingerprints must be rebuilt, 1.0.1 must be quarantined on
 	// every request, and benign 1.0.2 must be rebuilt and persisted with Flow.
 	enfOpts := policy.DefaultOptions()

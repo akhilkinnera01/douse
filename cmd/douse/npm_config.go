@@ -70,12 +70,15 @@ type npmRunPlan struct {
 	isGlobal        bool
 	lockRoot        string
 	scopeRegistries map[string]string
+	logsDirSet      bool // npm's logs-dir is set by a flag, the environment or a config file
 }
 
 type npmEffectiveConfig struct {
 	Registry            string `json:"registry"`
 	Global              bool   `json:"global"`
 	ReplaceRegistryHost string `json:"replace-registry-host"`
+	Cache               string `json:"cache"`
+	LogsDir             string `json:"logs-dir"`
 }
 
 type npmProbeResult struct {
@@ -232,7 +235,7 @@ func splitSimpleCommandString(s string) []string {
 // any leading-hyphen count accepted by nopt). `npm config list` and
 // `npm prefix` reject workspace flags with ENOWORKSPACES even though workspace
 // selectors do not alter default registry configuration. We drop only the
-// flag token itself—never a subsequent argument—so a following registry flag
+// flag token itself, never a subsequent argument, so a following registry flag
 // (e.g. `-w -reg https://...`) remains visible to npm's own parser.
 func isWorkspaceSelectorToken(arg string) bool {
 	if !strings.HasPrefix(arg, "-") {
@@ -441,9 +444,9 @@ func sameCanonicalRegistryOrigin(got, want string) bool {
 }
 
 // validateEffectiveNPMRunConfig validates that a wrapped npm/npx command uses
-// the supported v1.2.0 public npm registry (https://registry.npmjs.org) and
-// does not override NPM_CONFIG_REGISTRY via CLI arguments before Douse binds
-// its proxy or starts npm.
+// the public npm registry (https://registry.npmjs.org), the only default
+// registry douse run supports, and does not override NPM_CONFIG_REGISTRY via
+// CLI arguments before Douse binds its proxy or starts npm.
 func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs []string, env []string) (npmRunPlan, error) {
 	inv := detectNPMInvocation(cmdArgs)
 	if !inv.isNPM {
@@ -454,7 +457,7 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 	}
 	if !proxy.IsCanonicalPublicNPMRegistry(upstream) {
 		return npmRunPlan{}, fmt.Errorf(
-			"unsupported --upstream %q for npm/npx: douse run supports only the public npm registry (https://registry.npmjs.org) in v1.2.0; use 'douse start --upstream ... --public-base-url ...' for custom or private default registries",
+			"unsupported --upstream %q for npm/npx: douse run supports only the public npm registry (https://registry.npmjs.org); use 'douse start --upstream ... --public-base-url ...' for custom or private default registries",
 			redactURLForDiagnostic(upstream),
 		)
 	}
@@ -475,7 +478,7 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 
 	if !proxy.IsCanonicalPublicNPMRegistry(res.effective.Registry) {
 		return npmRunPlan{}, fmt.Errorf(
-			"unsupported effective npm default registry %q: douse run supports only the public npm registry (https://registry.npmjs.org) in v1.2.0; remove custom default registry overrides (.npmrc, NPM_CONFIG_REGISTRY, or config files) or use 'douse start --upstream ... --public-base-url ...' for custom default registries",
+			"unsupported effective npm default registry %q: douse run supports only the public npm registry (https://registry.npmjs.org); remove custom default registry overrides (.npmrc, NPM_CONFIG_REGISTRY, or config files) or use 'douse start --upstream ... --public-base-url ...' for custom default registries",
 			redactURLForDiagnostic(res.effective.Registry),
 		)
 	}
@@ -486,8 +489,18 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 			gotVal = "(empty)"
 		}
 		return npmRunPlan{}, fmt.Errorf(
-			"unsupported effective npm replace-registry-host %q: douse run requires exact replace-registry-host=npmjs in v1.2.0 ('always' can route private locked tarballs to the public registry, while 'never', case variants, or custom hostnames can bypass Douse on canonical public lockfiles); remove replace-registry-host overrides (.npmrc, NPM_CONFIG_REPLACE_REGISTRY_HOST, or CLI flags)",
+			"unsupported effective npm replace-registry-host %q: douse run requires exact replace-registry-host=npmjs ('always' can route private locked tarballs to the public registry, while 'never', case variants, or custom hostnames can bypass Douse on canonical public lockfiles); remove replace-registry-host overrides (.npmrc, NPM_CONFIG_REPLACE_REGISTRY_HOST, or CLI flags)",
 			gotVal,
+		)
+	}
+
+	// douse run puts its own empty cache in NPM_CONFIG_CACHE. Only a CLI
+	// flag outranks the environment, and it would bring back packages that
+	// npm cached outside this run.
+	if want := envValueCaseInsensitive(env, "NPM_CONFIG_CACHE"); want != "" && !sameLocalPath(res.effective.Cache, want) {
+		return npmRunPlan{}, fmt.Errorf(
+			"CLI arguments override NPM_CONFIG_CACHE (effective cache %q): douse run gives npm an empty cache of its own so that every package comes through Douse, and another cache would let npm install or run packages it cached without Douse; remove CLI cache flags (or separate executed-command flags after '--' for npx)",
+			redactDiagnosticText(res.effective.Cache),
 		)
 	}
 
@@ -496,6 +509,7 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 		isGlobal:        res.effective.Global,
 		lockRoot:        res.prefix,
 		scopeRegistries: res.scopeRegistries,
+		logsDirSet:      strings.TrimSpace(res.effective.LogsDir) != "",
 	}, nil
 }
 
@@ -573,6 +587,33 @@ func validateOSVURL(raw string) (string, error) {
 		return "", errors.New("invalid --osv-url: embedded URL credentials are not permitted")
 	}
 	return trimmed, nil
+}
+
+// envValueCaseInsensitive returns the value of the last entry of env named
+// key, ignoring case, or "" if there is none.
+func envValueCaseInsensitive(env []string, key string) string {
+	val := ""
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(k, key) {
+			val = v
+		}
+	}
+	return val
+}
+
+// sameLocalPath reports whether two absolute paths name the same location,
+// ignoring case on Windows.
+func sameLocalPath(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func hasEnvVarCaseInsensitive(env []string, key string) bool {

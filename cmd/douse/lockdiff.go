@@ -30,12 +30,15 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	compareProfile := fs.String("compare-profile", "", "optional second policy profile to dry-run for impact comparison (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.String("policy-ref", "", policyRefFlagUsage)
+	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
 	_ = fs.Bool("allow-young-platform-binary", false, "allow platform-binary recompiles published less than 72h ago in balanced mode")
 	flowDiffFlag := fs.String("flow-diff", "", "flow diff mode (off|shadow|warn|enforce); overrides the policy file")
 	registry := fs.String("registry", "https://registry.npmjs.org", "upstream npm registry URL for tarball fetches and host allowlist")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 registry targets")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups in online mode")
+	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	concurrency := fs.Int("concurrency", 8, "maximum concurrent tarball inspections")
 	fetchTimeout := fs.Duration("fetch-timeout", 60*time.Second, "per-request timeout for registry packument and tarball downloads")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive inspection memory budget in MiB")
@@ -43,12 +46,14 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	jsonOut := fs.Bool("json", false, "output JSON")
 	sarifOut := fs.Bool("sarif", false, "output OASIS SARIF 2.1.0 JSON")
 	markdownOut := fs.Bool("markdown", false, "output single-comment GitHub PR Markdown summary")
+	approvalsRef := fs.String("approvals-ref", "", "git revision whose project approvals file is honored (default: the --base ref; an empty value reads none)")
+	approvalsFile := fs.String("approvals", "", approvalsFileFlagUsage)
 
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
 		return operationalExitError(err)
 	}
-	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--concurrency 8] [--max-inflight-mb 256] [--json|--sarif|--markdown]"
+	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
 
 	outFormats := 0
 	if *jsonOut {
@@ -79,6 +84,9 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	var (
 		baseRaw, headRaw     []byte
 		baseLabel, headLabel string
+		// approvalsDir is in the git repository that project approvals
+		// are read from: the lockfile's, or the current directory's.
+		approvalsDir = "."
 	)
 	if strings.TrimSpace(*baseRef) != "" {
 		if len(pos) > 1 {
@@ -98,6 +106,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return operationalExitError(err)
 		}
+		approvalsDir = filepath.Dir(targetLockfile)
 	} else {
 		if strings.TrimSpace(*headRef) != "" {
 			return operationalExitError(errors.New("douse lockdiff: --head requires --base"))
@@ -124,12 +133,24 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return operationalExitError(fmt.Errorf("head lockfile %s: %w", headLabel, err))
 	}
+	projectApprovals, err := lockdiffApprovals(fs, approvalsDir, *approvalsFile, *approvalsRef, strings.TrimSpace(*baseRef), strings.TrimSpace(*headRef))
+	if err != nil {
+		return operationalExitError(err)
+	}
 
 	var osvClient *osv.Client
 	if !*offline && *enableOSV {
-		osvClient = osv.NewClient(osv.Options{})
+		validOSVURL, err := validateOSVURL(*osvURL)
+		if err != nil {
+			return operationalExitError(err)
+		}
+		osvClient = osv.NewClient(osv.Options{BaseURL: validOSVURL})
 	}
-	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
+	polSettings, err := readPolicySettings(fs, *profile, *policyPath)
+	if err != nil {
+		return operationalExitError(err)
+	}
+	engine, err := newPolicyEngine(polSettings, osvClient)
 	if err != nil {
 		return operationalExitError(err)
 	}
@@ -161,9 +182,10 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		// The preview shows what this check would decide with --profile set
 		// to the compared profile: the policy file still applies, with that
 		// profile in place of its own.
-		settings := readPolicySettings(fs, string(parsedCompare), *policyPath)
-		settings.explicitProfile = true
-		compareEngine, err = newPolicyEngine(settings, osvClient)
+		cmpSettings := polSettings
+		cmpSettings.profile = string(parsedCompare)
+		cmpSettings.explicitProfile = true
+		compareEngine, err = newPolicyEngine(cmpSettings, osvClient)
 		if err != nil {
 			return operationalExitError(err)
 		}
@@ -187,6 +209,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		FlowDiff:         effectiveFlow,
 		BasePath:         baseLabel,
 		HeadPath:         headLabel,
+		Approvals:        projectApprovals,
 	})
 	if err != nil {
 		return operationalExitError(err)
@@ -331,10 +354,14 @@ func runGit(dir string, args ...string) ([]byte, string, error) {
 func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 	fmt.Fprintf(w, "douse lockdiff (%s, profile=%s, flow-diff=%s)\n", rep.Mode, rep.Profile, rep.FlowDiff)
 	fmt.Fprintf(w, "Base: %s | Head: %s\n", rep.BaseLockfile, rep.HeadLockfile)
+	if rep.Policy != nil {
+		fmt.Fprintln(w, describePolicySource(*rep.Policy))
+	}
 	fmt.Fprintf(w, "Changed: %d (added=%d, upgraded=%d, downgraded=%d, integrity-mutations=%d, removed=%d)\n",
 		rep.TotalChanged, rep.Added, rep.Upgraded, rep.Downgraded, rep.IntegrityMutations, rep.Removed)
 	fmt.Fprintf(w, "Verdicts: quarantined=%d, warned=%d, allowed=%d, errors=%d | passed=%v\n",
 		rep.Quarantined, rep.Warned, rep.Allowed, rep.Errors, rep.Passed)
+	printProjectApprovals(w, rep.ProjectApprovals)
 
 	if len(rep.Items) == 0 {
 		fmt.Fprintln(w, "No transitive dependency changes detected.")
@@ -351,9 +378,9 @@ func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 			line += " [" + it.ReviewID + "]"
 		}
 		if it.Error != "" {
-			line += " — ERROR: " + it.Error
+			line += ": ERROR: " + it.Error
 		} else if strings.TrimSpace(it.Reason) != "" {
-			line += " — " + it.Reason
+			line += ": " + it.Reason
 		}
 		fmt.Fprintln(w, line)
 		if len(it.DependencyPaths) > 0 {

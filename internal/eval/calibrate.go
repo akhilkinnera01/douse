@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -12,8 +13,6 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +22,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/policy"
 	"github.com/akhilkinnera01/douse/internal/proxy"
+	"github.com/akhilkinnera01/douse/internal/semver"
 	"github.com/akhilkinnera01/douse/internal/store"
 	"github.com/akhilkinnera01/douse/internal/tarball"
 )
@@ -464,38 +464,15 @@ func fetchTarballBytes(ctx context.Context, client *http.Client, rawURL string, 
 func selectRecentStableVersions(versions map[string]registryVersion, count int) []string {
 	var stable []string
 	for v := range versions {
-		if strings.Contains(v, "-") {
-			continue
+		if semver.IsStable(v) {
+			stable = append(stable, v)
 		}
-		stable = append(stable, v)
 	}
-	sort.Slice(stable, func(i, j int) bool {
-		return compareCalSemver(stable[i], stable[j]) < 0
+	slices.SortFunc(stable, func(a, b string) int {
+		return cmp.Or(semver.Compare(a, b), strings.Compare(a, b))
 	})
 	if len(stable) > count {
 		stable = stable[len(stable)-count:]
 	}
 	return slices.Clone(stable)
-}
-
-func compareCalSemver(a, b string) int {
-	ap := strings.Split(strings.TrimPrefix(a, "v"), ".")
-	bp := strings.Split(strings.TrimPrefix(b, "v"), ".")
-	n := max(len(ap), len(bp))
-	for i := range n {
-		var ai, bi int
-		if i < len(ap) {
-			ai, _ = strconv.Atoi(ap[i])
-		}
-		if i < len(bp) {
-			bi, _ = strconv.Atoi(bp[i])
-		}
-		if ai != bi {
-			if ai < bi {
-				return -1
-			}
-			return 1
-		}
-	}
-	return strings.Compare(a, b)
 }
