@@ -11,12 +11,12 @@
 <text x="700" y="133" font-size="15" class="val">72</text>
 <text x="30" y="162" font-size="15" class="muted">Warning</text>
 <rect x="240" y="150" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="150" width="13.75" height="12" rx="3" fill="#93b9fa"/>
-<text x="700" y="162" font-size="15" class="val">3</text>
+<rect x="240" y="150" width="9.17" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="162" font-size="15" class="val">2</text>
 <text x="30" y="191" font-size="15" class="muted">Quarantine</text>
 <rect x="240" y="179" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="179" width="96.25" height="12" rx="3" fill="#ffac83"/>
-<text x="700" y="191" font-size="15" class="val">21</text>
+<rect x="240" y="179" width="100.83" height="12" rx="3" fill="#ffac83"/>
+<text x="700" y="191" font-size="15" class="val">22</text>
 <text x="30" y="220" font-size="15" class="muted">Error</text>
 <rect x="240" y="208" width="440" height="12" rx="3" fill="#2d3139"/>
 <rect x="240" y="208" width="0.00" height="12" rx="3" fill="#c8a7ff"/>
@@ -32,10 +32,10 @@
 <text x="700" y="325" font-size="15" class="val">0</text>
 <text x="30" y="354" font-size="15" class="muted">Quarantine</text>
 <rect x="240" y="342" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="342" width="100.83" height="12" rx="3" fill="#ffac83"/>
-<text x="700" y="354" font-size="15" class="val">22</text>
+<rect x="240" y="342" width="110.00" height="12" rx="3" fill="#ffac83"/>
+<text x="700" y="354" font-size="15" class="val">24</text>
 <text x="30" y="383" font-size="15" class="muted">Error</text>
 <rect x="240" y="371" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="371" width="9.17" height="12" rx="3" fill="#c8a7ff"/>
-<text x="700" y="383" font-size="15" class="val">2</text>
+<rect x="240" y="371" width="0.00" height="12" rx="3" fill="#c8a7ff"/>
+<text x="700" y="383" font-size="15" class="val">0</text>
 </svg>

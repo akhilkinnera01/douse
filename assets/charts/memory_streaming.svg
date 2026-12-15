@@ -7,35 +7,35 @@
 <text x="30" y="104" font-size="16" font-weight="650">lockdiff</text>
 <text x="30" y="133" font-size="15" class="muted">v1.1.0 · 384 MiB</text>
 <rect x="240" y="121" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="121" width="440.00" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="133" font-size="15" class="val">389.1 MiB</text>
-<text x="30" y="162" font-size="15" class="muted">pre-v1.2.0 · 384 MiB</text>
+<rect x="240" y="121" width="398.92" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="133" font-size="15" class="val">397.2 MiB</text>
+<text x="30" y="162" font-size="15" class="muted">v1.2.1 · 384 MiB</text>
 <rect x="240" y="150" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="150" width="19.73" height="12" rx="3" fill="#93b9fa"/>
-<text x="700" y="162" font-size="15" class="val">17.4 MiB</text>
+<rect x="240" y="150" width="21.12" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="162" font-size="15" class="val">21.0 MiB</text>
 <text x="30" y="191" font-size="15" class="muted">v1.1.0 · unlimited</text>
 <rect x="240" y="179" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="179" width="432.14" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="191" font-size="15" class="val">382.1 MiB</text>
-<text x="30" y="220" font-size="15" class="muted">pre-v1.2.0 · unlimited</text>
+<rect x="240" y="179" width="440.00" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="191" font-size="15" class="val">438.1 MiB</text>
+<text x="30" y="220" font-size="15" class="muted">v1.2.1 · unlimited</text>
 <rect x="240" y="208" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="208" width="19.76" height="12" rx="3" fill="#93b9fa"/>
-<text x="700" y="220" font-size="15" class="val">17.5 MiB</text>
+<rect x="240" y="208" width="20.14" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="220" font-size="15" class="val">20.1 MiB</text>
 <text x="30" y="267" font-size="16" font-weight="650">proxy</text>
 <text x="30" y="296" font-size="15" class="muted">v1.1.0 · 512 MiB</text>
 <rect x="240" y="284" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="284" width="316.44" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="296" font-size="15" class="val">279.8 MiB</text>
-<text x="30" y="325" font-size="15" class="muted">pre-v1.2.0 · 512 MiB</text>
+<rect x="240" y="284" width="277.98" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="296" font-size="15" class="val">276.8 MiB</text>
+<text x="30" y="325" font-size="15" class="muted">v1.2.1 · 512 MiB</text>
 <rect x="240" y="313" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="313" width="259.45" height="12" rx="3" fill="#93b9fa"/>
-<text x="700" y="325" font-size="15" class="val">229.4 MiB</text>
+<rect x="240" y="313" width="221.99" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="325" font-size="15" class="val">221.0 MiB</text>
 <text x="30" y="354" font-size="15" class="muted">v1.1.0 · unlimited</text>
 <rect x="240" y="342" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="342" width="305.11" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="354" font-size="15" class="val">269.8 MiB</text>
-<text x="30" y="383" font-size="15" class="muted">pre-v1.2.0 · unlimited</text>
+<rect x="240" y="342" width="283.36" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="354" font-size="15" class="val">282.2 MiB</text>
+<text x="30" y="383" font-size="15" class="muted">v1.2.1 · unlimited</text>
 <rect x="240" y="371" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="371" width="207.89" height="12" rx="3" fill="#93b9fa"/>
-<text x="700" y="383" font-size="15" class="val">183.8 MiB</text>
+<rect x="240" y="371" width="214.38" height="12" rx="3" fill="#93b9fa"/>
+<text x="700" y="383" font-size="15" class="val">213.5 MiB</text>
 </svg>

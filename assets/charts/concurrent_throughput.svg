@@ -7,26 +7,26 @@
 <text x="30" y="104" font-size="16" font-weight="650">Loopback proxy</text>
 <text x="30" y="133" font-size="15" class="muted">1 worker</text>
 <rect x="240" y="121" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="121" width="338.61" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="133" font-size="15" class="val">188.7 pkg/s</text>
+<rect x="240" y="121" width="132.81" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="133" font-size="15" class="val">85.3 pkg/s</text>
 <text x="30" y="162" font-size="15" class="muted">2 workers</text>
 <rect x="240" y="150" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="150" width="385.81" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="162" font-size="15" class="val">215.0 pkg/s</text>
+<rect x="240" y="150" width="241.95" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="162" font-size="15" class="val">155.4 pkg/s</text>
 <text x="30" y="191" font-size="15" class="muted">4 workers</text>
 <rect x="240" y="179" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="179" width="405.19" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="191" font-size="15" class="val">225.8 pkg/s</text>
+<rect x="240" y="179" width="271.07" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="191" font-size="15" class="val">174.1 pkg/s</text>
 <text x="30" y="220" font-size="15" class="muted">8 workers</text>
 <rect x="240" y="208" width="440" height="12" rx="3" fill="#2d3139"/>
 <rect x="240" y="208" width="440.00" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="220" font-size="15" class="val">245.2 pkg/s</text>
+<text x="700" y="220" font-size="15" class="val">282.6 pkg/s</text>
 <text x="30" y="249" font-size="15" class="muted">16 workers</text>
 <rect x="240" y="237" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="237" width="428.52" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="249" font-size="15" class="val">238.8 pkg/s</text>
+<rect x="240" y="237" width="413.69" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="249" font-size="15" class="val">265.7 pkg/s</text>
 <text x="30" y="278" font-size="15" class="muted">32 workers</text>
 <rect x="240" y="266" width="440" height="12" rx="3" fill="#2d3139"/>
-<rect x="240" y="266" width="439.46" height="12" rx="3" fill="#5eead4"/>
-<text x="700" y="278" font-size="15" class="val">244.9 pkg/s</text>
+<rect x="240" y="266" width="398.27" height="12" rx="3" fill="#5eead4"/>
+<text x="700" y="278" font-size="15" class="val">255.8 pkg/s</text>
 </svg>
