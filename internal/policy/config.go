@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,16 +76,22 @@ func LoadPolicyFile(path string, base Options) (Options, error) {
 	if err != nil {
 		return Options{}, fmt.Errorf("policy: read %s: %w", path, err)
 	}
+	return ParsePolicyFile(data, path, base)
+}
+
+// ParsePolicyFile parses data, the bytes of a JSON policy file, and merges
+// it onto base Options. name names the file in errors.
+func ParsePolicyFile(data []byte, name string, base Options) (Options, error) {
 	var pf PolicyFile
-	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&pf); err != nil {
-		return Options{}, fmt.Errorf("policy: decode %s: %w", path, err)
+		return Options{}, fmt.Errorf("policy: decode %s: %w", name, err)
 	}
 	// Reject trailing JSON documents or garbage bytes after the first object.
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return Options{}, fmt.Errorf("policy: unexpected trailing content in %s", path)
+		return Options{}, fmt.Errorf("policy: unexpected trailing content in %s", name)
 	}
 
 	opts := base

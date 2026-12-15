@@ -47,6 +47,9 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 	fmt.Fprintf(&b, "## Douse Lockfile Review: %s\n\n", statusBadge)
 	fmt.Fprintf(&b, "`douse %s` · mode: `%s` · profile: `%s` · flow-diff: `%s`  \n",
 		douseVersion, rep.Mode, rep.Profile, rep.FlowDiff)
+	if rep.Policy != nil {
+		fmt.Fprintf(&b, "Policy: `%s` · sha256: `%s`  \n", escapeMDInline(rep.Policy.String()), rep.Policy.SHA256)
+	}
 	fmt.Fprintf(&b, "Diff: `%s` → `%s` · **%d changed** (%d added, %d upgraded, %d downgraded, %d integrity mutations, %d removed)\n\n",
 		escapeMDInline(rep.BaseLockfile), escapeMDInline(rep.HeadLockfile),
 		rep.TotalChanged, rep.Added, rep.Upgraded, rep.Downgraded, rep.IntegrityMutations, rep.Removed)

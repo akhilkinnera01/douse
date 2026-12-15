@@ -454,3 +454,35 @@ func TestProjectApprovalsInMarkdown(t *testing.T) {
 		t.Fatalf("expected the suggested command to name the file:\n%s", md)
 	}
 }
+
+func TestReportNamesThePolicyFile(t *testing.T) {
+	src := policy.Source{Path: "policy`s/douse-policy.json", SHA256: strings.Repeat("0f", 32)}
+	opts := policy.DefaultOptions()
+	opts.Source = &src
+	rep, err := Evaluate(context.Background(), Lockfile{}, Lockfile{}, Options{
+		Offline: true, Profile: policy.ProfileBalanced, Engine: policy.NewEngine(opts),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Policy == nil || *rep.Policy != src {
+		t.Fatalf("report policy = %+v, want %+v", rep.Policy, src)
+	}
+	if md, want := ToMarkdown("test", rep), "Policy: `policy's/douse-policy.json` · sha256: `"+src.SHA256+"`  \n"; !strings.Contains(md, want) {
+		t.Fatalf("expected %q in the report:\n%s", want, md)
+	}
+	raw, err := json.Marshal(rep)
+	if err != nil || !strings.Contains(string(raw), `"policy":{"path":"policy`+"`"+`s/douse-policy.json","sha256":"`+src.SHA256+`"}`) {
+		t.Fatalf("JSON report does not name the policy file (%v): %s", err, raw)
+	}
+
+	rep, err = Evaluate(context.Background(), Lockfile{}, Lockfile{}, Options{
+		Offline: true, Profile: policy.ProfileBalanced, Engine: policy.NewEngine(policy.DefaultOptions()),
+	})
+	if err != nil || rep.Policy != nil || strings.Contains(ToMarkdown("test", rep), "Policy:") {
+		t.Fatalf("a check without a policy file must name none: %v, %+v", err, rep.Policy)
+	}
+	if raw, _ := json.Marshal(rep); strings.Contains(string(raw), `"policy"`) {
+		t.Fatalf("JSON report names a policy file it did not read: %s", raw)
+	}
+}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -529,44 +528,14 @@ func readApprovalsAt(loc approvalsLocation, rev string) (*approvals.File, approv
 	if err := validateGitRef(rev); err != nil {
 		return nil, src, fmt.Errorf("approvals ref: %w", err)
 	}
-	out, errOut, err := runGit(loc.repoRoot, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	commit, err := resolveGitCommit(loc.repoRoot, rev)
 	if err != nil {
-		return nil, src, fmt.Errorf("resolve git ref %q: %s", rev, gitMessage(errOut, err))
+		return nil, src, err
 	}
-	src.Commit = strings.TrimSpace(string(out))
-
-	out, errOut, err = runGit(loc.repoRoot, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", src.Commit, "--", loc.relPath)
-	if err != nil {
-		return nil, src, fmt.Errorf("look up %s: %s", src, gitMessage(errOut, err))
-	}
-	var mode, kind, object string
-	for _, rec := range bytes.Split(out, []byte{0}) {
-		meta, path, ok := bytes.Cut(rec, []byte{'\t'})
-		if !ok || string(path) != loc.relPath {
-			continue
-		}
-		fields := strings.Fields(string(meta))
-		if len(fields) != 3 {
-			return nil, src, fmt.Errorf("look up %s: unexpected git ls-tree output", src)
-		}
-		mode, kind, object = fields[0], fields[1], fields[2]
-	}
-	if object == "" {
-		return nil, src, nil
-	}
-	if kind != "blob" || (mode != "100644" && mode != "100755") {
-		return nil, src, fmt.Errorf("%s is not a regular file", src)
-	}
-	out, errOut, err = runGit(loc.repoRoot, "cat-file", "-s", object)
-	if err != nil {
-		return nil, src, fmt.Errorf("read %s: %s", src, gitMessage(errOut, err))
-	}
-	if size, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err != nil || size > approvals.MaxFileBytes {
-		return nil, src, fmt.Errorf("%s is larger than the %d bytes allowed", src, approvals.MaxFileBytes)
-	}
-	data, errOut, err := runGit(loc.repoRoot, "cat-file", "blob", object)
-	if err != nil {
-		return nil, src, fmt.Errorf("read %s: %s", src, gitMessage(errOut, err))
+	src.Commit = commit
+	data, found, err := readGitTreeBlob(loc.repoRoot, commit, loc.relPath, approvals.MaxFileBytes, src.String())
+	if err != nil || !found {
+		return nil, src, err
 	}
 	f, err := approvals.Parse(data)
 	if err != nil {

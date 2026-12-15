@@ -20,6 +20,25 @@ Select a built-in profile with `--profile <name>` or `"profile"` inside a JSON p
 
 Pass a JSON policy file with `--policy path/to/policy.json`. The loader uses `DisallowUnknownFields()` and rejects trailing content so typos fail closed at startup rather than being silently ignored.
 
+Douse names the policy file it enforces, with the SHA-256 of the bytes it parsed: `douse lockdiff` reports carry it (`policy` in JSON, a `Policy:` line in text and Markdown), `douse run` prints it at startup and records it in its JSON `run_summary`, and `douse start` prints it with its startup line. Compare the digest with the one your policy owner publishes to confirm which policy a check enforced.
+
+### Pinning the policy file
+
+A policy file read from the working tree is whatever the checkout holds, and in a pull request check that is the change under review: it can loosen the policy it is checked with, or delete it. `--policy-ref <git-ref>` (on `douse lockdiff`, `douse run` and `douse start`) reads the `--policy` file as a git revision holds it instead, with `git ls-tree` and `git cat-file`, the way project approvals are read:
+
+```bash
+# The policy kept in the project, as the base of the pull request holds it.
+douse lockdiff --base "origin/$GITHUB_BASE_REF" --policy .github/douse-policy.json --policy-ref "origin/$GITHUB_BASE_REF"
+
+# A central policy repository checked out next to the project, pinned by commit:
+# POLICY_COMMIT is the full commit hash of the policy release to enforce.
+douse lockdiff --base "origin/$GITHUB_BASE_REF" --policy org-policy/npm/douse-policy.json --policy-ref "$POLICY_COMMIT"
+```
+
+The `--policy` path is relative to the current directory and names the file in the repository that holds it, which need not be the current one; the file does not have to exist in the working tree. The revision must hold a regular file at that path, not a symlink or a submodule, of at most 4 MiB, and must be in the local clone (fetch it first in a shallow checkout); otherwise the command stops before checking anything, and `douse lockdiff` exits `2`. Reports name the path from the repository root, the revision, the commit it resolved to and the SHA-256. `douse start` reads the revision once at startup, so restart it after the policy changes. A branch or tag can move: pin a full commit hash where the policy must not change under you.
+
+`--policy-sha256 <hex>` pins the bytes as well: Douse computes the SHA-256 of the file it read, from disk or from `--policy-ref`, and refuses a file with any other digest before parsing it, so a moved tag, a force-pushed branch, an edited checkout or a policy file fetched over the network cannot take the place of the one you reviewed. Publish the digest with each policy release (`sha256sum douse-policy.json`) and pass it next to the path. A mismatch stops `douse start` and `douse run`, and `douse lockdiff` exits `2`.
+
 ### Complete Schema
 
 | JSON key | Type | Default (`balanced`) | Description |

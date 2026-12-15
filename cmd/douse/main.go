@@ -203,6 +203,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.String("policy-ref", "", policyRefFlagUsage)
+	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "what to do when a check that a verdict depends on cannot complete (closed|open): closed refuses the request, open carries on without the check")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
@@ -317,6 +319,9 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 
 	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
 	fmt.Fprintf(stdout, "douse listening on %s -> %s (data-dir: %s, osv: %v, osv-fail-mode: %s, fail-mode: %s)\n", *addr, *upstream, st.BaseDir(), *enableOSV, effectiveOSVFailMode, effectiveFailMode)
+	if src := engine.Source(); src != nil {
+		fmt.Fprintln(stdout, describePolicySource(*src))
+	}
 	if projectApprovals != nil {
 		for _, line := range describeProjectApprovals(projectApprovals.Summary(time.Now())) {
 			fmt.Fprintln(stdout, line)
@@ -362,6 +367,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
+	_ = fs.String("policy-ref", "", policyRefFlagUsage)
+	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	failMode := fs.String("fail-mode", string(proxy.FailClosed), "what to do when a check that a verdict depends on cannot complete (closed|open): closed refuses the request, open carries on without the check")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
@@ -517,6 +524,13 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if src := engine.Source(); src != nil {
+		if jsonLogs {
+			logger.Info("policy file", "event", "policy_file", "policy", src)
+		} else {
+			fmt.Fprintf(safeStderr, "[douse] %s\n", describePolicySource(*src))
+		}
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -645,6 +659,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		Coverage:         coverage,
 		Timing:           timing,
 		Resources:        resources,
+		Policy:           engine.Source(),
 	}
 	if jsonLogs {
 		logRunSummaryJSON(logger, summary, summaryCtx, cmdErr)
@@ -694,6 +709,9 @@ type runSummaryContext struct {
 	Coverage         RunCoverage
 	Timing           RunTiming
 	Resources        RunResources
+	// Policy is the policy file the run enforced, or nil when it enforced
+	// a profile alone.
+	Policy *policy.Source
 }
 
 func formatRunRefusalTarget(ref proxy.RunRefusal) string {
@@ -736,6 +754,9 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 		slog.Any("timing", ctx.Timing),
 		slog.Any("resources", ctx.Resources),
 		slog.Any("summary", summary),
+	}
+	if ctx.Policy != nil {
+		attrs = append(attrs, slog.Any("policy", ctx.Policy))
 	}
 	if cmdErr != nil {
 		attrs = append(attrs, slog.String("child_error", cmdErr.Error()))
@@ -1495,16 +1516,25 @@ func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClie
 		})
 	}
 
+	pin, err := policyPinFlags(fs, policyPath)
+	if err != nil {
+		return nil, err
+	}
 	opts, err := policy.OptionsForProfile(policy.Profile(profileName))
 	if err != nil {
 		return nil, err
 	}
 	opts.OSVClient = osvClient
 	if strings.TrimSpace(policyPath) != "" {
-		opts, err = policy.LoadPolicyFile(policyPath, opts)
+		data, src, err := readPolicySource(policyPath, pin)
 		if err != nil {
 			return nil, err
 		}
+		opts, err = policy.ParsePolicyFile(data, src.String(), opts)
+		if err != nil {
+			return nil, err
+		}
+		opts.Source = &src
 		if explicitProfile {
 			// Explicit CLI --profile takes precedence over the policy file's default profile
 			// while preserving blocklists, deny_capabilities, and slopsquat settings.

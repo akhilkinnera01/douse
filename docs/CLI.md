@@ -206,7 +206,9 @@ notice text.
 | `--upstream` | `https://registry.npmjs.org` | Upstream npm registry URL |
 | `--data-dir` | `~/.douse` | Content-addressed store and audit directory |
 | `--profile` | `balanced` | Policy guardrail profile (`balanced`, `strict`, `audit-only`) |
-| `--policy` | `""` | Path to a JSON policy file (see [CONFIGURATION.md](CONFIGURATION.md)) |
+| `--policy` | `""` | Path to a JSON policy file (see [CONFIGURATION.md](CONFIGURATION.md)). Its path and SHA-256 are printed at startup and recorded in the JSON `run_summary` |
+| `--policy-ref` | `""` (off) | Git revision to read the `--policy` file from instead of the working tree, such as a commit of a central policy repository, read once at startup. The path names the file in the repository that holds it; a revision without the file, or with a symlink or a file over 4 MiB in its place, stops the command. See [Pinning the policy file](CONFIGURATION.md#pinning-the-policy-file) |
+| `--policy-sha256` | `""` (off) | SHA-256 the `--policy` file must have, as 64 hexadecimal digits. A file with another digest, read from disk or from `--policy-ref`, stops the command before it is parsed |
 | `--allow-young-platform-binary` | `false` | Allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in `balanced` mode |
 | `--ignore-scripts` | `true` | Inject `NPM_CONFIG_IGNORE_SCRIPTS=true` into the wrapped command |
 | `--fail-on-quarantine` | `true` | Exit `1` if any package is quarantined during the run, even if the wrapped command exits `0` |
@@ -292,7 +294,9 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 | `--offline` | `false` | Inspect lockfile metadata only without downloading tarballs |
 | `--profile` | `balanced` | Guardrail profile (`balanced`, `strict`, `audit-only`) |
 | `--compare-profile` | `""` | Optional second profile to dry-run for impact comparison (`balanced`, `strict`, `audit-only`) without extra downloads |
-| `--policy` | `""` | Optional JSON policy file path |
+| `--policy` | `""` | Optional JSON policy file path. The report names it with its SHA-256 (`policy` in JSON) |
+| `--policy-ref` | `""` (off) | Git revision to read the `--policy` file from instead of the working tree, such as the `--base` ref or a commit of a central policy repository, so that the change under review cannot loosen the policy it is checked with. A revision without the file exits `2`. See [Pinning the policy file](CONFIGURATION.md#pinning-the-policy-file) |
+| `--policy-sha256` | `""` (off) | SHA-256 the `--policy` file must have, as 64 hexadecimal digits. A file with another digest, read from disk or from `--policy-ref`, exits `2` before it is parsed |
 | `--allow-young-platform-binary` | `false` | Allow same-path platform-binary recompiles younger than 72h in `balanced` mode |
 | `--flow-diff` | `""` | Override flow-diff mode (`off`, `shadow`, `warn`, `enforce`) |
 | `--registry` | `https://registry.npmjs.org` | Upstream registry URL for tarball fetches and host allowlist |
