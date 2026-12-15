@@ -143,7 +143,7 @@ douse lockdiff --base origin/main --compare-profile strict
 douse replay
 ```
 
-> **Package-manager coverage & bypass caveats:** Live CI tests exercise `npm` 11.x (Node 24) through `douse run`, and release validation also covers `npx`. `douse run` only sets `NPM_CONFIG_*` variables, which pnpm 11 and later and Yarn 2 and later ignore, so point those at `douse start` instead; pnpm and Yarn setups are not covered by tests. `douse lockdiff` and `douse scan` currently parse npm `package-lock.json` (v1/v2/v3). Scoped `.npmrc` registry overrides (reported by `douse doctor`), direct `git+`/`https://` tarball URLs (flagged by `douse lockdiff`), and packages installed from a pre-populated package-manager cache bypass a registry proxy; the `douse run` coverage line counts the last as `unobserved` (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
+> **Package-manager coverage & bypass caveats:** Live CI tests exercise `npm` 11.x (Node 24) through `douse run`, and release validation also covers `npx`. `douse run` also routes `pnpm` (`NPM_CONFIG_*` and `PNPM_CONFIG_*`), while Yarn 2 and later and Bun need `douse start` (`registry=http://127.0.0.1:4873/`); [docs/PACKAGE_MANAGERS.md](docs/PACKAGE_MANAGERS.md) lists what is tested for each package manager. `douse lockdiff`, `douse scan` and `douse explain` parse npm `package-lock.json` (v1/v2/v3) and `pnpm-lock.yaml` (`lockfileVersion: '9.0'`). Scoped `.npmrc` registry overrides (reported by `douse doctor`), direct `git+`/`https://` tarball URLs (flagged by `douse lockdiff`), and packages satisfied from a pre-populated package-manager cache or existing `node_modules` bypass a registry proxy; the `douse run` coverage line counts the last as `unobserved` (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
 
 ### Common developer workflows
 
@@ -258,6 +258,7 @@ Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model,
 |---|---|
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Fresh `AnalyzerVersion = 21` evaluation, five generated charts, methodology, and raw measurements |
 | [docs/CLI.md](docs/CLI.md) | Complete CLI subcommand, flag, default, and exit-code reference |
+| [docs/PACKAGE_MANAGERS.md](docs/PACKAGE_MANAGERS.md) | Support matrix for npm, npx, pnpm, Yarn and Bun: tested installs, routing, and native lockfile review |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Guardrail profiles, JSON policy schema, memory limits, storage, and webhooks |
 | [docs/COMPARISON.md](docs/COMPARISON.md) | Dated, sourced comparison against Socket, Aikido, GuardDog, OSV-Scanner, Endor Labs, and npm/pnpm |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Streaming archive pipeline, trust bootstrap, decision state machine, and scaling path |

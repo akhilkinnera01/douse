@@ -25,7 +25,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	baseRef := fs.String("base", "", "git ref for the base lockfile (e.g. origin/main or HEAD~1)")
 	headRef := fs.String("head", "", "optional git ref for the head lockfile (defaults to working tree; requires --base)")
-	lockfilePath := fs.String("lockfile", "package-lock.json", "lockfile path to compare when using --base")
+	lockfilePath := fs.String("lockfile", "", "lockfile path to compare when using --base (default package-lock.json, or pnpm-lock.yaml when only that exists)")
 	offline := fs.Bool("offline", false, "check lockfile metadata only without fetching tarballs")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	compareProfile := fs.String("compare-profile", "", "optional second policy profile to dry-run for impact comparison (balanced|strict|audit-only)")
@@ -53,7 +53,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return operationalExitError(err)
 	}
-	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
+	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
 
 	outFormats := 0
 	if *jsonOut {
@@ -84,6 +84,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	var (
 		baseRaw, headRaw     []byte
 		baseLabel, headLabel string
+		baseName, headName   string
 		// approvalsDir is in the git repository that project approvals
 		// are read from: the lockfile's, or the current directory's.
 		approvalsDir = "."
@@ -100,8 +101,9 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 			targetLockfile = strings.TrimSpace(pos[0])
 		}
 		if targetLockfile == "" {
-			targetLockfile = "package-lock.json"
+			targetLockfile = defaultProjectLockfile(".")
 		}
+		baseName, headName = targetLockfile, targetLockfile
 		baseRaw, headRaw, baseLabel, headLabel, err = loadGitLockfiles(targetLockfile, strings.TrimSpace(*baseRef), strings.TrimSpace(*headRef))
 		if err != nil {
 			return operationalExitError(err)
@@ -115,6 +117,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 			return operationalExitError(errors.New(lockdiffUsage))
 		}
 		baseLabel, headLabel = pos[0], pos[1]
+		baseName, headName = pos[0], pos[1]
 		baseRaw, err = os.ReadFile(pos[0])
 		if err != nil {
 			return operationalExitError(fmt.Errorf("read base lockfile %s: %w", pos[0], err))
@@ -125,11 +128,11 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	baseLF, err := lockdiff.ParseLockfile(baseRaw)
+	baseLF, err := lockdiff.ParseNamedLockfile(baseName, baseRaw)
 	if err != nil {
 		return operationalExitError(fmt.Errorf("base lockfile %s: %w", baseLabel, err))
 	}
-	headLF, err := lockdiff.ParseLockfile(headRaw)
+	headLF, err := lockdiff.ParseNamedLockfile(headName, headRaw)
 	if err != nil {
 		return operationalExitError(fmt.Errorf("head lockfile %s: %w", headLabel, err))
 	}
@@ -410,4 +413,19 @@ func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 			fmt.Fprintf(w, "  Newly allowed: %d\n", len(cmp.NewlyAllowed))
 		}
 	}
+}
+
+// defaultProjectLockfile returns the lockfile Douse reviews in dir when none
+// is named: package-lock.json, or pnpm-lock.yaml when the project has a pnpm
+// lockfile and no npm lockfile.
+func defaultProjectLockfile(dir string) string {
+	npmLock := filepath.Join(dir, "package-lock.json")
+	if _, err := os.Stat(npmLock); err == nil {
+		return npmLock
+	}
+	pnpmLock := filepath.Join(dir, "pnpm-lock.yaml")
+	if _, err := os.Stat(pnpmLock); err == nil {
+		return pnpmLock
+	}
+	return npmLock
 }

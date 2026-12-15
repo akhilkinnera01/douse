@@ -1,5 +1,6 @@
-// Package lockdiff diffs two npm package-lock.json files (v1, v2, or v3) across
-// the full transitive dependency graph, flagging integrity mutations,
+// Package lockdiff diffs two lockfiles (npm package-lock.json v1, v2 or v3, or
+// pnpm pnpm-lock.yaml with lockfileVersion '9.0') across the full transitive
+// dependency graph, flagging integrity mutations,
 // non-registry resolved URLs, newly added install scripts, and (in online mode)
 // full capability-delta, MCP, and flow-diff policy escalations with shared
 // proxy manifest-identity verification, SSRF egress protection, and global
@@ -272,12 +273,15 @@ type Entry struct {
 }
 
 // Lockfile holds the normalized entries and dependency graph parsed from a
-// package-lock.json file.
+// package-lock.json or pnpm-lock.yaml file.
 type Lockfile struct {
 	Name            string
 	LockfileVersion int
-	Entries         []Entry
-	Graph           *Graph
+	// Format is the package manager that wrote the lockfile. An empty value
+	// means npm, for lockfiles parsed directly with ParseLockfile.
+	Format  LockfileFormat
+	Entries []Entry
+	Graph   *Graph
 }
 
 // Change describes a single transitive package delta between base and head.
@@ -295,6 +299,11 @@ type Change struct {
 	MissingIntegrity   bool       `json:"missing_integrity,omitempty"`
 	Dev                bool       `json:"dev,omitempty"`
 	Optional           bool       `json:"optional,omitempty"`
+
+	// installScriptsUnrecorded marks a change whose head lockfile does not
+	// record install scripts (pnpm 9 and later dropped requiresBuild), so
+	// online evaluation derives InstallScriptAdded from the tarballs.
+	installScriptsUnrecorded bool
 }
 
 // Options configures lockfile diff evaluation.
@@ -709,6 +718,8 @@ func packageNameFromLockPath(pathKey string) string {
 // with the number of packages removed in head.
 func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts []string) ([]Change, int) {
 	allowedHosts := buildAllowedHosts(registryURL, extraAllowedHosts)
+	baseResolved := comparableResolver(base.Format, registryURL)
+	headResolved := comparableResolver(head.Format, registryURL)
 
 	baseByPkg := make(map[string][]Entry)
 	for _, e := range base.Entries {
@@ -737,7 +748,7 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 		for i := range baseList {
 			be := &baseList[i]
 			if be.Version == he.Version {
-				if be.SHA512 == he.SHA512 && be.Integrity == he.Integrity && be.Resolved == he.Resolved {
+				if be.SHA512 == he.SHA512 && be.Integrity == he.Integrity && baseResolved(*be) == headResolved(he) {
 					exactMatch = true
 					break
 				}
@@ -821,7 +832,34 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 		}
 		return strings.Compare(string(a.Kind), string(b.Kind))
 	})
+	if head.Format == FormatPNPM {
+		for i := range changes {
+			changes[i].installScriptsUnrecorded = true
+		}
+	}
 	return changes, removed
+}
+
+// comparableResolver returns the function that gives an entry's download
+// location for deciding whether a base and a head entry are the same
+// artifact. pnpm records only the integrity for packages from the registry,
+// so such entries stand for the standard tarball URL on the configured
+// registry. That lets an npm lockfile be compared with a pnpm lockfile, while
+// a pnpm entry that moves to an explicit tarball elsewhere still differs.
+func comparableResolver(format LockfileFormat, registryURL string) func(Entry) string {
+	if format != FormatPNPM {
+		return func(e Entry) string { return e.Resolved }
+	}
+	if strings.TrimSpace(registryURL) == "" {
+		registryURL = defaultRegistryURL
+	}
+	regURL, err := url.Parse(registryURL)
+	return func(e Entry) string {
+		if e.Resolved != "" || err != nil {
+			return e.Resolved
+		}
+		return resolveTarballURL("", regURL, e.Package, e.Version)
+	}
 }
 
 func pickClosestBaseline(baseList []Entry, targetVer string) Entry {
@@ -1289,6 +1327,11 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		}
 	}
 
+	if c.installScriptsUnrecorded {
+		deriveInstallScriptAdded(&c, prevFP, &nextFP, baselineSource)
+		lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(c, opts.Profile)
+	}
+
 	delta := proxy.ComputeFullDelta(prevFP, &nextFP)
 	// Populate release publication timestamps from the registry packument when
 	// evaluating a platform-binary recompile so online lockdiff enforces the
@@ -1378,6 +1421,39 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 	return item
 }
 
+// deriveInstallScriptAdded sets InstallScriptAdded for a lockfile that does
+// not record install scripts, using the same rules npm's hasInstallScript
+// flag gets: an upgrade or downgrade adds one when the base tarball had none;
+// an added package adds one unless its aged registry predecessor already had
+// scripts. A same-version integrity mutation is quarantined on its own.
+func deriveInstallScriptAdded(c *Change, prevFP, nextFP *model.Fingerprint, baselineSource string) {
+	if c.Kind == ChangeIntegrityMutation || !hasInstallScript(nextFP) {
+		c.InstallScriptAdded = false
+		return
+	}
+	switch {
+	case c.Kind == ChangeAdded && baselineSource == "registry_aged_predecessor" && prevFP != nil:
+		c.InstallScriptAdded = len(prevFP.Scripts) == 0
+	case c.Kind == ChangeAdded:
+		c.InstallScriptAdded = true
+	default:
+		c.InstallScriptAdded = prevFP == nil || !hasInstallScript(prevFP)
+	}
+}
+
+// hasInstallScript mirrors npm's hasInstallScript lockfile flag.
+func hasInstallScript(fp *model.Fingerprint) bool {
+	if fp == nil {
+		return false
+	}
+	for _, name := range []string{"preinstall", "install", "postinstall"} {
+		if strings.TrimSpace(fp.Scripts[name]) != "" {
+			return true
+		}
+	}
+	return fp.HasBindingGyp
+}
+
 func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bool, reasons []string) {
 	if c.Kind == ChangeIntegrityMutation {
 		quarantine = true
@@ -1393,7 +1469,11 @@ func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bo
 		} else {
 			warn = true
 		}
-		reasons = append(reasons, "lockfile metadata indicates newly introduced install script (hasInstallScript=true)")
+		if c.installScriptsUnrecorded {
+			reasons = append(reasons, "package tarball introduces an install script (preinstall, install, postinstall or binding.gyp); the lockfile does not record install scripts")
+		} else {
+			reasons = append(reasons, "lockfile metadata indicates newly introduced install script (hasInstallScript=true)")
+		}
 	}
 	if c.MissingIntegrity {
 		if prof == policy.ProfileStrict {

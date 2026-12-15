@@ -16,7 +16,7 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 | `1` | Security finding: one or more packages were quarantined, matched a malware advisory, or failed policy |
 | `2` | Operational error: invalid flags, missing lockfile, Git failure, network/OSV outage under fail-closed mode, or corrupted store |
 
-**`douse run`** wraps a child command (usually `npm` or `npx`; see [package managers](#douse-run)):
+**`douse run`** wraps a child command (`npm`, `pnpm`, `yarn`, `npx`; see [PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) for what is tested with each):
 - If the wrapped command exits non-zero, `douse run` propagates that child exit code (so an `npm` network/script/syntax failure returns whatever non-zero code `npm` returned).
 - If the wrapped command exits `0` and `--fail-on-quarantine=true` (the default) with one or more still-unresolved quarantined packages, `douse run` exits `1` (for example, after `npm` skips a quarantined optional dependency).
 - If the wrapped command exits `0` and one or more requested artifacts still have unresolved inspection refusals (such as persistent HTTP `502`/`503` upstream, OSV fail-closed, budget, or delivery failures that did not recover on retry), `douse run` exits `2`.
@@ -71,20 +71,20 @@ effort (events dropped from a full queue stay in `audit.jsonl`).
 
 ### `douse run`
 
-Runs a package-manager command (tested with `npm` and `npx`) through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY`, an empty npm cache of its own in `NPM_CONFIG_CACHE`, and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
+Runs a package-manager command (`npm`, `npx`, `pnpm`, `pnpx`, or Yarn 1; see [PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) for what is tested with each) through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` (plus `PNPM_CONFIG_REGISTRY` for pnpm), an empty npm cache of its own in `NPM_CONFIG_CACHE`, and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true` (`PNPM_CONFIG_IGNORE_SCRIPTS=true` for pnpm), emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
 
 ```bash
 douse run [flags] -- <command> [args...]
 ```
 
-**Package managers.** `douse run` routes a command only by setting
-`NPM_CONFIG_*` environment variables. npm and npx read them, and Douse
-validates their effective configuration before the run (below). pnpm 10 and
-Yarn 1 also read `npm_config_*` variables, but they are not covered by tests
-and are not validated. pnpm 11 and later and Yarn 2 and later ignore these
-variables, so `douse run` does not route their installs at all, and the run
-summary reports that Douse inspected no downloads. Point those package managers
-at `douse start` with their own registry setting instead (see
+**Package managers.** `douse run` routes npm, npx and Yarn 1 through
+`NPM_CONFIG_*` environment variables, and pnpm/pnpx through both `NPM_CONFIG_*`
+and `PNPM_CONFIG_*` (which pnpm 11 and later read). Douse validates effective
+registry configuration before starting npm, npx, pnpm or pnpx (below). Yarn 2
+and later ignore `NPM_CONFIG_*` and `.npmrc`, so `douse run` does not route
+their installs at all; point Yarn 2 and later (and Bun) at `douse start` with
+their own registry setting instead (see
+[PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) and
 [CONFIGURATION.md](CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
 
 **Public npm scope & pre-run validation (v1.2.0).** For wrapped `npm` and `npx`
@@ -127,12 +127,21 @@ up `douse run`, so cache the Douse data directory instead. A `cache=` setting
 in `.npmrc` files has no effect under `douse run`, because npm ranks the
 environment above them.
 
-**pnpm and Yarn.** `douse run` does not empty the stores and caches of pnpm and
-Yarn, which take the packages they already have from them without asking
-Douse. Yarn 2 and later read neither `NPM_CONFIG_REGISTRY` nor `.npmrc`, so
-`douse run` does not route them through Douse at all. When the command makes no
-registry request through Douse, the run summary says that Douse checked no
-package on that run.
+**pnpm and Yarn.** For wrapped `pnpm` and `pnpx` commands, `douse run` also sets
+`PNPM_CONFIG_REGISTRY` (and `PNPM_CONFIG_IGNORE_SCRIPTS=true` by default),
+which pnpm 11 and later read instead of the `npm_config_*` variables. Before
+starting pnpm it exits `2` if `--upstream` is not the public registry, if an
+argument before `--` sets pnpm's registry (`--registry`, abbreviations from
+`--reg`, `-registry`, `---registry`, or `--config.registry`), if
+`pnpm config get registry` does not return the registry Douse sets in the
+environment, or if the project's default registry (`.npmrc`, environment, or
+`pnpm-workspace.yaml`) is not `https://registry.npmjs.org`. `-C` and `--dir`
+select the directory pnpm's configuration is read from. `douse run` does not
+empty the stores and caches of pnpm and Yarn, which take the packages they
+already have from them without asking Douse. Yarn 2 and later read neither
+`NPM_CONFIG_REGISTRY` nor `.npmrc`, so `douse run` does not route them through
+Douse at all. When the command makes no registry request through Douse, the run
+summary says that Douse checked no package on that run.
 
 **npm lockfiles.** After npm exits, Douse checks `npm-shrinkwrap.json`,
 `package-lock.json`, and `node_modules/.package-lock.json` in npm's resolved
@@ -314,18 +323,18 @@ Douse refuses requests that a web page could make. Package managers send neither
 
 ### `douse lockdiff`
 
-Diffs two npm `package-lock.json` files (v1, v2, or v3), either directly by path or across Git refs, to review every added, updated, or mutated transitive dependency in pull requests.
+Diffs two npm `package-lock.json` files (v1, v2, or v3) or two `pnpm-lock.yaml` files (`lockfileVersion: '9.0'`, as written by pnpm 9 to 12), either directly by path or across Git refs, to review every added, updated, or mutated transitive dependency in pull requests. The parser is chosen by file name (any other name is detected from its content); `yarn.lock`, `bun.lock`, and pnpm 8 or pnpm 13 lockfiles exit `2` with an error. pnpm lockfiles do not record install scripts, so an added install script is found only in online mode, from the tarball.
 
 ```bash
 douse lockdiff <base-lockfile> <head-lockfile> [flags]
-douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json] [flags]
+douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json|pnpm-lock.yaml] [flags]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `--base` | `""` | Git ref for the base lockfile (e.g., `origin/main` or `HEAD~1`) |
 | `--head` | `""` | Optional Git ref for the head lockfile (defaults to working tree; requires `--base`) |
-| `--lockfile` | `package-lock.json` | Lockfile path when using `--base` |
+| `--lockfile` | `package-lock.json` | Lockfile path when using `--base`; defaults to `pnpm-lock.yaml` when the directory has no `package-lock.json` but has a pnpm lockfile |
 | `--offline` | `false` | Inspect lockfile metadata only without downloading tarballs. The policy blocklist still applies, since it names releases by name and version |
 | `--profile` | `balanced` | Guardrail profile (`balanced`, `strict`, `audit-only`) |
 | `--compare-profile` | `""` | Optional second profile to dry-run for impact comparison (`balanced`, `strict`, `audit-only`) without extra downloads. The preview shows what the same check would decide with `--profile` set to that profile: the `--policy` file still applies |
@@ -355,7 +364,7 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 
 ### `douse scan`
 
-Monitors an existing `package-lock.json` against OSV batch advisories (`MAL-*` malware and optional CVEs) and local durable malware/quarantine records. Designed for scheduled CI monitoring (see [CI_RECIPES.md](CI_RECIPES.md)).
+Monitors an existing `package-lock.json` or `pnpm-lock.yaml` against OSV batch advisories (`MAL-*` malware and optional CVEs) and local durable malware/quarantine records. Designed for scheduled CI monitoring (see [CI_RECIPES.md](CI_RECIPES.md)).
 
 ```bash
 douse scan [flags]
@@ -363,7 +372,7 @@ douse scan [flags]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--lockfile` | `package-lock.json` | Path to `package-lock.json` |
+| `--lockfile` | `package-lock.json` | Path to `package-lock.json` or `pnpm-lock.yaml`; defaults to `pnpm-lock.yaml` when there is no `package-lock.json` but there is a pnpm lockfile |
 | `--osv` | `true` | Query OSV `/v1/querybatch` for newly disclosed malware (`MAL-*`) and vulnerabilities |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL |
 | `--osv-timeout` | `15s` | Per-request timeout for OSV batch and hydration queries |
@@ -389,7 +398,7 @@ douse explain <review-id> [flags]
 | Flag | Default | Description |
 |---|---|---|
 | `--last` | `false` | Explain the most recent quarantined or warned decision(s) |
-| `--lockfile` | `package-lock.json` | Optional `package-lock.json` for dependency-path and workspace attribution |
+| `--lockfile` | `package-lock.json` | Optional `package-lock.json` or `pnpm-lock.yaml` for dependency-path and workspace attribution; defaults to `pnpm-lock.yaml` when there is no `package-lock.json` but there is a pnpm lockfile |
 | `--data-dir` | `~/.douse` | CAS data directory |
 | `--json` | `false` | Emit structured JSON |
 

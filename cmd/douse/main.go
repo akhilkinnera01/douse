@@ -167,9 +167,9 @@ Usage:
   douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] [--approvals-ref origin/main] [--approvals douse-approvals.json] -- <cmd> [args...]
   douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]
-  douse scan [--lockfile package-lock.json] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]
-  douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json] [--json] [--data-dir ~/.douse]
+  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]
+  douse scan [--lockfile package-lock.json|pnpm-lock.yaml] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]
+  douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json|pnpm-lock.yaml] [--json] [--data-dir ~/.douse]
   douse doctor [--data-dir ~/.douse] [--osv=true] [--json]
   douse seed --lockfile package-lock.json [--data-dir ~/.douse] [--json]
   douse approve (<pkg>@<ver> | <review-id>) [--sha512 <hex>] [--ttl 24h] [--by user] [--reason "..."] [--data-dir ~/.douse]
@@ -598,6 +598,9 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		// while that request is still in flight and cancel it mid-proxy.
 		env = setNPMConfigEnvVar(env, "NPM_CONFIG_UPDATE_NOTIFIER", "false")
 	}
+	if runPlan.isPnpm {
+		env = setPnpmRunEnv(env, proxyURL, *ignoreScripts)
+	}
 	cmd.Env = env
 
 	var beforeLocks map[string]bool
@@ -810,11 +813,11 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		return
 	}
 
-	lockPath := "package-lock.json"
+	lockRoot := "."
 	if strings.TrimSpace(ctx.LockRoot) != "" {
-		lockPath = filepath.Join(ctx.LockRoot, "package-lock.json")
+		lockRoot = ctx.LockRoot
 	}
-	var lfGraph = loadOptionalLockfileGraph(lockPath)
+	var lfGraph = loadOptionalLockfileGraph(defaultProjectLockfile(lockRoot))
 
 	quarCount := max(summary.UnresolvedQuarantines, len(summary.Quarantined))
 	if hasQuarantines {
