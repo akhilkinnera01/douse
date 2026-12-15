@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to Douse. Whether you are reporting a false-positive quarantine on a real npm package, closing an evasion shape, improving documentation, or proposing a new feature, clear and reproducible contributions are welcome.
 
+Everyone taking part in the project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Design Principles
 
 Keep these core constraints in mind when changing code:
@@ -38,12 +40,12 @@ go vet ./...
 
 ### Fuzzing & Security Linters
 
-CI runs `staticcheck`, `govulncheck`, race tests, and native Go fuzz smoke targets across the lexer, tarball inspector, packument rewriter, streaming packument metadata decoder, and capability analyzer. When modifying parsers or security boundaries, run the matching fuzz target locally:
+CI runs `staticcheck`, `govulncheck`, race tests, and native Go fuzz smoke targets across the lexer, tarball inspector, packument rewriter, streaming packument metadata decoder, capability analyzer, flow summarizer, and MCP artifact diff. When modifying parsers or security boundaries, run the matching fuzz target locally:
 
 ```bash
 go test -run='^$' -fuzz=FuzzDecodePackumentSecurityMeta -fuzztime=30s ./internal/proxy
 go test -run='^$' -fuzz=FuzzPackumentRewrite -fuzztime=30s ./internal/proxy
-go test -run='^$' -fuzz=FuzzInspectTarball -fuzztime=30s ./internal/tarball
+go test -run='^$' -fuzz=FuzzInspectBytes -fuzztime=30s ./internal/tarball
 ```
 
 ## Reporting False Positives
@@ -52,7 +54,7 @@ Real-world compatibility is critical for an install-time security gate. If Douse
 
 - The package name and version (`pkg@ver`) and its predecessor version
 - Output of `douse explain <pkg>@<ver>`
-- Your `douse version` and active `--profile` / `--policy`
+- Your `douse version` (or the commit you built from) and active `--profile` / `--policy`
 
 ## Pull Request Process
 
