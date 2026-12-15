@@ -241,6 +241,26 @@ function Confirm-Signature([string]$ReleaseUrl, [string]$ChecksumFile, [string]$
     Write-Host 'Verified the cosign signature on checksums.txt.'
 }
 
+# Get-Sha256Hex hashes a file through .NET directly instead of Get-FileHash so
+# Windows PowerShell 5.1 does not depend on module auto-loading when launched
+# from PowerShell 7 with an inherited PSModulePath.
+function Get-Sha256Hex([string]$File) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($File)
+        try {
+            $hash = $sha.ComputeHash($stream)
+        }
+        finally {
+            $stream.Dispose()
+        }
+    }
+    finally {
+        $sha.Dispose()
+    }
+    return ([BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+}
+
 function Confirm-Checksum([string]$ChecksumFile, [string]$File, [string]$Name) {
     $entries = @(Get-Content -LiteralPath $ChecksumFile | ForEach-Object {
             $fields = @($_.Trim() -split '\s+')
@@ -252,7 +272,7 @@ function Confirm-Checksum([string]$ChecksumFile, [string]$File, [string]$Name) {
         Fail "checksums.txt for $script:Tag has no single SHA-256 entry for $Name"
     }
     $expected = $entries[0]
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash.ToLowerInvariant()
+    $actual = Get-Sha256Hex $File
     if ($actual -ne $expected) {
         Fail "checksum mismatch for ${Name}: checksums.txt lists $expected but the download hashes to $actual. Nothing was installed"
     }
@@ -496,7 +516,8 @@ function Install-Douse {
         }
         Confirm-Checksum $checksums $archivePath $archive
         $extractDir = Join-Path $work 'extract'
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $extractDir)
         $extracted = Join-Path $extractDir 'douse.exe'
         if (-not (Test-Path -LiteralPath $extracted -PathType Leaf)) {
             Fail "$archive does not contain douse.exe"

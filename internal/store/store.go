@@ -1443,6 +1443,12 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 			s.auditHeadStamp = fileStatStamp{}
 			return fmt.Errorf("store: open audit log: %w", openErr)
 		}
+		closed := false
+		defer func() {
+			if !closed {
+				_ = f.Close()
+			}
+		}()
 		statBefore, statBeforeErr := f.Stat()
 		_, writeErr := f.Write(buf.Bytes())
 		var syncErr error
@@ -1464,6 +1470,7 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 			}
 		}
 		statAfter, statAfterErr := f.Stat()
+		closed = true
 		closeErr := f.Close()
 		if writeErr != nil {
 			s.auditHeadKnown = false
