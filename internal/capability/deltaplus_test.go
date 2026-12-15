@@ -414,3 +414,65 @@ func TestBenignBase64ByteArrayHelper_NoFalsePositiveAndAdversarialStillCaught(t 
 		})
 	}
 }
+
+func TestUTF16SurrogatePairPolyfill_NoFalsePositiveAndAdversarialStillCaught(t *testing.T) {
+	benignCases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "esutils_fromCodePoint_polyfill",
+			src: `function fromCodePoint(cp) {
+  if (cp <= 0xFFFF) { return String.fromCharCode(cp); }
+  var cu1 = String.fromCharCode(Math.floor((cp - 0x10000) / 0x400) + 0xD800);
+  var cu2 = String.fromCharCode(((cp - 0x10000) % 0x400) + 0xDC00);
+  return cu1 + cu2;
+}`,
+		},
+		{
+			name: "bitshift_surrogate_pair_polyfill",
+			src: `function toUTF16(cp) {
+  if (cp < 0x10000) return String.fromCharCode(cp);
+  return String.fromCharCode(((cp - 0x10000) >> 10) + 0xD800, ((cp - 0x10000) & 0x3FF) + 0xDC00);
+}`,
+		},
+	}
+	for _, tc := range benignCases {
+		t.Run("benign/"+tc.name, func(t *testing.T) {
+			_, caps, ev := capability.AnalyzeSource("code.js", []byte(tc.src))
+			if caps.HasAny(model.CapDynamicReflection | model.CapObfuscation) {
+				t.Fatalf("benign UTF-16 polyfill %q triggered %s (evidence=%+v)", tc.name, caps, ev)
+			}
+		})
+	}
+
+	adversarialCases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "surrogate_constants_inside_map_decoder",
+			src:  `const s = arr.map((cp) => { if (cp <= 0xFFFF) return ""; return String.fromCharCode(((cp - 0x10000) >> 10) + 0xD800); }).join("");`,
+		},
+		{
+			name: "surrogate_without_bmp_guard",
+			src:  `function dec(cp) { return String.fromCharCode(Math.floor((cp - 0x10000) / 0x400) + 0xD800); }`,
+		},
+		{
+			name: "surrogate_with_xor_operator",
+			src:  `function dec(cp) { if (cp <= 0xFFFF) return ""; return String.fromCharCode(((cp - 0x10000) >> 10) ^ 0xD800); }`,
+		},
+		{
+			name: "surrogate_without_shift_or_div",
+			src:  `function dec(cp) { if (cp <= 0xFFFF) return ""; return String.fromCharCode((cp - 0x10000) + 0xD800); }`,
+		},
+	}
+	for _, tc := range adversarialCases {
+		t.Run("adversarial/"+tc.name, func(t *testing.T) {
+			_, caps, _ := capability.AnalyzeSource("evil.js", []byte(tc.src))
+			if !caps.Has(model.CapDynamicReflection | model.CapObfuscation) {
+				t.Fatalf("adversarial case %q must still emit DYNAMIC_REFLECTION|OBFUSCATION, got %s", tc.name, caps)
+			}
+		})
+	}
+}

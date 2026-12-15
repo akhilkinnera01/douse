@@ -429,6 +429,9 @@ func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
 				}
 				// Arithmetic or bitwise cipher expression: `c ^ k`, `n - 1`, `b + 3`
 				if len(arg.tokens) >= 3 {
+					if s.isUTF16SurrogateCharCodeArg(idx, arg.tokens) {
+						continue
+					}
 					s.spend(len(arg.tokens))
 					for _, t := range arg.tokens {
 						if t.Kind == lexer.TokenPunct && (t.Value == "^" || t.Value == "-" || t.Value == "+" || t.Value == "|" || t.Value == "&" || t.Value == ">>" || t.Value == "<<" || t.Value == ">>>") {
@@ -696,6 +699,134 @@ func (s *fileScan) matchesReturnBtoa(pos int, lhs string) bool {
 		cur += 7
 	}
 	return cur >= len(tokens) || tokens[cur].Kind == lexer.TokenEOF || tokens[cur].Value == ";" || tokens[cur].Value == "}"
+}
+
+// isUTF16SurrogateCharCodeArg reports whether an argument to String.fromCharCode
+// is the standard ECMA-262 UTF-16 surrogate-pair conversion formula
+// (e.g. `Math.floor((cp - 0x10000) / 0x400) + 0xD800` or
+// `((cp - 0x10000) % 0x400) + 0xDC00`, or the `>> 10` / `& 0x3FF` equivalents)
+// guarded by a BMP range check (`<= 0xFFFF` / `< 0x10000`) in the same function.
+// Note that the `.map`/`.reduce` callback check still runs after this so array
+// cipher decoders cannot abuse these constants.
+func (s *fileScan) isUTF16SurrogateCharCodeArg(idx int, argTokens []lexer.Token) bool {
+	tokens := s.tokens
+	if idx < 2 || tokens[idx].Value != "fromCharCode" || tokens[idx-1].Value != "." ||
+		tokens[idx-2].Kind != lexer.TokenIdent || tokens[idx-2].Value != "String" {
+		return false
+	}
+	if !isUTF16SurrogatePairExpr(argTokens) {
+		return false
+	}
+	return hasUTF16BMPGuardBefore(tokens, idx)
+}
+
+func isUTF16SurrogatePairExpr(argTokens []lexer.Token) bool {
+	var (
+		hasPlaneOffset bool
+		hasHighBase    bool
+		hasLowBase     bool
+		hasHighScale   bool
+		hasLowMask     bool
+		cpIdent        string
+	)
+	for i, tok := range argTokens {
+		switch tok.Kind {
+		case lexer.TokenNumber:
+			switch {
+			case isHexOrDec(tok.Value, "0x10000", "65536"):
+				hasPlaneOffset = true
+			case isHexOrDec(tok.Value, "0xd800", "55296"):
+				hasHighBase = true
+			case isHexOrDec(tok.Value, "0xdc00", "56320"):
+				hasLowBase = true
+			case isHexOrDec(tok.Value, "0x400", "1024"):
+				if i > 0 && argTokens[i-1].Kind == lexer.TokenPunct {
+					if argTokens[i-1].Value == "/" {
+						hasHighScale = true
+					} else if argTokens[i-1].Value == "%" {
+						hasLowMask = true
+					}
+				}
+			case tok.Value == "10":
+				if i > 0 && argTokens[i-1].Kind == lexer.TokenPunct && (argTokens[i-1].Value == ">>" || argTokens[i-1].Value == ">>>") {
+					hasHighScale = true
+				}
+			case isHexOrDec(tok.Value, "0x3ff", "1023"):
+				if i > 0 && argTokens[i-1].Kind == lexer.TokenPunct && argTokens[i-1].Value == "&" {
+					hasLowMask = true
+				}
+			default:
+				return false
+			}
+		case lexer.TokenIdent:
+			if isSensitiveSpreadIdent(tok.Value) {
+				return false
+			}
+			if tok.Value == "Math" || tok.Value == "floor" {
+				continue
+			}
+			if cpIdent == "" {
+				cpIdent = tok.Value
+			} else if cpIdent != tok.Value {
+				return false
+			}
+		case lexer.TokenPunct:
+			switch tok.Value {
+			case "(", ")", ".", "-", "+", "/", "%", ">>", ">>>", "&", "|":
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	if !hasPlaneOffset || cpIdent == "" {
+		return false
+	}
+	return (hasHighBase && hasHighScale) || (hasLowBase && hasLowMask)
+}
+
+func hasUTF16BMPGuardBefore(tokens []lexer.Token, idx int) bool {
+	limit := idx - 64
+	if limit < 0 {
+		limit = 0
+	}
+	foundGuard := false
+	for j := idx - 1; j > limit; j-- {
+		tok := tokens[j]
+		if tok.Kind == lexer.TokenIdent && (tok.Value == "map" || tok.Value == "reduce") &&
+			j > 0 && tokens[j-1].Value == "." &&
+			j+1 < len(tokens) && tokens[j+1].Value == "(" {
+			return false
+		}
+		if tok.Kind == lexer.TokenKeyword && tok.Value == "function" {
+			// Reject anonymous callbacks passed directly to .map(function(...) { ... }).
+			if j >= 3 && tokens[j-1].Value == "(" &&
+				(tokens[j-2].Value == "map" || tokens[j-2].Value == "reduce") &&
+				tokens[j-3].Value == "." {
+				return false
+			}
+			return foundGuard
+		}
+		if tok.Kind != lexer.TokenNumber {
+			continue
+		}
+		prev := tokens[j-1]
+		if prev.Kind != lexer.TokenPunct {
+			continue
+		}
+		if isHexOrDec(tok.Value, "0xffff", "65535") && (prev.Value == "<=" || prev.Value == ">") {
+			foundGuard = true
+		}
+		if isHexOrDec(tok.Value, "0x10000", "65536") && (prev.Value == "<" || prev.Value == ">=") {
+			foundGuard = true
+		}
+	}
+	return foundGuard
+}
+
+func isHexOrDec(val, hexLower, dec string) bool {
+	return val == dec || strings.EqualFold(val, hexLower)
 }
 
 // decodeStaticEncodedLiteral attempts bounded decoding of a static base64/hex

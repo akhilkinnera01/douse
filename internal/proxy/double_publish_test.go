@@ -1073,17 +1073,17 @@ func TestStoredFingerprintWithoutPublishTimeTakesItFromThePackument(t *testing.T
 	}
 }
 
-// TestAgedClosePredecessorsAnchorAgainstEachOther reproduces the esutils@2.0.3
-// history (#165): 1.1.6 lacked DYNAMIC_REFLECTION, 2.0.0 introduced it years
-// ago, 2.0.1 and 2.0.2 shipped within 46h of 2.0.0, and 2.0.3 shipped years
-// later with identical capabilities. Because 2.0.1 and 2.0.0 are themselves
-// well past the 72h age window, selectContinuityAnchor must pick 2.0.1 rather
-// than jumping back to 1.1.6 and quarantining 2.0.3.
-func TestAgedClosePredecessorsAnchorAgainstEachOther(t *testing.T) {
+// TestEsutilsUTF16PolyfillFastLanesAndAgedBurstStillAnchorsEarlier verifies
+// both halves of #165: (1) esutils@2.0.3's UTF-16 surrogate-pair fromCodePoint
+// polyfill does not falsely emit DYNAMIC_REFLECTION so 2.0.2 is admitted as a
+// clean aged baseline and 2.0.3 fast-lanes, and (2) an aged rapid-fire burst
+// of sensitive releases (within 72h of each other) still skips the burst and
+// anchors on the pre-burst release 1.0.0.
+func TestEsutilsUTF16PolyfillFastLanesAndAgedBurstStillAnchorsEarlier(t *testing.T) {
 	now := time.Now()
 	const pkg = "esutils-like"
 	obfOnly := `var re = /[\xAA\xB5\xBA\xC0-\xD6\xD8-\xF6\xF8-\u02C1\u02C6-\u02D1\u02E0-\u02E4\u02EC\u02EE\u0370-\u0374\u0376\u0377\u037A-\u037D\u037F\u0386\u0388-\u038A\u038C\u038E-\u03A1\u03A3-\u03F5\u03F7-\u0481]/; exports.ok = re;` + "\n"
-	withDynRef := obfOnly + `function fromCP(cp) { return String.fromCharCode(Math.floor((cp - 0x10000) / 0x400) + 0xD800) + String.fromCharCode(((cp - 0x10000) % 0x400) + 0xDC00); } exports.fromCP = fromCP;` + "\n"
+	withUTF16 := obfOnly + `function fromCodePoint(cp) { if (cp <= 0xFFFF) { return String.fromCharCode(cp); } var cu1 = String.fromCharCode(Math.floor((cp - 0x10000) / 0x400) + 0xD800); var cu2 = String.fromCharCode(((cp - 0x10000) % 0x400) + 0xDC00); return cu1 + cu2; } exports.fromCodePoint = fromCodePoint;` + "\n"
 
 	mk := func(ver, body string) []byte {
 		return buildTestTarball(t, pkg, ver, nil, map[string]string{"lib/code.js": body})
@@ -1091,14 +1091,14 @@ func TestAgedClosePredecessorsAnchorAgainstEachOther(t *testing.T) {
 	base2x := now.Add(-365 * 24 * time.Hour)
 	reg := newTimedRegistry(t, pkg, "2.0.3", map[string]timedVersion{
 		"1.1.6": {tgz: mk("1.1.6", obfOnly), publishedAt: base2x.Add(-120 * 24 * time.Hour)},
-		"2.0.0": {tgz: mk("2.0.0", withDynRef+"// 2.0.0\n"), publishedAt: base2x},
-		"2.0.1": {tgz: mk("2.0.1", withDynRef+"// 2.0.1\n"), publishedAt: base2x.Add(46 * time.Hour)},
-		"2.0.2": {tgz: mk("2.0.2", withDynRef+"// 2.0.2\n"), publishedAt: base2x.Add(46*time.Hour + 11*time.Minute)},
-		"2.0.3": {tgz: mk("2.0.3", withDynRef+"// 2.0.3\n"), publishedAt: now.Add(-30 * 24 * time.Hour)},
+		"2.0.0": {tgz: mk("2.0.0", withUTF16+"// 2.0.0\n"), publishedAt: base2x},
+		"2.0.1": {tgz: mk("2.0.1", withUTF16+"// 2.0.1\n"), publishedAt: base2x.Add(46 * time.Hour)},
+		"2.0.2": {tgz: mk("2.0.2", withUTF16+"// 2.0.2\n"), publishedAt: base2x.Add(46*time.Hour + 11*time.Minute)},
+		"2.0.3": {tgz: mk("2.0.3", withUTF16+"// 2.0.3\n"), publishedAt: now.Add(-30 * 24 * time.Hour)},
 	})
 
 	for _, prof := range []policy.Profile{policy.ProfileBalanced, policy.ProfileStrict} {
-		t.Run(string(prof), func(t *testing.T) {
+		t.Run("esutils/"+string(prof), func(t *testing.T) {
 			st, err := store.New(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -1123,6 +1123,25 @@ func TestAgedClosePredecessorsAnchorAgainstEachOther(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("aged_sleeper_burst_still_quarantines", func(t *testing.T) {
+		const bpkg = "aged-burst-sleeper"
+		clean := "module.exports = (x) => x + 1;\n"
+		evil := `const https = require("https"); exports.get = () => https.get(process.env.API_URL);` + "\n"
+		bmk := func(ver, body string) []byte {
+			return buildTestTarball(t, bpkg, ver, nil, map[string]string{"index.js": body})
+		}
+		burstAt := now.Add(-30 * 24 * time.Hour)
+		breg := newTimedRegistry(t, bpkg, "1.0.3", map[string]timedVersion{
+			"1.0.0": {tgz: bmk("1.0.0", clean), publishedAt: now.Add(-60 * 24 * time.Hour)},
+			"1.0.1": {tgz: bmk("1.0.1", evil+"// 1\n"), publishedAt: burstAt},
+			"1.0.2": {tgz: bmk("1.0.2", evil+"// 2\n"), publishedAt: burstAt.Add(time.Hour)},
+			"1.0.3": {tgz: bmk("1.0.3", evil+"// 3\n"), publishedAt: now.Add(-time.Hour)},
+		})
+		if got := coldDecision(t, breg.URL, bpkg, "1.0.3"); got != string(model.DecisionQuarantine) {
+			t.Fatalf("aged sleeper burst got %s, want QUARANTINE", got)
+		}
+	})
 }
 
 // TestSemverNewerPrereleaseNeverChosenAsAnchor ensures that when

@@ -1722,7 +1722,7 @@ func (w *lockdiffPredecessorWalk) verifyPredecessorTrust(
 		}
 		older = append(older, m)
 	}
-	anchorMeta, hasAnchor := proxy.SelectContinuityAnchor(prevMeta, older, w.now)
+	anchorMeta, hasAnchor := proxy.SelectContinuityAnchor(prevMeta, older)
 
 	if !proxy.PredecessorNeedsContinuity(&fp) {
 		if proxy.PublishedOutsideWindowAt(fp.PublishedAt, w.now) && !fp.Capabilities.Has(model.CapDownloadExec) {

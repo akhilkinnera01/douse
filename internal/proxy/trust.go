@@ -248,7 +248,7 @@ func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCh
 		}
 		older = append(older, m)
 	}
-	anchorMeta := selectContinuityAnchor(prevMeta, older, time.Now())
+	anchorMeta := selectContinuityAnchor(prevMeta, older)
 	admitted, hardQuarantine, srcOrReason, err := s.verifyPredecessorTrust(ctx, w, pkg, fp, osvStatus, anchorMeta, w.authHeaders, w.authScope)
 	if errors.Is(err, errCandidateFlagged) {
 		// A concurrent evaluation recorded a malware advisory for
@@ -1328,10 +1328,9 @@ func (s *Server) anchorNeedsTrust(fp *model.Fingerprint, anchorMeta *versionMeta
 // SelectContinuityAnchor chooses an older release to verify that an unseen
 // predecessor did not introduce sensitive capabilities in a rapid-fire burst.
 // When npm publish timestamps are available, it prefers the newest candidate
-// that is either at least 72h older than prev or has itself been public for at
-// least 72h (matching AnchorAcceptableAge), falling back to the oldest
-// candidate if all older releases are within 72h.
-func SelectContinuityAnchor(prev PredecessorMeta, older []PredecessorMeta, now time.Time) (PredecessorMeta, bool) {
+// published at least 72h earlier than prev (falling back to the oldest
+// candidate if all older releases are within 72h).
+func SelectContinuityAnchor(prev PredecessorMeta, older []PredecessorMeta) (PredecessorMeta, bool) {
 	if len(older) == 0 {
 		return PredecessorMeta{}, false
 	}
@@ -1340,14 +1339,14 @@ func SelectContinuityAnchor(prev PredecessorMeta, older []PredecessorMeta, now t
 	}
 	for idx := range older {
 		pub := older[idx].PublishedAt
-		if !pub.IsZero() && (prev.PublishedAt.Sub(pub) >= ContinuityWindow || PublishedOutsideWindowAt(pub, now)) {
+		if !pub.IsZero() && prev.PublishedAt.Sub(pub) >= ContinuityWindow {
 			return older[idx], true
 		}
 	}
 	return older[len(older)-1], true
 }
 
-func selectContinuityAnchor(prevMeta versionMeta, older []versionMeta, now time.Time) *versionMeta {
+func selectContinuityAnchor(prevMeta versionMeta, older []versionMeta) *versionMeta {
 	if len(older) == 0 {
 		return nil
 	}
@@ -1355,7 +1354,7 @@ func selectContinuityAnchor(prevMeta versionMeta, older []versionMeta, now time.
 	for i, m := range older {
 		refs[i] = PredecessorMeta{Version: m.version, PublishedAt: m.publishedAt}
 	}
-	chosen, ok := SelectContinuityAnchor(PredecessorMeta{Version: prevMeta.version, PublishedAt: prevMeta.publishedAt}, refs, now)
+	chosen, ok := SelectContinuityAnchor(PredecessorMeta{Version: prevMeta.version, PublishedAt: prevMeta.publishedAt}, refs)
 	if !ok {
 		return nil
 	}
