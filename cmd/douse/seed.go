@@ -18,9 +18,9 @@ import (
 )
 
 type npmLockfile struct {
-	LockfileVersion int                          `json:"lockfileVersion"`
-	Packages        map[string]npmLockfileEntry  `json:"packages"`
-	Dependencies    map[string]npmLockfileV1Dep  `json:"dependencies"`
+	LockfileVersion int                         `json:"lockfileVersion"`
+	Packages        map[string]npmLockfileEntry `json:"packages"`
+	Dependencies    map[string]npmLockfileV1Dep `json:"dependencies"`
 }
 
 type npmLockfileEntry struct {

@@ -53,11 +53,11 @@ func TestEgressGuardBlocksSSRFTargets(t *testing.T) {
 	}
 
 	blockedURLs := []string{
-		"http://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",             // HTTP downgrade when upstream is HTTPS
-		"file:///etc/passwd",                                        // non-HTTP scheme
-		"https://user:pass@registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",  // embedded userinfo
-		"https://169.254.169.254/latest/meta-data/",                 // metadata IP
-		"https://evil.attacker.example/pkg/-/pkg-1.0.0.tgz",         // disallowed tarball host
+		"http://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",            // HTTP downgrade when upstream is HTTPS
+		"file:///etc/passwd",                                       // non-HTTP scheme
+		"https://user:pass@registry.npmjs.org/pkg/-/pkg-1.0.0.tgz", // embedded userinfo
+		"https://169.254.169.254/latest/meta-data/",                // metadata IP
+		"https://evil.attacker.example/pkg/-/pkg-1.0.0.tgz",        // disallowed tarball host
 	}
 	for _, raw := range blockedURLs {
 		u, err := url.Parse(raw)

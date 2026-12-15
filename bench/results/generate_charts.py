@@ -1,4 +1,4 @@
-"""Generate docs/BENCHMARKS.md and the five SVGs from checked-in evidence."""
+"""Generate docs/BENCHMARKS.md and the six SVGs from checked-in evidence."""
 import argparse
 from collections import Counter
 import hashlib
@@ -35,7 +35,9 @@ def raw(name):
 
 def runner(data):
     r = data["runner"]
-    return (f"{r['os']} {r['arch']}, {r['cpu']} ({r['logical_cpus']} logical CPUs), "
+    commit = r.get("source_commit")
+    measured = f"Measured at commit `{commit[:12]}`. " if commit else ""
+    return (f"{measured}{r['os']} {r['arch']}, {r['cpu']} ({r['logical_cpus']} logical CPUs), "
             f"{r['go']}. [Measurement run {r['run_id']}]"
             f"(https://github.com/akhilkinnera01/douse/actions/runs/{r['run_id']})")
 
@@ -418,13 +420,203 @@ def ecosystem():
             f"{raw('ecosystem_packages')} · {raw('analyzer21_ecosystem_balanced')} · {raw('analyzer21_ecosystem_strict')}"]
 
 
+def matrix_runs(name, data):
+    """Checks every cell of a repeat-install matrix against its raw runs."""
+    for w in data["workloads"]:
+        for key, c in w["cells"].items():
+            runs = c["raw_runs"]
+            wall = [r["wall_ms"] for r in runs]
+            require(key == c["name"] and len(runs) == w["iterations"] == c["wall_ms"]["n"], f"{name}/{w['name']}/{key}: runs")
+            stored = [*c["wall_ms"]["samples"], c["wall_ms"]["min"], c["wall_ms"]["max"], c["wall_ms"]["median"]]
+            require(all(abs(a - b) < 0.002 for a, b in zip(stored, [*wall, min(wall), max(wall), median(wall)])),
+                    f"{name}/{w['name']}/{key}: wall times")
+            ok = [r["exit_code"] == 0 for r in runs]
+            require(all(ok) if c["expect"] == "success" else not any(ok), f"{name}/{w['name']}/{key}: exit codes")
+            if c["tool"] != "scan" and c["expect"] == "success":
+                require(all(r["installed_packages"] > 0 for r in runs), f"{name}/{w['name']}/{key}: graph check")
+
+
+def repeat_coverage(c):
+    """Says in a few words what Douse judged, or what npm supplied, in the last run of a cell."""
+    if c["tool"] == "npm":
+        return "no Douse"
+    if c["tool"] == "scan":
+        o = c["osv_stub_median"]
+        return f"OSV: {o['querybatch']:.0f} batch request, {o['querybatch_queries']:.0f} packages"
+    if c["tool"] == "start":
+        n = c["daemon_telemetry_median"].get("tarball_requests", 0)
+        return f"{n:.0f} tarball requests reached the daemon"
+    v = c["coverage_last"]
+    parts = []
+    if v["installed_evaluated_current_policy"]:
+        parts.append(f"{v['installed_evaluated_current_policy']} judged in the run")
+    if v["installed_npm_fulfilled"]:
+        standing = [f"{v['npm_fulfilled_verdict_' + k]} {k}" for k in ("current", "stale", "refused", "none") if v["npm_fulfilled_verdict_" + k]]
+        parts.append(f"{v['installed_npm_fulfilled']} supplied by npm (on record: {', '.join(standing)})")
+    for k, label in (("installed_other_registry", "other registry"), ("installed_unattributed", "unattributed")):
+        if v[k]:
+            parts.append(f"{v[k]} {label}")
+    quarantined = c["raw_runs"][-1]["douse"]["decisions"]["quarantined"]
+    if quarantined:
+        parts.append("quarantined " + ", ".join(quarantined))
+    return "; ".join(parts) or "nothing installed"
+
+
+def matrix_file(name):
+    """Loads a repeat-install result file after checking it against its raw runs and recorded sources."""
+    d = load(name)
+    matrix_runs(name, d)
+    env = d["environment"]
+    for src in [env["source"], *([env["compare"]["source"]] if env.get("compare") else [])]:
+        require(re.fullmatch("[0-9a-f]{40}", src["commit"]) and not src["uncommitted_changes"], f"{name}: source commit")
+    return d
+
+
+def osv_note(env):
+    o = env["osv"]
+    if o["mode"] == "live":
+        return "OSV lookups went to api.osv.dev."
+    if o["mode"] == "off":
+        return "OSV lookups were off."
+    if o["stub_latency_ms"]:
+        return f"OSV was answered by a local stub that waited {o['stub_latency_ms']:g} ms before each answer, in place of live OSV round trips."
+    return "OSV was answered by a local stub with no added latency, so live OSV round trips are not in these times."
+
+
+def osv_requests(c):
+    o = c["osv_stub_median"]
+    return f"{o['query'] + o['querybatch']:.0f}"
+
+
+def repeat_installs():
+    name = "repeat_install_matrix"
+    d = matrix_file(name)
+    env = d["environment"]
+    chart_cells = [
+        ("npm.ci.lock.npm_cold", "npm ci, empty npm cache", 0),
+        ("npm.ci.lock.npm_warm", "npm ci, warm npm cache", 0),
+        ("run.ci.lock.npm_cold.cas_cold", "Douse run, both empty", 1),
+        ("run.ci.lock.npm_cold.cas_warm", "Douse run, data restored", 1),
+        ("run.ci.lock.npm_warm.cas_warm", "Douse run, both restored", 1),
+        ("start.ci.lock.npm_cold.cas_warm", "Douse start, data restored", 2),
+    ]
+    table_cells = [
+        ("npm.ci.lock.npm_cold", "npm ci, empty npm cache"),
+        ("npm.ci.lock.npm_warm", "npm ci, warm npm cache"),
+        ("run.ci.lock.npm_cold.cas_cold", "douse run npm ci, both caches empty"),
+        ("run.ci.lock.npm_cold.cas_warm", "douse run npm ci, Douse data directory restored"),
+        ("run.ci.lock.npm_warm.cas_warm", "douse run npm ci, both caches restored"),
+        ("run.ci.douse_lock.npm_warm.cas_warm", "douse run npm ci, lockfile written by douse run, both restored"),
+        ("run.install.existing_nm.cas_warm", "douse run npm install over an installed tree"),
+        ("run.install.nolock.npm_warm.cas_warm", "douse run npm install, no lockfile, both restored"),
+        ("start.ci.lock.npm_cold.cas_warm", "douse start, npm ci, Douse data restored"),
+        ("start.ci.lock.npm_warm.cas_warm", "douse start, npm ci, both restored"),
+        ("scan.lock.cas_warm", "douse scan on the lockfile"),
+    ]
+    rows, groups = [], []
+    for w in d["workloads"]:
+        cells = w["cells"]
+        bars = []
+        for key, label, color in chart_cells:
+            med = cells[key]["wall_ms"]["median"] / 1000
+            bars.append((label, med, f"{med:.2f}", COLORS[color]))
+        groups.append((w["label"], bars))
+        for key, label in table_cells:
+            c = cells[key]
+            t = c["wall_ms"]
+            rows.append([w["label"], label, t["n"], f"{t['median']/1000:.2f}", f"{t['min']/1000:.2f} to {t['max']/1000:.2f}", repeat_coverage(c)])
+
+    ab = matrix_file("repeat_install_etag_ab")
+    ab_rows = []
+    for w in ab["workloads"]:
+        for key, label in [("run.ci.lock.npm_cold.cas_warm", "douse run npm ci"), ("start.ci.lock.npm_cold.cas_warm", "douse start, npm ci")]:
+            after, before = w["cells"][key], w["cells"][key + "@compare"]
+            if after["tool"] == "start":
+                cpu = [x["daemon_resources_median"]["user_cpu_ms"] + x["daemon_resources_median"]["system_cpu_ms"] for x in (before, after)]
+                alloc = "not recorded"
+            else:
+                cpu = [x["douse_resources_median"]["douse_user_cpu_ms"] + x["douse_resources_median"]["douse_system_cpu_ms"] for x in (before, after)]
+                mib = [x["douse_resources_median"]["go_total_alloc_bytes"] / 2**20 for x in (before, after)]
+                alloc = f"{mib[0]:.1f} / {mib[1]:.1f}"
+            ab_rows.append([w["label"], label, f"{before['wall_ms']['median']/1000:.2f} / {after['wall_ms']['median']/1000:.2f}",
+                            f"{cpu[0]:.0f} / {cpu[1]:.0f}", alloc])
+
+    combined = matrix_file("repeat_install_matrix_combined")
+    combined_rows = []
+    for w, wc in zip(d["workloads"], combined["workloads"]):
+        require(w["name"] == wc["name"], "combined workloads")
+        for key, label in [("npm.ci.lock.npm_warm", "plain npm ci, warm npm cache"),
+                           ("run.ci.lock.npm_warm.cas_warm", "douse run npm ci, both caches restored"),
+                           ("run.install.nolock.npm_warm.cas_warm", "douse run npm install, no lockfile, both restored"),
+                           ("run.install.existing_nm.cas_warm", "douse run npm install over an installed tree")]:
+            a, b = w["cells"][key], wc["cells"][key]
+            combined_rows.append([w["label"], label, f"{a['wall_ms']['median']/1000:.2f}", repeat_coverage(a),
+                                  f"{b['wall_ms']['median']/1000:.2f}", repeat_coverage(b)])
+
+    combined_env = combined["environment"]
+    require(combined_env["source"]["commit"][:7] in combined_env["source_label"], "repeat_install_matrix_combined: source label")
+    combined_source = combined_env["source_label"][:1].upper() + combined_env["source_label"][1:]
+
+    latency = matrix_file("repeat_install_osv_latency_ab")
+    latency_rows = []
+    latency_unbatched = all(
+        a["querybatch"] == b["querybatch"] == 0 and a["query"] == b["query"]
+        for w in latency["workloads"] for key, c in w["cells"].items()
+        if c["tool"] == "run" and not key.endswith("@compare")
+        for a, b in [(c["osv_stub_median"], w["cells"][key + "@compare"]["osv_stub_median"])])
+    for w in latency["workloads"]:
+        plain = w["cells"]["npm.ci.lock.npm_cold"]
+        latency_rows.append([w["label"], "plain npm ci, empty npm cache", f"{plain['wall_ms']['median']/1000:.2f}", "none"])
+        for key, label in [("run.ci.lock.npm_cold.cas_cold", "douse run npm ci, both caches empty"),
+                           ("run.ci.lock.npm_cold.cas_warm", "douse run npm ci, Douse data directory restored")]:
+            a, b = w["cells"][key], w["cells"][key + "@compare"]
+            latency_rows.append([w["label"], label, f"{a['wall_ms']['median']/1000:.2f} / {b['wall_ms']['median']/1000:.2f}",
+                                 f"{osv_requests(a)} / {osv_requests(b)}"])
+
+    return [chart("repeat_installs", "Repeat installs", "Median wall time of npm ci with a pinned lockfile, seconds", groups, " s"),
+            d["methodology"],
+            table(["Workload", "State", "Runs", "Median (s)", "Observed range (s)", "Douse coverage (last run)"], rows),
+            "Coverage comes from the run summary: artifacts Douse judged in the run (from the network or from its data directory, "
+            "with policy, approvals, predecessor checks and OSV run again), and artifacts npm supplied from its own cache or an "
+            "existing node_modules, with what Douse's records say about the same bytes. A warm npm cache keeps every tarball of "
+            "a canonical lockfile away from Douse. "
+            "[Coverage semantics, every state and the assurance in each mode](research/ISSUE93_REPEAT_INSTALLS.md).",
+            f"Where: {env['runner_label']} Node {env['node_version']}, npm {env['npm_version']}, {env['douse_build']['go_version']}, "
+            f"source commit `{env['source']['commit'][:12]}`. {osv_note(env)} {raw(name)}",
+            "### Packument revalidation",
+            "Before and after Douse stopped rewriting a cached packument when a 304 repeats its ETag in strong form, for npm ci "
+            "with an empty npm cache and a restored data directory whose entries were stored from full answers, as in a CI cache "
+            "saved after the first run "
+            f"({ab['workloads'][0]['iterations']} interleaved runs each; Douse CPU is user plus system time of the Douse process).",
+            table(["Workload", "Mode", "Median wall (s) before / after", "Douse CPU (ms) before / after", "Go allocations (MiB) before / after"], ab_rows),
+            f"Before: `{ab['environment']['compare']['source']['commit'][:12]}`. After: `{ab['environment']['source']['commit'][:12]}`. "
+            f"{osv_note(ab['environment'])} {raw('repeat_install_etag_ab')}",
+            "### Unmerged branches",
+            "The same matrix on a local merge of this tree with fix/run-npx-cache, which gives npm an empty cache of its own on "
+            "every douse run, and perf/osv-microbatching-v2. With it, a restored npm cache no longer keeps archives away from Douse; "
+            "an existing node_modules still does. Times move between result files with the registry's latency, so compare each "
+            "Douse row with the plain npm row of the same file.",
+            table(["Workload", "State", "Median (s)", "Douse coverage", "With both branches: median (s)", "Douse coverage"], combined_rows),
+            f"{combined_source}. "
+            f"{osv_note(combined['environment'])} {raw('repeat_install_matrix_combined')}",
+            "OSV lookups with a stub that waits before each answer, this tree against the same merge, as a stand-in for live OSV "
+            f"round trips ({latency['workloads'][0]['iterations']} interleaved runs each; plain npm does not depend on the build, so it ran "
+            "once per round). perf/osv-microbatching-v2 batches lookups only "
+            "past 32 in flight" + (", which one install does not reach: both builds sent the same single lookups and no batch."
+                                   if latency_unbatched else "."),
+            table(["Workload", "State", "Median (s), this tree / merge", "OSV requests, this tree / merge"], latency_rows),
+            f"{osv_note(latency['environment'])} {raw('repeat_install_osv_latency_ab')}",
+            "Reproduce with `make build && node bench/results/run_repeat_install_matrix.cjs` (the header of the script lists its settings)."]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     parts = ["<!-- Generated by bench/results/generate_charts.py -->", "# Douse benchmarks",
              f"{load('analyzer21_datadog_eval')['versions']['douse']} · Analyzer 21. This report combines a pinned scanner evaluation, synthetic fixtures and live npm measurements. Each section links its source data."]
-    for heading, build in [("Detection", detection), ("Labeled release pairs", labeled_pairs), ("Install latency", latency),
+    for heading, build in [("Detection", detection), ("Labeled release pairs", labeled_pairs),
+                           ("Install latency", latency), ("Repeat installs", repeat_installs),
                            ("Memory", memory), ("Throughput", throughput), ("Ecosystem compatibility", ecosystem)]:
         parts.extend(["## " + heading, *build()])
     parts.extend(["## Reproduce the report", "Run `python bench/results/generate_charts.py` from the checkout. Use `--check` to verify that the report and charts match the stored JSON.",

@@ -406,3 +406,107 @@ func TestCLILockdiffOnlinePlatformBinaryCooldownAndOverride(t *testing.T) {
 		t.Fatalf("expected exit 0 with --allow-young-platform-binary, got %v (stderr=%s)", err, errBuf.String())
 	}
 }
+
+// newFakeOSV serves OSV's query API, answering with the advisory that
+// malware maps "pkg@version" to, and with none for any other version.
+func newFakeOSV(t *testing.T, malware map[string]string) string {
+	t.Helper()
+	type query struct {
+		Package struct {
+			Name string `json:"name"`
+		} `json:"package"`
+		Version string `json:"version"`
+	}
+	type vuln struct {
+		ID string `json:"id"`
+	}
+	vulnsOf := func(q query) []vuln {
+		if id := malware[q.Package.Name+"@"+q.Version]; id != "" {
+			return []vuln{{ID: id}}
+		}
+		return []vuln{}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/query":
+			var q query
+			if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"vulns": vulnsOf(q)})
+		case "/v1/querybatch":
+			var req struct {
+				Queries []query `json:"queries"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			results := make([]map[string]any, len(req.Queries))
+			for i, q := range req.Queries {
+				results[i] = map[string]any{"vulns": vulnsOf(q)}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// TestCLILockdiffOSVURL checks that lockdiff asks the OSV API that --osv-url
+// names, as douse start and douse run do.
+func TestCLILockdiffOSVURL(t *testing.T) {
+	v1, v1SRI := buildTestTarball(t, "left-pad", "1.0.0", map[string][]byte{"index.js": []byte("module.exports = 1;\n")}, nil)
+	v2, v2SRI := buildTestTarball(t, "left-pad", "1.0.1", map[string][]byte{"index.js": []byte("module.exports = 2;\n")}, nil)
+	published := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/left-pad":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "left-pad", "time": map[string]string{"1.0.0": published, "1.0.1": published}})
+		case "/left-pad/-/left-pad-1.0.0.tgz":
+			_, _ = w.Write(v1)
+		case "/left-pad/-/left-pad-1.0.1.tgz":
+			_, _ = w.Write(v2)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	lockFor := func(name, ver, sri string) string {
+		p := filepath.Join(dir, name)
+		body := `{"lockfileVersion": 3, "packages": {"": {}, "node_modules/left-pad": {"version": "` + ver + `", "resolved": "` +
+			srv.URL + `/left-pad/-/left-pad-` + ver + `.tgz", "integrity": "` + sri + `"}}}`
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	base, head := lockFor("base.json", "1.0.0", v1SRI), lockFor("head.json", "1.0.1", v2SRI)
+	osvURL := newFakeOSV(t, map[string]string{"left-pad@1.0.1": "MAL-2026-0042"})
+
+	var out, errBuf bytes.Buffer
+	err := run([]string{"lockdiff", base, head, "--registry", srv.URL, "--allow-private-upstream", "--osv-url", osvURL + "/", "--json"}, &out, &errBuf)
+	var ec exitCodeError
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected exit 1 for a release OSV flags as malware, got %v (stderr=%s)", err, errBuf.String())
+	}
+	var rep lockdiff.Report
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("decode report: %v\n%s", err, out.String())
+	}
+	if len(rep.Items) != 1 || rep.Items[0].Decision != "QUARANTINE" || !strings.Contains(rep.Items[0].Reason, "OSV malware advisory MAL-2026-0042") {
+		t.Fatalf("expected the advisory from --osv-url, got %+v", rep.Items)
+	}
+
+	err = run([]string{"lockdiff", base, head, "--registry", srv.URL, "--allow-private-upstream", "--osv-url", "ftp://osv.example", "--json"}, &out, &errBuf)
+	if !errors.As(err, &ec) || ec.code != 2 || !strings.Contains(err.Error(), "invalid --osv-url") {
+		t.Fatalf("expected exit 2 for an invalid --osv-url, got %v", err)
+	}
+}
