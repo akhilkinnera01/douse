@@ -58,42 +58,38 @@ Douse ships as a single static Go binary (`CGO_ENABLED=0`, zero third-party Go m
 
 ### Prebuilt binaries (macOS, Linux, Windows)
 
-Download the archive for your platform and verify `checksums.txt` from [GitHub Releases](https://github.com/akhilkinnera01/douse/releases) once the v1.2.0 Douse release is published. Until then, use the source build below.
+From v1.2.0 on, each [GitHub release](https://github.com/akhilkinnera01/douse/releases) carries `install.sh` (Linux and macOS) and `install.ps1` (Windows) next to the archives, and `checksums.txt` lists the scripts too. The script downloads the archive for your system, checks it against `checksums.txt`, and puts `douse` in a directory you own (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\douse\bin` on Windows), so it needs no root or administrator rights. Until the v1.2.0 release is published, use the source build below.
+
+The commands for each system below download the script and `checksums.txt`, and run the script only if it matches. If the install directory is not on your `PATH` yet, `install.sh` prints the line to add to your shell's startup file; on Windows, `-AddToPath` adds it to your user `PATH`. Then open a new terminal and run `douse version`. To upgrade, run the same commands with the new version; to remove Douse, run the script again with `--uninstall` (`-Uninstall` on Windows). [docs/INSTALL.md](docs/INSTALL.md) covers each shell, signature checks, mirrors, troubleshooting and installing from the archive by hand. Homebrew and WinGet packages are planned and will be listed here once they install a published release.
 
 **Linux (`amd64` / `arm64`):**
 
 ```bash
 VERSION=1.2.0
-ARCH=amd64 # or arm64
-curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/douse_${VERSION}_linux_${ARCH}.tar.gz"
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
-sha256sum --ignore-missing -c checksums.txt
-tar -xzf "douse_${VERSION}_linux_${ARCH}.tar.gz" douse
+grep ' install.sh$' checksums.txt | sha256sum -c - && sh install.sh --version "v${VERSION}"
 ```
 
 **macOS (Apple Silicon `arm64` / Intel `amd64`):**
 
 ```bash
 VERSION=1.2.0
-ARCH=arm64 # or amd64
-curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/douse_${VERSION}_darwin_${ARCH}.tar.gz"
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
-grep "douse_${VERSION}_darwin_${ARCH}.tar.gz" checksums.txt | shasum -a 256 -c -
-tar -xzf "douse_${VERSION}_darwin_${ARCH}.tar.gz" douse
+grep ' install.sh$' checksums.txt | shasum -a 256 -c - && sh install.sh --version "v${VERSION}"
 ```
 
 **Windows (`amd64`, PowerShell):**
 
 ```powershell
 $Version = "1.2.0"
-$Archive = "douse_${Version}_windows_amd64.zip"
-Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/$Archive" -OutFile $Archive
-Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/checksums.txt" -OutFile checksums.txt
-$Expected = (Select-String -Path checksums.txt -Pattern "\s$([regex]::Escape($Archive))$").Line.Split()[0].ToLower()
-$Actual = (Get-FileHash -Algorithm SHA256 $Archive).Hash.ToLower()
-if ($Expected -ne $Actual) { throw "SHA-256 mismatch: expected $Expected, got $Actual" }
-Expand-Archive -Path $Archive -DestinationPath .\douse-bin -Force
-.\douse-bin\douse.exe version
+Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/install.ps1" -OutFile install.ps1 -UseBasicParsing
+Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/checksums.txt" -OutFile checksums.txt -UseBasicParsing
+$Hash = (Get-FileHash -Algorithm SHA256 install.ps1).Hash.ToLower()
+if (Select-String -Path checksums.txt -Pattern "^$Hash  install\.ps1$" -Quiet) {
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version "v$Version" -AddToPath
+} else { Write-Error "install.ps1 does not match checksums.txt, so it was not run" }
 ```
 
 **Release signature (optional, needs [cosign](https://github.com/sigstore/cosign) v3):** the release workflow signs `checksums.txt` with keyless cosign. In the same shell as the Linux or macOS steps above, this checks that `checksums.txt` came from this repository's release workflow for that tag:
