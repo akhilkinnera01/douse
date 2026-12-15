@@ -189,6 +189,77 @@ func (d *Decoder) Int(dst *int) error {
 	return nil
 }
 
+// BoolPtr reads true or false into a new bool assigned to *dst. A null sets
+// *dst to nil; any other value is an error.
+func (d *Decoder) BoolPtr(dst **bool) error {
+	tok, err := d.dec.Token()
+	if err != nil {
+		return err
+	}
+	switch v := tok.(type) {
+	case nil:
+		*dst = nil
+	case bool:
+		b := v
+		*dst = &b
+	default:
+		return fmt.Errorf("expected a JSON boolean, found %s", tokenKind(tok))
+	}
+	return nil
+}
+
+// IntPtr reads an integer into a new int assigned to *dst, with no fraction or
+// exponent. A null sets *dst to nil; any other value is an error.
+func (d *Decoder) IntPtr(dst **int) error {
+	tok, err := d.dec.Token()
+	if err != nil {
+		return err
+	}
+	switch v := tok.(type) {
+	case nil:
+		*dst = nil
+	case json.Number:
+		n, err := strconv.Atoi(string(v))
+		if err != nil {
+			return fmt.Errorf("expected an integer, found %s", v)
+		}
+		*dst = &n
+	default:
+		return fmt.Errorf("expected a JSON number, found %s", tokenKind(tok))
+	}
+	return nil
+}
+
+// StringSlice reads a JSON array of strings into *dst. A null sets *dst to nil;
+// any non-array value or non-string element is an error.
+func (d *Decoder) StringSlice(dst *[]string) error {
+	tok, err := d.dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case nil:
+		*dst = nil
+		return nil
+	case json.Delim('['):
+	default:
+		return fmt.Errorf("expected a JSON array, found %s", tokenKind(tok))
+	}
+	out := make([]string, 0)
+	for d.dec.More() {
+		var s string
+		if err := d.String(&s); err != nil {
+			return err
+		}
+		out = append(out, s)
+	}
+	if _, err := d.dec.Token(); err != nil {
+		return err
+	}
+	*dst = out
+	return nil
+}
+
 // Skip reads past the next value.
 func (d *Decoder) Skip() error {
 	var v json.RawMessage

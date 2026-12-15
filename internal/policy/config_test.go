@@ -1,12 +1,14 @@
 package policy
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/model"
 )
 
@@ -168,5 +170,73 @@ func TestEngineProfileFollowsPolicyFile(t *testing.T) {
 	}
 	if got := NewEngine(Options{}).Profile(); got != ProfileBalanced {
 		t.Errorf("zero Options Profile() = %q, want %q", got, ProfileBalanced)
+	}
+}
+
+func TestParsePolicyFileRejectsCaseVariantAndDuplicateKeys(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantDup bool
+	}{
+		{
+			name: "hidden uppercase Profile after profile",
+			body: `{"profile":"strict","Profile":"audit-only"}`,
+		},
+		{
+			name: "standalone uppercase Profile",
+			body: `{"Profile":"audit-only"}`,
+		},
+		{
+			name: "case variant blocked_packages",
+			body: `{"blocked_packages":["evil"],"Blocked_Packages":[]}`,
+		},
+		{
+			name: "case variant flow_diff",
+			body: `{"flow_diff":"enforce","FLOW_DIFF":"off"}`,
+		},
+		{
+			name: "case variant bool switch",
+			body: `{"quarantine_on_any_added_capability":true,"Quarantine_On_Any_Added_Capability":false}`,
+		},
+		{
+			name:    "duplicate profile key",
+			body:    `{"profile":"strict","profile":"audit-only"}`,
+			wantDup: true,
+		},
+		{
+			name:    "duplicate blocked_packages key",
+			body:    `{"blocked_packages":["evil"],"blocked_packages":[]}`,
+			wantDup: true,
+		},
+		{
+			name: "top-level null",
+			body: `null`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParsePolicyFile([]byte(tc.body), "policy.json", DefaultOptions())
+			if err == nil {
+				t.Fatalf("ParsePolicyFile(%s) succeeded, want error", tc.body)
+			}
+			if tc.wantDup && !errors.Is(err, jsonobj.ErrDuplicateKey) {
+				t.Fatalf("ParsePolicyFile(%s) err = %v, want ErrDuplicateKey", tc.body, err)
+			}
+		})
+	}
+
+	opts, err := ParsePolicyFile([]byte(`{
+		"profile":"strict",
+		"blocked_packages":null,
+		"max_slopsquat_distance":null,
+		"quarantine_on_any_added_capability":null
+	}`), "policy.json", DefaultOptions())
+	if err != nil {
+		t.Fatalf("ParsePolicyFile nullable fields: %v", err)
+	}
+	if opts.Profile != ProfileStrict || !opts.QuarantineOnAnyAddedCapability {
+		t.Fatalf("unexpected opts from nullable fields: %+v", opts)
 	}
 }
