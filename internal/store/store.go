@@ -144,13 +144,8 @@ type Store struct {
 	fpEvictScans   atomic.Int64
 	packEvictScans atomic.Int64
 
-	auditBatchMu  sync.Mutex
-	auditQueue    []*pendingAuditAppend
-	auditFlushing bool
-
-	decisionBatchMu  sync.Mutex
-	decisionQueue    []*pendingDecisionWrite
-	decisionFlushing bool
+	auditGroup    groupCommit[*pendingAuditAppend]
+	decisionGroup groupCommit[*pendingDecisionWrite]
 
 	// Test-only hooks for deterministic persistence-failure and batching tests
 	// (always nil in production).
@@ -1384,43 +1379,7 @@ func (s *Store) AppendAudit(ev model.AuditEvent) error {
 		ev:   ev,
 		done: make(chan error, 1),
 	}
-	s.auditBatchMu.Lock()
-	s.auditQueue = append(s.auditQueue, req)
-	if s.auditFlushing {
-		s.auditBatchMu.Unlock()
-		return <-req.done
-	}
-	s.auditFlushing = true
-	s.auditBatchMu.Unlock()
-
-	for {
-		s.auditBatchMu.Lock()
-		if len(s.auditQueue) == 0 {
-			s.auditFlushing = false
-			s.auditBatchMu.Unlock()
-			break
-		}
-		hook := s.testBeforeAuditBatch
-		s.auditBatchMu.Unlock()
-		if hook != nil {
-			hook()
-		}
-		s.auditBatchMu.Lock()
-		if len(s.auditQueue) == 0 {
-			s.auditFlushing = false
-			s.auditBatchMu.Unlock()
-			break
-		}
-		batch := s.auditQueue
-		s.auditQueue = nil
-		s.auditBatchMu.Unlock()
-
-		errs := s.appendAuditBatch(batch)
-		for i, item := range batch {
-			item.done <- errs[i]
-		}
-	}
-	return <-req.done
+	return s.auditGroup.commit(req, s.testBeforeAuditBatch, s.appendAuditBatch)
 }
 
 func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {

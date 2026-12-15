@@ -163,43 +163,7 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 		mode: mode,
 		done: make(chan error, 1),
 	}
-	s.decisionBatchMu.Lock()
-	s.decisionQueue = append(s.decisionQueue, req)
-	if s.decisionFlushing {
-		s.decisionBatchMu.Unlock()
-		return <-req.done
-	}
-	s.decisionFlushing = true
-	s.decisionBatchMu.Unlock()
-
-	for {
-		s.decisionBatchMu.Lock()
-		if len(s.decisionQueue) == 0 {
-			s.decisionFlushing = false
-			s.decisionBatchMu.Unlock()
-			break
-		}
-		hook := s.testBeforeDecisionBatch
-		s.decisionBatchMu.Unlock()
-		if hook != nil {
-			hook()
-		}
-		s.decisionBatchMu.Lock()
-		if len(s.decisionQueue) == 0 {
-			s.decisionFlushing = false
-			s.decisionBatchMu.Unlock()
-			break
-		}
-		batch := s.decisionQueue
-		s.decisionQueue = nil
-		s.decisionBatchMu.Unlock()
-
-		errs := s.putDecisionBatch(batch)
-		for i, item := range batch {
-			item.done <- errs[i]
-		}
-	}
-	return <-req.done
+	return s.decisionGroup.commit(req, s.testBeforeDecisionBatch, s.putDecisionBatch)
 }
 
 func (s *Store) putDecisionBatch(batch []*pendingDecisionWrite) []error {
@@ -226,6 +190,15 @@ func (s *Store) putDecisionBatch(batch []*pendingDecisionWrite) []error {
 		}
 		return errs
 	}
+	// The loop below changes the cache before decisions.json is written. If
+	// the batch panics, drop the cache, so that the next reader loads the
+	// file rather than records that the file may not hold.
+	finished := false
+	defer func() {
+		if !finished {
+			s.invalidateDecisionsCacheLocked()
+		}
+	}()
 
 	var modifiedKeys []string
 	var modifiedPkgs []string
@@ -280,14 +253,14 @@ func (s *Store) putDecisionBatch(batch []*pendingDecisionWrite) []error {
 		modifiedIdx = append(modifiedIdx, i)
 	}
 
-	if len(modifiedKeys) == 0 {
-		return errs
-	}
-	if err := s.persistDecisionsLocked(path, modifiedKeys, modifiedPkgs); err != nil {
-		for _, idx := range modifiedIdx {
-			errs[idx] = err
+	if len(modifiedKeys) > 0 {
+		if err := s.persistDecisionsLocked(path, modifiedKeys, modifiedPkgs); err != nil {
+			for _, idx := range modifiedIdx {
+				errs[idx] = err
+			}
 		}
 	}
+	finished = true
 	return errs
 }
 
