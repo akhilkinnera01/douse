@@ -371,7 +371,24 @@ func TestInstallPS1RejectsBadArguments(t *testing.T) {
 	forEachPowerShell(t, func(t *testing.T, ps string) {
 		for _, tc := range cases {
 			e := newPSEnv(t, ps)
-			out, code := e.run(append([]string{"-BaseUrl", e.gh.downloadURL(), "-ApiUrl", e.gh.apiURL()}, tc.args...)...)
+			hasBase, hasAPI := false, false
+			for _, arg := range tc.args {
+				if strings.EqualFold(arg, "-BaseUrl") {
+					hasBase = true
+				}
+				if strings.EqualFold(arg, "-ApiUrl") {
+					hasAPI = true
+				}
+			}
+			var args []string
+			if !hasBase {
+				args = append(args, "-BaseUrl", e.gh.downloadURL())
+			}
+			if !hasAPI {
+				args = append(args, "-ApiUrl", e.gh.apiURL())
+			}
+			args = append(args, tc.args...)
+			out, code := e.run(args...)
 			e.mustFail(out, code, tc.message)
 			if n := e.gh.requestCount(); n != 0 {
 				t.Errorf("%q made %d requests", tc.args, n)
@@ -426,7 +443,8 @@ func TestInstallPS1Signature(t *testing.T) {
 			e.env["FAKE_COSIGN_VERSION"] = "v2.4.1"
 			signed(t, e)
 			out := e.mustInstall("-Version", "v1.2.0")
-			wantContains(t, out,
+			// Windows PowerShell 5.1 wraps Write-Warning output at 120 columns.
+			wantContains(t, strings.Join(strings.Fields(out), " "),
 				"this cosign is v2.4.1, and checking the signature on checksums.txt needs v3 or later, so only the SHA-256 checksums were checked",
 				"Installed douse v1.2.0")
 			if calls := readCosignLog(t, log); len(calls) != 0 {
