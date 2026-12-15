@@ -16,10 +16,13 @@ import (
 	"hash"
 	"io"
 	"path"
+	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/akhilkinnera01/douse/internal/jsonobj"
 	"github.com/akhilkinnera01/douse/internal/lexer"
 	"github.com/akhilkinnera01/douse/internal/model"
 )
@@ -123,6 +126,9 @@ var (
 	// ErrDuplicatePath indicates an archive contained duplicate normalized file paths,
 	// which can cause differential extraction ambiguity between scanner and npm/tar.
 	ErrDuplicatePath = errors.New("tarball duplicate archive path rejected")
+	// ErrAmbiguousManifest indicates package.json repeated a key that decides what
+	// npm installs or Node.js runs, which tools resolve to different copies.
+	ErrAmbiguousManifest = errors.New("tarball ambiguous package.json rejected")
 )
 
 // Limits bounds compressed size, decompressed size, file count, per-file
@@ -226,6 +232,50 @@ func (p *PlatformList) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// PeerDependencyMap decodes package.json's peerDependencies as arborist
+// reads it: the entries of Object.entries(value) for an object or an array,
+// whose elements are named by their indexes ("0", "1" and so on), keeping
+// those whose spec is a string. Arborist ignores any other value and throws
+// on a spec that is not a string, so none of them installs anything, and
+// none makes the whole manifest unreadable here.
+type PeerDependencyMap map[string]string
+
+func (m *PeerDependencyMap) UnmarshalJSON(raw []byte) error {
+	*m = nil
+	trimmed := bytes.TrimSpace(raw)
+	var entries map[string]json.RawMessage
+	switch {
+	case len(trimmed) == 0:
+		return nil
+	case trimmed[0] == '{':
+		if json.Unmarshal(trimmed, &entries) != nil {
+			return nil
+		}
+	case trimmed[0] == '[':
+		var elems []json.RawMessage
+		if json.Unmarshal(trimmed, &elems) != nil {
+			return nil
+		}
+		entries = make(map[string]json.RawMessage, len(elems))
+		for i, elem := range elems {
+			entries[strconv.Itoa(i)] = elem
+		}
+	default:
+		return nil
+	}
+	for name, spec := range entries {
+		var s string
+		if len(spec) == 0 || spec[0] != '"' || json.Unmarshal(spec, &s) != nil {
+			continue
+		}
+		if *m == nil {
+			*m = make(PeerDependencyMap, len(entries))
+		}
+		(*m)[name] = s
+	}
+	return nil
+}
+
 // PackageJSON holds the security-relevant fields extracted from package/package.json.
 type PackageJSON struct {
 	Name                 string            `json:"name"`
@@ -237,9 +287,12 @@ type PackageJSON struct {
 	Exports              json.RawMessage   `json:"exports,omitempty"`
 	Browser              json.RawMessage   `json:"browser,omitempty"`
 	Bin                  json.RawMessage   `json:"bin,omitempty"`
+	Directories          json.RawMessage   `json:"directories,omitempty"`
 	Scripts              map[string]string `json:"scripts,omitempty"`
 	Dependencies         map[string]string `json:"dependencies,omitempty"`
 	OptionalDependencies map[string]string `json:"optionalDependencies,omitempty"`
+	PeerDependencies     PeerDependencyMap `json:"peerDependencies,omitempty"`
+	PeerDependenciesMeta json.RawMessage   `json:"peerDependenciesMeta,omitempty"`
 	Gypfile              bool              `json:"gypfile,omitempty"`
 }
 
@@ -257,40 +310,6 @@ func hasPositiveSelector(list PlatformList) bool {
 		}
 	}
 	return false
-}
-
-// BinTargets returns normalized archive-relative paths declared in package.json "bin".
-func (p PackageJSON) BinTargets() []string {
-	if len(bytes.TrimSpace(p.Bin)) == 0 {
-		return nil
-	}
-	var single string
-	if err := json.Unmarshal(p.Bin, &single); err == nil {
-		if norm := normalizeBinTarget(single); norm != "" {
-			return []string{norm}
-		}
-		return nil
-	}
-	var multi map[string]string
-	if err := json.Unmarshal(p.Bin, &multi); err == nil {
-		var out []string
-		for _, v := range multi {
-			if norm := normalizeBinTarget(v); norm != "" {
-				out = append(out, norm)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func normalizeBinTarget(raw string) string {
-	cleaned := path.Clean(strings.TrimSpace(raw))
-	cleaned = strings.TrimPrefix(cleaned, "./")
-	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
-		return ""
-	}
-	return cleaned
 }
 
 // Result contains all metadata, source files, native/WASM indicators, and
@@ -621,9 +640,10 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 				}
 			} else if !isBinary && ext != ".json" {
 				// Record oversized non-binary files so moduleGraph fails closed
-				// if package.json or any script imports them (or on dynamic
-				// require if not provably V8-unparseable).
-				graph.markOversized(cleanName, hdr.Size, safeAsset)
+				// if package.json or any script imports them, or if a computed
+				// require exists and their opening bytes alone are not a
+				// syntax error.
+				graph.markOversized(cleanName, hdr.Size, opensWithSyntaxError(ext, head))
 			}
 			continue
 		}
@@ -746,9 +766,15 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			res.HasPackage = true
 			exactPkgFound = true
 			fallbackPkgBytes = nil
+			graph.setSelf(pj.Name, manifestDir)
 		} else if isTopLevelPkg && fallbackPkgBytes == nil {
 			manifestDir = path.Dir(cleanName)
 			fallbackPkgBytes = bytes.Clone(content)
+		}
+		if path.Base(cleanName) == "package.json" {
+			if err := graph.manifestEntryPoints(path.Dir(cleanName), content); err != nil {
+				return nil, fmt.Errorf("tarball: parse %s: %w", cleanName, err)
+			}
 		}
 
 		if !isBinary && (isSource || (isExecCandidate && (bytes.HasPrefix(content, []byte("#!")) || strings.Contains(strings.ToLower(cleanName), "/bin/")))) {
@@ -830,6 +856,8 @@ func (st *Stats) addSource(name string, content []byte, limits Limits, graph *mo
 	tokens := lexer.CountModuleTokensWithDynamic(content, func(target string) {
 		if strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
 			graph.want(path.Join(path.Dir(name), target))
+		} else {
+			graph.bare(target)
 		}
 	}, func() {
 		graph.hasDynamicRequire = true
@@ -1049,20 +1077,62 @@ func binaryFormatSize(data []byte, totalSize int64) string {
 	return ""
 }
 
-// Scan retains only the fields that select module roots. Large dependency maps
-// belong to the separately budgeted inspection step.
+// manifestKeys are the package.json members that decide which files Node.js
+// loads, which lifecycle scripts npm runs, and which other packages it
+// installs. A manifest may not repeat one of them: JSON.parse and npm keep
+// the last copy, Node.js's own package.json reader keeps the last copy of
+// the type it expects, and bundlers such as esbuild keep the first.
+var manifestKeys = map[string]bool{
+	"name": true, "version": true, "type": true,
+	"main": true, "module": true, "browser": true, "exports": true, "imports": true,
+	"bin": true, "directories": true, "scripts": true, "gypfile": true,
+	"dependencies": true, "optionalDependencies": true, "peerDependencies": true,
+	"peerDependenciesMeta": true, "bundleDependencies": true, "bundledDependencies": true,
+	"os": true, "cpu": true,
+}
+
+// manifestFields gives the index of each PackageJSON field by the key in its
+// json tag. decodeManifest fills every one of them, so a field added to
+// PackageJSON is read by its exact key with no other change, as json.Unmarshal
+// read every field before.
+var manifestFields = func() map[string]int {
+	typ := reflect.TypeFor[PackageJSON]()
+	fields := make(map[string]int, typ.NumField())
+	for i := range typ.NumField() {
+		if key, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ","); key != "" && key != "-" {
+			fields[key] = i
+		}
+	}
+	return fields
+}()
+
+// moduleRootKeys are the members Scan decodes: the ones that select module
+// roots. Large dependency maps belong to the separately budgeted inspection
+// step.
+var moduleRootKeys = map[string]bool{"main": true, "module": true, "exports": true, "browser": true, "bin": true}
+
+// decodeManifest reads package.json as npm and Node.js do, with JSON.parse's
+// exact keys. Struct decoding with encoding/json would not do: it matches
+// keys case-insensitively, so a later "Scripts": null erased the "scripts"
+// npm runs and a "Main" key replaced the "main" Node.js loads. A repeat of a
+// key it decodes, or of one manifestKeys lists, is an error.
 func decodeManifest(data []byte, keep bool) (PackageJSON, error) {
 	var pj PackageJSON
-	if keep {
-		err := json.Unmarshal(data, &pj)
-		return pj, err
-	}
-	var roots struct {
-		Main, Module          moduleEntry
-		Exports, Browser, Bin json.RawMessage
-	}
-	err := json.Unmarshal(data, &roots)
-	pj.Main, pj.Module = roots.Main, roots.Module
-	pj.Exports, pj.Browser, pj.Bin = roots.Exports, roots.Browser, roots.Bin
+	fields := reflect.ValueOf(&pj).Elem()
+	seen := make(map[string]bool, len(manifestKeys))
+	err := jsonobj.Members(data, func(key string, value []byte) error {
+		i, decoded := manifestFields[key]
+		if !decoded && !manifestKeys[key] {
+			return nil
+		}
+		if seen[key] {
+			return fmt.Errorf("%w: key %q appears more than once", ErrAmbiguousManifest, key)
+		}
+		seen[key] = true
+		if !decoded || (!keep && !moduleRootKeys[key]) {
+			return nil
+		}
+		return json.Unmarshal(value, fields.Field(i).Addr().Interface())
+	})
 	return pj, err
 }

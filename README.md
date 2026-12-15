@@ -95,6 +95,17 @@ Expand-Archive -Path $Archive -DestinationPath .\douse-bin -Force
 .\douse-bin\douse.exe version
 ```
 
+**Release signature (optional, needs [cosign](https://github.com/sigstore/cosign) v3):** the release workflow signs `checksums.txt` with keyless cosign. In the same shell as the Linux or macOS steps above, this checks that `checksums.txt` came from this repository's release workflow for that tag:
+
+```bash
+curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt.sigstore.json"
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/akhilkinnera01/douse/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+```
+
 ### Build from source (Go 1.26)
 
 ```bash

@@ -10,7 +10,73 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
+
+var errBatchUnsupported = errors.New("osv: querybatch endpoint unsupported")
+
+type lookupResult struct {
+	adv Advisories
+	err error
+}
+
+// resolveFunc publishes the answer for one release to whoever waits for it.
+type resolveFunc func(pv PackageVersion, adv Advisories, err error)
+
+type batchWaiter struct {
+	pv  PackageVersion
+	key string
+	ctx context.Context
+	ch  chan lookupResult
+}
+
+type inflightLookup struct {
+	done chan struct{}
+	adv  Advisories
+	err  error
+}
+
+func (c *Client) getInflight(key string) *inflightLookup {
+	c.batchMu.Lock()
+	entry := c.inflight[key]
+	c.batchMu.Unlock()
+	return entry
+}
+
+func (c *Client) finishInflight(owned map[string]*inflightLookup, key string, adv Advisories, err error) {
+	entry, ok := owned[key]
+	if !ok {
+		return
+	}
+	delete(owned, key)
+	entry.adv = adv.clone()
+	entry.err = err
+	c.batchMu.Lock()
+	if c.inflight[key] == entry {
+		delete(c.inflight, key)
+	}
+	c.batchMu.Unlock()
+	close(entry.done)
+}
+
+func (c *Client) abortRemainingInflight(owned map[string]*inflightLookup, err error) {
+	if len(owned) == 0 {
+		return
+	}
+	if err == nil {
+		err = errors.New("osv: lookup aborted")
+	}
+	c.batchMu.Lock()
+	for key, entry := range owned {
+		entry.err = err
+		if c.inflight[key] == entry {
+			delete(c.inflight, key)
+		}
+		close(entry.done)
+		delete(owned, key)
+	}
+	c.batchMu.Unlock()
+}
 
 const (
 	// maxBatchQueries caps each OSV /v1/querybatch request well below OSV's
@@ -21,6 +87,17 @@ const (
 	// batchHydrateWorkers bounds concurrent /v1/query hydration calls for the
 	// subset of packages that returned findings in /v1/querybatch.
 	batchHydrateWorkers = 8
+	// fallbackFailureLimit is how many /v1/query calls in a row may fail
+	// before the rest of a fallback is failed without being sent.
+	fallbackFailureLimit = batchHydrateWorkers
+	// batchUnsupportedBackoff is how long the client sends no batch after
+	// the endpoint answered as if it did not implement /v1/querybatch: a
+	// 404, 405 or 501, or a response without results.
+	batchUnsupportedBackoff = 10 * time.Minute
+	// batchFailureBackoff is how long the client sends no batch after one
+	// failed in any other way, so that a struggling endpoint does not cost
+	// every later batch a wasted round trip or timeout before its fallback.
+	batchFailureBackoff = 30 * time.Second
 )
 
 // PackageVersion identifies one npm package release for batch OSV queries.
@@ -60,14 +137,20 @@ type pendingHydration struct {
 // Packages already present in the TTL cache are served immediately. Packages
 // whose batch response is empty (and has no next_page_token) are cached as
 // clean without extra HTTP calls. Only packages with one or more reported
-// advisories or a continuation token are hydrated through Lookup so full
+// advisories or a continuation token are hydrated through /v1/query so full
 // alias resolution (MAL-* / CVE-*), pagination, ValidID filtering, and
 // MaxListedIDs bounds match single-package Lookup identically.
 //
-// If a chunk or hydration call fails, LookupBatch returns all resolved
-// advisories (including stub IDs already reported by /v1/querybatch for any
-// package whose hydration failed) alongside the first error so callers never
-// lose a confirmed malware hit.
+// A chunk that fails is not an error: its packages, and those of every later
+// chunk, are looked up one by one through /v1/query instead. If a single
+// lookup fails, LookupBatch returns all resolved advisories (including stub
+// IDs already reported by /v1/querybatch for any package whose hydration
+// failed) alongside the first error so callers never lose a confirmed malware
+// hit. Errors are never cached.
+//
+// If ctx ends first, LookupBatch returns what it has with ctx's error. The
+// queries it started still run to completion, bounded by the client timeout,
+// so their answers are cached and reach any Lookup that joined them.
 func (c *Client) LookupBatch(ctx context.Context, pkgs []PackageVersion) (map[string]Advisories, error) {
 	if c == nil {
 		return nil, errors.New("osv: nil client")
@@ -95,6 +178,7 @@ func (c *Client) LookupBatch(ctx context.Context, pkgs []PackageVersion) (map[st
 		seen[key] = struct{}{}
 
 		if cached, ok := c.getCached(key); ok {
+			c.cacheHits.Add(1)
 			out[key] = cached
 			continue
 		}
@@ -105,98 +189,73 @@ func (c *Client) LookupBatch(ctx context.Context, pkgs []PackageVersion) (map[st
 		return out, nil
 	}
 
-	var toHydrate []pendingHydration
-	var firstErr error
-
-	for start := 0; start < len(uncached); start += maxBatchQueries {
-		end := start + maxBatchQueries
-		if end > len(uncached) {
-			end = len(uncached)
-		}
-		chunk := uncached[start:end]
-
-		reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
-		resp, err := c.queryBatchChunk(reqCtx, chunk)
-		cancel()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			break
-		}
-		if len(resp.Results) != len(chunk) {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("osv: batch result count mismatch (%d results for %d queries)", len(resp.Results), len(chunk))
-			}
-			break
-		}
-
-		for i, entry := range resp.Results {
-			pv := chunk[i]
-			key := pv.Key()
-			if len(entry.Vulns) == 0 && strings.TrimSpace(entry.NextPageToken) == "" {
-				var empty Advisories
-				c.putCached(key, empty)
-				out[key] = empty
-				continue
-			}
-			stubs := make([]string, 0, len(entry.Vulns))
-			for _, v := range entry.Vulns {
-				if id := strings.TrimSpace(v.ID); id != "" {
-					stubs = append(stubs, id)
-				}
-			}
-			toHydrate = append(toHydrate, pendingHydration{pv: pv, stubs: stubs})
-		}
+	// Claim uncached keys in c.inflight so concurrent Lookup / LookupBatch
+	// callers coalesce onto this batch instead of issuing duplicate HTTP calls.
+	type pendingKey struct {
+		key   string
+		entry *inflightLookup
 	}
-
-	if len(toHydrate) == 0 {
-		return out, firstErr
+	pending := make([]pendingKey, 0, len(uncached))
+	owned := make(map[string]*inflightLookup, len(uncached))
+	toFetch := make([]PackageVersion, 0, len(uncached))
+	c.batchMu.Lock()
+	if c.inflight == nil {
+		c.inflight = make(map[string]*inflightLookup)
 	}
-
-	workers := batchHydrateWorkers
-	if len(toHydrate) < workers {
-		workers = len(toHydrate)
+	for _, pv := range uncached {
+		key := pv.Key()
+		entry, ok := c.inflight[key]
+		if !ok {
+			entry = &inflightLookup{done: make(chan struct{})}
+			c.inflight[key] = entry
+			owned[key] = entry
+			toFetch = append(toFetch, pv)
+		}
+		pending = append(pending, pendingKey{key: key, entry: entry})
 	}
+	c.batchMu.Unlock()
 
-	jobs := make(chan pendingHydration, len(toHydrate))
-	for _, item := range toHydrate {
-		jobs <- item
-	}
-	close(jobs)
-
-	var (
-		mu sync.Mutex
-		wg sync.WaitGroup
-	)
-	for range workers {
-		wg.Add(1)
+	// The owned keys are fetched on a context the caller's cancellation does
+	// not reach (each request is still bounded by the client timeout), so a
+	// caller that gives up stops only its own wait and never fails a Lookup
+	// or LookupBatch that joined one of its keys.
+	if len(toFetch) > 0 {
 		go func() {
-			defer wg.Done()
-			for item := range jobs {
-				adv, err := c.Lookup(ctx, item.pv.Package, item.pv.Version)
-				if err != nil {
-					// Preserve any stub IDs /v1/querybatch already returned so a
-					// hydration outage can never drop a reported MAL-* advisory.
-					mergeBatchStubs(&adv, item.stubs)
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = err
-					}
-					if len(adv.Malware) > 0 || adv.MalwareOmitted > 0 || len(adv.Vulns) > 0 || adv.VulnsOmitted > 0 {
-						out[item.pv.Key()] = adv
-					}
-					mu.Unlock()
-					continue
-				}
+			var mu sync.Mutex
+			c.fetch(context.WithoutCancel(ctx), toFetch, 1, batchHydrateWorkers, func(pv PackageVersion, adv Advisories, err error) {
 				mu.Lock()
-				out[item.pv.Key()] = adv
+				c.finishInflight(owned, pv.Key(), adv, err)
 				mu.Unlock()
-			}
+			})
+			// fetch resolves every owned key; release any it somehow left
+			// so that no waiter can hang.
+			mu.Lock()
+			c.abortRemainingInflight(owned, nil)
+			mu.Unlock()
 		}()
 	}
-	wg.Wait()
 
+	var firstErr error
+	for _, p := range pending {
+		select {
+		case <-p.entry.done:
+		case <-ctx.Done():
+			if firstErr == nil {
+				firstErr = ctx.Err()
+			}
+			return out, firstErr
+		}
+		if p.entry.err != nil {
+			if firstErr == nil {
+				firstErr = p.entry.err
+			}
+			if p.entry.adv.hasFindings() {
+				out[p.key] = p.entry.adv.clone()
+			}
+			continue
+		}
+		out[p.key] = p.entry.adv.clone()
+	}
 	return out, firstErr
 }
 
@@ -223,12 +282,17 @@ func (c *Client) queryBatchChunk(ctx context.Context, chunk []PackageVersion) (b
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
+	c.httpRequests.Add(1)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return batchQueryResponse{}, fmt.Errorf("osv: batch request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return batchQueryResponse{}, fmt.Errorf("%w: HTTP %d", errBatchUnsupported, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return batchQueryResponse{}, fmt.Errorf("osv: batch unexpected HTTP status %d", resp.StatusCode)
@@ -249,6 +313,9 @@ func (c *Client) queryBatchChunk(ctx context.Context, chunk []PackageVersion) (b
 	return parsed, nil
 }
 
+// mergeBatchStubs folds IDs returned by /v1/querybatch into adv when full
+// /v1/query hydration fails, reusing addPage so MAL-* detection, ValidID
+// filtering, and MaxListedIDs bounds remain identical to Lookup.
 func mergeBatchStubs(adv *Advisories, stubs []string) {
 	if len(stubs) == 0 {
 		return
@@ -269,4 +336,297 @@ func mergeBatchStubs(adv *Advisories, stubs []string) {
 		fake.Vulns[i].ID = id
 	}
 	adv.addPage(fake, seen)
+}
+
+// lookupMicroBatched answers a Lookup made while maxSingles queries are in
+// flight. It coalesces such calls over a brief window into a single
+// /v1/querybatch request, hydrating every package with findings or a
+// continuation token via /v1/query. A window with fewer than
+// microBatchMinSize packages skips /v1/querybatch and uses /v1/query
+// directly. A batch that fails falls back to /v1/query for each of its
+// packages, and the client then sends no batch for a while (see fetch and
+// queryBatches), so an endpoint that does not implement /v1/querybatch still
+// answers every lookup and is tried again later. No results are persisted to
+// disk and errors are never cached.
+func (c *Client) lookupMicroBatched(ctx context.Context, pkg, version string) (Advisories, error) {
+	if err := ctx.Err(); err != nil {
+		return Advisories{}, err
+	}
+	pv := PackageVersion{Package: pkg, Version: version}
+	w := &batchWaiter{
+		pv:  pv,
+		key: pv.Key(),
+		ctx: ctx,
+		ch:  make(chan lookupResult, 1),
+	}
+
+	c.batchMu.Lock()
+	c.batchQueue = append(c.batchQueue, w)
+	if !c.batchScheduled {
+		c.batchScheduled = true
+		fullCh := make(chan struct{})
+		c.batchFull = fullCh
+		go c.runMicroBatchCollector(fullCh)
+	} else if len(c.batchQueue) >= microBatchMaxSize && c.batchFull != nil {
+		close(c.batchFull)
+		c.batchFull = nil
+	}
+	c.batchMu.Unlock()
+
+	select {
+	case res := <-w.ch:
+		return res.adv, res.err
+	case <-ctx.Done():
+		return Advisories{}, ctx.Err()
+	}
+}
+
+func (c *Client) runMicroBatchCollector(fullCh chan struct{}) {
+	timer := time.NewTimer(c.batchWindow)
+	select {
+	case <-timer.C:
+	case <-fullCh:
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}
+
+	c.batchMu.Lock()
+	batch := c.batchQueue
+	c.batchQueue = nil
+	c.batchScheduled = false
+	c.batchFull = nil
+	c.batchMu.Unlock()
+
+	if len(batch) == 0 {
+		return
+	}
+
+	waiters := make(map[string][]*batchWaiter, len(batch))
+	unique := make([]PackageVersion, 0, len(batch))
+	for _, w := range batch {
+		// Skip callers whose context already ended during the batch window so
+		// abandoned lookups never trigger unnecessary outbound OSV requests.
+		if w.ctx != nil && w.ctx.Err() != nil {
+			continue
+		}
+		if _, exists := waiters[w.key]; !exists {
+			unique = append(unique, w.pv)
+		}
+		waiters[w.key] = append(waiters[w.key], w)
+	}
+	if len(unique) == 0 {
+		return
+	}
+
+	uncached := make([]PackageVersion, 0, len(unique))
+	for _, pv := range unique {
+		key := pv.Key()
+		if cached, ok := c.getCached(key); ok {
+			list := waiters[key]
+			c.cacheHits.Add(int64(len(list)))
+			deliverBatchResult(list, cached, nil)
+			continue
+		}
+		uncached = append(uncached, pv)
+	}
+	if len(uncached) == 0 {
+		return
+	}
+
+	// Join any LookupBatch already in flight without holding single-Lookup keys
+	// in c.inflight across separate calls.
+	toFetch := make([]PackageVersion, 0, len(uncached))
+	c.batchMu.Lock()
+	for _, pv := range uncached {
+		key := pv.Key()
+		if existing, ok := c.inflight[key]; ok {
+			list := waiters[key]
+			go func(e *inflightLookup, ws []*batchWaiter) {
+				<-e.done
+				deliverBatchResult(ws, e.adv, e.err)
+			}(existing, list)
+			continue
+		}
+		toFetch = append(toFetch, pv)
+	}
+	c.batchMu.Unlock()
+
+	if len(toFetch) == 0 {
+		return
+	}
+
+	// The fetch ignores every caller's cancellation (each waiter stops
+	// waiting on its own context instead), so a caller that gives up never
+	// fails the others. Sets of fewer than microBatchMinSize releases go
+	// straight to /v1/query: one round trip, and no second one to hydrate a
+	// finding.
+	c.fetch(context.Background(), toFetch, microBatchMinSize, microBatchMaxSize, func(pv PackageVersion, adv Advisories, err error) {
+		deliverBatchResult(waiters[pv.Key()], adv, err)
+	})
+}
+
+// fetch looks up every release in items and calls resolve exactly once for
+// each. With at least minBatch items, and batches not backed off, it asks
+// /v1/querybatch first, a chunk at a time: a release the batch reports clean
+// is cached and resolved at once, and only a release with a reported advisory
+// or a continuation token is hydrated through /v1/query, so that alias
+// resolution, pagination, ValidID filtering and the MaxListedIDs bounds are
+// exactly those of Lookup. A chunk that fails for any reason (a transport
+// error, a status other than 200, an undecodable or oversized body, a response
+// without results or with the wrong number of them) does not fail its
+// releases: they and every release in a later chunk are queried one by one
+// through /v1/query instead, so that one bad batch cannot turn into a lookup
+// error, and so a skipped malware check, for every release it carried. Each
+// release then succeeds or fails on its own query. At most workers single
+// queries run at once.
+func (c *Client) fetch(ctx context.Context, items []PackageVersion, minBatch, workers int, resolve resolveFunc) {
+	var jobs []pendingHydration
+	rest := items
+	if len(items) >= minBatch && c.batchAvailable() {
+		jobs, rest = c.queryBatches(ctx, items, resolve)
+	}
+	for _, pv := range rest {
+		jobs = append(jobs, pendingHydration{pv: pv})
+	}
+	c.runSingles(ctx, jobs, workers, resolve)
+}
+
+// queryBatches sends items to /v1/querybatch, maxBatchQueries at a time. It
+// caches and resolves each release the batch reports clean, and returns the
+// releases to hydrate together with the releases it could not ask about: the
+// items of the first chunk that failed and of every chunk after it. A
+// failed chunk also stops the client from sending batches for a while (see
+// backOffBatch): for batchUnsupportedBackoff when the response had no results
+// or a 404, 405 or 501 status, as from an endpoint that does not implement
+// /v1/querybatch, and for batchFailureBackoff otherwise.
+func (c *Client) queryBatches(ctx context.Context, items []PackageVersion, resolve resolveFunc) (hydrate []pendingHydration, unasked []PackageVersion) {
+	for start := 0; start < len(items); start += maxBatchQueries {
+		chunk := items[start:min(start+maxBatchQueries, len(items))]
+		reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+		resp, err := c.queryBatchChunk(reqCtx, chunk)
+		cancel()
+		switch {
+		case err != nil:
+		case resp.Results == nil:
+			err = fmt.Errorf("%w: response has no results", errBatchUnsupported)
+		case len(resp.Results) != len(chunk):
+			err = fmt.Errorf("osv: batch result count mismatch (%d results for %d queries)", len(resp.Results), len(chunk))
+		}
+		if err != nil {
+			if errors.Is(err, errBatchUnsupported) {
+				c.backOffBatch(batchUnsupportedBackoff)
+			} else {
+				c.backOffBatch(batchFailureBackoff)
+			}
+			return hydrate, items[start:]
+		}
+		for i, entry := range resp.Results {
+			pv := chunk[i]
+			if len(entry.Vulns) == 0 && strings.TrimSpace(entry.NextPageToken) == "" {
+				var empty Advisories
+				c.putCached(pv.Key(), empty)
+				resolve(pv, empty, nil)
+				continue
+			}
+			stubs := make([]string, 0, len(entry.Vulns))
+			for _, v := range entry.Vulns {
+				if id := strings.TrimSpace(v.ID); id != "" {
+					stubs = append(stubs, id)
+				}
+			}
+			hydrate = append(hydrate, pendingHydration{pv: pv, stubs: stubs})
+		}
+	}
+	return hydrate, nil
+}
+
+// runSingles queries /v1/query for each job, at most workers at a time. When
+// a query fails, the IDs the batch already reported for that release are kept
+// (see mergeBatchStubs), so a failed hydration never drops a reported MAL-*
+// advisory. Once fallbackFailureLimit queries in a row have failed, OSV is
+// taken to be unreachable and the jobs not yet started fail at once with that
+// error rather than each waiting out its own timeout.
+func (c *Client) runSingles(ctx context.Context, jobs []pendingHydration, workers int, resolve resolveFunc) {
+	if len(jobs) == 0 {
+		return
+	}
+	queue := make(chan pendingHydration, len(jobs))
+	for _, job := range jobs {
+		queue <- job
+	}
+	close(queue)
+
+	var (
+		mu       sync.Mutex
+		failures int
+		lastErr  error
+		wg       sync.WaitGroup
+	)
+	for range min(max(workers, 1), len(jobs)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range queue {
+				mu.Lock()
+				skip := failures >= fallbackFailureLimit
+				prevErr := lastErr
+				mu.Unlock()
+
+				var (
+					adv Advisories
+					err error
+				)
+				if skip {
+					err = fmt.Errorf("osv: not queried after %d failed queries: %w", fallbackFailureLimit, prevErr)
+				} else {
+					adv, err = c.lookupSingle(ctx, job.pv.Package, job.pv.Version)
+					mu.Lock()
+					if err != nil {
+						failures++
+						lastErr = err
+					} else {
+						failures = 0
+					}
+					mu.Unlock()
+				}
+				if err != nil {
+					mergeBatchStubs(&adv, job.stubs)
+				}
+				resolve(job.pv, adv, err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func deliverBatchResult(list []*batchWaiter, adv Advisories, err error) {
+	for _, w := range list {
+		w.ch <- lookupResult{adv: adv.clone(), err: err}
+	}
+}
+
+// hasFindings reports whether adv lists or counts any advisory.
+func (a Advisories) hasFindings() bool {
+	return len(a.Malware) > 0 || a.MalwareOmitted > 0 || len(a.Vulns) > 0 || a.VulnsOmitted > 0
+}
+
+// batchAvailable reports whether /v1/querybatch may be tried now.
+func (c *Client) batchAvailable() bool {
+	return c.now().UnixNano() >= c.batchRetryAt.Load()
+}
+
+// backOffBatch stops the client from sending batches for d. A backoff
+// already running that ends later is kept.
+func (c *Client) backOffBatch(d time.Duration) {
+	until := c.now().Add(d).UnixNano()
+	for {
+		cur := c.batchRetryAt.Load()
+		if cur >= until || c.batchRetryAt.CompareAndSwap(cur, until) {
+			return
+		}
+	}
 }

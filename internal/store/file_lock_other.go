@@ -51,3 +51,14 @@ func acquireFileLock(targetPath string) (func(), error) {
 		time.Sleep(fileLockRetryWait)
 	}
 }
+
+// runDirLocks reports whether lockFileNoWait can tell a live holder from a dead
+// one. Lock files on these platforms cannot, so run directories are never
+// treated as abandoned here.
+const runDirLocks = false
+
+func lockFileNoWait(*os.File) (bool, error) {
+	return false, errors.New("store: file locks are not supported on this platform")
+}
+
+func unlockFile(*os.File) {}

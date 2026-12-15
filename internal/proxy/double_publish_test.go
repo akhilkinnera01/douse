@@ -12,6 +12,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/semver"
 	"github.com/akhilkinnera01/douse/internal/store"
 	"github.com/akhilkinnera01/douse/internal/tarball"
 )
@@ -792,7 +793,7 @@ func TestAdmissionsFromBeforeTheYoungCheckAreVerifiedAgain(t *testing.T) {
 					tgz:         buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": fmt.Sprintf(src, patch[0]-'0')}),
 					publishedAt: tc.ages[ver],
 				}
-				if latest == "" || compareSemver(ver, latest) > 0 {
+				if latest == "" || semver.Compare(ver, latest) > 0 {
 					latest = ver
 				}
 			}

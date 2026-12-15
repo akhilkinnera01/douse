@@ -2,15 +2,17 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/akhilkinnera01/douse/internal/semver"
 )
 
 // ErrPackumentRewriteLimit indicates that rewriting tarball URLs in a packument
@@ -18,13 +20,21 @@ import (
 var ErrPackumentRewriteLimit = errors.New("proxy: rewritten packument exceeds size limit")
 
 type packumentMeta struct {
-	name           string
-	distTags       map[string]string
-	versions       map[string]versionMeta
-	hasTimeMap     bool
+	name       string
+	distTags   map[string]string
+	versions   map[string]versionMeta
+	hasTimeMap bool
+	// fullDocument marks metadata from douse's own request for the full
+	// packument (cloneFullPackumentHeaders). If it has no time map, the
+	// registry keeps no publish times: it is not the abbreviated view a client
+	// may ask for, which leaves them out.
+	fullDocument   bool
 	upstreamLatest string
 	rewroteLatest  bool
 	fetchedAt      time.Time
+	// manifestBytes counts the bytes of the distinct manifests its versions
+	// share (see versionMeta.manifest).
+	manifestBytes int64
 }
 
 type versionMeta struct {
@@ -34,6 +44,10 @@ type versionMeta struct {
 	integrity   string
 	shasum      string
 	publishedAt time.Time
+	// manifest holds the install fields of the version's packument entry
+	// as manifestCapture encodes them, or is empty when the entry declares
+	// none. Versions whose fields encode alike share one string.
+	manifest string
 }
 
 func buildPackumentMetaFromSecurityDoc(pkg string, doc *PackumentSecurityDoc) *packumentMeta {
@@ -61,9 +75,11 @@ func buildPackumentMetaFromSecurityDoc(pkg string, doc *PackumentSecurityDoc) *p
 			integrity:   dist.Integrity,
 			shasum:      dist.Shasum,
 			publishedAt: pubTimes[ver],
+			manifest:    dist.manifest,
 		}
 		meta.versions[ver] = vm
 	}
+	meta.manifestBytes = doc.manifestBytes
 	return meta
 }
 
@@ -95,10 +111,10 @@ func (pc *patchCollector) add(start, end int, repl []byte) error {
 
 // parseAndRewritePackument performs a single-pass, zero-AST streaming rewrite
 // of an upstream npm packument JSON payload. It validates JSON syntax without
-// building a map[string]any tree, extracts only dist-tags, time, and
-// versions[*].dist metadata, splices rewritten versions[v].dist.tarball URLs
-// directly into a byte slice copy, and rewrites dist-tags.latest if it points
-// to a quarantined version.
+// building a map[string]any tree, extracts only dist-tags, time,
+// versions[*].dist metadata and each version's install manifest, splices
+// rewritten versions[v].dist.tarball URLs directly into a byte slice copy,
+// and rewrites dist-tags.latest if it points to a quarantined version.
 func parseAndRewritePackument(
 	pkg string,
 	raw []byte,
@@ -143,6 +159,7 @@ func parseAndRewritePackumentWithLimit(
 		maxOut: maxOutBytes,
 	}
 	latestSpan := [2]int{-1, -1}
+	var manifests manifestScan
 
 	for {
 		sc.skipWS()
@@ -185,7 +202,7 @@ func parseAndRewritePackumentWithLimit(
 
 		case "versions":
 			if sc.peek() == '{' {
-				if err := scanVersionsObject(&sc, pkg, baseURL, meta.versions, &pc); err != nil {
+				if err := scanVersionsObject(&sc, pkg, baseURL, meta.versions, &pc, &manifests); err != nil {
 					return nil, nil, fmt.Errorf("proxy: decode versions for %s: %w", pkg, err)
 				}
 			} else if _, _, ok := sc.skipValue(); !ok {
@@ -201,6 +218,8 @@ func parseAndRewritePackumentWithLimit(
 		sc.skipWS()
 		sc.consumeByte(',')
 	}
+
+	meta.manifestBytes = manifests.interner.bytes
 
 	// Attach publish timestamps even if "time" appeared after "versions".
 	meta.hasTimeMap = len(pubTimes) > 0
@@ -270,11 +289,19 @@ func scanDistTagsObject(sc *jsonByteScanner, dst map[string]string, latestSpan *
 	}
 }
 
+// manifestScan carries what scanning the versions of one packument needs to
+// keep each version's install manifest.
+type manifestScan struct {
+	capture  manifestCapture
+	interner manifestInterner
+}
+
 func scanVersionsObject(
 	sc *jsonByteScanner,
 	pkg, baseURL string,
 	versions map[string]versionMeta,
 	pc *patchCollector,
+	ms *manifestScan,
 ) error {
 	if !sc.consumeByte('{') {
 		return fmt.Errorf("expected '{'")
@@ -294,7 +321,7 @@ func scanVersionsObject(
 		}
 		sc.skipWS()
 		if sc.peek() == '{' {
-			vm, err := scanSingleVersionObject(sc, pkg, ver, baseURL, pc)
+			vm, err := scanSingleVersionObject(sc, pkg, ver, baseURL, pc, ms)
 			if err != nil {
 				return err
 			}
@@ -311,14 +338,21 @@ func scanSingleVersionObject(
 	sc *jsonByteScanner,
 	pkg, ver, baseURL string,
 	pc *patchCollector,
+	ms *manifestScan,
 ) (versionMeta, error) {
 	vm := versionMeta{version: ver}
 	if !sc.consumeByte('{') {
 		return vm, fmt.Errorf("expected '{'")
 	}
+	ms.capture.reset()
 	for {
 		sc.skipWS()
 		if sc.consumeByte('}') {
+			manifest, err := ms.capture.encode()
+			if err != nil {
+				return vm, err
+			}
+			vm.manifest = ms.interner.intern(manifest)
 			return vm, nil
 		}
 		_, _, key, ok := sc.scanString()
@@ -334,6 +368,12 @@ func scanSingleVersionObject(
 			if err := scanDistObject(sc, pkg, ver, baseURL, &vm, pc); err != nil {
 				return vm, err
 			}
+		} else if k, ok := manifestKeyIndex(key); ok {
+			start, end, ok := sc.skipValue()
+			if !ok {
+				return vm, fmt.Errorf("invalid value in version %s", ver)
+			}
+			ms.capture.set(k, sc.data[start:end], end-start > maxManifestFieldBytes)
 		} else if _, _, ok := sc.skipValue(); !ok {
 			return vm, fmt.Errorf("invalid value in version %s", ver)
 		}
@@ -625,59 +665,26 @@ func newestSafeVersion(pkg string, versions map[string]versionMeta, isQuarantine
 	return candidates[0]
 }
 
-// listPreviousVersions returns strictly older versions from meta.versions in
-// descending semver order (preferring stable releases before prereleases when
-// targetVer is stable), skipping any disallowed versions.
+// listPreviousVersions returns the versions in meta.versions that precede
+// targetVer, best baseline first as semver.Predecessors orders them, skipping
+// any disallowed versions.
 func listPreviousVersions(
 	pkg string,
 	targetVer string,
 	versions map[string]versionMeta,
 	isDisallowed func(pkg, ver, sha512 string) bool,
 ) []versionMeta {
-	targetPre := isPrerelease(targetVer)
-	var stableCandidates []string
-	var preCandidates []string
-
+	all := make([]string, 0, len(versions))
 	for ver := range versions {
-		if ver == targetVer {
-			continue
-		}
-		if compareSemver(ver, targetVer) >= 0 {
-			continue
-		}
+		all = append(all, ver)
+	}
+	ordered := semver.Predecessors(targetVer, all)
+	out := make([]versionMeta, 0, len(ordered))
+	for _, ver := range ordered {
 		if isDisallowed != nil && isDisallowed(pkg, ver, "") {
 			continue
 		}
-		if isPrerelease(ver) {
-			preCandidates = append(preCandidates, ver)
-		} else {
-			stableCandidates = append(stableCandidates, ver)
-		}
-	}
-
-	sort.Slice(stableCandidates, func(i, j int) bool {
-		return compareSemver(stableCandidates[i], stableCandidates[j]) > 0
-	})
-	sort.Slice(preCandidates, func(i, j int) bool {
-		return compareSemver(preCandidates[i], preCandidates[j]) > 0
-	})
-
-	var ordered []string
-	if !targetPre {
-		ordered = append(ordered, stableCandidates...)
-		ordered = append(ordered, preCandidates...)
-	} else {
-		ordered = append(stableCandidates, preCandidates...)
-		sort.Slice(ordered, func(i, j int) bool {
-			return compareSemver(ordered[i], ordered[j]) > 0
-		})
-	}
-
-	out := make([]versionMeta, 0, len(ordered))
-	for _, ver := range ordered {
-		if vm, ok := versions[ver]; ok {
-			out = append(out, vm)
-		}
+		out = append(out, versions[ver])
 	}
 	return out
 }
@@ -707,84 +714,24 @@ func buildProxyTarballURL(baseURL, pkg, filename string) string {
 	return fmt.Sprintf("%s/%s/-/%s", base, pkg, filename)
 }
 
+// compareVersionPreference orders the candidates to replace a quarantined
+// dist-tags.latest: stable versions above prereleases and both above invalid
+// strings, then by precedence, with byte order breaking ties so that the
+// choice is deterministic.
 func compareVersionPreference(a, b string) int {
-	aPre := isPrerelease(a)
-	bPre := isPrerelease(b)
-	if aPre != bPre {
-		if !aPre {
-			return 1
-		}
-		return -1
-	}
-	return compareSemver(a, b)
+	return cmp.Or(
+		cmp.Compare(preferenceRank(a), preferenceRank(b)),
+		semver.Compare(a, b),
+		strings.Compare(a, b),
+	)
 }
 
-func isPrerelease(v string) bool {
-	core, _, _ := strings.Cut(strings.TrimPrefix(v, "v"), "+")
-	_, pre, hasPre := strings.Cut(core, "-")
-	return hasPre && pre != ""
-}
-
-// compareSemver compares two semver-like version strings, returning >0 if a > b,
-// <0 if a < b, and 0 if equal.
-func compareSemver(a, b string) int {
-	aCore, aPre, _ := strings.Cut(strings.TrimPrefix(a, "v"), "-")
-	bCore, bPre, _ := strings.Cut(strings.TrimPrefix(b, "v"), "-")
-
-	aCore, _, _ = strings.Cut(aCore, "+")
-	bCore, _, _ = strings.Cut(bCore, "+")
-
-	aParts := strings.Split(aCore, ".")
-	bParts := strings.Split(bCore, ".")
-	maxLen := len(aParts)
-	if len(bParts) > maxLen {
-		maxLen = len(bParts)
-	}
-
-	for i := range maxLen {
-		var av, bv int
-		var aErr, bErr error
-		if i < len(aParts) {
-			av, aErr = strconv.Atoi(aParts[i])
-		}
-		if i < len(bParts) {
-			bv, bErr = strconv.Atoi(bParts[i])
-		}
-		if aErr != nil || bErr != nil {
-			var as, bs string
-			if i < len(aParts) {
-				as = aParts[i]
-			}
-			if i < len(bParts) {
-				bs = bParts[i]
-			}
-			if as != bs {
-				if as > bs {
-					return 1
-				}
-				return -1
-			}
-			continue
-		}
-		if av != bv {
-			if av > bv {
-				return 1
-			}
-			return -1
-		}
-	}
-
-	if aPre == "" && bPre != "" {
+func preferenceRank(v string) int {
+	switch {
+	case semver.IsStable(v):
+		return 2
+	case semver.IsPrerelease(v):
 		return 1
-	}
-	if aPre != "" && bPre == "" {
-		return -1
-	}
-	if aPre > bPre {
-		return 1
-	}
-	if aPre < bPre {
-		return -1
 	}
 	return 0
 }

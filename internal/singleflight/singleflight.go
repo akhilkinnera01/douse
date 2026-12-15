@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"runtime"
 	"runtime/debug"
 	"sync"
 )
@@ -132,23 +131,3 @@ func trimStack(stack []byte) []byte {
 	}
 	return bytes.TrimSpace(stack)
 }
-
-// DoTyped is a generic convenience wrapper around Group.Do.
-func DoTyped[T any](g *Group, key string, fn func() (T, error)) (T, error, bool) {
-	val, err, shared := g.Do(key, func() (any, error) {
-		return fn()
-	})
-	if err != nil {
-		var zero T
-		return zero, err, shared
-	}
-	typed, ok := val.(T)
-	if !ok && val != nil {
-		var zero T
-		return zero, fmt.Errorf("singleflight: unexpected result type %T", val), shared
-	}
-	return typed, nil, shared
-}
-
-// Keep runtime imported for Goexit documentation/symmetry if needed.
-var _ = runtime.Gosched
