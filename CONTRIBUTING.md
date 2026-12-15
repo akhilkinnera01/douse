@@ -59,7 +59,7 @@ Real-world compatibility is critical for an install-time security gate. If Douse
 ## Pull Request Process
 
 1. Fork the repository and create a descriptive feature or fix branch off `main`.
-2. Keep commits small, focused, and atomic (we preserve full commit history and avoid squashing distinct changes).
+2. Keep commits small, focused, and atomic.
 3. Run `gofmt`, `go vet ./...`, `go test -race ./...`, and `douse replay` before opening the PR.
 4. Update relevant documentation (`docs/CLI.md`, `docs/CONFIGURATION.md`, `docs/THREAT_MODEL.md`, or `CHANGELOG.md`) when behavior, flags, or analyzer semantics change.
 5. Ensure all CI checks pass cleanly.
