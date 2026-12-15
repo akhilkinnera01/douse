@@ -465,7 +465,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	callerEnv := os.Environ()
 	absDataDir, err := filepath.Abs(*dataDir)
 	if err != nil {
-		return fmt.Errorf("resolve --data-dir: %w", err)
+		return rejectConfig(fmt.Errorf("resolve --data-dir: %w", err))
 	}
 	// npm and npx get an empty cache of their own for each run, so that every
 	// package the command installs or runs is fetched through Douse and checked
@@ -474,7 +474,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	// registry, whether or not they ever came through Douse.
 	npmCache, err := store.NewRunDir(absDataDir, "npm-cache")
 	if err != nil {
-		return fmt.Errorf("create an npm cache for this run: %w", err)
+		return rejectConfig(fmt.Errorf("create an npm cache for this run: %w", err))
 	}
 	defer func() { _ = npmCache.Remove() }()
 	runEnv := setNPMConfigEnvVar(callerEnv, "NPM_CONFIG_CACHE", npmCache.Path())
