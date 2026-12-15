@@ -2,7 +2,7 @@ name: douse CI
 
 on:
   push:
-    branches: [main, "feat/**", "docs/**", "phase1/**"]
+    branches: [main]
   pull_request:
     branches: [main]
 

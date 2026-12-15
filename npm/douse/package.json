@@ -2,6 +2,7 @@
   "name": "@akhilkinnera/douse",
   "version": "1.2.0",
   "description": "Differential supply-chain security gate for npm packages and MCP servers.",
+  "author": "Akhil Kinnera",
   "license": "Apache-2.0",
   "homepage": "https://github.com/akhilkinnera01/douse#readme",
   "repository": {
@@ -22,6 +23,15 @@
     "LICENSE",
     "NOTICE"
   ],
+  "os": [
+    "linux",
+    "darwin",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
   "engines": {
     "node": ">=18"
   },
@@ -29,7 +39,13 @@
     "cli",
     "security",
     "supply-chain",
+    "supply-chain-security",
     "npm",
-    "mcp"
+    "mcp",
+    "devsecops",
+    "lockfile",
+    "proxy",
+    "malware-detection",
+    "osv"
   ]
 }

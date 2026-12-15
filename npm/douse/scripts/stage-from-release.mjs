@@ -74,8 +74,12 @@ function loadChecksums(checksumsPath) {
 
 function extractArchive(archivePath, kind, binName, destDir) {
   if (kind === "tgz") {
-    execFileSync("tar", ["-xzf", archivePath, "-C", destDir, binName], {
-      stdio: "inherit",
+    // Stream the tarball via stdin and use cwd so MSYS/GNU tar on Windows does
+    // not interpret a Windows drive letter (e.g. D:\...) as a remote host.
+    execFileSync("tar", ["-xzf", "-", binName], {
+      cwd: destDir,
+      input: readFileSync(archivePath),
+      stdio: ["pipe", "inherit", "inherit"],
     });
     return;
   }
