@@ -257,6 +257,8 @@ func (s *Store) FingerprintPath(sha512Hex string) (string, error) {
 
 // PutTarball verifies that data matches sha512Hex and atomically persists it
 // at tarballs/sha512/<2hex>/<hex>.tgz, enforcing LRU disk quota eviction if configured.
+// A file already at that path is kept only if it hashes to sha512Hex, and is
+// replaced otherwise.
 func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 	norm, err := normalizeSHA512Hex(sha512Hex)
 	if err != nil {
@@ -273,9 +275,8 @@ func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 	s.tarballMu.Lock()
 	defer s.tarballMu.Unlock()
 
-	if _, err := os.Stat(path); err == nil {
-		now := time.Now()
-		_ = os.Chtimes(path, now, now)
+	oldSize, intact := keepIntactTarballLocked(path, norm)
+	if intact {
 		return path, nil
 	}
 	if err := writeFileAtomic(path, data, filePerm); err != nil {
@@ -288,7 +289,7 @@ func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 				s.cacheSizeKnown = true
 			}
 		} else {
-			s.cacheBytes += int64(len(data))
+			s.cacheBytes += int64(len(data)) - oldSize
 		}
 		if !s.cacheSizeKnown || s.cacheBytes > s.opts.MaxTarballCacheBytes {
 			if err := s.evictTarballsLocked(path); err != nil {
@@ -301,7 +302,9 @@ func (s *Store) PutTarball(sha512Hex string, data []byte) (string, error) {
 
 // PutTarballFromReader streams r into a temporary CAS file using a bounded
 // 32 KiB buffer, verifies its SHA-512 digest matches sha512Hex, and atomically
-// commits it to tarballs/sha512/<2hex>/<hex>.tgz with LRU eviction.
+// commits it to tarballs/sha512/<2hex>/<hex>.tgz with LRU eviction. A file
+// already at that path is kept only if it hashes to sha512Hex, and is replaced
+// otherwise, so the path never holds bytes that were not verified.
 func (s *Store) PutTarballFromReader(sha512Hex string, r io.Reader) (string, int64, error) {
 	norm, err := normalizeSHA512Hex(sha512Hex)
 	if err != nil {
@@ -355,9 +358,8 @@ func (s *Store) PutTarballFromReader(sha512Hex string, r io.Reader) (string, int
 	s.tarballMu.Lock()
 	defer s.tarballMu.Unlock()
 
-	if _, err := os.Stat(path); err == nil {
-		now := time.Now()
-		_ = os.Chtimes(path, now, now)
+	oldSize, intact := keepIntactTarballLocked(path, norm)
+	if intact {
 		return path, written, nil
 	}
 	if err := os.Rename(tmpName, path); err != nil {
@@ -372,7 +374,7 @@ func (s *Store) PutTarballFromReader(sha512Hex string, r io.Reader) (string, int
 				s.cacheSizeKnown = true
 			}
 		} else {
-			s.cacheBytes += written
+			s.cacheBytes += written - oldSize
 		}
 		if !s.cacheSizeKnown || s.cacheBytes > s.opts.MaxTarballCacheBytes {
 			if err := s.evictTarballsLocked(path); err != nil {
@@ -381,6 +383,65 @@ func (s *Store) PutTarballFromReader(sha512Hex string, r io.Reader) (string, int
 		}
 	}
 	return path, written, nil
+}
+
+// keepIntactTarballLocked reports whether path already holds the archive whose
+// SHA-512 is norm, and touches its LRU mtime if so. A file there that does not
+// hash to norm, because it was damaged on disk or written by something other
+// than the store, is reported with its size, so that the caller replaces it
+// with the verified archive and keeps the cache size right. Callers hold
+// tarballMu for writing.
+func keepIntactTarballLocked(path, norm string) (size int64, intact bool) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, false
+	}
+	size = fi.Size()
+	f, err := os.Open(path)
+	if err != nil {
+		return size, false
+	}
+	got, _, err := SHA512HexReader(f)
+	_ = f.Close()
+	if err != nil || subtle.ConstantTimeCompare([]byte(got), []byte(norm)) != 1 {
+		return size, false
+	}
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+	return size, true
+}
+
+// RemoveTarballIfDamaged deletes the cached archive for sha512Hex if its bytes
+// no longer hash to sha512Hex, so that the next request fetches, inspects and
+// stores it again instead of failing on the damaged copy. It reports whether
+// it deleted the file, and leaves an intact or missing file as it is.
+func (s *Store) RemoveTarballIfDamaged(sha512Hex string) (bool, error) {
+	norm, err := normalizeSHA512Hex(sha512Hex)
+	if err != nil {
+		return false, err
+	}
+	path, err := s.TarballPath(norm)
+	if err != nil {
+		return false, err
+	}
+
+	s.tarballMu.Lock()
+	defer s.tarballMu.Unlock()
+
+	size, intact := keepIntactTarballLocked(path, norm)
+	if intact {
+		return false, nil
+	}
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("store: remove damaged tarball: %w", err)
+	}
+	if s.cacheSizeKnown {
+		s.cacheBytes = max(s.cacheBytes-size, 0)
+	}
+	return true, nil
 }
 
 // OpenTarball opens the cached .tgz file for sha512Hex for bounded streaming
@@ -1308,6 +1369,8 @@ type pendingAuditAppend struct {
 
 // AppendAudit appends a single AuditEvent as a hash-chained JSON line to
 // audit.jsonl, rotating the log file when MaxAuditBytes would be exceeded.
+// The event's text and lists are cut first, so its line is at most
+// MaxAuditLineBytes long (see encodeAuditLine).
 // Concurrent callers within the same Store coalesce into a single leader-driven
 // cross-process-locked batch write + fsync; no caller returns until its own
 // hash-chained record is durably synced to disk.
@@ -1391,6 +1454,7 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 	}
 	var headHash string
 	var curSize int64
+	var needsLineBreak bool
 	if s.auditHeadKnown && s.auditHeadStamp.matches(fi, statErr) {
 		headHash = s.auditHeadHash
 		if statErr == nil && fi != nil {
@@ -1400,6 +1464,9 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 		// CG-05: Fail closed on any audit log read/parse error instead of silently
 		// resetting to genesisAuditHash.
 		headHash, err = s.loadAuditHeadHashLocked()
+		if err == nil {
+			needsLineBreak, err = auditFileNeedsLineBreak(path)
+		}
 		if err != nil {
 			s.auditHeadKnown = false
 			s.auditHeadStamp = fileStatStamp{}
@@ -1417,6 +1484,11 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 	var buf bytes.Buffer
 	var pendingEvents []model.AuditEvent
 	var pendingIdx []int
+	if needsLineBreak {
+		// The last event is complete but a write cut short before its line
+		// break; end its line before the next one.
+		buf.WriteByte('\n')
+	}
 
 	flushSegment := func() error {
 		if buf.Len() == 0 {
@@ -1428,6 +1500,7 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 			s.auditHeadStamp = fileStatStamp{}
 			return fmt.Errorf("store: open audit log: %w", openErr)
 		}
+		statBefore, statBeforeErr := f.Stat()
 		_, writeErr := f.Write(buf.Bytes())
 		var syncErr error
 		if writeErr == nil {
@@ -1435,6 +1508,16 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 				syncErr = hook(f)
 			} else {
 				syncErr = f.Sync()
+			}
+		}
+		if (writeErr != nil || syncErr != nil) && statBeforeErr == nil {
+			// Take back what this batch wrote: its callers get an error, and
+			// a line cut short would otherwise stop every later append until
+			// the log is repaired. If this fails too, RepairAuditTail can
+			// still remove an incomplete line. A handle opened to append
+			// cannot truncate on Windows, so truncate by path.
+			if os.Truncate(path, statBefore.Size()) == nil {
+				_ = f.Sync()
 			}
 		}
 		statAfter, statAfterErr := f.Stat()
@@ -1479,20 +1562,11 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 	}
 
 	for i, item := range batch {
-		ev := item.ev
-		ev.PrevHash = headHash
-		entryHash, hashErr := computeAuditEntryHash(ev)
-		if hashErr != nil {
-			errs[i] = fmt.Errorf("store: hash audit event: %w", hashErr)
+		ev, line, encErr := encodeAuditLine(item.ev, headHash)
+		if encErr != nil {
+			errs[i] = encErr
 			continue
 		}
-		ev.EntryHash = entryHash
-		line, marshErr := json.Marshal(ev)
-		if marshErr != nil {
-			errs[i] = fmt.Errorf("store: marshal audit event: %w", marshErr)
-			continue
-		}
-		line = append(line, '\n')
 
 		if s.opts.MaxAuditBytes > 0 && curSize+int64(buf.Len())+int64(len(line)) > s.opts.MaxAuditBytes && (curSize > 0 || buf.Len() > 0) {
 			if flushErr := flushSegment(); flushErr != nil {
@@ -1504,7 +1578,8 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 				}
 				return errs
 			}
-			if rotErr := s.rotateAuditLocked(path); rotErr != nil {
+			record, rotErr := s.rotateAuditLocked(path)
+			if rotErr != nil {
 				s.auditHeadKnown = false
 				s.auditHeadStamp = fileStatStamp{}
 				wrapped := fmt.Errorf("store: rotate audit log: %w", rotErr)
@@ -1514,10 +1589,29 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 				return errs
 			}
 			curSize = 0
+			if record != nil {
+				// Put the deletion on record first in the new log, chained
+				// like any event, then chain this event to the record.
+				recEv, recLine, recErr := encodeAuditLine(*record, headHash)
+				if recErr == nil {
+					ev, line, recErr = encodeAuditLine(item.ev, recEv.EntryHash)
+				}
+				if recErr != nil {
+					s.auditHeadKnown = false
+					s.auditHeadStamp = fileStatStamp{}
+					for j := i; j < len(batch); j++ {
+						errs[j] = recErr
+					}
+					return errs
+				}
+				buf.Write(recLine)
+				headHash = recEv.EntryHash
+				pendingEvents = append(pendingEvents, recEv)
+			}
 		}
 
 		buf.Write(line)
-		headHash = entryHash
+		headHash = ev.EntryHash
 		pendingEvents = append(pendingEvents, ev)
 		pendingIdx = append(pendingIdx, i)
 	}
@@ -1528,6 +1622,31 @@ func (s *Store) appendAuditBatch(batch []*pendingAuditAppend) []error {
 		}
 	}
 	return errs
+}
+
+// encodeAuditLine cuts ev to the audit bounds, chains it to prevHash and
+// returns the event as written with its line, newline included, which is at
+// most MaxAuditLineBytes long. The first bounds leave the events of ordinary
+// packages as they are; the final ones apply only to an event whose line is
+// still too long after them.
+func encodeAuditLine(ev model.AuditEvent, prevHash string) (model.AuditEvent, []byte, error) {
+	for _, bounds := range []auditBounds{auditBoundsFirst, auditBoundsFinal} {
+		out := boundAuditEvent(ev, bounds)
+		out.PrevHash = prevHash
+		entryHash, err := computeAuditEntryHash(out)
+		if err != nil {
+			return model.AuditEvent{}, nil, fmt.Errorf("store: hash audit event: %w", err)
+		}
+		out.EntryHash = entryHash
+		line, err := json.Marshal(out)
+		if err != nil {
+			return model.AuditEvent{}, nil, fmt.Errorf("store: marshal audit event: %w", err)
+		}
+		if len(line) < MaxAuditLineBytes {
+			return out, append(line, '\n'), nil
+		}
+	}
+	return model.AuditEvent{}, nil, fmt.Errorf("store: audit event does not fit in %d bytes", MaxAuditLineBytes)
 }
 
 // loadAuditHeadHashLocked reads only the last non-empty JSON line from the
@@ -1555,31 +1674,44 @@ func (s *Store) loadAuditHeadHashLocked() (string, error) {
 	return genesisAuditHash, nil
 }
 
-func (s *Store) rotateAuditLocked(activePath string) error {
+// rotateAuditLocked moves the active log to audit.jsonl.1, shifting the
+// backups up and deleting the oldest one, or deletes the active log itself
+// when MaxAuditBackups is negative. It returns the record of what it deleted,
+// unchained, for the caller to write first in the new active log, or nil
+// when it deleted no events.
+func (s *Store) rotateAuditLocked(activePath string) (*model.AuditEvent, error) {
 	backups := s.opts.MaxAuditBackups
 	if backups <= 0 {
-		return os.Remove(activePath)
+		record := s.auditDropRecordLocked(activePath, activePath, time.Now().UTC())
+		if err := os.Remove(activePath); err != nil {
+			return nil, err
+		}
+		return record, nil
 	}
 	oldest := fmt.Sprintf("%s.%d", activePath, backups)
+	record := s.auditDropRecordLocked(activePath, oldest, time.Now().UTC())
 	if err := os.Remove(oldest); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
 	for i := backups - 1; i >= 1; i-- {
 		src := fmt.Sprintf("%s.%d", activePath, i)
 		dst := fmt.Sprintf("%s.%d", activePath, i+1)
 		if err := os.Rename(src, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return nil, err
 		}
 	}
 	if err := os.Rename(activePath, activePath+".1"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
-	return nil
+	return record, nil
 }
 
 // QueryAudit reads audit.jsonl (and rotated backups) and returns up to limit
 // most recent AuditEvent records in chronological order. If limit <= 0, all
-// records across retained files are returned.
+// records across retained files are returned. Events written before records
+// were bounded come back cut to the bounds AppendAudit applies, so a reader
+// never holds a reason of megabytes; VerifyAuditChain checks the lines as
+// they are on disk.
 func (s *Store) QueryAudit(limit int) ([]model.AuditEvent, error) {
 	s.auditMu.RLock()
 	defer s.auditMu.RUnlock()
@@ -1600,20 +1732,33 @@ func (s *Store) queryAuditLocked(limit int) ([]model.AuditEvent, error) {
 }
 
 // WalkAudit visits retained events in chronological order without retaining
-// their payloads in memory. The visitor must not write to the audit log.
+// their payloads in memory, cut to the audit bounds as QueryAudit returns
+// them. The visitor must not write to the audit log.
 func (s *Store) WalkAudit(visit func(model.AuditEvent)) error {
 	s.auditMu.RLock()
 	defer s.auditMu.RUnlock()
 	return s.walkAuditLocked(visit)
 }
 
+// walkAuditLocked visits the complete events, cut to the audit bounds. An
+// incomplete last line of the active log, as a crash or a full disk during a
+// write leaves it, holds no event and is skipped; VerifyAuditChain reports it
+// (ErrAuditTornTail).
 func (s *Store) walkAuditLocked(visit func(model.AuditEvent)) error {
-	return s.walkAuditRawLocked(func(ev model.AuditEvent, _ []byte) {
-		visit(ev)
+	err := s.walkAuditRawLocked(func(ev model.AuditEvent, _ []byte) error {
+		visit(boundAuditEvent(ev, auditBoundsFirst))
+		return nil
 	})
+	var torn *tornAuditTailError
+	if errors.As(err, &torn) && torn.path == filepath.Join(s.baseDir, auditFile) {
+		return nil
+	}
+	return err
 }
 
-func (s *Store) walkAuditRawLocked(visit func(model.AuditEvent, []byte)) error {
+// walkAuditRawLocked visits every retained event with its line as it is on
+// disk, oldest first, and stops at the first error the visitor returns.
+func (s *Store) walkAuditRawLocked(visit func(model.AuditEvent, []byte) error) error {
 	activePath := filepath.Join(s.baseDir, auditFile)
 	var files []string
 	if s.opts.MaxAuditBackups > 0 {
@@ -1631,7 +1776,18 @@ func (s *Store) walkAuditRawLocked(visit func(model.AuditEvent, []byte)) error {
 	return nil
 }
 
-func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte)) error {
+// maxLegacyAuditLineBytes is the longest audit line the readers accept.
+// AppendAudit writes no line longer than MaxAuditLineBytes, but versions
+// before it wrote lines of any length; this cap only keeps a file with no
+// line breaks from being read into memory whole.
+const maxLegacyAuditLineBytes = 256 << 20
+
+// walkAuditFileRaw visits each non-empty line of one audit file. The line
+// passed to visit is only valid during the call. A last line that has no line
+// break and does not decode, as a write cut short leaves it, is reported as a
+// tornAuditTailError; a complete line that does not decode is an error of its
+// own.
+func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte) error) error {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -1641,24 +1797,55 @@ func walkAuditFileRaw(path string, visit func(model.AuditEvent, []byte)) error {
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-
-	for scanner.Scan() {
-		raw := scanner.Bytes()
-		if len(raw) == 0 {
+	r := bufio.NewReaderSize(f, 64*1024)
+	var long []byte
+	// Track where each line starts, so a last line that a write cut short
+	// can be located and told apart from a corrupt one.
+	var offset int64
+	for {
+		chunk, readErr := r.ReadSlice('\n')
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			if len(long)+len(chunk) > maxLegacyAuditLineBytes {
+				return fmt.Errorf("store: audit line in %s exceeds %d bytes", path, maxLegacyAuditLineBytes)
+			}
+			long = append(long, chunk...)
 			continue
 		}
-		var ev model.AuditEvent
-		if err := json.Unmarshal(raw, &ev); err != nil {
-			return fmt.Errorf("store: decode audit line: %w", err)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return fmt.Errorf("store: read audit log %s: %w", path, readErr)
 		}
-		visit(ev, raw)
+		line := chunk
+		if len(long) > 0 {
+			if len(long)+len(chunk) > maxLegacyAuditLineBytes {
+				return fmt.Errorf("store: audit line in %s exceeds %d bytes", path, maxLegacyAuditLineBytes)
+			}
+			long = append(long, chunk...)
+			line = long
+		}
+		lineStart := offset
+		offset += int64(len(line))
+		// ReadSlice returns no error exactly when the line ends in a line
+		// break; only the last line of the file can lack one.
+		terminated := readErr == nil
+		line = bytes.TrimSuffix(line, []byte{'\n'})
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if len(line) > 0 {
+			var ev model.AuditEvent
+			if err := json.Unmarshal(line, &ev); err != nil {
+				if !terminated {
+					return &tornAuditTailError{path: path, offset: lineStart, length: offset - lineStart}
+				}
+				return fmt.Errorf("store: decode audit line: %w", err)
+			}
+			if err := visit(ev, line); err != nil {
+				return err
+			}
+		}
+		long = long[:0]
+		if readErr != nil {
+			return nil
+		}
 	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("store: scan audit log %s: %w", path, err)
-	}
-	return nil
 }
 
 func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {

@@ -36,7 +36,7 @@ Quarantined and warned packages receive deterministic 12-hex Review IDs (`ds-<12
 
 ### `douse run`
 
-Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
+Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY`, an empty npm cache of its own in `NPM_CONFIG_CACHE`, and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
 
 ```bash
 douse run [flags] -- <command> [args...]
@@ -55,13 +55,39 @@ runs or modifies files if:
 - npm's effective default `registry` is not `https://registry.npmjs.org`,
 - npm's effective `replace-registry-host` is not `npmjs` (`always` can redirect
   private locked tarballs to Douse's public upstream, and `never` or custom
-  hostnames can bypass Douse on canonical `registry.npmjs.org` lockfiles), or
+  hostnames can bypass Douse on canonical `registry.npmjs.org` lockfiles),
 - any CLI argument before `--` overrides `NPM_CONFIG_REGISTRY` (for example
   `--registry`, `--reg`, `-reg`, `-registry`, or `---registry`; for `npx`,
-  place executed-command flags after `--`).
+  place executed-command flags after `--`), or
+- any CLI argument before `--` overrides `NPM_CONFIG_CACHE` (for example
+  `--cache`), which would give npm packages it cached outside the run (see
+  **npm cache** below).
 
 For custom or private default registries, run a persistent proxy with
 `douse start --upstream ... --public-base-url ...` instead of `douse run`.
+
+**npm cache.** `douse run` gives npm and npx an empty cache of their own in
+`NPM_CONFIG_CACHE`, a new directory under `<data-dir>/npm-cache/` for each run,
+so that every package the command installs or runs is downloaded through Douse
+and checked on that run. With the user's cache, `npx` runs a package that it
+installed earlier without asking the registry, and npm takes archives that it
+already has by their integrity, whether or not they ever came through Douse.
+The directory is removed when the command exits, and one that a killed
+`douse run` left behind is removed by a later `douse run`. npm's debug logs,
+which npm keeps in its cache by default, go to `<data-dir>/npm-logs/` instead,
+unless npm's `logs-dir` setting is configured. Each run therefore
+downloads its packages again, from Douse's own cache when Douse has them, and
+`npx` installs its package again on every run: caching `~/.npm` does not speed
+up `douse run`, so cache the Douse data directory instead. A `cache=` setting
+in `.npmrc` files has no effect under `douse run`, because npm ranks the
+environment above them.
+
+**pnpm and Yarn.** `douse run` does not empty the stores and caches of pnpm and
+Yarn, which take the packages they already have from them without asking
+Douse. Yarn 2 and later read neither `NPM_CONFIG_REGISTRY` nor `.npmrc`, so
+`douse run` does not route them through Douse at all. When the command makes no
+registry request through Douse, the run summary says that Douse checked no
+package on that run.
 
 **npm lockfiles.** After npm exits, Douse checks `npm-shrinkwrap.json`,
 `package-lock.json`, and `node_modules/.package-lock.json` in npm's resolved
@@ -72,8 +98,9 @@ URL, package, version, and SHA-512 integrity match canonical anonymous
 `https://registry.npmjs.org` metadata issued by that Douse process. npm resolves
 that version through its effective registry on the next clean install. The
 version, integrity, existing private registry pins, and other lockfile fields
-are preserved. This does not prove inspection of a download served from npm's
-own cache; check Douse audit decisions for inspection evidence.
+are preserved. This does not by itself prove that Douse inspected the package
+(npm does not download a package that is already installed in `node_modules`);
+check Douse audit decisions for inspection evidence.
 
 An explicit `@scope:registry` mapping sends npm directly to that endpoint.
 For inspection of that scope, route it through a dedicated `douse start`
@@ -112,7 +139,7 @@ only mapping that keeps a private package name on its intended registry.
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials) |
 | `--osv-fail-mode` | `open` | Behavior on OSV lookup failure (`open` records `unavailable`; `closed` returns HTTP `503`) |
 | `--fail-mode` | `closed` | What to do when a check that a verdict depends on cannot complete: `closed` refuses the request, `open` carries on without the check (see **Fail mode** below) |
-| `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors (set `false` for private registries lacking a `time` map) |
+| `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors and for dependencies an upgrade adds, where a dependency with no publish time counts as younger than 72h (set `false` for private registries lacking a `time` map; such a dependency then only warns) |
 | `--max-cache-mb` | `1024` | CAS tarball disk quota in MiB (`<= 0` disables) |
 | `--max-audit-mb` | `10` | `audit.jsonl` rotation threshold in MiB (`<= 0` disables) |
 | `--audit-webhook` | `""` | Optional HTTP/HTTPS webhook URL for hash-chained audit events |
@@ -166,6 +193,8 @@ Supports all proxy, policy, OSV, audit-webhook, and resource-limit flags from `d
 | `--public-base-url` | `""` | Fixed public origin URL (e.g., `https://douse.internal`) used when rewriting packument tarball URLs |
 | `--trust-proxy-headers` | `false` | Trust `X-Forwarded-Proto` from a reverse proxy |
 | `--verify-warm-cache-auth` | `false` | Verify upstream archive entitlement on every warm CAS hit, including unauthenticated requests |
+
+Douse refuses requests that a web page could make. Package managers send neither `Origin` nor `Sec-Fetch-Site`, so a request with `Origin`, or with a `Sec-Fetch-Site` value other than `none` (an address typed into the browser), gets `403` whatever the listen address. On a loopback `--addr` (the default), douse also answers only requests whose `Host` is `localhost`, a loopback IP address such as `127.0.0.1` or `[::1]`, or the host of `--public-base-url`, so a page that rebinds its own DNS name to `127.0.0.1` gets `403` too. Point package managers at `http://127.0.0.1:4873/` or `http://localhost:4873/`, not `http://0.0.0.0:4873/`. On any other `--addr`, such as `0.0.0.0:4873` in the container image, douse cannot know the names its clients use and accepts any `Host`. Refused requests are counted in the `refused_requests` metric (`douse_refused_requests_total`) and logged at most once every 10 seconds. `douse run` applies the same checks to its loopback listener.
 
 ---
 
@@ -353,7 +382,12 @@ Displays recent events from `audit.jsonl` or cryptographically verifies the full
 
 ```bash
 douse audit [--limit 20] [--verify] [--json] [--data-dir ~/.douse]
+douse audit repair [--json] [--data-dir ~/.douse]
 ```
+
+With `--verify`, it also reports what the retained log no longer holds: where the retained history starts and how many events rotation deleted and recorded (`AUDIT_HISTORY_DROPPED` events), a warning when older events were deleted without such a record, and how many events have text or lists cut to the line limit (`"truncated": true`). It exits with an error only when the chain of the retained events fails to verify, or when the log ends in an incomplete line (below). `--json` gives the same report as `history_dropped`, `dropped_events`, `unrecorded_drop`, `oldest_event` and `truncated_events`.
+
+A crash or a full disk during a write can leave `audit.jsonl` ending in an incomplete line. `--verify` then fails with "audit log ends in an incomplete line" (not "integrity check failed"), and appends fail until the line is gone. `douse audit repair` moves that line to `audit.jsonl.torn-<time>-<random>` next to the log and records the repair, with the line's length and SHA-256, as an `AUDIT_TAIL_REPAIRED` event. It only does so when every complete line verifies, and refuses otherwise, so it never removes more than the incomplete line and cannot hide a changed event. `douse start` and `douse run` make the same repair when they start and log it at error level. A write that fails while the proxy runs is taken back right away, so the log only ends in an incomplete line after a crash or when taking it back fails.
 
 ---
 

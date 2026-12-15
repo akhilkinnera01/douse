@@ -588,7 +588,8 @@ func (s *Server) changeQuarantine(pkg, version string, change func(old quarantin
 
 // recordAudit appends the audit event for decision. baselineOSV is the status
 // of the baseline's own OSV malware lookup and is recorded only when there is
-// a baseline.
+// a baseline. A quarantine verdict already logged for the same artifact less
+// than auditRepeatWindow ago is counted instead of logged again.
 func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Fingerprint, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) error {
 	baseSHA := ""
 	if prevFP != nil {
@@ -603,7 +604,7 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 	if flowBaseline != "partial" && flowBaseline != "unavailable" {
 		flowBaseline = ""
 	}
-	return s.cfg.Store.AppendAudit(model.AuditEvent{
+	return s.appendVerdictAudit(model.AuditEvent{
 		FlowBaseline:              flowBaseline,
 		Timestamp:                 time.Now().UTC(),
 		Package:                   decision.Delta.Package,

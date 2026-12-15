@@ -116,6 +116,7 @@ func (s *Store) ClearMalwareAdvisories(pkg, version string, event func(rec model
 	cleared := recCopy
 	cleared.MalwareAdvisories, cleared.MalwareOmitted = nil, 0
 	cleared.Reason = ev.Reason
+	boundDecisionReason(&cleared)
 	cleared.UpdatedAt = time.Now().UTC()
 	decisions[key] = cleared
 	if err := s.persistDecisionsLocked(path, []string{key}, []string{pkg}); err != nil {
@@ -155,6 +156,7 @@ func (s *Store) putDecision(rec model.DecisionRecord, mode advisoryWrite) error 
 		rec.UpdatedAt = time.Now().UTC()
 	}
 	rec.MalwareAdvisories = slices.Clone(rec.MalwareAdvisories)
+	boundDecisionReason(&rec)
 
 	req := &pendingDecisionWrite{
 		rec:  rec,
@@ -328,6 +330,7 @@ func (s *Store) RestoreMissingMalwareDecisions(rebuilt map[string]model.Decision
 		}
 		rec = cloneDecisionRecord(rec)
 		rec.UpdatedAt = now
+		boundDecisionReason(&rec)
 		decisions[key] = rec
 		modifiedKeys = append(modifiedKeys, key)
 		modifiedPkgs = append(modifiedPkgs, rec.Package)
@@ -465,7 +468,9 @@ func (s *Store) PurgeBootstrapQuarantines() (int, error) {
 			// Preserve genuine escalation, blocklist and malware quarantines;
 			// purge legacy capability-presence bootstrap rejections
 			// (SECRET_PATHS, NATIVE_BINARY, INSTALL_HOOK, missing anchor).
-			if rec.HasMalwareAdvisory() ||
+			// A reason cut to MaxReasonBytes may have lost the words that
+			// tell them apart, so its quarantine stays.
+			if rec.HasMalwareAdvisory() || isTruncatedText(rec.Reason) ||
 				strings.Contains(rec.Reason, "matches policy blocklist") ||
 				strings.Contains(rec.Reason, "unreviewed capability escalation") ||
 				strings.Contains(rec.Reason, "suspicious static egress") ||
@@ -726,8 +731,12 @@ func (s *Store) withDecisionsRead(fn func(decisions map[string]model.DecisionRec
 	return nil
 }
 
-// decodeDecisions decodes the contents of decisions.json and reads the
-// malware advisories of legacy records back from their reasons.
+// decodeDecisions decodes the contents of decisions.json, reads the malware
+// advisories of legacy records back from their reasons and cuts reasons
+// written before they were bounded to MaxReasonBytes, so the next write of
+// the file stores them cut. A reason of a predecessor rejected before then
+// stays whole: PurgeBootstrapQuarantines reads it to decide whether the
+// rejection stands.
 func decodeDecisions(data []byte) (map[string]model.DecisionRecord, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return make(map[string]model.DecisionRecord), nil
@@ -740,11 +749,14 @@ func decodeDecisions(data []byte) (map[string]model.DecisionRecord, error) {
 		decisions = make(map[string]model.DecisionRecord)
 	}
 	for key, rec := range decisions {
-		if rec.State != model.TrustQuarantined || rec.HasMalwareAdvisory() {
-			continue
+		if rec.State == model.TrustQuarantined && !rec.HasMalwareAdvisory() {
+			if ids, omitted, ok := legacyMalwareAdvisories(rec.Reason); ok {
+				rec.MalwareAdvisories, rec.MalwareOmitted = ids, omitted
+				decisions[key] = rec
+			}
 		}
-		if ids, omitted, ok := legacyMalwareAdvisories(rec.Reason); ok {
-			rec.MalwareAdvisories, rec.MalwareOmitted = ids, omitted
+		if len(rec.Reason) > MaxReasonBytes && !strings.HasPrefix(rec.Reason, legacyRejectedPrefix) {
+			boundDecisionReason(&rec)
 			decisions[key] = rec
 		}
 	}
