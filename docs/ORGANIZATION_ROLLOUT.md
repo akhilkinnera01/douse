@@ -2,18 +2,18 @@
 
 This guide is for teams that want Douse as a required check in many repositories: who owns the policy, how each repository inherits it, what a repository may change, how exceptions and revocations work, what is recorded for an audit, and how the policy and the Douse release are rolled out in stages, pinned and rolled back. The design and the reasons for it are in [ADR-007](adr/ADR-007-organization-policy.md).
 
-> **Status: proposed, rehearsed in a sandbox, not piloted.** The procedures need project approvals (#91, branch `fix/project-approvals`) and `--policy-ref` / `--policy-sha256` (branch `feat/org-policy-pinning`, built on #91), which are not merged into `main` yet. The only evidence is a [multi-repository rehearsal](research/ORG_ROLLOUT_REHEARSAL.md) with local git repositories in one sandbox; no team, maintainer or GitHub organization has run it, and nothing here has run on GitHub. Douse does not claim organizational support until real pilots report.
+> **Status: proposed, rehearsed in a sandbox, not piloted.** The required Douse primitives (project approvals, `--policy-ref` / `--policy-sha256`, policy-file profile/offline handling, startup exit code `2`, and release signing) are on `main` for v1.2.0. The only rollout evidence is a [multi-repository rehearsal](research/ORG_ROLLOUT_REHEARSAL.md) with local git repositories in one sandbox; no team, maintainer or GitHub organization has run it, and nothing here has run on GitHub. Douse does not claim organizational support until real pilots report.
 
-## What Ships, What Is on Branches, What Is Proposed
+## What Ships and What Is Proposed
 
 | Piece | Status |
 |---|---|
-| `--policy` JSON file, the `balanced`, `strict` and `audit-only` profiles, `blocked_packages`, `deny_capabilities`; `douse lockdiff --base`, `douse run`, `--osv`, `--data-dir` | On `main` (v1.2.0, not yet released). See [CONFIGURATION.md](CONFIGURATION.md) and [CLI.md](CLI.md) |
-| Project approvals: `douse-approvals.json`, `douse approvals add\|list\|revoke`, `--approvals-ref`, lockdiff honoring the approvals of its `--base` revision | Not merged: `fix/project-approvals` (#91), with its own ADR-006 |
-| `--policy-ref` (read the policy file from a git revision), `--policy-sha256` (refuse any other bytes), the policy's path, commit and SHA-256 in lockdiff reports and the `douse run` summary | Not merged: `feat/org-policy-pinning` |
-| lockdiff and the run summary use and report the policy file's own profile; the blocklist applies where lockdiff inspects no tarball (`--offline`); `--compare-profile` keeps the policy file | Not merged: `fix/policy-file-gaps`. The scheduled job's offline blocklist check needs it |
-| `douse run` exits `2` when it stops before the wrapped command starts | Not merged: `fix/run-config-exit-code`. The organization job does not depend on it |
-| Keyless cosign signature on each release's `checksums.txt` (`checksums.txt.sigstore.json`) | Not merged: `ci/harden-release`. No signed release exists yet |
+| `--policy` JSON file, the `balanced`, `strict` and `audit-only` profiles, `blocked_packages`, `deny_capabilities`; `douse lockdiff --base`, `douse run`, `--osv`, `--data-dir` | On `main` (v1.2.0). See [CONFIGURATION.md](CONFIGURATION.md) and [CLI.md](CLI.md) |
+| Project approvals: `douse-approvals.json`, `douse approvals add\|list\|revoke`, `--approvals-ref`, lockdiff honoring the approvals of its `--base` revision | On `main` (v1.2.0, #91, ADR-006) |
+| `--policy-ref` (read the policy file from a git revision), `--policy-sha256` (refuse any other bytes), the policy's path, commit and SHA-256 in lockdiff reports and the `douse run` summary | On `main` (v1.2.0) |
+| lockdiff and the run summary use and report the policy file's own profile; the blocklist applies where lockdiff inspects no tarball (`--offline`); `--compare-profile` keeps the policy file | On `main` (v1.2.0). The scheduled job's offline blocklist check uses this |
+| `douse run` exits `2` when it stops before the wrapped command starts | On `main` (v1.2.0) |
+| Keyless cosign signature on each release's `checksums.txt` (`checksums.txt.sigstore.json`) | On `main` (v1.2.0 release workflow) |
 | The organization job ([`org-ci.sh`](../scripts/org-rollout/org-ci.sh)), the policy repository's check ([`check-policy.sh`](../scripts/org-rollout/check-policy.sh)) and the rehearsal ([`rehearse.sh`](../scripts/org-rollout/rehearse.sh)) | Reference scripts in `scripts/org-rollout/`, tested offline (`go test ./scripts/org-rollout`) and in the rehearsal. Copy them into your policy repository |
 | `rollout.json`, the rollout manifest | A convention of those scripts. Douse does not read it |
 | Organization-wide approvals; a repository policy layered on the organization's that can only tighten it; a maximum approval lifetime set by the policy; the policy's identity in `audit.jsonl`; an audit-only mode that keeps a strict policy's switches; reports that list approvals a change removes; a check of `.npmrc` scope routes in the job | **Proposed, not implemented** |
