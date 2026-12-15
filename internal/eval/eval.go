@@ -46,7 +46,7 @@ type CaseResult struct {
 	Name                   string
 	Category               string
 	ExpectedQuarantine     bool
-	DouseQuarantined     bool
+	DouseQuarantined       bool
 	Cooldown72hQuarantined bool
 	SingleScanQuarantined  bool
 	Decision               model.DecisionKind
@@ -236,7 +236,7 @@ func Run(opts Options) (Report, error) {
 			Name:                   f.spec.Name,
 			Category:               f.spec.Category,
 			ExpectedQuarantine:     f.spec.ExpectedQuarantine,
-			DouseQuarantined:     douseQuarantined,
+			DouseQuarantined:       douseQuarantined,
 			Cooldown72hQuarantined: cooldownQuarantined,
 			SingleScanQuarantined:  singleScanQuarantined,
 			Decision:               decision.Decision,

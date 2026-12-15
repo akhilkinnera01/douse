@@ -28,6 +28,14 @@ jobs:
           go-version: "1.26.x"
           check-latest: true
           cache: false
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::These files are not gofmt-clean; run gofmt -w on them"
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
       - name: Verify generated benchmark tables and charts
         run: python3 bench/results/generate_charts.py --check
       - name: Vet, race tests, and coverage

@@ -29,10 +29,10 @@ const div = a / b // division followed by comment
 
 	// Verify exact 1-based line numbers and intact literals.
 	wantLines := map[string]int{
-		"https://example.com/a/*b*/c":       3,
-		"hello // world":                    8,
+		"https://example.com/a/*b*/c":      3,
+		"hello // world":                   8,
 		"/https?:\\/\\/[a-z/*]+\\/test/gi": 9,
-		"div":                               10,
+		"div":                              10,
 	}
 	found := make(map[string]int)
 	for _, tok := range tokens {
