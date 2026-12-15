@@ -1,8 +1,10 @@
 """Generate docs/BENCHMARKS.md and the six SVGs from checked-in evidence."""
 import argparse
 from collections import Counter
+import hashlib
 from html import escape
 import json
+import math
 from pathlib import Path
 import re
 from statistics import median
@@ -97,7 +99,9 @@ def detection():
         groups.append((label, bars))
     img = chart("detection_effectiveness", "Detection and upgrade decisions", "Share flagged within each evaluation cohort", groups, "", 100)
     report = [img, f"Datadog malware was scanned against an empty predecessor (dataset commit `{lock['datadog_commit'][:12]}`). "
-              f"The {len(benign)} benign upgrades use real predecessors. Malware recall on genuine compromised release pairs remains unmeasured. "
+              f"The {len(benign)} benign upgrades use real predecessors: the latest two releases of {len(benign)} hand-picked packages, a convenience sample "
+              "with no label record. [Labeled release pairs](#labeled-release-pairs) measures independently selected, labeled upgrades. "
+              "Malware recall on genuine compromised release pairs remains unmeasured. "
               "The intervals below are exact 95% Clopper–Pearson intervals. With this small benign sample, even zero quarantines leaves substantial uncertainty.",
               table(["Cohort", "Scanner / profile", "Flagged", "95% interval", "Median / p95 (ms)"], rows),
               "GuardDog uses single archives. Its two rule filters share one scanner invocation. Douse records time separately for each profile and evaluation condition.",
@@ -120,6 +124,189 @@ def detection():
     b = load("analyzer21_bench")
     report.append(f"Offline fixtures detected {b['MaliciousDetected']}/{b['TotalMalicious']} and flagged {b['BenignFalsePositives']}/{b['TotalBenign']} benign cases. {raw('analyzer21_bench')}")
     return report
+
+
+def tsv(path):
+    """Rows of a tab-separated file whose comment lines start with #. Cells are split on tabs only, with no quoting."""
+    lines = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
+    require(all(len(cells) == len(lines[0]) for cells in lines), f"{path.name}: ragged rows")
+    return [dict(zip(lines[0], cells)) for cells in lines[1:]]
+
+
+def wilson(k, n):
+    z = 1.959963984540054
+    p, den = k / n, 1 + z * z / n
+    centre, half = (p + z * z / (2 * n)) / den, z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    return [round(max(0.0, centre - half), 6), round(min(1.0, centre + half), 6)]
+
+
+def rate(k, interval):
+    return f"{100 * k:.1f}% ({100 * interval[0]:.1f}% to {100 * interval[1]:.1f}%)"
+
+
+def some(n):
+    return str(n) if n else "none"
+
+
+def labeled_pairs():
+    name = "analyzer21_labeled_pairs"
+    data = load(name)
+    pairs_dir = ROOT / "bench/pairs"
+    manifest = tsv(pairs_dir / "pairs.tsv")
+    require(data["manifest"]["sha256"] == hashlib.sha256((pairs_dir / "pairs.tsv").read_bytes()).hexdigest(), "pairs.tsv changed after the run")
+    require([(p["id"], p["package"], p["prev"], p["next"], p["split"], ",".join(p["buckets"]), p["label"]) for p in data["pairs"]] ==
+            [(m["id"], m["package"], m["prev"], m["next"], m["split"], m["buckets"], m["label_a"]) for m in manifest], "pairs differ from pairs.tsv")
+    kinds = {"QUARANTINE": "false_quarantine", "ALLOW_WARN": "warned", "ALLOW_FAST_LANE": "allowed", "ALLOW_APPROVED": "allowed"}
+    for p in data["pairs"]:
+        for path, prof in [(a, b) for a in ("lockdiff", "diff") for b in ("balanced", "strict")]:
+            r = p[path]
+            failed = r.get("operational_error") if path == "lockdiff" else bool(r[prof]["error"])
+            decision = (r.get(prof) or {}).get("decision")
+            require(p["verdicts"][path][prof] == ("inconclusive" if failed or decision not in kinds else kinds[decision]), f"{p['id']}: verdict")
+
+    def counts(path, prof, keep):
+        c = Counter(p["verdicts"][path][prof] for p in data["pairs"] if keep(p))
+        n = c["false_quarantine"] + c["warned"] + c["allowed"]
+        return c, n
+
+    def check(path, prof, group, keep):
+        c, n = counts(path, prof, keep)
+        require(n > 0, f"{path}/{prof}/{group}: no conclusive pairs")
+        stored = data["aggregates"][path][prof][group]
+        require([stored[k] for k in ("false_quarantine", "warned", "allowed", "inconclusive", "conclusive")] ==
+                [c["false_quarantine"], c["warned"], c["allowed"], c["inconclusive"], n], f"{path}/{prof}/{group}: counts")
+        require(stored["false_quarantine_wilson95"] == wilson(c["false_quarantine"], n), f"{path}/{prof}/{group}: interval")
+        lo, hi = stored["false_quarantine_clopper_pearson95"]
+        require(0 <= lo <= c["false_quarantine"] / n <= hi <= 1, f"{path}/{prof}/{group}: exact interval")
+        return c, n, stored
+
+    scopes = [("Held-out, random bucket (primary)", "held-out/random", lambda p: p["split"] == "held-out" and "random" in p["buckets"]),
+              ("Held-out, all buckets", "held-out", lambda p: p["split"] == "held-out"),
+              ("Calibration, all buckets", "calibration", lambda p: p["split"] == "calibration"),
+              ("All pairs", "all", lambda p: True)]
+
+    def scope_rows(path):
+        rows = []
+        for label, group, keep in scopes:
+            for prof in ("balanced", "strict"):
+                c, n, stored = check(path, prof, group, keep)
+                fq = c["false_quarantine"]
+                fail_closed = fq + c["inconclusive"]
+                rows.append([label, prof, n + c["inconclusive"], f"{fq} / {c['warned']} / {c['allowed']} / {c['inconclusive']}",
+                             rate(fq / n, stored["false_quarantine_wilson95"]),
+                             f"{100 * stored['false_quarantine_clopper_pearson95'][0]:.1f}% to {100 * stored['false_quarantine_clopper_pearson95'][1]:.1f}%",
+                             rate(fail_closed / (n + c["inconclusive"]), wilson(fail_closed, n + c["inconclusive"]))])
+        return rows
+
+    columns = ["Scope", "Profile", "Pairs", "Quarantined / warned / allowed / inconclusive", "False quarantine rate (Wilson 95%)",
+               "Exact 95% (Clopper-Pearson)", "Counting inconclusive as quarantined"]
+    primary = {prof: check("lockdiff", prof, "held-out/random", scopes[0][2]) for prof in ("balanced", "strict")}
+    bucket_rows = []
+    for bucket in ("random", "major", "install-script", "native", "module-format", "bundled", "new-dependency", "long-tail", "popular"):
+        keep = lambda p, b=bucket: b in p["buckets"]
+        cells = []
+        for prof in ("balanced", "strict"):
+            c, n, stored = check("lockdiff", prof, "all/" + bucket, keep)
+            cells.append(f"{c['false_quarantine']} / {c['warned']} / {c['allowed']} / {c['inconclusive']}")
+        bucket_rows.append([bucket, sum(1 for p in data["pairs"] if keep(p)), *cells])
+
+    review = tsv(pairs_dir / "quarantine_review.tsv")
+    quarantined = {p["id"]: "; ".join(f"{a} {b}" for a in ("lockdiff", "diff") for b in ("balanced", "strict") if p["verdicts"][a][b] == "false_quarantine")
+                   for p in data["pairs"]}
+    require({r["id"]: r["quarantined_by"] for r in review} == {k: v for k, v in quarantined.items() if v}, "quarantine review does not match the run")
+    require(all(r["class"] in ("designed-to-block", "analyzer-artifact", "suspicious") for r in review), "review class")
+    disagreements = tsv(pairs_dir / "disagreements.tsv")
+    require(all(any(d["cohort"] == "benign" and d["id"] == r["id"] for d in disagreements) for r in review if r["class"] == "suspicious"),
+            "a suspicious pair has no disagreement row")
+    reason_kinds = [("native or WebAssembly binary", "Changed native or WebAssembly binary"), ("install lifecycle", "New or changed install script"),
+                    ("strict policy: newly added capability", "Capability added (strict only)"), ("MCP rug-pull", "MCP tool description change"),
+                    ("intra-file capability shadowing coupling", "New coupling of capabilities in one file")]
+    review_rows = []
+    for prefix, label in reason_kinds:
+        rows = [r for r in review if r["reason"].startswith(prefix)]
+        by_class = Counter(r["class"] for r in rows)
+        review_rows.append([label, len(rows), by_class["designed-to-block"], by_class["analyzer-artifact"], by_class["suspicious"],
+                            ", ".join(f"`{r['package']}`" for r in rows if r["class"] != "designed-to-block") or "none"])
+    require(sum(r[1] for r in review_rows) == len(review), "review reason kinds")
+    classes = Counter(r["class"] for r in review)
+
+    inconclusive = [p for p in data["pairs"] if any("inconclusive" in v.values() for v in p["verdicts"].values())]
+    require(all(set(p["verdicts"][a][b] for a in ("lockdiff", "diff") for b in ("balanced", "strict")) == {"inconclusive"} for p in inconclusive) and
+            all(re.search("limit|exceeds max", p["lockdiff"]["error"]) for p in inconclusive), "inconclusive pairs")
+
+    incidents = tsv(pairs_dir / "incidents.tsv")
+    labels = Counter(r["label"] for r in incidents)
+    require(set(labels) == {"malicious", "excluded: predecessor also malicious", "unconfirmed"}, "incident labels")
+    require(all(r["static_replay"].startswith("unavailable here") for r in incidents), "an incident was replayed")
+    dev = sum(1 for r in incidents if r["dev_set"] != "-")
+    reconstructed = sum(1 for r in incidents if r["reconstruction"] != "-" and "(models another version)" not in r["reconstruction"])
+    benign_disagreements = sum(1 for d in disagreements if d["cohort"] == "benign")
+    compromised_disagreements = sum(1 for d in disagreements if d["cohort"] == "compromised")
+    reconstruction_disagreements = sum(1 for d in disagreements if d["cohort"] == "synthetic")
+    require(all(d["source_1"].startswith("flow regression manifest") for d in disagreements if d["cohort"] == "compromised") and
+            benign_disagreements + compromised_disagreements + reconstruction_disagreements == len(disagreements), "disagreement cohorts")
+    bundled = sum(1 for p in data["pairs"] if "bundled" in p["buckets"])
+    split = Counter(p["split"] for p in data["pairs"])
+    upgrades = Counter(m["upgrade"] for m in manifest)
+    pending = sum(1 for m in manifest if m["label_b"] == "pending")
+    r, d = data["runner"], data["douse"]
+    b, s = primary["balanced"], primary["strict"]
+
+    return [f"A pre-registered evaluation on independently selected npm release pairs, run under [protocol `{data['protocol_version']}`](research/EVALUATION_PROTOCOL.md) "
+            f"with amendment {', '.join(map(str, data['amendments']))}. The protocol was committed before any pair was selected, and the labels in "
+            f"[pairs.tsv](../bench/pairs/pairs.tsv) were frozen in commit `{data['manifest']['frozen_in_commit']}` before Douse ran. "
+            "These results are a separate cohort from the 20 benign pairs and the standalone malware above, and are not pooled with them. "
+            "[Methods and discussion](research/LABELED_RELEASE_PAIRS.md)",
+            "### Benign upgrades",
+            f"{len(manifest)} pairs of adjacent stable releases ({upgrades['patch']} patch, {upgrades['minor']} minor, {upgrades['major']} major), "
+            f"one per package, chosen in a fixed hash order from an npm registry search population. {split['held-out']} are held out and "
+            f"{split['calibration']} are calibration pairs. A pair is labeled benign when no malware advisory covers either release, both are still "
+            "listed, and the newer one is not deprecated, so the label means no public evidence of compromise. The `random` bucket estimates a "
+            "population rate; the other buckets oversample install scripts, native code, major upgrades and other features on purpose.",
+            f"On the primary estimate (held-out `random` bucket, `douse lockdiff`), balanced quarantined {b[0]['false_quarantine']} of {b[1]} "
+            f"benign upgrades, {rate(b[0]['false_quarantine'] / b[1], b[2]['false_quarantine_wilson95'])} with the Wilson 95% interval, and warned on "
+            f"{b[0]['warned']}. Strict quarantined {s[0]['false_quarantine']} of {s[1]}, {rate(s[0]['false_quarantine'] / s[1], s[2]['false_quarantine_wilson95'])}.",
+            table(columns, scope_rows("lockdiff")),
+            "Rates use conclusive pairs. The last column counts inconclusive pairs as quarantines, as fail-closed enforcement would. "
+            f"{len(inconclusive)} pairs were inconclusive on both paths and in both profiles because a release exceeded Douse's default archive limits "
+            "(a single file over 16 MiB, or a compressed tarball over 48 MiB).",
+            "By selection bucket (all splits, `douse lockdiff`). Buckets overlap, so their counts are not added; "
+            f"the `bundled` bucket filled {bundled} of its 20 places before the walk reached its cap.",
+            table(["Bucket", "Pairs", "Balanced: quarantined / warned / allowed / inconclusive", "Strict: quarantined / warned / allowed / inconclusive"], bucket_rows),
+            "`douse diff` on the same tarballs, the path the 20 earlier benign pairs used. It has no publish times, so balanced also "
+            "quarantines every rebuilt platform binary that `lockdiff` allows once the release is over 72 hours old.",
+            table(columns, scope_rows("diff")),
+            "### Review of quarantines",
+            f"Every pair quarantined by either profile on either path was reviewed from Douse's stated reason and a static reading of both releases "
+            f"([quarantine_review.tsv](../bench/pairs/quarantine_review.tsv)): {classes['designed-to-block']} are changes the profile is designed to "
+            f"block, {some(classes['analyzer-artifact'])} are analyzer artifacts and {some(classes['suspicious'])} raised doubt about the benign label. "
+            "The review explains the counts; it does not change them.",
+            table(["Stated reason", "Pairs", "Designed to block", "Analyzer artifact", "Suspicious", "Pairs not designed to block"], review_rows),
+            "### Historical compromised upgrades",
+            f"{len(incidents)} candidate upgrades from public incident reports and the development flow regression set "
+            f"([incidents.tsv](../bench/pairs/incidents.tsv)). No compromised tarball was downloaded, so no Douse decision is recorded for any of them "
+            "and the block rate on genuine compromised upgrades remains unmeasured.",
+            table(["Historical compromised upgrades", "Upgrades"],
+                  [["Candidates", len(incidents)],
+                   ["Labeled malicious: a malware advisory covers the exact version", labels["malicious"]],
+                   ["Excluded: the advisory also covers the predecessor", labels["excluded: predecessor also malicious"]],
+                   ["Unconfirmed: no malware advisory for the version", labels["unconfirmed"]],
+                   ["Measured here (blocked, warned or missed)", 0],
+                   ["Labeled malicious and unavailable here for static replay", labels["malicious"]]]),
+            f"{dev} candidates come from the development flow regression set, whose real artifacts are held offline and were last run at an older "
+            f"analyzer, so they are not current measurements. {reconstructed} of the replay reconstructions above are named after a candidate's exact "
+            "version; reconstructions stay in the synthetic results.",
+            "### Labels, disagreements and limits",
+            ("The second labeler's review (protocol section 4.2) is pending for " +
+             (f"all {pending}" if pending == len(manifest) else f"{pending} of {len(manifest)}") + " benign pairs, so no adjudicated sensitivity "
+             f"analysis exists yet. [disagreements.tsv](../bench/pairs/disagreements.tsv) records {compromised_disagreements} disagreements between "
+             f"the development set's labels and the advisories, {reconstruction_disagreements} about the versions that reconstructions are named "
+             f"after, and {some(benign_disagreements)} for benign pairs."),
+            "The population comes from registry search and leans toward popular packages. Each package contributes its latest pair before "
+            "2026-11-01. OSV was not reachable, so OSV malware records were not consulted. The registry proxy's own checks (the predecessor trust "
+            "walk, the age of new dependencies and OSV lookups) did not run. One environment ran everything.",
+            f"Ran from {r['started_utc']} to {r['finished_utc']} on {r['os']} with {r['num_cpu']} CPUs: {r['where']}. {d['version']} built from "
+            f"`{d['built_from_commit'][:12]}`, analyzer {d['analyzer_version']}. {raw(name)}"]
 
 
 def latency():
@@ -428,7 +615,8 @@ def main():
     args = parser.parse_args()
     parts = ["<!-- Generated by bench/results/generate_charts.py -->", "# Douse benchmarks",
              f"{load('analyzer21_datadog_eval')['versions']['douse']} · Analyzer 21. This report combines a pinned scanner evaluation, synthetic fixtures and live npm measurements. Each section links its source data."]
-    for heading, build in [("Detection", detection), ("Install latency", latency), ("Repeat installs", repeat_installs),
+    for heading, build in [("Detection", detection), ("Labeled release pairs", labeled_pairs),
+                           ("Install latency", latency), ("Repeat installs", repeat_installs),
                            ("Memory", memory), ("Throughput", throughput), ("Ecosystem compatibility", ecosystem)]:
         parts.extend(["## " + heading, *build()])
     parts.extend(["## Reproduce the report", "Run `python bench/results/generate_charts.py` from the checkout. Use `--check` to verify that the report and charts match the stored JSON.",

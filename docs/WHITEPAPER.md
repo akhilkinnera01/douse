@@ -198,6 +198,8 @@ Reproducible via `make bench-datadog` ([`bench/datadog/`](../bench/datadog/READM
 
 The v0.8.0 run measured balanced and strict standalone malware recall at 87/100 and 92/100 with an empty predecessor. On genuine benign release pairs, balanced quarantined 0/20 (95% exact interval 0.00%–16.84%) and strict quarantined 2/20 (1.23%–31.70%). These cohorts used different predecessor conditions. The matched single-version controls follow.
 
+The 20 benign pairs are the latest two stable releases of 20 hand-picked, high-churn packages: a convenience sample with no label record, too small to bound a false quarantine rate tightly. A later pre-registered evaluation on independently selected and labeled release pairs measured analyzer 21 at 1 of 124 held-out random pairs quarantined in balanced (Wilson 95% interval 0.1% to 4.4%) and 5 of 124 in strict (1.7% to 9.1%); see [Labeled release pairs](research/LABELED_RELEASE_PAIRS.md). Neither evaluation measures recall on genuine compromised upgrades.
+
 #### B. Symmetric Single-Version Baseline (Apples-to-Apples: No Predecessor History for Either Tool)
 
 | Engine / Profile (Single-Version Only) | Benign FP (`N=20`) | FPR *(95% CP CI)* | Malware TP (`N=100`) | Recall *(95% CP CI)* | Precision | F1 |

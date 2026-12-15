@@ -232,7 +232,7 @@ See the full 11-dimension, dated, and sourced comparison in [docs/COMPARISON.md]
 
 ## Benchmarks
 
-The Analyzer 21 report covers standalone malware detection, decisions on genuine benign upgrades, install latency with cold and warm caches, peak memory, throughput and registry compatibility. It includes the full compatibility matrix, sample sizes, uncertainty and reproduction commands.
+The Analyzer 21 report covers standalone malware detection, decisions on 20 hand-picked benign upgrades and on 211 independently selected and labeled release pairs, install latency with cold and warm caches, peak memory, throughput and registry compatibility. It includes the full compatibility matrix, sample sizes, uncertainty and reproduction commands. Recall on genuine compromised upgrades is not measured yet.
 
 [Benchmark report](docs/BENCHMARKS.md) · [Raw results](bench/results/)
 
@@ -268,6 +268,7 @@ Read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the complete threat model,
 | [docs/CASE_STUDIES.md](docs/CASE_STUDIES.md) | Engineering failure → fix → proof narratives (`v0.2.0`–`v1.2.0`) |
 | [docs/WHITEPAPER.md](docs/WHITEPAPER.md) | Historical `v0.8.0` technical report and formal `ΔCap⁺` model |
 | [docs/research/VERIFICATION_HISTORY.md](docs/research/VERIFICATION_HISTORY.md) | Archived Phase 1 verification tables and `v0.4.0`–`v0.8.0` milestones |
+| [docs/research/LABELED_RELEASE_PAIRS.md](docs/research/LABELED_RELEASE_PAIRS.md) | Pre-registered evaluation on labeled npm release pairs: false quarantine rates, reviewed quarantines and compromised upgrade evidence |
 | [ROADMAP.md](ROADMAP.md) | Active engineering and public launch roadmap |
 | [CHANGELOG.md](CHANGELOG.md) | Chronological release history (`v0.4.0`–`v1.2.0`) |
 | **Architecture Decision Records** | [ADR-001](docs/adr/ADR-001-capability-delta-over-cooldowns.md) · [ADR-002](docs/adr/ADR-002-go-zero-dep-cas-jsonl.md) · [ADR-003](docs/adr/ADR-003-static-lexer-over-sandbox.md) · [ADR-004](docs/adr/ADR-004-mcp-rugpull-defense.md) · [ADR-005](docs/adr/ADR-005-pypi-ml-ecosystem-roadmap.md) · [ADR-006](docs/adr/ADR-006-project-approvals.md) |
