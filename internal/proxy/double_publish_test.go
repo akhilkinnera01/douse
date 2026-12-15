@@ -1072,3 +1072,78 @@ func TestStoredFingerprintWithoutPublishTimeTakesItFromThePackument(t *testing.T
 		})
 	}
 }
+
+// TestAgedClosePredecessorsAnchorAgainstEachOther reproduces the esutils@2.0.3
+// history (#165): 1.1.6 lacked DYNAMIC_REFLECTION, 2.0.0 introduced it years
+// ago, 2.0.1 and 2.0.2 shipped within 46h of 2.0.0, and 2.0.3 shipped years
+// later with identical capabilities. Because 2.0.1 and 2.0.0 are themselves
+// well past the 72h age window, selectContinuityAnchor must pick 2.0.1 rather
+// than jumping back to 1.1.6 and quarantining 2.0.3.
+func TestAgedClosePredecessorsAnchorAgainstEachOther(t *testing.T) {
+	now := time.Now()
+	const pkg = "esutils-like"
+	obfOnly := `var re = /[\xAA\xB5\xBA\xC0-\xD6\xD8-\xF6\xF8-\u02C1\u02C6-\u02D1\u02E0-\u02E4\u02EC\u02EE\u0370-\u0374\u0376\u0377\u037A-\u037D\u037F\u0386\u0388-\u038A\u038C\u038E-\u03A1\u03A3-\u03F5\u03F7-\u0481]/; exports.ok = re;` + "\n"
+	withDynRef := obfOnly + `function fromCP(cp) { return String.fromCharCode(Math.floor((cp - 0x10000) / 0x400) + 0xD800) + String.fromCharCode(((cp - 0x10000) % 0x400) + 0xDC00); } exports.fromCP = fromCP;` + "\n"
+
+	mk := func(ver, body string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"lib/code.js": body})
+	}
+	base2x := now.Add(-365 * 24 * time.Hour)
+	reg := newTimedRegistry(t, pkg, "2.0.3", map[string]timedVersion{
+		"1.1.6": {tgz: mk("1.1.6", obfOnly), publishedAt: base2x.Add(-120 * 24 * time.Hour)},
+		"2.0.0": {tgz: mk("2.0.0", withDynRef+"// 2.0.0\n"), publishedAt: base2x},
+		"2.0.1": {tgz: mk("2.0.1", withDynRef+"// 2.0.1\n"), publishedAt: base2x.Add(46 * time.Hour)},
+		"2.0.2": {tgz: mk("2.0.2", withDynRef+"// 2.0.2\n"), publishedAt: base2x.Add(46*time.Hour + 11*time.Minute)},
+		"2.0.3": {tgz: mk("2.0.3", withDynRef+"// 2.0.3\n"), publishedAt: now.Add(-30 * 24 * time.Hour)},
+	})
+
+	for _, prof := range []policy.Profile{policy.ProfileBalanced, policy.ProfileStrict} {
+		t.Run(string(prof), func(t *testing.T) {
+			st, err := store.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts, err := policy.OptionsForProfile(prof)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := coldDecisionWith(t, reg.URL, pkg, "2.0.3", func(c *Config) {
+				c.Store = st
+				c.Engine = policy.NewEngine(opts)
+			})
+			if got != string(model.DecisionAllowFastLane) {
+				t.Fatalf("%s: got %s, want ALLOW_FAST_LANE", prof, got)
+			}
+			events, err := st.QueryAudit(1)
+			if err != nil || len(events) != 1 {
+				t.Fatalf("audit: %v (%d events)", err, len(events))
+			}
+			if events[0].PrevVersion != "2.0.2" {
+				t.Fatalf("%s: judged against %q, want 2.0.2", prof, events[0].PrevVersion)
+			}
+		})
+	}
+}
+
+// TestSemverNewerPrereleaseNeverChosenAsAnchor ensures that when
+// semver.Predecessors puts a prerelease like 0.35.6-rc.0 after a stable
+// predecessor 0.35.5, 0.35.6-rc.0 is not treated as an older continuity anchor
+// for 0.35.5.
+func TestSemverNewerPrereleaseNeverChosenAsAnchor(t *testing.T) {
+	now := time.Now()
+	const pkg = "prerelease-order-anchor"
+	envNet := `const https = require("https"); exports.get = () => https.get(process.env.API_URL);` + "\n"
+	mk := func(ver string) []byte {
+		return buildTestTarball(t, pkg, ver, nil, map[string]string{"index.js": envNet + "// " + ver + "\n"})
+	}
+	// Only 0.35.5 and 0.35.6-rc.0 precede 0.35.6; neither has an older release
+	// strictly before 0.35.5, so 0.35.5 must not anchor on the newer 0.35.6-rc.0.
+	reg := newTimedRegistry(t, pkg, "0.35.6", map[string]timedVersion{
+		"0.35.5":      {tgz: mk("0.35.5"), publishedAt: now.Add(-30 * 24 * time.Hour)},
+		"0.35.6-rc.0": {tgz: mk("0.35.6-rc.0"), publishedAt: now.Add(-14 * 24 * time.Hour)},
+		"0.35.6":      {tgz: mk("0.35.6"), publishedAt: now.Add(-10 * 24 * time.Hour)},
+	})
+	if got := coldDecision(t, reg.URL, pkg, "0.35.6"); got != string(model.DecisionQuarantine) {
+		t.Fatalf("0.35.5 must not anchor on newer 0.35.6-rc.0; got %s, want QUARANTINE", got)
+	}
+}

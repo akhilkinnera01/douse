@@ -422,6 +422,9 @@ func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
 				}
 				// Spread argument: `String.fromCharCode(...bytes)`
 				if arg.tokens[0].Value == "..." {
+					if len(args) == 1 && s.isBenignBase64ByteSpread(idx, closeParen, arg.tokens) {
+						continue
+					}
 					return true
 				}
 				// Arithmetic or bitwise cipher expression: `c ^ k`, `n - 1`, `b + 3`
@@ -452,6 +455,247 @@ func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
 		}
 	}
 	return false
+}
+
+// isBenignBase64ByteSpread reports whether a single-argument spread call to
+// String.fromCharCode or String.fromCodePoint is a standard byte-array-to-base64
+// encoder whose output flows immediately and exclusively into bare btoa(...).
+// Array literals, arithmetic/bitwise transforms, callbacks, and any other use
+// of the constructed string are rejected so obfuscated decoders stay flagged.
+func (s *fileScan) isBenignBase64ByteSpread(idx, closeParen int, argTokens []lexer.Token) bool {
+	tokens := s.tokens
+	if idx < 2 || tokens[idx-1].Value != "." || tokens[idx-2].Kind != lexer.TokenIdent || tokens[idx-2].Value != "String" {
+		return false
+	}
+	if !isSimpleByteSliceSpread(argTokens) {
+		return false
+	}
+	// Form A: inline argument to bare btoa(String.fromCharCode(...)).
+	if idx >= 4 && tokens[idx-3].Value == "(" &&
+		tokens[idx-4].Kind == lexer.TokenIdent && tokens[idx-4].Value == "btoa" &&
+		isBareCall(tokens, idx-4) &&
+		closeParen+1 < len(tokens) && tokens[closeParen+1].Value == ")" {
+		return true
+	}
+	// Form B/C: local variable assigned/accumulated and immediately returned via btoa(lhs).
+	if idx < 5 {
+		return false
+	}
+	op := tokens[idx-3]
+	lhs := tokens[idx-4]
+	if op.Kind != lexer.TokenPunct || lhs.Kind != lexer.TokenIdent {
+		return false
+	}
+	prev := tokens[idx-5]
+	after := closeParen + 1
+	if after < len(tokens) && tokens[after].Value == ";" {
+		after++
+	}
+	switch op.Value {
+	case "=":
+		if prev.Kind != lexer.TokenKeyword || (prev.Value != "const" && prev.Value != "let" && prev.Value != "var") {
+			return false
+		}
+		return s.matchesReturnBtoa(after, lhs.Value)
+	case "+=":
+		forCloseIdx := -1
+		if prev.Value == ")" {
+			forCloseIdx = idx - 5
+		} else if prev.Value == "{" && idx >= 6 && tokens[idx-6].Value == ")" {
+			if after >= len(tokens) || tokens[after].Value != "}" {
+				return false
+			}
+			after++
+			if after < len(tokens) && tokens[after].Value == ";" {
+				after++
+			}
+			forCloseIdx = idx - 6
+		} else {
+			return false
+		}
+		forKwIdx, ok := s.forLoopHeaderKeyword(forCloseIdx, lhs.Value)
+		if !ok {
+			return false
+		}
+		if !hasCleanLocalEmptyInitBefore(tokens, forKwIdx, lhs.Value) {
+			return false
+		}
+		return s.matchesReturnBtoa(after, lhs.Value)
+	default:
+		return false
+	}
+}
+
+func isSimpleByteSliceSpread(argTokens []lexer.Token) bool {
+	if len(argTokens) < 2 || argTokens[0].Value != "..." {
+		return false
+	}
+	rest := argTokens[1:]
+	if len(rest) == 1 {
+		return rest[0].Kind == lexer.TokenIdent && !isSensitiveSpreadIdent(rest[0].Value)
+	}
+	if len(rest) == 5 && rest[0].Kind == lexer.TokenKeyword && rest[0].Value == "new" &&
+		rest[1].Kind == lexer.TokenIdent && rest[1].Value == "Uint8Array" &&
+		rest[2].Value == "(" && rest[3].Kind == lexer.TokenIdent && !isSensitiveSpreadIdent(rest[3].Value) &&
+		rest[4].Value == ")" {
+		return true
+	}
+	if len(rest) >= 5 && rest[0].Kind == lexer.TokenIdent && !isSensitiveSpreadIdent(rest[0].Value) &&
+		rest[1].Value == "." &&
+		rest[2].Kind == lexer.TokenIdent && (rest[2].Value == "subarray" || rest[2].Value == "slice") &&
+		rest[3].Value == "(" && rest[len(rest)-1].Value == ")" {
+		depth := 0
+		for j := 3; j < len(rest); j++ {
+			tok := rest[j]
+			if tok.Kind == lexer.TokenPunct && tok.Value == "(" {
+				depth++
+			} else if tok.Kind == lexer.TokenPunct && tok.Value == ")" {
+				depth--
+				if depth == 0 && j != len(rest)-1 {
+					return false
+				}
+			}
+			if j > 3 && j < len(rest)-1 && !isSafeSliceIndexToken(tok) {
+				return false
+			}
+		}
+		return depth == 0
+	}
+	return false
+}
+
+func isSensitiveSpreadIdent(name string) bool {
+	switch name {
+	case "eval", "Function", "require", "globalThis", "global", "window", "self", "process", "module", "atob":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSafeSliceIndexToken(tok lexer.Token) bool {
+	switch tok.Kind {
+	case lexer.TokenNumber:
+		return true
+	case lexer.TokenIdent:
+		return !isSensitiveSpreadIdent(tok.Value)
+	case lexer.TokenPunct:
+		switch tok.Value {
+		case "(", ")", ",", ".", "+", "-", "*", "/":
+			return true
+		}
+	}
+	return false
+}
+
+func (s *fileScan) forLoopHeaderKeyword(closeParenIdx int, lhs string) (int, bool) {
+	tokens := s.tokens
+	if closeParenIdx <= 1 || tokens[closeParenIdx].Value != ")" {
+		return -1, false
+	}
+	limit := closeParenIdx - 48
+	if limit < 0 {
+		limit = 0
+	}
+	depth := 1
+	for j := closeParenIdx - 1; j >= limit; j-- {
+		s.spend(1)
+		tok := tokens[j]
+		if tok.Kind == lexer.TokenPunct {
+			switch tok.Value {
+			case ")":
+				depth++
+			case "(":
+				depth--
+				if depth == 0 {
+					if j > 0 && tokens[j-1].Kind == lexer.TokenKeyword && tokens[j-1].Value == "for" {
+						return j - 1, true
+					}
+					return -1, false
+				}
+			case "{", "}":
+				return -1, false
+			}
+		} else if tok.Kind == lexer.TokenIdent && (tok.Value == lhs || isSensitiveSpreadIdent(tok.Value)) {
+			return -1, false
+		}
+	}
+	return -1, false
+}
+
+// hasCleanLocalEmptyInitBefore reports whether lhs is initialized to "" in a
+// local let/var declaration shortly before forKwIdx inside the same block with
+// no intervening references to lhs that could capture or leak it.
+func hasCleanLocalEmptyInitBefore(tokens []lexer.Token, forKwIdx int, lhs string) bool {
+	limit := forKwIdx - 32
+	if limit < 0 {
+		limit = 0
+	}
+	for j := forKwIdx - 1; j >= limit; j-- {
+		tok := tokens[j]
+		if tok.Kind == lexer.TokenPunct && (tok.Value == "{" || tok.Value == "}") {
+			return false
+		}
+		if tok.Kind != lexer.TokenIdent || tok.Value != lhs {
+			continue
+		}
+		if j < 1 || j+2 >= forKwIdx {
+			return false
+		}
+		if tokens[j+1].Value != "=" || !tokens[j+2].IsStringLiteral() || tokens[j+2].Value != "" {
+			return false
+		}
+		if tokens[j-1].Kind == lexer.TokenKeyword && (tokens[j-1].Value == "let" || tokens[j-1].Value == "var") {
+			return true
+		}
+		if tokens[j-1].Value == "," {
+			// Comma-separated local declaration: let chunk = 32768, binary = "";
+			for k := j - 2; k >= limit; k-- {
+				kt := tokens[k]
+				if kt.Kind == lexer.TokenKeyword && (kt.Value == "let" || kt.Value == "var") {
+					return true
+				}
+				if kt.Kind == lexer.TokenPunct && (kt.Value == ";" || kt.Value == "{" || kt.Value == "}" || kt.Value == "(" || kt.Value == ")" || kt.Value == "=>") {
+					return false
+				}
+				if kt.Kind == lexer.TokenIdent && kt.Value == lhs {
+					return false
+				}
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (s *fileScan) matchesReturnBtoa(pos int, lhs string) bool {
+	tokens := s.tokens
+	if pos+4 >= len(tokens) {
+		return false
+	}
+	if tokens[pos].Kind != lexer.TokenKeyword || tokens[pos].Value != "return" ||
+		tokens[pos+1].Kind != lexer.TokenIdent || tokens[pos+1].Value != "btoa" ||
+		tokens[pos+2].Value != "(" ||
+		tokens[pos+3].Kind != lexer.TokenIdent || tokens[pos+3].Value != lhs ||
+		tokens[pos+4].Value != ")" {
+		return false
+	}
+	cur := pos + 5
+	for reps := 0; reps < 4 && cur+6 < len(tokens) &&
+		tokens[cur].Value == "." &&
+		tokens[cur+1].Kind == lexer.TokenIdent && tokens[cur+1].Value == "replace" &&
+		tokens[cur+2].Value == "("; reps++ {
+		arg1 := tokens[cur+3]
+		comma := tokens[cur+4]
+		arg2 := tokens[cur+5]
+		closeR := tokens[cur+6]
+		if (arg1.Kind != lexer.TokenRegex && !arg1.IsStringLiteral()) ||
+			comma.Value != "," || !arg2.IsStringLiteral() || closeR.Value != ")" {
+			return false
+		}
+		cur += 7
+	}
+	return cur >= len(tokens) || tokens[cur].Kind == lexer.TokenEOF || tokens[cur].Value == ";" || tokens[cur].Value == "}"
 }
 
 // decodeStaticEncodedLiteral attempts bounded decoding of a static base64/hex

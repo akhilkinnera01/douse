@@ -9,6 +9,7 @@ package lockdiff
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha512"
 	"encoding/base64"
@@ -46,8 +47,6 @@ const (
 	defaultMaxPackumentBytes = 64 << 20  // 64 MiB cap on upstream packument JSON
 	maxLockfileEntries       = 100_000
 	defaultMaxTarballCap     = tarball.DefaultMaxCompressedBytes
-	agedPredecessorWindow    = 72 * time.Hour
-	maxAgedCandidates        = 4
 	maxRunPackCacheEntries   = 256
 	maxRunFPCacheEntries     = 512
 	maxRunCacheBytes         = 16 << 20 // 16 MiB aggregate cap for in-run packument + fingerprint memoization
@@ -1302,24 +1301,23 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		prevFP = &pr.fp
 		baselineSource = "lockfile_base"
 	} else if packCh != nil {
-		// For newly added packages, look up an aged (>=72h) strictly older
-		// release from the registry packument (excluding OSV MAL-* releases)
-		// so adding established libraries such as axios is diffed against prior
-		// history instead of being falsely quarantined as brand-new.
+		// For newly added packages, run the same cold-cache predecessor
+		// verification walk as the registry proxy so lockdiff and install
+		// choose identical baselines.
 		pr := <-packCh
 		if pr.err == nil && pr.doc != nil {
 			packDoc = pr.doc
 			if ts, ok := parsePackumentTime(packDoc, c.NextVersion); ok {
 				nextFP.PublishedAt = ts
 			}
-			if agedFP, agedVer, ok := selectAgedPredecessor(ctx, packDoc, state, c.Package, c.NextVersion, opts); ok {
+			if agedFP, agedVer, ok := selectPredecessorBaseline(ctx, packDoc, state, c.Package, c.NextVersion, opts); ok {
 				prevFP = &agedFP
 				c.PrevVersion = agedVer
 				baselineSource = "registry_aged_predecessor"
-				// If the aged predecessor already had install scripts, clear the
-				// lockfile-level "newly added install script" flag so delta policy
-				// governs consistently.
-				if len(agedFP.Scripts) > 0 && c.InstallScriptAdded {
+				// If the verified predecessor already had install scripts, clear
+				// the lockfile-level "newly added install script" flag so delta
+				// policy governs consistently.
+				if hasInstallScript(&agedFP) && c.InstallScriptAdded {
 					c.InstallScriptAdded = false
 					lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(c, opts.Profile)
 				}
@@ -1333,6 +1331,12 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 	}
 
 	delta := proxy.ComputeFullDelta(prevFP, &nextFP)
+	if prevFP == nil && c.Kind == ChangeAdded && packDoc != nil {
+		if hasAgedRelease(ctx, packDoc, c.Package, c.NextVersion, opts) {
+			delta.Established = true
+			baselineSource = proxy.BaselineUnverified
+		}
+	}
 	// Populate release publication timestamps from the registry packument when
 	// evaluating a platform-binary recompile so online lockdiff enforces the
 	// same 72h native-binary cooldown as the registry proxy instead of leaving
@@ -1433,7 +1437,7 @@ func deriveInstallScriptAdded(c *Change, prevFP, nextFP *model.Fingerprint, base
 	}
 	switch {
 	case c.Kind == ChangeAdded && baselineSource == "registry_aged_predecessor" && prevFP != nil:
-		c.InstallScriptAdded = len(prevFP.Scripts) == 0
+		c.InstallScriptAdded = !hasInstallScript(prevFP)
 	case c.Kind == ChangeAdded:
 		c.InstallScriptAdded = true
 	default:
@@ -1549,59 +1553,360 @@ func parsePackumentTime(doc *packumentDoc, ver string) (time.Time, bool) {
 	return pubAt.UTC(), true
 }
 
-// selectAgedPredecessor inspects a fetched registry packument for an
-// established (published >= 72h ago) strictly older release of pkg to serve as
-// a continuity baseline for ChangeAdded. Candidates flagged with an OSV MAL-*
-// advisory are skipped.
-func selectAgedPredecessor(
+type lockdiffWalkStep int
+
+const (
+	lockdiffStepNext lockdiffWalkStep = iota
+	lockdiffStepFound
+	lockdiffStepEnd
+)
+
+type lockdiffCandidateCheck struct {
+	step lockdiffWalkStep
+	fp   model.Fingerprint
+}
+
+type lockdiffPredecessorWalk struct {
+	pkg         string
+	doc         *packumentDoc
+	state       *evalState
+	opts        Options
+	now         time.Time
+	skipFlow    bool
+	allVersions []string
+	candidates  []proxy.PredecessorMeta
+	unavailable map[string]bool
+	hops        int
+	checked     map[int]lockdiffCandidateCheck
+}
+
+// selectPredecessorBaseline runs the same cold-cache predecessor trust walk as
+// proxy.ensurePrevFingerprint so lockdiff and douse run select identical
+// baselines for packages new to a project.
+func selectPredecessorBaseline(
 	ctx context.Context,
 	doc *packumentDoc,
 	state *evalState,
 	pkg, targetVer string,
 	opts Options,
 ) (model.Fingerprint, string, bool) {
-	if doc == nil || len(doc.Time) == 0 {
+	if doc == nil || len(doc.Versions) == 0 {
 		return model.Fingerprint{}, "", false
 	}
 
 	now := opts.Now().UTC()
-	versions := make([]string, 0, len(doc.Versions))
+	allVersions := make([]string, 0, len(doc.Versions))
 	for ver := range doc.Versions {
-		versions = append(versions, ver)
+		allVersions = append(allVersions, ver)
 	}
-	// Try the newest strictly older aged releases first, in the order the
-	// proxy walks predecessors: stable releases ahead of prereleases when the
-	// target itself is stable, so that e.g. 0.35.6 diffs against 0.35.5
-	// rather than 0.35.6-rc.0.
-	tried := 0
-	for _, ver := range semver.Predecessors(targetVer, versions) {
-		if tried == maxAgedCandidates {
-			break
-		}
-		pubAt, ok := parsePackumentTime(doc, ver)
-		if !ok || now.Sub(pubAt) < agedPredecessorWindow {
+	ordered := semver.Predecessors(targetVer, allVersions)
+	candidates := make([]proxy.PredecessorMeta, 0, len(ordered))
+	for _, ver := range ordered {
+		if opts.Engine.IsBlocked(pkg, ver) {
 			continue
 		}
 		meta := doc.Versions[ver]
-		tarURL := strings.TrimSpace(meta.Tarball)
-		if tarURL == "" {
+		if strings.TrimSpace(meta.Tarball) == "" {
 			continue
 		}
-		tried++
-		if opts.OSVClient != nil {
-			if _, hasMal, _ := opts.OSVClient.HasMalwareAdvisory(ctx, pkg, ver); hasMal {
-				continue
-			}
-		}
-		skipFlow := opts.Engine.FlowDiffMode() == flowdiff.ModeOff
-		fp, err := state.getFingerprint(ctx, tarURL, pkg, ver, ParseIntegritySHA512(meta.Integrity), opts.TarballLimits, skipFlow)
-		if err != nil {
+		pubAt, _ := parsePackumentTime(doc, ver)
+		candidates = append(candidates, proxy.PredecessorMeta{
+			Version:     ver,
+			PublishedAt: pubAt,
+		})
+	}
+	if len(candidates) == 0 {
+		return model.Fingerprint{}, "", false
+	}
+
+	w := &lockdiffPredecessorWalk{
+		pkg:         pkg,
+		doc:         doc,
+		state:       state,
+		opts:        opts,
+		now:         now,
+		skipFlow:    opts.Engine.FlowDiffMode() == flowdiff.ModeOff,
+		allVersions: allVersions,
+		candidates:  candidates,
+		unavailable: map[string]bool{},
+		checked:     map[int]lockdiffCandidateCheck{},
+	}
+	for i, prevMeta := range w.candidates {
+		if w.unavailable[prevMeta.Version] {
 			continue
 		}
-		fp.PublishedAt = pubAt
-		return fp, ver, true
+		switch c := w.check(ctx, i); c.step {
+		case lockdiffStepFound:
+			return c.fp, c.fp.Version, true
+		case lockdiffStepEnd:
+			return model.Fingerprint{}, "", false
+		}
 	}
 	return model.Fingerprint{}, "", false
+}
+
+func (w *lockdiffPredecessorWalk) check(ctx context.Context, i int) lockdiffCandidateCheck {
+	if c, ok := w.checked[i]; ok {
+		return c
+	}
+	if w.hops >= proxy.MaxPredecessorBootstrapHops {
+		return lockdiffCandidateCheck{step: lockdiffStepEnd}
+	}
+	w.hops++
+	c := w.checkCandidate(ctx, i)
+	w.checked[i] = c
+	return c
+}
+
+func (w *lockdiffPredecessorWalk) fetchFingerprint(ctx context.Context, ver string, pubAt time.Time) (model.Fingerprint, error) {
+	meta, ok := w.doc.Versions[ver]
+	if !ok {
+		return model.Fingerprint{}, fmt.Errorf("missing packument version %s@%s", w.pkg, ver)
+	}
+	tarURL := strings.TrimSpace(meta.Tarball)
+	if tarURL == "" {
+		return model.Fingerprint{}, fmt.Errorf("missing tarball URL for %s@%s", w.pkg, ver)
+	}
+	fp, err := w.state.getFingerprint(ctx, tarURL, w.pkg, ver, ParseIntegritySHA512(meta.Integrity), w.opts.TarballLimits, w.skipFlow)
+	if err != nil {
+		return model.Fingerprint{}, err
+	}
+	fp.PublishedAt = pubAt
+	return fp, nil
+}
+
+func (w *lockdiffPredecessorWalk) checkCandidate(ctx context.Context, i int) lockdiffCandidateCheck {
+	prevMeta := w.candidates[i]
+	fp, err := w.fetchFingerprint(ctx, prevMeta.Version, prevMeta.PublishedAt)
+	if err != nil {
+		if len(w.unavailable) > 0 {
+			return lockdiffCandidateCheck{step: lockdiffStepEnd}
+		}
+		return lockdiffCandidateCheck{step: lockdiffStepNext}
+	}
+
+	malID, osvStatus := lockdiffBaselineMalware(ctx, w.opts.OSVClient, w.pkg, prevMeta.Version)
+	if malID != "" {
+		return lockdiffCandidateCheck{step: lockdiffStepNext}
+	}
+
+	if w.verifyPredecessorTrust(ctx, i, fp, osvStatus) {
+		return lockdiffCandidateCheck{step: lockdiffStepFound, fp: fp}
+	}
+	return lockdiffCandidateCheck{step: lockdiffStepNext}
+}
+
+func (w *lockdiffPredecessorWalk) verifyPredecessorTrust(
+	ctx context.Context,
+	i int,
+	fp model.Fingerprint,
+	osvStatus model.OSVStatus,
+) bool {
+	if w.opts.Engine.IsBlocked(w.pkg, fp.Version) {
+		return false
+	}
+	if w.opts.Approvals != nil {
+		if app, _ := w.opts.Approvals.Lookup(w.pkg, fp.Version, fp.SHA512, w.now); app != nil {
+			return true
+		}
+	}
+	if _, bad := proxy.PredecessorHasHardDisqualifier(&fp); bad {
+		return false
+	}
+
+	prevMeta := w.candidates[i]
+	older := make([]proxy.PredecessorMeta, 0, len(w.candidates)-i-1)
+	for _, m := range w.candidates[i+1:] {
+		if w.unavailable[m.Version] || semver.Compare(m.Version, prevMeta.Version) >= 0 {
+			continue
+		}
+		older = append(older, m)
+	}
+	anchorMeta, hasAnchor := proxy.SelectContinuityAnchor(prevMeta, older, w.now)
+
+	if !proxy.PredecessorNeedsContinuity(&fp) {
+		if proxy.PublishedOutsideWindowAt(fp.PublishedAt, w.now) && !fp.Capabilities.Has(model.CapDownloadExec) {
+			return true
+		}
+		if !hasAnchor {
+			return false
+		}
+		if ok, _ := proxy.AnchorAcceptableAge(fp.PublishedAt, anchorMeta.PublishedAt, w.now, false); !ok {
+			return false
+		}
+		anchorFP, err := w.fetchFingerprint(ctx, anchorMeta.Version, anchorMeta.PublishedAt)
+		if err != nil {
+			w.unavailable[anchorMeta.Version] = true
+			return false
+		}
+		if malID, _ := lockdiffBaselineMalware(ctx, w.opts.OSVClient, w.pkg, anchorFP.Version); malID != "" {
+			return false
+		}
+		nextCopy := fp
+		delta := proxy.ComputeFullDelta(&anchorFP, &nextCopy)
+		checkLockdiffDependencyHistory(ctx, w.state, &delta, &nextCopy, w.now)
+		delta.OSVStatus = osvStatus
+		verdict := w.opts.Engine.EvaluateWithContext(ctx, delta, nextCopy, &anchorFP, nil, []string{})
+		if verdict.Decision != model.DecisionAllowFastLane {
+			return false
+		}
+		return w.anchorVouches(ctx, anchorMeta, &anchorFP)
+	}
+
+	if !hasAnchor {
+		return fp.PlatformBinaryPackage &&
+			proxy.PublishedOutsideWindowAt(fp.PublishedAt, w.now) &&
+			osvStatus == model.OSVAnswered &&
+			!proxy.HasStrictlyOlderVersion(w.allVersions, fp.Version) &&
+			!w.opts.Engine.QuarantinesPlatformBinaryRecompile()
+	}
+	if ok, _ := proxy.AnchorAcceptableAge(fp.PublishedAt, anchorMeta.PublishedAt, w.now, false); !ok {
+		return false
+	}
+	anchorFP, err := w.fetchFingerprint(ctx, anchorMeta.Version, anchorMeta.PublishedAt)
+	if err != nil {
+		w.unavailable[anchorMeta.Version] = true
+		return false
+	}
+	if malID, _ := lockdiffBaselineMalware(ctx, w.opts.OSVClient, w.pkg, anchorFP.Version); malID != "" {
+		return false
+	}
+	nextCopy := fp
+	anchorDelta := proxy.ComputeFullDelta(&anchorFP, &nextCopy)
+	checkLockdiffDependencyHistory(ctx, w.state, &anchorDelta, &nextCopy, w.now)
+	if proxy.AnchorDeltaEscalates(anchorDelta) {
+		return false
+	}
+	anchorDelta.OSVStatus = osvStatus
+	verdict := w.opts.Engine.EvaluateWithContext(ctx, anchorDelta, nextCopy, &anchorFP, nil, []string{})
+	if verdict.Decision != model.DecisionAllowFastLane {
+		return false
+	}
+	return w.anchorVouches(ctx, anchorMeta, &anchorFP)
+}
+
+func (w *lockdiffPredecessorWalk) anchorVouches(ctx context.Context, anchorMeta proxy.PredecessorMeta, anchor *model.Fingerprint) bool {
+	if anchor.Capabilities.Has(model.CapDownloadExec) {
+		if proxy.PublishedOutsideWindowAt(anchorMeta.PublishedAt, w.now) && !proxy.HasStrictlyOlderVersion(w.allVersions, anchorMeta.Version) {
+			return true
+		}
+		j := slices.IndexFunc(w.candidates, func(m proxy.PredecessorMeta) bool { return m.Version == anchorMeta.Version })
+		if j < 0 {
+			return false
+		}
+		if _, ok := w.checked[j]; !ok && w.hops >= proxy.MaxPredecessorBootstrapHops {
+			return false
+		}
+		return w.check(ctx, j).step == lockdiffStepFound
+	}
+	if anchor.Capabilities.Has(model.CapNativeBinary) {
+		if w.opts.Approvals != nil {
+			if app, _ := w.opts.Approvals.Lookup(w.pkg, anchorMeta.Version, anchor.SHA512, w.now); app != nil {
+				return true
+			}
+		}
+		var older []proxy.PredecessorMeta
+		for ver := range w.doc.Versions {
+			if semver.Compare(ver, anchorMeta.Version) < 0 {
+				pubAt, _ := parsePackumentTime(w.doc, ver)
+				older = append(older, proxy.PredecessorMeta{Version: ver, PublishedAt: pubAt})
+			}
+		}
+		if len(older) == 0 {
+			return true
+		}
+		for _, prior := range proxy.NativeBinaryHistoryTargets(anchor, older, w.now) {
+			priorFP, err := w.fetchFingerprint(ctx, prior.Version, prior.PublishedAt)
+			if err != nil || !priorFP.Capabilities.Has(model.CapNativeBinary) {
+				return false
+			}
+		}
+		return true
+	}
+	return true
+}
+
+func lockdiffBaselineMalware(ctx context.Context, client *osv.Client, pkg, version string) (string, model.OSVStatus) {
+	if client == nil {
+		return "", model.OSVDisabled
+	}
+	malID, _, err := client.HasMalwareAdvisory(ctx, pkg, version)
+	if err != nil {
+		if malID != "" {
+			return malID, model.OSVUnavailable
+		}
+		return "", model.OSVUnavailable
+	}
+	return malID, model.OSVAnswered
+}
+
+func checkLockdiffDependencyHistory(ctx context.Context, state *evalState, d *model.DeltaReport, next *model.Fingerprint, now time.Time) {
+	const maxLookups = 128
+	if state == nil || len(d.AddedRegistryDependencies) == 0 || len(d.AddedRegistryDependencies) > maxLookups {
+		return
+	}
+	for _, name := range d.AddedRegistryDependencies {
+		if ctx.Err() != nil {
+			return
+		}
+		target := next.RegistryDependencies[name]
+		if target == "" {
+			continue
+		}
+		doc, err := state.getPackument(ctx, target)
+		if err != nil {
+			d.UnverifiedDependencies = append(d.UnverifiedDependencies, name)
+			continue
+		}
+		if doc == nil {
+			d.YoungDependencies = append(d.YoungDependencies, name)
+			continue
+		}
+		established := false
+		for ver := range doc.Versions {
+			if pubAt, ok := parsePackumentTime(doc, ver); ok && proxy.PublishedOutsideWindowAt(pubAt, now) {
+				established = true
+				break
+			}
+		}
+		if !established {
+			d.YoungDependencies = append(d.YoungDependencies, name)
+		}
+	}
+}
+
+func hasAgedRelease(ctx context.Context, doc *packumentDoc, pkg, targetVer string, opts Options) bool {
+	if doc == nil || len(doc.Versions) == 0 {
+		return false
+	}
+	now := opts.Now().UTC()
+	var aged []string
+	for ver := range doc.Versions {
+		if ver == targetVer || semver.Compare(ver, targetVer) >= 0 {
+			continue
+		}
+		if pubAt, ok := parsePackumentTime(doc, ver); ok && proxy.PublishedOutsideWindowAt(pubAt, now) {
+			aged = append(aged, ver)
+		}
+	}
+	slices.SortFunc(aged, func(a, b string) int {
+		return cmp.Or(semver.Compare(b, a), strings.Compare(a, b))
+	})
+	looked := 0
+	for _, ver := range aged {
+		if opts.Engine.IsBlocked(pkg, ver) {
+			continue
+		}
+		if looked == proxy.MaxAgedReleaseLookups {
+			break
+		}
+		looked++
+		malID, _ := lockdiffBaselineMalware(ctx, opts.OSVClient, pkg, ver)
+		if malID == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func escapePackageName(pkg string) string {

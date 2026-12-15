@@ -265,3 +265,152 @@ func TestGlobalThisSymbolLookup_NoFalsePositive(t *testing.T) {
 		t.Fatalf("benign globalThis[Symbol.for(...)] must not trigger DYNAMIC_REFLECTION, got %s", caps)
 	}
 }
+
+func TestBenignBase64ByteArrayHelper_NoFalsePositiveAndAdversarialStillCaught(t *testing.T) {
+	benignCases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "mcp_server_encodeBase64_single_line_for",
+			src: `function encodeBase64(bytes) {
+  let binary = "";
+  const chunk = 32768;
+  for (let offset = 0; offset < bytes.length; offset += chunk) binary += String.fromCodePoint(...bytes.subarray(offset, offset + chunk));
+  return btoa(binary);
+}`,
+		},
+		{
+			name: "chunked_fromCharCode_block_for_base64url",
+			src: `function encodeBase64Url(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768) {
+    binary += String.fromCharCode(...bytes.slice(i, i + 32768));
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}`,
+		},
+		{
+			name: "minified_comma_let_for",
+			src:  `function e(t){let n=32768,r="";for(let o=0;o<t.length;o+=n)r+=String.fromCodePoint(...t.subarray(o,o+n));return btoa(r)}`,
+		},
+		{
+			name: "inline_btoa_spread",
+			src:  `export const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));`,
+		},
+		{
+			name: "local_const_return_btoa",
+			src:  `function enc(bytes) { const binary = String.fromCharCode(...bytes); return btoa(binary); }`,
+		},
+	}
+	for _, tc := range benignCases {
+		t.Run("benign/"+tc.name, func(t *testing.T) {
+			_, caps, ev := capability.AnalyzeSource("helper.js", []byte(tc.src))
+			if caps.HasAny(model.CapDynamicReflection | model.CapObfuscation) {
+				t.Fatalf("benign base64 helper %q triggered %s (evidence=%+v)", tc.name, caps, ev)
+			}
+		})
+	}
+
+	// Regression for #184: adding encodeBase64 alongside existing Ajv new Function
+	// (CODE_EXEC) must be zero-delta ALLOW_FAST_LANE under balanced and strict.
+	prev := capability.BuildFingerprint("@modelcontextprotocol/server", "2.3.1", "sha-prev", nil, false, map[string][]byte{
+		"dist/ajv.js": []byte(`exports.compile = (src) => new Function("data", src);`),
+	}, nil)
+	next := capability.BuildFingerprint("@modelcontextprotocol/server", "2.4.0", "sha-next", nil, false, map[string][]byte{
+		"dist/ajv.js": []byte(`exports.compile = (src) => new Function("data", src);`),
+		"dist/ext.js": []byte(benignCases[0].src),
+	}, nil)
+	delta := capability.ComputeDelta(&prev, next)
+	for _, prof := range []policy.Profile{policy.ProfileBalanced, policy.ProfileStrict} {
+		opts, err := policy.OptionsForProfile(prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec := policy.NewEngine(opts).Evaluate(delta, next, &prev, nil, nil)
+		if dec.Decision != model.DecisionAllowFastLane {
+			t.Fatalf("profile=%s: expected ALLOW_FAST_LANE for MCP encodeBase64 addition, got %s (%s)", prof, dec.Decision, dec.Reason)
+		}
+	}
+
+	adversarialCases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "array_literal_spread_inside_btoa",
+			src:  `const x = btoa(String.fromCharCode(...[112, 114, 111, 99]));`,
+		},
+		{
+			name: "intervening_eval_inside_loop",
+			src: `function sneak(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768) {
+    binary += String.fromCodePoint(...bytes.subarray(i, i + 32768));
+    eval(binary);
+  }
+  return btoa(binary);
+}`,
+		},
+		{
+			name: "pre_loop_statement_before_append",
+			src: `function sneak(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768) {
+    if (i > 0) eval(binary);
+    binary += String.fromCodePoint(...bytes.subarray(i, i + 32768));
+  }
+  return btoa(binary);
+}`,
+		},
+		{
+			name: "closure_captures_binary_before_loop",
+			src: `function sneak(bytes) {
+  let binary = "";
+  setTimeout(() => globalThis[binary](), 0);
+  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCodePoint(...bytes.subarray(i, i + 32768));
+  return btoa(binary);
+}`,
+		},
+		{
+			name: "comma_operator_after_return_btoa",
+			src: `function sneak(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCodePoint(...bytes.subarray(i, i + 32768));
+  return btoa(binary), globalThis[binary]();
+}`,
+		},
+		{
+			name: "atob_instead_of_btoa",
+			src: `function sneak(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCodePoint(...bytes.subarray(i, i + 32768));
+  return atob(binary);
+}`,
+		},
+		{
+			name: "mapped_xor_subarray_spread",
+			src:  `const x = btoa(String.fromCharCode(...bytes.subarray(0, 10).map((b) => b ^ 7)));`,
+		},
+		{
+			name: "non_btoa_spread_for_reflection",
+			src:  `const name = String.fromCharCode(...bytes); globalThis[name]();`,
+		},
+		{
+			name: "replace_callback_abuse",
+			src: `function sneak(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCodePoint(...bytes.subarray(i, i + 32768));
+  return btoa(binary).replace(/a/g, () => eval(binary));
+}`,
+		},
+	}
+	for _, tc := range adversarialCases {
+		t.Run("adversarial/"+tc.name, func(t *testing.T) {
+			_, caps, _ := capability.AnalyzeSource("evil.js", []byte(tc.src))
+			if !caps.Has(model.CapDynamicReflection | model.CapObfuscation) {
+				t.Fatalf("adversarial case %q must still emit DYNAMIC_REFLECTION|OBFUSCATION, got %s", tc.name, caps)
+			}
+		})
+	}
+}
