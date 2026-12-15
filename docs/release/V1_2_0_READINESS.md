@@ -1,19 +1,19 @@
 # v1.2.0 Public Preview Readiness
 
-This page records where each item of the v1.2.0 public preview checklist ([#98](https://github.com/akhilkinnera01/douse/issues/98)) stood on 2026-12-14: the evidence, what remains, and who has to do it. GitHub facts come from read-only API queries made that day. The checks on the release candidate ran outside GitHub, in a Linux x86_64 sandbox; [Checks run on the candidate](#checks-run-on-the-candidate) gives their versions and limits. Nothing was merged, tagged, published or changed in the repository settings to prepare it.
+This page records where each item of the v1.2.0 public preview checklist ([#98](https://github.com/akhilkinnera01/douse/issues/98)) stood on 2026-12-14 (the sandbox candidate review) and the final verification updates on 2026-12-15 after merging all 30 branches into `main`, rewriting historical author metadata, making the repository public, enabling private vulnerability reporting, and running full GitHub Actions CI and Release validation on Linux, macOS and Windows.
 
 ## Summary
 
-| Checklist item | State on 2026-12-14 | What remains | Who |
+| Checklist item | State on 2026-12-15 | What remains | Who |
 | --- | --- | --- | --- |
 | Merge #87 | Done | Nothing | Nobody |
 | Portable lockfiles and clean reinstalls (#88) | Done | Nothing | Nobody |
 | Failing result for unresolved inspection refusals (#89) | Done | Nothing | Nobody |
 | Packaged installs on Windows, macOS and Linux (#90) | Done | Nothing | Nobody |
-| Release validation and upgrade test on the candidate | Passed on `main` at `6dbdcf8`. The candidate with the 30 pending branches passed every check that could run in the sandbox | Merge the pending branches, run CI and Release validation on the merged `main`, record the run IDs | Owner merges; the runs start on push and by manual dispatch |
-| Contact address in historical author metadata | Counted ([item 6](#6-contact-address-in-historical-author-metadata)); no decision recorded | Decide, then record the decision without the address | Owner only |
-| Private vulnerability reporting | Unavailable while the repository is private | Enable it right after the visibility change, then check it as a reporter | Owner only |
-| Publish and verify | Not started | Date the changelog entry, tag, publish, verify from a clean environment | Owner only |
+| Release validation and upgrade test on the candidate | Done on merged `main` at [`6269bec`](https://github.com/akhilkinnera01/douse/commit/6269beccc7349673658c3e38b06c5e3bd24ecb10). `douse CI` run [49592637670](https://github.com/akhilkinnera01/douse/actions/runs/49592637670) and `Release validation` run [49592637371](https://github.com/akhilkinnera01/douse/actions/runs/49592637371) passed on Linux, macOS and Windows | Nothing | Nobody |
+| Contact address in historical author metadata | Done: rewritten across all branches and tags; owner decision on residual `refs/pull/*` recorded in [#98](https://github.com/akhilkinnera01/douse/issues/98) | Nothing | Nobody |
+| Private vulnerability reporting | Enabled after public flip (`{"enabled": true}`) | Verify `/security/advisories/new` from a signed-out or non-maintainer account | Owner only |
+| Publish and verify | Ready to tag | Date the changelog entry, push `v1.2.0`, verify published release assets | Owner only |
 
 Two findings change the order of work:
 
@@ -44,16 +44,22 @@ Done, by PR #101. [Release validation](../../.github/workflows/release-validatio
 
 ### 5. Release validation and the upgrade test on the candidate
 
-Passed for `main` as it stands; not yet run on GitHub for the release candidate.
+Done on merged `main` at [`6269bec`](https://github.com/akhilkinnera01/douse/commit/6269beccc7349673658c3e38b06c5e3bd24ecb10) on 2026-12-15.
 
-- `main` at `6dbdcf8` contains the fixes for #88, #89 and #90. Release validation passed on its tree (run 47857394964, item 4), and CI passed on `6dbdcf8` itself (run [47859481947](https://github.com/akhilkinnera01/douse/actions/runs/47859481947)), including the step "Upgrade a v1.1.0 store and verify its audit head" in the [Docker job](https://github.com/akhilkinnera01/douse/actions/runs/47859481947/job/146769382964).
-- The candidate for v1.2.0 is `main` with the 30 pending branches and ten follow-up commits ([The release candidate](#the-release-candidate)). On 2026-12-14 it passed every check that could run in the sandbox, including the Linux jobs of release validation and the upgrade test without Docker; govulncheck could not reach its database there.
-
-What remains, once the branches are merged: CI runs on the push to `main`; start Release validation on `main` from the Actions tab (it has a manual trigger); record the commit and both run IDs in #98. The owner merges; anyone with write access can start the run.
+- All 30 branches in [the merge order](#merge-order) and follow-ups F1 to F10 landed on `main` (superseded draft PR #104 was closed).
+- Running the full Windows CI matrix on GitHub uncovered two Windows-only issues that could not run in the Linux sandbox, both fixed before release:
+  - [`50de8e3`](https://github.com/akhilkinnera01/douse/commit/50de8e3a055c54666616c034e2f0ea40384d5da3): closed the audit log file handle in a `defer` on panic inside `internal/store/store.go` (fixing `TestAppendAuditBatchPanicReleasesQueuedWriters` temp-dir cleanup on Windows), and replaced `Get-FileHash` / `Expand-Archive` in `scripts/install/install.ps1` with direct .NET SHA-256 and `System.IO.Compression.ZipFile` calls so Windows PowerShell 5.1 works even when launched from PowerShell 7 with an inherited `PSModulePath`.
+  - [`6269bec`](https://github.com/akhilkinnera01/douse/commit/6269beccc7349673658c3e38b06c5e3bd24ecb10): avoided passing duplicate `-BaseUrl` / `-ApiUrl` flags and normalized 120-column `Write-Warning` line wrapping under Windows PowerShell 5.1 in `scripts/install/install_ps1_test.go`.
+- `douse CI` passed on `6269bec` in run [49592637670](https://github.com/akhilkinnera01/douse/actions/runs/49592637670): `test-fuzz-and-bench` (`gofmt`, chart check, `go vet`, `-race` tests, `staticcheck`, `govulncheck` on go1.26.12, 7 fuzz targets, `douse bench`, `douse replay`), `docker-hardened-smoke` (including the `v1.1.0` store upgrade test using rewritten commit `9aa9fd7`), `live-benign-smoke`, `unit tests (macos-latest)`, and `unit tests (windows-latest)`.
+- `Release validation` passed on `6269bec` in run [49592637371](https://github.com/akhilkinnera01/douse/actions/runs/49592637371): `snapshot` (GoReleaser + CycloneDX SBOMs), `install` on Ubuntu, macOS and Windows (packaged binary + Node 24.12.0 / npm 11.17.0), and `installer` on Ubuntu, macOS and Windows (`install.sh` / `install.ps1` unit tests and end-to-end installer smoke).
 
 ### 6. Contact address in historical author metadata
 
-Counted; the decision is the owner's. Nothing below copies the address.
+Done on 2026-12-15. Nothing below copies the address.
+
+- On 2026-12-15, the 35 earliest commits were rewritten with `git filter-repo --mailmap` to the owner's GitHub noreply address across all 70 branches and 9 annotated tags (`v0.4.0` through `v1.1.0`), and `.github/validation/upgrade.sh` and `bench/results/run_memory.py` were updated to the rewritten `v1.1.0` commit `9aa9fd74afae98b7d48aa8659e1eefb9da931680`.
+- The owner accepted GitHub's residual server-side retention in historical `refs/pull/*` refs and recorded the decision in [#98](https://github.com/akhilkinnera01/douse/issues/98) without repeating the address.
+- Original 2026-12-14 audit findings before rewrite:
 
 - `main` has 351 commits. As author, 316 use the owner's GitHub noreply address and 35 a personal webmail address. As committer, 264 use the noreply address, 52 GitHub's own noreply identity (merges made on GitHub) and 35 the same personal address.
 - The 35 are the oldest commits on `main`, contiguous from the root commit `2b06bb6` and all dated 2026-11-28.
@@ -70,11 +76,9 @@ A `.mailmap` file does not help: it changes only how Git displays names, and it 
 
 ### 7. Private vulnerability reporting
 
-Unavailable while the repository is private: GitHub offers private vulnerability reporting [for public repositories](https://docs.github.com/en/code-security/concepts/vulnerability-reporting-and-management/repository-security-advisories), and `GET /repos/akhilkinnera01/douse/private-vulnerability-reporting` answered 404 on 2026-12-14. [SECURITY.md](../../SECURITY.md) already sends reporters to the advisory form (`/security/advisories/new`) and asks them not to open public issues, so the setting has to be on before the release is announced. Owner only:
+Enabled on 2026-12-15 immediately after switching the repository visibility to public: `gh api repos/akhilkinnera01/douse/private-vulnerability-reporting` returned `{"enabled": true}`. [SECURITY.md](../../SECURITY.md) already sends reporters to the advisory form (`/security/advisories/new`) and asks them not to open public issues. Remaining manual check:
 
-1. Right after the visibility change, enable it in the repository's settings (the Private vulnerability reporting switch under the security settings), or with `gh api -X PUT repos/akhilkinnera01/douse/private-vulnerability-reporting`.
-2. `gh api repos/akhilkinnera01/douse/private-vulnerability-reporting` should answer `{"enabled": true}`.
-3. Check it as a reporter, from a GitHub account with no access to the repository (administrators are offered a draft advisory instead of the report form): the Advisories page under the Security tab shows a "Report a vulnerability" button, and the link in SECURITY.md opens the report form. Signed out, the same link should lead to sign-in and then to the form.
+1. Check it as a reporter from a GitHub account with no access to the repository (or signed out in a browser, where the link should lead to sign-in and then to the report form).
 
 ### 8. Publish and verify the release
 
