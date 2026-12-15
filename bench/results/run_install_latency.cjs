@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 
 const DOUSE_BIN = path.resolve(process.env.DOUSE_BIN || "./bin/douse");
-const OUT_JSON = process.env.OUT_JSON || "bench/results/analyzer21_install_latency.json";
+const OUT_JSON = process.env.OUT_JSON || "bench/results/analyzer22_install_latency.json";
 const ITERS = Number(process.env.ITERS || 7);
 if (!Number.isInteger(ITERS) || ITERS < 1) throw new Error("ITERS must be a positive integer");
 

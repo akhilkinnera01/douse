@@ -628,7 +628,7 @@ func TestAnalyzer21ThroughputAndSaturation(t *testing.T) {
 	}
 	outPath := os.Getenv("DOUSE_THROUGHPUT_OUT")
 	if outPath == "" {
-		outPath = "analyzer21_throughput.json"
+		outPath = "analyzer22_throughput.json"
 	}
 	if err := os.WriteFile(outPath, append(b, '\n'), 0o644); err != nil {
 		t.Fatal(err)

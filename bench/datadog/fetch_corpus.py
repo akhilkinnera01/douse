@@ -8,6 +8,7 @@ import concurrent.futures
 import hashlib
 import io
 import json
+import os
 import pathlib
 import tarfile
 import urllib.request
@@ -103,8 +104,16 @@ def main():
         "(in-memory zip->tgz, zero execution)...",
         flush=True,
     )
+    gh_headers = {"User-Agent": "douse-bench/0.8"}
+    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if gh_token:
+        gh_headers["Authorization"] = f"Bearer {gh_token}"
     tree = json.loads(
-        http_get(f"https://api.github.com/repos/{dd_repo}/git/trees/{dd_commit}?recursive=1", timeout=60)
+        http_get(
+            f"https://api.github.com/repos/{dd_repo}/git/trees/{dd_commit}?recursive=1",
+            headers=gh_headers,
+            timeout=60,
+        )
     )
     npm_zips = sorted(
         item["path"]
