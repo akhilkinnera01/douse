@@ -40,7 +40,7 @@ import (
 // -ldflags "-X main.version=<tag>". Source builds, go install and the container
 // image keep this default, so the release workflow refuses a tag that does not
 // match it.
-var version = "v1.2.0"
+var version = "v1.2.1"
 
 // runSlowCheckAfter controls how long a single package check in `douse run`
 // may take before printing a single-line progress message on stderr.

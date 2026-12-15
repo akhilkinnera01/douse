@@ -58,14 +58,14 @@ Douse ships as a single static Go binary (`CGO_ENABLED=0`, zero third-party Go m
 
 ### Prebuilt binaries (macOS, Linux, Windows)
 
-From v1.2.0 on, each [GitHub release](https://github.com/akhilkinnera01/douse/releases) carries `install.sh` (Linux and macOS) and `install.ps1` (Windows) next to the archives, and `checksums.txt` lists the scripts too. The script downloads the archive for your system, checks it against `checksums.txt`, and puts `douse` in a directory you own (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\douse\bin` on Windows), so it needs no root or administrator rights. Until the v1.2.0 release is published, use the source build below.
+From v1.2.0 on, each [GitHub release](https://github.com/akhilkinnera01/douse/releases) carries `install.sh` (Linux and macOS) and `install.ps1` (Windows) next to the archives, and `checksums.txt` lists the scripts too. The script downloads the archive for your system, checks it against `checksums.txt`, and puts `douse` in a directory you own (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\douse\bin` on Windows), so it needs no root or administrator rights.
 
 The commands for each system below download the script and `checksums.txt`, and run the script only if it matches. If the install directory is not on your `PATH` yet, `install.sh` prints the line to add to your shell's startup file; on Windows, `-AddToPath` adds it to your user `PATH`. Then open a new terminal and run `douse version`. To upgrade, run the same commands with the new version; to remove Douse, run the script again with `--uninstall` (`-Uninstall` on Windows). [docs/INSTALL.md](docs/INSTALL.md) covers each shell, signature checks, mirrors, troubleshooting and installing from the archive by hand. Homebrew and WinGet packages are planned and will be listed here once they install a published release.
 
 **Linux (`amd64` / `arm64`):**
 
 ```bash
-VERSION=1.2.0
+VERSION=1.2.1
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
 grep ' install.sh$' checksums.txt | sha256sum -c - && sh install.sh --version "v${VERSION}"
@@ -74,7 +74,7 @@ grep ' install.sh$' checksums.txt | sha256sum -c - && sh install.sh --version "v
 **macOS (Apple Silicon `arm64` / Intel `amd64`):**
 
 ```bash
-VERSION=1.2.0
+VERSION=1.2.1
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
 grep ' install.sh$' checksums.txt | shasum -a 256 -c - && sh install.sh --version "v${VERSION}"
@@ -83,7 +83,7 @@ grep ' install.sh$' checksums.txt | shasum -a 256 -c - && sh install.sh --versio
 **Windows (`amd64`, PowerShell):**
 
 ```powershell
-$Version = "1.2.0"
+$Version = "1.2.1"
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/install.ps1" -OutFile install.ps1 -UseBasicParsing
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/checksums.txt" -OutFile checksums.txt -UseBasicParsing
 $Hash = (Get-FileHash -Algorithm SHA256 install.ps1).Hash.ToLower()
@@ -105,7 +105,7 @@ cosign verify-blob \
 
 ### Install via npm (Node 18+)
 
-Starting with `v1.2.1`, `@akhilkinnera/douse` bundles the verified GoReleaser binaries directly from the release workflow with no install scripts (`npm publish --provenance`). Until `1.2.1` is published on npm, install `v1.2.0` from the GitHub release scripts above.
+`@akhilkinnera/douse` bundles the verified GoReleaser binaries directly from the release workflow with no install scripts (`npm publish --provenance`) and verifies the binary's SHA-256 digest before every run:
 
 ```bash
 npm install --global @akhilkinnera/douse@latest
@@ -124,7 +124,7 @@ make build
 Or install directly with Go:
 
 ```bash
-go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.0
+go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1
 ```
 
 ### Docker (non-root distroless container)
