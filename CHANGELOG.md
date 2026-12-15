@@ -59,6 +59,13 @@ All notable changes to `douse` (formerly `capgate`) are documented in this file.
 - **Online `lockdiff` Concurrency, Deduplication & Soft Heap Limit:** Bounded simultaneous HTTP fetches with `fetchSem`, immediately cancelled sibling base/packument fetches on early head failure, added in-run `singleflight` deduplication for packuments and verified tarballs, pre-warmed OSV advisories via async `/v1/querybatch` with `MaxIdleConnsPerHost: 16`, and added `--max-memory-mb` (default `384`, honoring `GOMEMLIMIT`) to `douse lockdiff`.
 - **Smaller Local Binary (`Makefile`):** Added `-ldflags="-s -w"` to `make build` (matching `.goreleaser.yaml`), shrinking the static binary from `14 MiB` to `9.8 MiB` (**-30%**).
 
+### Release Engineering
+- **Version from the tag:** Release builds set `douse version` from the git tag (`-ldflags -X main.version`), and the release fails if a built binary reports another version or was built from a modified tree. The release workflow also refuses a tag that is not on `main`, does not match the version in `cmd/douse/main.go`, or has no dated entry in this file.
+- **Release notes from this changelog:** GitHub releases carry the tag's entry from this file instead of a list of commit subjects.
+- **Signed checksums:** `checksums.txt` is signed with keyless cosign, and the bundle ships as `checksums.txt.sigstore.json`. The README shows how to check it with `cosign verify-blob`.
+- **Reproducible archives:** Builds use `-trimpath`, commit-time file times and fixed file ownership, so rebuilding a tag with the same Go and GoReleaser versions gives byte-identical archives. GoReleaser (`v2.20.5`), syft (`v1.57.2`) and cosign (`v3.1.5`) are pinned.
+- **Hardened release workflow:** Tests run in a job with a read-only token, only the publish job holds write and OIDC permissions, the checkouts no longer keep the token, and the jobs have timeouts.
+
 ---
 
 ## [v1.1.0] - 2026-12-02

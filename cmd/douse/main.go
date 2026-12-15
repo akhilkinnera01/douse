@@ -35,7 +35,12 @@ import (
 	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
-const version = "v1.2.0"
+// version is the release this binary reports in `douse version`, its reports
+// and its logs. Release builds set it from the git tag with
+// -ldflags "-X main.version=<tag>". Source builds, go install and the container
+// image keep this default, so the release workflow refuses a tag that does not
+// match it.
+var version = "v1.2.0"
 
 // runSlowCheckAfter controls how long a single package check in `douse run`
 // may take before printing a single-line progress message on stderr.
