@@ -36,7 +36,7 @@ Quarantined and warned packages receive deterministic 12-hex Review IDs (`ds-<12
 
 ### `douse run`
 
-Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
+Runs an npm/pnpm/yarn/npx command through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY`, an empty npm cache of its own in `NPM_CONFIG_CACHE`, and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true`, emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
 
 ```bash
 douse run [flags] -- <command> [args...]
@@ -55,13 +55,39 @@ runs or modifies files if:
 - npm's effective default `registry` is not `https://registry.npmjs.org`,
 - npm's effective `replace-registry-host` is not `npmjs` (`always` can redirect
   private locked tarballs to Douse's public upstream, and `never` or custom
-  hostnames can bypass Douse on canonical `registry.npmjs.org` lockfiles), or
+  hostnames can bypass Douse on canonical `registry.npmjs.org` lockfiles),
 - any CLI argument before `--` overrides `NPM_CONFIG_REGISTRY` (for example
   `--registry`, `--reg`, `-reg`, `-registry`, or `---registry`; for `npx`,
-  place executed-command flags after `--`).
+  place executed-command flags after `--`), or
+- any CLI argument before `--` overrides `NPM_CONFIG_CACHE` (for example
+  `--cache`), which would give npm packages it cached outside the run (see
+  **npm cache** below).
 
 For custom or private default registries, run a persistent proxy with
 `douse start --upstream ... --public-base-url ...` instead of `douse run`.
+
+**npm cache.** `douse run` gives npm and npx an empty cache of their own in
+`NPM_CONFIG_CACHE`, a new directory under `<data-dir>/npm-cache/` for each run,
+so that every package the command installs or runs is downloaded through Douse
+and checked on that run. With the user's cache, `npx` runs a package that it
+installed earlier without asking the registry, and npm takes archives that it
+already has by their integrity, whether or not they ever came through Douse.
+The directory is removed when the command exits, and one that a killed
+`douse run` left behind is removed by a later `douse run`. npm's debug logs,
+which npm keeps in its cache by default, go to `<data-dir>/npm-logs/` instead,
+unless npm's `logs-dir` setting is configured. Each run therefore
+downloads its packages again, from Douse's own cache when Douse has them, and
+`npx` installs its package again on every run: caching `~/.npm` does not speed
+up `douse run`, so cache the Douse data directory instead. A `cache=` setting
+in `.npmrc` files has no effect under `douse run`, because npm ranks the
+environment above them.
+
+**pnpm and Yarn.** `douse run` does not empty the stores and caches of pnpm and
+Yarn, which take the packages they already have from them without asking
+Douse. Yarn 2 and later read neither `NPM_CONFIG_REGISTRY` nor `.npmrc`, so
+`douse run` does not route them through Douse at all. When the command makes no
+registry request through Douse, the run summary says that Douse checked no
+package on that run.
 
 **npm lockfiles.** After npm exits, Douse checks `npm-shrinkwrap.json`,
 `package-lock.json`, and `node_modules/.package-lock.json` in npm's resolved
@@ -72,8 +98,9 @@ URL, package, version, and SHA-512 integrity match canonical anonymous
 `https://registry.npmjs.org` metadata issued by that Douse process. npm resolves
 that version through its effective registry on the next clean install. The
 version, integrity, existing private registry pins, and other lockfile fields
-are preserved. This does not prove inspection of a download served from npm's
-own cache; check Douse audit decisions for inspection evidence.
+are preserved. This does not by itself prove that Douse inspected the package
+(npm does not download a package that is already installed in `node_modules`);
+check Douse audit decisions for inspection evidence.
 
 An explicit `@scope:registry` mapping sends npm directly to that endpoint.
 For inspection of that scope, route it through a dedicated `douse start`
