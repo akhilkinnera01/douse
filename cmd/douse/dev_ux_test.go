@@ -269,7 +269,7 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 			"Decision:   QUARANTINE",
 			"SHA-512:    " + badSHA,
 			"Evidence:",
-			"package/bin/tool:1",
+			"bin/tool:1",
 			"douse approve opt-bin@1.0.0",
 		} {
 			if !strings.Contains(expText, want) {
@@ -423,11 +423,14 @@ func TestCLIExplainShowsQuarantineFileLineEvidence(t *testing.T) {
 		"Package:    opt-bin@1.0.0",
 		"Decision:   QUARANTINE",
 		"Evidence:",
-		"package/index.js:2:",
+		"index.js:2:",
 	} {
 		if !strings.Contains(expText, want) {
 			t.Fatalf("expected %q in explain output:\n%s", want, expText)
 		}
+	}
+	if strings.Contains(expText, "package/index.js:2:") {
+		t.Fatalf("expected explain evidence path to normalize away package/ prefix:\n%s", expText)
 	}
 
 	// Audit chain must still verify cleanly with the new Evidence field.
@@ -441,5 +444,20 @@ func TestCLIExplainShowsQuarantineFileLineEvidence(t *testing.T) {
 	if strings.IndexByte(got, 0x1b) >= 0 || strings.IndexByte(got, 0x9b) >= 0 || strings.ContainsRune(got, '\u202e') ||
 		!strings.Contains(got, `\x1b[31m`) || !strings.Contains(got, `\x9b2J`) || !strings.Contains(got, `\u202eevil`) {
 		t.Fatalf("sanitizeExplainTerminalLine did not escape unsafe terminal sequences: %q", got)
+	}
+
+	// Explain evidence paths must normalize package/ prefixes consistently with package.json.
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"package/index.js:2: outbound fetch call", "index.js:2: outbound fetch call"},
+		{"package/bin/tool:1: native binary", "bin/tool:1: native binary"},
+		{"package.json:1: defines npm lifecycle script", "package.json:1: defines npm lifecycle script"},
+		{"osv.dev/vulnerability/MAL-2026-9999: malware", "osv.dev/vulnerability/MAL-2026-9999: malware"},
+	} {
+		if norm := normalizeExplainEvidenceLine(tc.in); norm != tc.want {
+			t.Fatalf("normalizeExplainEvidenceLine(%q) = %q, want %q", tc.in, norm, tc.want)
+		}
 	}
 }

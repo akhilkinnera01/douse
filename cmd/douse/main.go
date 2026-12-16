@@ -163,11 +163,11 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `douse: capability-delta security proxy for npm
 
 Usage:
-  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--approvals-ref origin/main] [--approvals douse-approvals.json] [--log-format text|json]
-  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] [--approvals-ref origin/main] [--approvals douse-approvals.json] -- <cmd> [args...]
+  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--approvals-ref origin/main] [--approvals douse-approvals.json] [--log-format text|json]
+  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--require-full-coverage=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] [--approvals-ref origin/main] [--approvals douse-approvals.json] -- <cmd> [args...]
   douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
-  douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]
+  douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
+  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]
   douse scan [--lockfile package-lock.json|pnpm-lock.yaml] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]
   douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json|pnpm-lock.yaml] [--json] [--data-dir ~/.douse]
   douse doctor [--data-dir ~/.douse] [--osv=true] [--json]
@@ -377,7 +377,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors and new dependencies (set false for private registries without time map)")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
 	failOnQuarantine := fs.Bool("fail-on-quarantine", true, "exit 1 if Douse quarantined any package during the run or found refused artifacts in node_modules even when the wrapped command exited 0 (set false to explicitly accept an incomplete install)")
-	requireFullCoverage := fs.Bool("require-full-coverage", false, "exit 1 if post-run tree coverage finds any public installed artifact without a current Douse verdict (refused, stale, never judged, unattributed, or tracking truncated)")
+	requireFullCoverage := fs.Bool("require-full-coverage", false, "exit 1 if post-run tree coverage cannot be verified or finds any installed artifact without a current Douse verdict (including other-registry packages, refused, stale, never judged, unattributed, or tracking truncated)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	auditWebhook := fs.String("audit-webhook", "", "optional external HTTP/HTTPS webhook URL for hash-chained audit events")
@@ -697,9 +697,6 @@ func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, c
 	if failOnQuarantine && (summary.HasUnresolvedQuarantines() || coverage.HasRefusedInstalledArtifacts()) {
 		return 0, 1, exitCodeError{code: 1}
 	}
-	if requireFullCoverage && coverage.HasIncompleteCoverage() {
-		return 0, 1, exitCodeError{code: 1}
-	}
 	if summary.HasUnresolvedRefusals() {
 		return 0, 2, exitCodeError{code: 2}
 	}
@@ -708,6 +705,9 @@ func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, c
 	}
 	if lockErr != nil {
 		return 0, 2, exitCodeError{code: 2}
+	}
+	if requireFullCoverage && coverage.HasIncompleteCoverage() {
+		return 0, 1, exitCodeError{code: 1}
 	}
 	return 0, 0, nil
 }
@@ -818,8 +818,12 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 	if ctx.AuditOnly && ctx.Profile != string(policy.ProfileAuditOnly) {
 		auditLabel = " | audit-only=on"
 	}
-	fmt.Fprintf(w, "[douse] %s | profile=%s%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
-		version, ctx.Profile, auditLabel, ctx.FlowDiff, osvState, ctx.FailMode)
+	osvFailPart := ""
+	if ctx.OSVEnabled && ctx.OSVFailMode != "" {
+		osvFailPart = " | osv-fail-mode=" + ctx.OSVFailMode
+	}
+	fmt.Fprintf(w, "[douse] %s | profile=%s%s | flow-diff=%s | osv=%s%s | fail-mode=%s\n",
+		version, ctx.Profile, auditLabel, ctx.FlowDiff, osvState, osvFailPart, ctx.FailMode)
 	printRunCoverageLine(w, ctx.Coverage)
 
 	printCoverageExitNotice := func() {
@@ -833,17 +837,21 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 				fmt.Fprintf(w, "[douse] Exiting 1 because the installed tree contains %d artifact(s) that Douse refuses on record. Remove node_modules and reinstall through Douse (or pass --fail-on-quarantine=false to ignore).\n", ctx.Coverage.NPMFulfilledVerdictRefused)
 				return
 			}
-			if !fullCovExit {
+			if !fullCovExit && ctx.ExitCode == 0 {
 				fmt.Fprintln(w, "[douse] Not failing on refused installed artifact(s) because --fail-on-quarantine=false was explicitly set.")
 				return
 			}
-			fmt.Fprintln(w, "[douse] Not failing on refused installed artifact(s) via --fail-on-quarantine=false; --require-full-coverage still fails this run.")
+			if ctx.ExitCode == 1 && fullCovExit {
+				fmt.Fprintln(w, "[douse] Not failing on refused installed artifact(s) via --fail-on-quarantine=false; --require-full-coverage still fails this run.")
+			}
 		}
-		if fullCovExit && !(hasQuarantines && ctx.FailOnQuarantine) {
+		if fullCovExit && ctx.ExitCode == 1 && !(hasQuarantines && ctx.FailOnQuarantine) {
 			if ctx.Coverage.InstalledTreeSource != "node_modules/.package-lock.json" {
 				fmt.Fprintf(w, "[douse] Exiting 1 because --require-full-coverage is set and installed tree coverage could not be verified (source=%s).\n", ctx.Coverage.InstalledTreeSource)
+			} else if ctx.Coverage.InstalledOtherRegistry > 0 {
+				fmt.Fprintf(w, "[douse] Exiting 1 because --require-full-coverage is set and %d installed artifact(s) bypassed Douse via another registry.\n", ctx.Coverage.InstalledOtherRegistry)
 			} else {
-				fmt.Fprintln(w, "[douse] Exiting 1 because --require-full-coverage is set and not all public installed artifacts have a current Douse verdict.")
+				fmt.Fprintln(w, "[douse] Exiting 1 because --require-full-coverage is set and not all installed artifacts have a current Douse verdict.")
 			}
 		}
 	}

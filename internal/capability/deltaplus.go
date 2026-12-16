@@ -388,28 +388,29 @@ func (s *fileScan) isLiteralCharCodeCall(idx int) bool {
 	return true
 }
 
-// isDynamicCharCodeUse detects obfuscated/array-decoder String.fromCharCode or
-// String.fromCodePoint usage:
-//   - `.apply(` / `.call(` (e.g. `String.fromCharCode.apply(null, arr)`)
-//   - callback passing (e.g. `.map(String.fromCharCode)`)
-//   - spread decoding (`String.fromCharCode(...arr)`)
-//   - arithmetic/XOR cipher expressions (`String.fromCharCode(c ^ k)`, `n - 1`)
-//   - invoked inside an array `.map(...)` / `.reduce(...)` decoder callback
+// classifyDynamicCharCodeUse classifies a String.fromCharCode or
+// String.fromCodePoint call as:
+//   - dynamic=true: obfuscated/array-decoder usage (`.apply`/`.call`, callback
+//     passing, non-base64 spread, arithmetic/XOR cipher, `.map`/`.reduce`).
+//   - deferredPercentHex=true: matched only the narrow local RFC 5987
+//     percent-escape hex-byte helper pattern; callers still promote this to
+//     DYNAMIC_REFLECTION|OBFUSCATION if the file or package holds dynamic
+//     require, eval/exec, percent-obfuscated literals, or sensitive caps.
 //
 // Plain scalar parser calls like `String.fromCharCode(code)` in UTF-8, glob, or
-// HTTP header decoders are intentionally excluded to prevent false positives.
-func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
+// HTTP header decoders return (false, false).
+func (s *fileScan) classifyDynamicCharCodeUse(idx int) (dynamic bool, deferredPercentHex bool) {
 	tokens := s.tokens
 	// Case 1: `.apply(` or `.call(` chained onto `fromCharCode`.
 	if idx+3 < len(tokens) && tokens[idx+1].Value == "." &&
 		(tokens[idx+2].Value == "apply" || tokens[idx+2].Value == "call") &&
 		tokens[idx+3].Value == "(" {
-		return true
+		return true, false
 	}
 	// Case 2: passed as callback value without immediate `(` (e.g. `.map(String.fromCharCode)`).
 	if idx+1 < len(tokens) && (tokens[idx+1].Value == ")" || tokens[idx+1].Value == ",") {
 		if idx >= 2 && tokens[idx-1].Value == "." && tokens[idx-2].Value == "String" {
-			return true
+			return true, false
 		}
 	}
 	// Case 3: called with spread, arithmetic/XOR cipher expression, or inside `.map(...)`.
@@ -425,17 +426,21 @@ func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
 					if len(args) == 1 && s.isBenignBase64ByteSpread(idx, closeParen, arg.tokens) {
 						continue
 					}
-					return true
+					return true, false
 				}
 				// Arithmetic or bitwise cipher expression: `c ^ k`, `n - 1`, `b + 3`
 				if len(arg.tokens) >= 3 {
-					if s.isUTF16SurrogateCharCodeArg(idx, arg.tokens) || s.isPercentEscapeHexCharCodeArg(idx, arg.tokens) {
+					if s.isUTF16SurrogateCharCodeArg(idx, arg.tokens) {
+						continue
+					}
+					if s.isSafePercentEscapeHexCharCodeArg(idx, arg.tokens) {
+						deferredPercentHex = true
 						continue
 					}
 					s.spend(len(arg.tokens))
 					for _, t := range arg.tokens {
 						if t.Kind == lexer.TokenPunct && (t.Value == "^" || t.Value == "-" || t.Value == "+" || t.Value == "|" || t.Value == "&" || t.Value == ">>" || t.Value == "<<" || t.Value == ">>>") {
-							return true
+							return true, false
 						}
 					}
 				}
@@ -449,7 +454,7 @@ func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
 				if tokens[j].Kind == lexer.TokenIdent && (tokens[j].Value == "map" || tokens[j].Value == "reduce") &&
 					j > 0 && tokens[j-1].Value == "." &&
 					j+1 < len(tokens) && tokens[j+1].Value == "(" {
-					return true
+					return true, false
 				}
 				if tokens[j].Value == ";" || tokens[j].Value == "}" {
 					break
@@ -457,7 +462,7 @@ func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
 			}
 		}
 	}
-	return false
+	return false, deferredPercentHex
 }
 
 // isBenignBase64ByteSpread reports whether a single-argument spread call to
@@ -829,14 +834,15 @@ func isHexOrDec(val, hexLower, dec string) bool {
 	return val == dec || strings.EqualFold(val, hexLower)
 }
 
-// isPercentEscapeHexCharCodeArg reports whether a String.fromCharCode /
-// String.fromCodePoint argument is a standard RFC 3986 / RFC 5987 percent-
-// escape byte decoder (`parseInt(str[i + 1] + str[i + 2], 16)` or
+// isSafePercentEscapeHexCharCodeArg reports whether a String.fromCharCode /
+// String.fromCodePoint argument is a local, unexported RFC 3986 / RFC 5987
+// percent-escape byte decoder (`parseInt(str[i + 1] + str[i + 2], 16)` or
 // `parseInt(str.slice(i + 1, i + 3), 16)`) guarded by a preceding `%` check on
 // the same string and index (e.g. content-disposition@1.1.0's decodeHexEscapes).
-// Outer arithmetic/bitwise transforms (e.g. `parseInt(..., 16) ^ k`), unguarded
-// raw hex-stream loops, and `.map`/`.reduce` callbacks stay flagged.
-func (s *fileScan) isPercentEscapeHexCharCodeArg(idx int, argTokens []lexer.Token) bool {
+// Exported helpers, aliased/callback uses, calls with string literals, calls
+// inside computed bracket subscripts, and calls passed directly to require/eval
+// are rejected so percent-encoded payload loaders stay flagged.
+func (s *fileScan) isSafePercentEscapeHexCharCodeArg(idx int, argTokens []lexer.Token) bool {
 	tokens := s.tokens
 	if idx < 2 || tokens[idx-1].Value != "." || tokens[idx-2].Kind != lexer.TokenIdent || tokens[idx-2].Value != "String" {
 		return false
@@ -868,7 +874,143 @@ func (s *fileScan) isPercentEscapeHexCharCodeArg(idx int, argTokens []lexer.Toke
 	if !ok {
 		return false
 	}
-	return hasPercentEscapeGuardBefore(tokens, idx, strIdent, idxIdent)
+	if !hasPercentEscapeGuardBefore(tokens, idx, strIdent, idxIdent) {
+		return false
+	}
+	fnName, declIdentIdx, ok := s.enclosingLocalFunctionName(idx)
+	if !ok {
+		return false
+	}
+	return s.percentHexHelperIsSafeInFile(fnName, declIdentIdx)
+}
+
+// enclosingLocalFunctionName returns the name and identifier token index of the
+// enclosing non-exported `function name(...)` declaration around idx.
+func (s *fileScan) enclosingLocalFunctionName(idx int) (string, int, bool) {
+	tokens := s.tokens
+	limit := idx - 256
+	if limit < 0 {
+		limit = 0
+	}
+	depth := 0
+	for j := idx - 1; j >= limit; j-- {
+		s.spend(1)
+		tok := tokens[j]
+		if tok.Kind != lexer.TokenPunct {
+			continue
+		}
+		switch tok.Value {
+		case "}":
+			depth++
+		case "{":
+			if depth > 0 {
+				depth--
+				continue
+			}
+			if j < 4 || tokens[j-1].Kind != lexer.TokenPunct || tokens[j-1].Value != ")" {
+				continue
+			}
+			pDepth := 1
+			openParen := -1
+			pLimit := j - 64
+			if pLimit < 0 {
+				pLimit = 0
+			}
+			for k := j - 2; k >= pLimit; k-- {
+				s.spend(1)
+				if tokens[k].Kind != lexer.TokenPunct {
+					continue
+				}
+				if tokens[k].Value == ")" {
+					pDepth++
+				} else if tokens[k].Value == "(" {
+					pDepth--
+					if pDepth == 0 {
+						openParen = k
+						break
+					}
+				}
+			}
+			if openParen >= 2 &&
+				tokens[openParen-1].Kind == lexer.TokenIdent &&
+				tokens[openParen-2].Kind == lexer.TokenKeyword && tokens[openParen-2].Value == "function" {
+				fnIdx := openParen - 2
+				if fnIdx > 0 && tokens[fnIdx-1].Kind == lexer.TokenIdent && tokens[fnIdx-1].Value == "async" {
+					fnIdx--
+				}
+				if fnIdx > 0 {
+					prev := tokens[fnIdx-1]
+					if (prev.Kind == lexer.TokenKeyword && (prev.Value == "export" || prev.Value == "default" || prev.Value == "return")) ||
+						(prev.Kind == lexer.TokenPunct && (prev.Value == "=" || prev.Value == ":" || prev.Value == "(" || prev.Value == ",")) {
+						return "", 0, false
+					}
+				}
+				return tokens[openParen-1].Value, openParen - 1, true
+			}
+		}
+	}
+	return "", 0, false
+}
+
+// percentHexHelperIsSafeInFile checks that every non-declaration reference to
+// fnName in the file is a direct call on a non-literal expression, never
+// exported, aliased, placed inside a computed bracket key, or passed directly
+// to require/eval/Function/import.
+func (s *fileScan) percentHexHelperIsSafeInFile(fnName string, declIdentIdx int) bool {
+	tokens := s.tokens
+	n := len(tokens)
+	s.spend(n)
+	for k := 0; k < n; k++ {
+		if k == declIdentIdx {
+			continue
+		}
+		tok := tokens[k]
+		if tok.Kind != lexer.TokenIdent || tok.Value != fnName {
+			continue
+		}
+		// Ignore unrelated property accesses like obj.decodeHexEscapes unless
+		// being assigned on exports (handled by the non-call check on the RHS).
+		if k > 0 && tokens[k-1].Kind == lexer.TokenPunct && tokens[k-1].Value == "." {
+			continue
+		}
+		// Every non-declaration reference must be a direct call `fnName(...)`.
+		// This blocks `module.exports = d`, `exports.d = d`, `export { d }`,
+		// `export default d`, `const f = d`, `return d`, and `.map(d)`.
+		if k+1 >= n || tokens[k+1].Kind != lexer.TokenPunct || tokens[k+1].Value != "(" {
+			return false
+		}
+		// Reject calls with string or template literal arguments (`d('%63...')`).
+		if k+2 < n && (tokens[k+2].IsStringLiteral() || tokens[k+2].Kind == lexer.TokenTemplate) {
+			return false
+		}
+		// Reject computed property access `[d(...)]`.
+		if k > 0 && tokens[k-1].Kind == lexer.TokenPunct && tokens[k-1].Value == "[" {
+			return false
+		}
+		// Reject direct passing into require/eval/Function/import.
+		if k >= 2 && tokens[k-1].Kind == lexer.TokenPunct && tokens[k-1].Value == "(" {
+			callee := tokens[k-2].Value
+			if callee == "require" || callee == "eval" || callee == "Function" || callee == "import" {
+				return false
+			}
+		}
+		// Reject exported wrapper expressions like `module.exports = (x) => d(x)`.
+		start := k - 16
+		if start < 0 {
+			start = 0
+		}
+		for b := k - 1; b >= start; b-- {
+			bt := tokens[b]
+			if bt.Kind == lexer.TokenPunct && (bt.Value == ";" || bt.Value == "}") {
+				break
+			}
+			if (bt.Kind == lexer.TokenIdent && bt.Value == "exports") ||
+				(bt.Kind == lexer.TokenKeyword && bt.Value == "export") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // matchPercentHexExpr matches the two-hex-digit slice immediately following a
@@ -1032,6 +1174,96 @@ func decodeStaticEncodedLiteral(raw string, encoding string) (string, bool) {
 		return "", false
 	}
 	return string(decoded), true
+}
+
+// decodePercentObfuscatedLiteral decodes a string literal that percent-encodes
+// at least three RFC 3986 unreserved ASCII identifier characters ([A-Za-z0-9_.-]),
+// such as '%63%68%69%6c%64%5f%70%72%6f%63%65%73%73' ("child_process"). Normal
+// URLs and headers percent-encode spaces, punctuation, or non-ASCII bytes and
+// are skipped cleanly.
+func decodePercentObfuscatedLiteral(raw string) (string, bool) {
+	if len(raw) < 9 || len(raw) > maxStaticDecodeInput || strings.Count(raw, "%") < 3 {
+		return "", false
+	}
+	if strings.Contains(raw, "://") {
+		return "", false
+	}
+	hexVal := func(b byte) (byte, bool) {
+		switch {
+		case b >= '0' && b <= '9':
+			return b - '0', true
+		case b >= 'a' && b <= 'f':
+			return b - 'a' + 10, true
+		case b >= 'A' && b <= 'F':
+			return b - 'A' + 10, true
+		default:
+			return 0, false
+		}
+	}
+	out := make([]byte, 0, len(raw))
+	unreservedEncoded := 0
+	for i := 0; i < len(raw); {
+		if raw[i] == '%' && i+2 < len(raw) {
+			if hi, ok1 := hexVal(raw[i+1]); ok1 {
+				if lo, ok2 := hexVal(raw[i+2]); ok2 {
+					b := (hi << 4) | lo
+					if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-' {
+						unreservedEncoded++
+					}
+					out = append(out, b)
+					i += 3
+					continue
+				}
+			}
+		}
+		out = append(out, raw[i])
+		i++
+	}
+	if unreservedEncoded < 3 || len(out) == 0 || !utf8.Valid(out) {
+		return "", false
+	}
+	return string(out), true
+}
+
+// inspectPercentDecodedLiteral checks a percent-obfuscated literal for hidden
+// sensitive modules, shell primitives, secret paths, or egress destinations
+// that did not already appear verbatim in raw.
+func inspectPercentDecodedLiteral(raw, decoded string) (caps model.Capability, reasons []string, hosts []string, suspicious []string) {
+	rawLower := strings.ToLower(raw)
+	decLower := strings.ToLower(decoded)
+	for mod := range codeExecModules {
+		if (len(mod) >= 4 && strings.Contains(decLower, mod) && !strings.Contains(rawLower, mod)) ||
+			(len(mod) < 4 && decLower == mod && rawLower != mod) {
+			caps |= model.CapCodeExec | model.CapObfuscation
+			reasons = append(reasons, fmt.Sprintf("percent-encoded literal references execution module %q", mod))
+			break
+		}
+	}
+	for mod := range netEgressModules {
+		if len(mod) >= 4 && strings.Contains(decLower, mod) && !strings.Contains(rawLower, mod) {
+			caps |= model.CapNetEgress | model.CapObfuscation
+			reasons = append(reasons, fmt.Sprintf("percent-encoded literal references network module %q", mod))
+			break
+		}
+	}
+	if pat, ok := matchSecretString(decoded); ok {
+		if _, rawOK := matchSecretString(raw); !rawOK {
+			caps |= model.CapSecretPaths | model.CapObfuscation
+			reasons = append(reasons, fmt.Sprintf("percent-encoded literal references secret path/token %q", pat))
+		}
+	}
+	for _, sh := range []string{"curl ", "wget ", "bash -c", "/bin/sh", "powershell", "cmd /c", "eval(", "execsync", "execfile", "spawn"} {
+		if strings.Contains(decLower, sh) && !strings.Contains(rawLower, sh) {
+			caps |= model.CapCodeExec | model.CapObfuscation
+			reasons = append(reasons, fmt.Sprintf("percent-encoded literal contains shell/exec primitive %q", strings.TrimSpace(sh)))
+			break
+		}
+	}
+	hosts, suspicious = extractEgressDestinations(decoded)
+	if len(suspicious) > 0 {
+		caps |= model.CapNetEgress | model.CapObfuscation
+	}
+	return caps, reasons, hosts, suspicious
 }
 
 // inspectDecodedPayload examines statically decoded base64/hex payloads for

@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"path"
 	"reflect"
@@ -470,12 +469,18 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 		res.SourceFiles = make(map[string][]byte)
 	}
 
+	type seenTarEntry struct {
+		typeflag byte
+		mode     int64
+		size     int64
+		sha256   [sha256.Size]byte
+	}
 	var (
 		entryCount       int
 		fallbackPkgBytes []byte
 		exactPkgFound    bool
 		manifestDir      string
-		seenPaths        = make(map[string]bool)
+		seenPaths        = make(map[string]seenTarEntry)
 		scratch          []byte
 		streamBufPtr     *[]byte
 	)
@@ -566,20 +571,20 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			continue
 
 		case tar.TypeSymlink:
-			if seenPaths[cleanName] {
+			if _, dup := seenPaths[cleanName]; dup {
 				return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
 			}
-			seenPaths[cleanName] = true
+			seenPaths[cleanName] = seenTarEntry{typeflag: tar.TypeSymlink}
 			if err := validateSymlink(cleanName, hdr.Linkname); err != nil {
 				return nil, err
 			}
 			continue
 
 		case tar.TypeLink:
-			if seenPaths[cleanName] {
+			if _, dup := seenPaths[cleanName]; dup {
 				return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
 			}
-			seenPaths[cleanName] = true
+			seenPaths[cleanName] = seenTarEntry{typeflag: tar.TypeLink}
 			if err := validateHardlink(cleanName, hdr.Linkname); err != nil {
 				return nil, err
 			}
@@ -591,11 +596,44 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			if hdr.Linkname != "" {
 				return nil, fmt.Errorf("%w: regular file %q has disallowed link target %q", ErrUnsupportedEntry, hdr.Name, hdr.Linkname)
 			}
-			if seenPaths[cleanName] {
-				return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
+			if prev, dup := seenPaths[cleanName]; dup {
+				// Some real npm publishers (e.g. agent-base, https-proxy-agent,
+				// @rollup/pluginutils, dedent) pack both `package/./dist/x` and
+				// `package/dist/x` with identical bytes and file mode. Accept a
+				// duplicate regular-file path only when type, permission mode,
+				// size, and SHA-256 bytes match identically while still charging
+				// archive stream and byte limits.
+				if prev.typeflag != tar.TypeReg || (hdr.Mode&0o7777) != prev.mode || hdr.Size != prev.size {
+					return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
+				}
+				if hdr.Size < 0 || hdr.Size > limits.MaxUncompressedBytes {
+					return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxUncompressedBytes)
+				}
+				h := sha256.New()
+				sbuf := getStreamBuf()
+				copied, err := io.CopyBuffer(h, tr, sbuf)
+				if compLR.N <= 0 {
+					return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
+				}
+				if uncompLR.N <= 0 {
+					return nil, fmt.Errorf("%w: uncompressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxUncompressedBytes)
+				}
+				if err != nil {
+					return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
+				}
+				res.Stats.ScratchBytes = max(res.Stats.ScratchBytes, min(copied, int64(len(sbuf))))
+				res.TotalBytes += copied
+				if res.TotalBytes > limits.MaxUncompressedBytes {
+					return nil, fmt.Errorf("%w: total file bytes %d exceeds limit %d", ErrLimitExceeded, res.TotalBytes, limits.MaxUncompressedBytes)
+				}
+				var dupSum [sha256.Size]byte
+				h.Sum(dupSum[:0])
+				if copied != prev.size || dupSum != prev.sha256 {
+					return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
+				}
+				continue
 			}
-			seenPaths[cleanName] = true
-			// Handled below.
+			// Handled below; recorded in seenPaths once its bytes are hashed.
 
 		default:
 			return nil, fmt.Errorf("%w: %q has type %q", ErrUnsupportedEntry, hdr.Name, hdr.Typeflag)
@@ -655,15 +693,10 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			if !isBinary && !safeAsset {
 				return nil, fmt.Errorf("%w: file %q size %d exceeds limit %d", ErrLimitExceeded, cleanName, hdr.Size, limits.MaxSingleFileBytes)
 			}
-			var dst io.Writer = io.Discard
-			var hasher hash.Hash
-			if isBinary && keep {
-				hasher = sha256.New()
-				_, _ = hasher.Write(head)
-				dst = hasher
-			}
+			hasher := sha256.New()
+			_, _ = hasher.Write(head)
 			sbuf := getStreamBuf()
-			copied, err := io.CopyBuffer(dst, tr, sbuf)
+			copied, err := io.CopyBuffer(hasher, tr, sbuf)
 			if compLR.N <= 0 {
 				return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
 			}
@@ -674,6 +707,14 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 				return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
 			}
 			n := headLen + copied
+			var sum [sha256.Size]byte
+			hasher.Sum(sum[:0])
+			seenPaths[cleanName] = seenTarEntry{
+				typeflag: tar.TypeReg,
+				mode:     hdr.Mode & 0o7777,
+				size:     hdr.Size,
+				sha256:   sum,
+			}
 			res.Stats.ScratchBytes = max(res.Stats.ScratchBytes, min(n, int64(len(sbuf))))
 			res.TotalBytes += n
 			if res.TotalBytes > limits.MaxUncompressedBytes {
@@ -683,7 +724,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 				if res.BinaryDigests == nil {
 					res.BinaryDigests = make(map[string]string)
 				}
-				res.BinaryDigests[cleanName] = hex.EncodeToString(hasher.Sum(nil))
+				res.BinaryDigests[cleanName] = hex.EncodeToString(sum[:])
 				if isWasm {
 					res.WasmModules = append(res.WasmModules, cleanName)
 				} else {
@@ -716,15 +757,10 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			isWasm := ext == ".wasm" || format == "wasm"
 			isBinary := isWasm || ext == ".node" || format != ""
 			if isBinary {
-				var dst io.Writer = io.Discard
-				var hasher hash.Hash
-				if keep {
-					hasher = sha256.New()
-					_, _ = hasher.Write(head)
-					dst = hasher
-				}
+				hasher := sha256.New()
+				_, _ = hasher.Write(head)
 				sbuf := getStreamBuf()
-				copied, err := io.CopyBuffer(dst, tr, sbuf)
+				copied, err := io.CopyBuffer(hasher, tr, sbuf)
 				if compLR.N <= 0 {
 					return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
 				}
@@ -735,6 +771,14 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 					return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
 				}
 				n := headLen + copied
+				var sum [sha256.Size]byte
+				hasher.Sum(sum[:0])
+				seenPaths[cleanName] = seenTarEntry{
+					typeflag: tar.TypeReg,
+					mode:     hdr.Mode & 0o7777,
+					size:     hdr.Size,
+					sha256:   sum,
+				}
 				res.Stats.ScratchBytes = max(res.Stats.ScratchBytes, min(n, int64(len(sbuf))))
 				res.TotalBytes += n
 				if res.TotalBytes > limits.MaxUncompressedBytes {
@@ -744,7 +788,7 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 					if res.BinaryDigests == nil {
 						res.BinaryDigests = make(map[string]string)
 					}
-					res.BinaryDigests[cleanName] = hex.EncodeToString(hasher.Sum(nil))
+					res.BinaryDigests[cleanName] = hex.EncodeToString(sum[:])
 					if isWasm {
 						res.WasmModules = append(res.WasmModules, cleanName)
 					} else {
@@ -786,6 +830,13 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			return nil, fmt.Errorf("tarball: read file %q: %w", cleanName, err)
 		}
 
+		sum := sha256.Sum256(content)
+		seenPaths[cleanName] = seenTarEntry{
+			typeflag: tar.TypeReg,
+			mode:     hdr.Mode & 0o7777,
+			size:     hdr.Size,
+			sha256:   sum,
+		}
 		format := binaryFormat(content)
 		isWasm := ext == ".wasm" || format == "wasm"
 		isBinary := isWasm || ext == ".node" || format != ""
@@ -793,7 +844,6 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			if res.BinaryDigests == nil {
 				res.BinaryDigests = make(map[string]string)
 			}
-			sum := sha256.Sum256(content)
 			res.BinaryDigests[cleanName] = hex.EncodeToString(sum[:])
 			if isWasm {
 				res.WasmModules = append(res.WasmModules, cleanName)

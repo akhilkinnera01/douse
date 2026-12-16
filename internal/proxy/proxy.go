@@ -218,10 +218,15 @@ type tarballEvalResult struct {
 type httpStatusError struct {
 	code int
 	msg  string
+	err  error
 }
 
 func (e *httpStatusError) Error() string {
 	return e.msg
+}
+
+func (e *httpStatusError) Unwrap() error {
+	return e.err
 }
 
 // Server is the douse npm registry proxy implementing http.Handler.
