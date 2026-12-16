@@ -307,27 +307,27 @@ type Change struct {
 
 // Options configures lockfile diff evaluation.
 type Options struct {
-	Offline          bool
-	RegistryURL      string
-	AllowPrivate     bool
-	AllowedHosts     []string
-	Concurrency      int
-	MaxInFlightBytes int64
-	FetchTimeout     time.Duration
-	TarballLimits    tarball.Limits
-	Engine           *policy.Engine
-	CompareProfile   policy.Profile
-	CompareEngine    *policy.Engine
+	Offline           bool
+	RegistryURL       string
+	AllowPrivate      bool
+	AllowedHosts      []string
+	Concurrency       int
+	MaxInFlightBytes  int64
+	FetchTimeout      time.Duration
+	TarballLimits     tarball.Limits
+	Engine            *policy.Engine
+	CompareProfile    policy.Profile
+	CompareEngine     *policy.Engine
 	OSVClient         *osv.Client
 	OSVFailClosed     bool
 	OSVPublicService  bool // true when querying public api.osv.dev (excludes private/unknown origins by default)
 	OSVIncludePrivate bool // opt-in: allow sending private/unknown-origin package names/versions to public OSV
 	Profile           policy.Profile
-	FlowDiff         flowdiff.Mode
-	HTTPClient       *http.Client
-	Now              func() time.Time
-	BasePath         string
-	HeadPath         string
+	FlowDiff          flowdiff.Mode
+	HTTPClient        *http.Client
+	Now               func() time.Time
+	BasePath          string
+	HeadPath          string
 	// Approvals are the project approvals to honor, read from a trusted
 	// source such as the base revision of the change under review. Nil
 	// means that no release is approved.
@@ -344,13 +344,13 @@ type ItemResult struct {
 	OSVStatus         model.OSVStatus       `json:"osv_status,omitempty"`
 	BaselineOSVStatus model.OSVStatus       `json:"baseline_osv_status,omitempty"`
 	Decision          model.DecisionKind    `json:"decision"`
-	Reason           string                `json:"reason,omitempty"`
-	ApprovalSource   string                `json:"approval_source,omitempty"`
-	CompareDecision  model.DecisionKind    `json:"compare_decision,omitempty"`
-	CompareReason    string                `json:"compare_reason,omitempty"`
-	PolicyResult     *model.PolicyDecision `json:"policy_decision,omitempty"`
-	Error            string                `json:"error,omitempty"`
-	OperationalError bool                  `json:"operational_error,omitempty"`
+	Reason            string                `json:"reason,omitempty"`
+	ApprovalSource    string                `json:"approval_source,omitempty"`
+	CompareDecision   model.DecisionKind    `json:"compare_decision,omitempty"`
+	CompareReason     string                `json:"compare_reason,omitempty"`
+	PolicyResult      *model.PolicyDecision `json:"policy_decision,omitempty"`
+	Error             string                `json:"error,omitempty"`
+	OperationalError  bool                  `json:"operational_error,omitempty"`
 }
 
 // PolicyDelta describes one package whose verdict changes between BaseProfile
@@ -381,22 +381,22 @@ type PolicyComparison struct {
 
 // Report aggregates all findings across a transitive lockfile PR diff.
 type Report struct {
-	BaseLockfile       string            `json:"base_lockfile,omitempty"`
-	HeadLockfile       string            `json:"head_lockfile,omitempty"`
-	Mode               string            `json:"mode"`
-	Profile            policy.Profile    `json:"profile"`
-	AuditOnly          bool              `json:"audit_only,omitempty"`
-	FlowDiff           flowdiff.Mode     `json:"flow_diff,omitempty"`
-	TotalChanged       int               `json:"total_changed"`
-	Added              int               `json:"added"`
-	Upgraded           int               `json:"upgraded"`
-	Downgraded         int               `json:"downgraded"`
-	Removed            int               `json:"removed"`
-	IntegrityMutations int               `json:"integrity_mutations"`
-	NonRegistryAdded   int               `json:"non_registry_added"`
-	Quarantined        int               `json:"quarantined"`
-	Warned             int               `json:"warned"`
-	Allowed            int               `json:"allowed"`
+	BaseLockfile        string            `json:"base_lockfile,omitempty"`
+	HeadLockfile        string            `json:"head_lockfile,omitempty"`
+	Mode                string            `json:"mode"`
+	Profile             policy.Profile    `json:"profile"`
+	AuditOnly           bool              `json:"audit_only,omitempty"`
+	FlowDiff            flowdiff.Mode     `json:"flow_diff,omitempty"`
+	TotalChanged        int               `json:"total_changed"`
+	Added               int               `json:"added"`
+	Upgraded            int               `json:"upgraded"`
+	Downgraded          int               `json:"downgraded"`
+	Removed             int               `json:"removed"`
+	IntegrityMutations  int               `json:"integrity_mutations"`
+	NonRegistryAdded    int               `json:"non_registry_added"`
+	Quarantined         int               `json:"quarantined"`
+	Warned              int               `json:"warned"`
+	Allowed             int               `json:"allowed"`
 	Errors              int               `json:"errors"`
 	OperationalErrors   int               `json:"operational_errors,omitempty"`
 	OSVEnabled          bool              `json:"osv_enabled"`
@@ -406,7 +406,7 @@ type Report struct {
 	OSVSkippedPrivate   int               `json:"osv_skipped_private,omitempty"`
 	OSVSkippedUnknown   int               `json:"osv_skipped_unknown,omitempty"`
 	Passed              bool              `json:"passed"`
-	PolicyComparison   *PolicyComparison `json:"policy_comparison,omitempty"`
+	PolicyComparison    *PolicyComparison `json:"policy_comparison,omitempty"`
 	// Policy names the policy file the check enforced: where it was read,
 	// and its SHA-256. It is nil when the check enforced a profile alone.
 	Policy *policy.Source `json:"policy,omitempty"`

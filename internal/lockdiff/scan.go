@@ -330,7 +330,7 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 			DependencyPaths: paths,
 			Workspaces:      workspaces,
 		}
-		if hasIntegrityConflict {
+		if hasIntegrityConflict || u.IntegrityStatus == "partial" {
 			finding.LockfileSHA512s = slices.Clone(u.SHA512s)
 		}
 		if hasLiveMalware {
@@ -341,7 +341,7 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 			finding.LocalMalwareOnRecord = slices.Clone(rec.MalwareAdvisories)
 			finding.LocalMalwareOmitted = rec.MalwareOmitted
 		}
-		if hasLocalRevoked || hasLocalQuarantine {
+		if hasLocalMalware || hasLocalRevoked || hasLocalQuarantine {
 			finding.LocalState = rec.State
 			finding.LocalReason = rec.Reason
 			finding.LocalDecisionSHA512 = recSHA

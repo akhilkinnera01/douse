@@ -419,9 +419,20 @@ func loadGitLockfiles(lockfilePath string, explicitLockfile bool, baseRef, headR
 		if activeBase, ok := selectActiveGitLockfile(repoRoot, baseRef, gitRelDir); ok {
 			baseGitRel = activeBase
 		}
-	} else if slices.Contains(projectLockfilePrecedence, path.Base(headGitRel)) && !gitBlobExists(repoRoot, baseRef, baseGitRel) {
-		if activeBase, ok := selectActiveGitLockfile(repoRoot, baseRef, gitRelDir); ok {
-			baseGitRel = activeBase
+	} else if slices.Contains(projectLockfilePrecedence, path.Base(headGitRel)) {
+		// Even when --lockfile package-lock.json is explicitly given after a PR
+		// removes npm-shrinkwrap.json, baseRef installed from npm-shrinkwrap.json
+		// if it existed there, so compare against baseRef's effective lockfile.
+		if path.Base(baseGitRel) == "package-lock.json" {
+			shrinkRel := gitRelInDir(gitRelDir, "npm-shrinkwrap.json")
+			if gitBlobExists(repoRoot, baseRef, shrinkRel) {
+				baseGitRel = shrinkRel
+			}
+		}
+		if !gitBlobExists(repoRoot, baseRef, baseGitRel) {
+			if activeBase, ok := selectActiveGitLockfile(repoRoot, baseRef, gitRelDir); ok {
+				baseGitRel = activeBase
+			}
 		}
 	}
 	baseRaw, err = readGitBlob(repoRoot, baseRef, baseGitRel)

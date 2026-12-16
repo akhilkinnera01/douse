@@ -150,6 +150,37 @@ func TestCLILockdiffAndScan_ShrinkwrapPrecedenceAndTypeSwitch(t *testing.T) {
 	if !rep.Passed || rep.Upgraded != 1 || rep.BaseLockfile != "main:package-lock.json" || rep.HeadLockfile != "feat:pnpm-lock.yaml" {
 		t.Fatalf("unexpected cross-type lockdiff report: %+v", rep)
 	}
+
+	// 5. Removing npm-shrinkwrap.json while exposing a shadowed package-lock.json
+	//    must still compare against base's active npm-shrinkwrap.json even when
+	//    the caller explicitly passes --lockfile package-lock.json.
+	runGitOrFail(t, repo, "checkout", "-q", "-b", "with-shrinkwrap", "main")
+	if err := os.WriteFile(filepath.Join(repo, "npm-shrinkwrap.json"), []byte(headShrinkwrap), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitOrFail(t, repo, "add", "npm-shrinkwrap.json")
+	runGitOrFail(t, repo, "commit", "-q", "-m", "commit shrinkwrap alongside package-lock")
+
+	runGitOrFail(t, repo, "checkout", "-q", "-b", "drop-shrinkwrap")
+	if err := os.Remove(filepath.Join(repo, "npm-shrinkwrap.json")); err != nil {
+		t.Fatal(err)
+	}
+	runGitOrFail(t, repo, "add", "-A")
+	runGitOrFail(t, repo, "commit", "-q", "-m", "remove shrinkwrap exposing package-lock")
+
+	out.Reset()
+	errBuf.Reset()
+	err = run([]string{"lockdiff", "--base", "with-shrinkwrap", "--head", "drop-shrinkwrap", "--lockfile", "package-lock.json", "--offline", "--json"}, &out, &errBuf)
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected exit 1 catching effective integrity mutation when dropping shrinkwrap, got %v (stdout=%s stderr=%s)", err, out.String(), errBuf.String())
+	}
+	rep = lockdiff.Report{}
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal drop-shrinkwrap lockdiff JSON: %v", err)
+	}
+	if rep.IntegrityMutations != 1 || rep.BaseLockfile != "with-shrinkwrap:npm-shrinkwrap.json" || rep.HeadLockfile != "drop-shrinkwrap:package-lock.json" {
+		t.Fatalf("unexpected drop-shrinkwrap lockdiff report: %+v", rep)
+	}
 }
 
 func TestCLILockdiff_OSVCompletenessAndFailClosedGate(t *testing.T) {
