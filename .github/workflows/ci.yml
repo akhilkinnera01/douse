@@ -281,9 +281,9 @@ jobs:
             "version": "1.0.0",
             "private": true,
             "dependencies": {
-              "@nestjs/common": "11.2.13",
-              "@nestjs/core": "11.2.13",
-              "@nestjs/platform-express": "11.2.13",
+              "@nestjs/common": "11.2.12",
+              "@nestjs/core": "11.2.12",
+              "@nestjs/platform-express": "11.2.12",
               "multer": "2.5.0",
               "reflect-metadata": "0.2.2",
               "rxjs": "7.8.2"
