@@ -94,8 +94,8 @@ func TestCLILockdiffAndScan_ShrinkwrapPrecedenceAndTypeSwitch(t *testing.T) {
 	if !errors.As(err, &ec) || ec.code != 2 {
 		t.Fatalf("shadowed --lockfile package-lock.json in lockdiff must exit 2, got %v (stderr=%s)", err, errBuf.String())
 	}
-	if !strings.Contains(errBuf.String(), "npm-shrinkwrap.json") {
-		t.Fatalf("expected shadowing error to name npm-shrinkwrap.json, got:\n%s", errBuf.String())
+	if !strings.Contains(err.Error(), "npm-shrinkwrap.json") {
+		t.Fatalf("expected shadowing error to name npm-shrinkwrap.json, got:\n%v", err)
 	}
 
 	out.Reset()
@@ -104,8 +104,8 @@ func TestCLILockdiffAndScan_ShrinkwrapPrecedenceAndTypeSwitch(t *testing.T) {
 	if !errors.As(err, &ec) || ec.code != 2 {
 		t.Fatalf("shadowed --lockfile package-lock.json in scan must exit 2, got %v (stderr=%s)", err, errBuf.String())
 	}
-	if !strings.Contains(errBuf.String(), "npm-shrinkwrap.json") {
-		t.Fatalf("expected scan shadowing error to name npm-shrinkwrap.json, got:\n%s", errBuf.String())
+	if !strings.Contains(err.Error(), "npm-shrinkwrap.json") {
+		t.Fatalf("expected scan shadowing error to name npm-shrinkwrap.json, got:\n%v", err)
 	}
 
 	// 3. Default scan without --lockfile must pick npm-shrinkwrap.json over package-lock.json.
