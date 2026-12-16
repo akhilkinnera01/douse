@@ -14,6 +14,7 @@ import (
 
 	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/capability"
+	"github.com/akhilkinnera01/douse/internal/hints"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/policy"
 	"github.com/akhilkinnera01/douse/internal/store"
@@ -685,12 +686,35 @@ func (s *Server) incrementDecisionMetric(d model.DecisionKind) {
 	}
 }
 
+// forensicLines binds only the policy engine's final approval hint to the
+// store. Keep the path out of audit evidence and shared proxy responses.
+// A bounded run summary must never truncate a command to a different path.
+func (s *Server) forensicLines(d model.PolicyDecision, maxBytes int) []string {
+	lines := d.ForensicLines
+	last := len(lines) - 1
+	if last < 0 || !strings.HasPrefix(lines[last], "douse approve ") ||
+		lines[last] != fmt.Sprintf("douse approve %s@%s --sha512 %s", d.Delta.Package, d.Delta.NewVersion, d.Delta.NewSHA512) {
+		return lines
+	}
+	lines = slices.Clone(lines)
+	var cmd string
+	if s.hosts.loopback && !s.cfg.TrustProxyHeaders && (s.hosts.publicHost == "" || isLocalHostname(s.hosts.publicHost)) {
+		cmd = hints.Approve(d.Delta.Package+"@"+d.Delta.NewVersion, d.Delta.NewSHA512, s.cfg.Store.BaseDir())
+	}
+	if cmd == "" || maxBytes > 0 && len(cmd) > maxBytes {
+		cmd = "Ask the proxy operator to review this release in the proxy's data directory."
+	}
+	lines[last] = cmd
+	return lines
+}
+
 func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, res tarballEvalResult) error {
 	if res.file != nil {
 		defer res.file.Close()
 	}
 	if res.decision.Decision == model.DecisionQuarantine {
-		summary := strings.Join(res.decision.ForensicLines, "\n")
+		lines := s.forensicLines(res.decision, 0)
+		summary := strings.Join(lines, "\n")
 		payload := QuarantineResponse{
 			Error: fmt.Sprintf(
 				"douse quarantined %s@%s: %s\n%s",
@@ -704,7 +728,7 @@ func (s *Server) writeTarballResponse(w http.ResponseWriter, r *http.Request, re
 			Version:       res.decision.Delta.NewVersion,
 			SHA512:        res.decision.Delta.NewSHA512,
 			Reason:        res.decision.Reason,
-			ForensicLines: res.decision.ForensicLines,
+			ForensicLines: lines,
 			Summary:       summary,
 			Delta:         res.decision.Delta,
 		}

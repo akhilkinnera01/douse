@@ -837,7 +837,7 @@ func (s *Server) recordRunEvent(res tarballEvalResult, vm versionMeta, authScope
 		AddedCaps:         boundStringSlice(d.Delta.Added.List(), maxRunChangedBinaries, maxRunShortFieldBytes),
 		ChangedBinaries:   boundStringSlice(d.Delta.ChangedBinaries, maxRunChangedBinaries, maxRunShortFieldBytes),
 		FlowFindings:      boundFlowFindings(d.Delta.FlowFindings, maxRunFlowFindings),
-		ForensicLines:     boundStringSlice(d.ForensicLines, maxRunForensicLines, maxRunRefusalMsgBytes),
+		ForensicLines:     boundStringSlice(s.forensicLines(d, maxRunRefusalMsgBytes), maxRunForensicLines, maxRunRefusalMsgBytes),
 		CacheHit:          res.cacheHit,
 		LatencyMs:         d.Delta.LatencyMs,
 	}

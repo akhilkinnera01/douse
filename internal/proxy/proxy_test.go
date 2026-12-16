@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -447,8 +448,10 @@ func TestEscalationQuarantinesAndPackumentLatestRewritesAndApprovalUnblocks(t *t
 	if qResp.Decision != model.DecisionQuarantine {
 		t.Fatalf("decision = %q, want QUARANTINE", qResp.Decision)
 	}
-	if !strings.Contains(qResp.Summary, "index.js:1: ") || !strings.Contains(qResp.Summary, "douse approve color-pad@1.0.1 --sha512 "+v2SHA) {
-		t.Fatalf("forensic summary missing expected lines:\n%s", qResp.Summary)
+	wantHint := "douse approve color-pad@1.0.1 --sha512 " + v2SHA + " --data-dir '" + st.BaseDir() + "'"
+	if !strings.Contains(qResp.Summary, "index.js:1: ") || !strings.Contains(qResp.Summary, wantHint) ||
+		!strings.Contains(qResp.Error, wantHint) || !slices.Contains(qResp.ForensicLines, wantHint) {
+		t.Fatalf("expected the same store-bound approval hint in all fields of the 403: %+v", qResp)
 	}
 
 	// Quarantined .tgz must NOT be cached in CAS.
@@ -1206,4 +1209,31 @@ func TestServerShutdownBeforeAndConcurrentWithStartListenerNeverHangs(t *testing
 			}
 		}
 	})
+}
+
+func TestSharedProxyAndBoundedSummaryOmitLocalApprovalCommand(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := model.PolicyDecision{
+		Delta:         model.DeltaReport{Package: "demo", NewVersion: "1.0.0", NewSHA512: "abc"},
+		ForensicLines: []string{"evidence", "douse approve demo@1.0.0 --sha512 abc"},
+	}
+	for _, tc := range []struct {
+		addr, public string
+		trustHeaders bool
+		limit        int
+	}{
+		{"0.0.0.0:4873", "", false, 0},
+		{"127.0.0.1:4873", "https://registry.example", false, 0},
+		{"127.0.0.1:4873", "", true, 0},
+		{"127.0.0.1:4873", "", false, 32},
+	} {
+		s := &Server{cfg: Config{Store: st, TrustProxyHeaders: tc.trustHeaders}, hosts: newHostCheck(tc.addr, tc.public)}
+		lines := s.forensicLines(d, tc.limit)
+		if len(lines) != 2 || lines[0] != "evidence" || strings.Contains(lines[1], "douse approve") || strings.Contains(lines[1], st.BaseDir()) {
+			t.Fatalf("%+v: unexpected guidance %q", tc, lines)
+		}
+	}
 }
