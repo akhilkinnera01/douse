@@ -51,18 +51,19 @@ func (s *Server) ensurePrevFingerprint(
 ) (*model.Fingerprint, string, model.OSVStatus, error) {
 	if meta != nil {
 		w := &predecessorWalk{
-			s:           s,
-			pkg:         pkg,
-			versions:    meta.versions,
-			candidates:  listPreviousVersions(pkg, targetVer, meta.versions, s.isDisallowedBaseline),
-			authHeaders: authHeaders,
-			authScope:   authScope,
-			unavailable: map[string]bool{},
-			checked:     map[int]candidateCheck{},
+			s:             s,
+			pkg:           pkg,
+			versions:      meta.versions,
+			candidates:    listPreviousVersions(pkg, targetVer, meta.versions, s.isDisallowedBaseline),
+			authHeaders:   authHeaders,
+			authScope:     authScope,
+			unavailable:   map[string]bool{},
+			uninspectable: map[string]bool{},
+			checked:       map[int]candidateCheck{},
 		}
 	walk:
 		for i, prevMeta := range w.candidates {
-			if w.unavailable[prevMeta.version] {
+			if w.unavailable[prevMeta.version] || w.uninspectable[prevMeta.version] {
 				continue
 			}
 			switch c := w.check(ctx, i); c.step {
@@ -149,8 +150,13 @@ type predecessorWalk struct {
 	// continuity anchor. They are skipped as candidates and never picked as
 	// anchors again.
 	unavailable map[string]bool
-	hops        int                    // candidates checked so far
-	checked     map[int]candidateCheck // by index in candidates
+	// uninspectable holds versions whose archive deterministically failed local
+	// inspection (e.g. conflicting duplicate paths, limits, manifest mismatch).
+	// Kept separate from unavailable so skipping a permanently uninspectable
+	// release never weakens fail-closed handling of later transient fetch errors.
+	uninspectable map[string]bool
+	hops          int                    // candidates checked so far
+	checked       map[int]candidateCheck // by index in candidates
 }
 
 // walkStep is what the walk does after checking a candidate.
@@ -225,9 +231,10 @@ func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCh
 			// analysis-limit inspection can never serve as a baseline; retrying
 			// with 503 would stall npm for minutes. Skip it and check older
 			// releases (or evaluate with no baseline if none qualifies, which is
-			// strictly more conservative).
+			// strictly more conservative), without populating unavailable so a
+			// later transient fetch error still fails closed.
 			s.logger.Warn("predecessor archive could not be inspected; trying older releases", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
-			w.unavailable[prevMeta.version] = true
+			w.uninspectable[prevMeta.version] = true
 			return candidateCheck{step: stepNext}
 		}
 		if len(w.unavailable) > 0 {
@@ -258,7 +265,7 @@ func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCh
 	//    admission, or aged (>=72h) OSV-checked zero-escalation continuity.
 	older := make([]versionMeta, 0, len(w.candidates)-i-1)
 	for _, m := range w.candidates[i+1:] {
-		if w.unavailable[m.version] {
+		if w.unavailable[m.version] || w.uninspectable[m.version] {
 			continue
 		}
 		// Never treat a semver-newer prerelease (ordered after stable releases
@@ -274,6 +281,22 @@ func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCh
 		// A concurrent evaluation recorded a malware advisory for
 		// the candidate after the walk asked OSV about it.
 		s.logger.Warn("predecessor got a malware mark while it was verified; trying older releases", "pkg", pkg, "predecessor", prevMeta.version)
+		return candidateCheck{step: stepNext}
+	}
+	if errors.Is(err, errAnchorUninspectable) {
+		// The continuity anchor failed deterministic local inspection. Record
+		// it in uninspectable (not unavailable) so this candidate is skipped
+		// without relaxing fail-closed handling for later transient errors.
+		s.metrics.prevFetchErrors.Add(1)
+		s.logger.Warn("predecessor continuity anchor could not be inspected; trying older releases", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
+		_ = s.recordCandidate(model.DecisionRecord{
+			Package: pkg,
+			Version: prevMeta.version,
+			SHA512:  fp.SHA512,
+			State:   model.TrustObserved,
+			Reason:  "predecessor bootstrap skipped: " + err.Error(),
+		}, false)
+		w.uninspectable[anchorMeta.version] = true
 		return candidateCheck{step: stepNext}
 	}
 	if errors.Is(err, errYoungPredecessorUnverifiable) {
@@ -926,6 +949,9 @@ func (s *Server) verifyPredecessorTrust(
 				return false, false, "", err
 			}
 			if err != nil {
+				if errors.Is(err, errPredecessorUninspectable) {
+					return false, false, "", fmt.Errorf("%w: continuity anchor %s: %w", errAnchorUninspectable, anchorMeta.version, err)
+				}
 				return false, false, "", fmt.Errorf("%w: continuity anchor %s: %v", errYoungPredecessorUnverifiable, anchorMeta.version, err)
 			}
 			if anchorFP == nil {
@@ -1014,7 +1040,7 @@ func (s *Server) verifyPredecessorTrust(
 			return false, false, "", err
 		}
 		if errors.Is(err, errPredecessorUninspectable) {
-			return false, false, "", fmt.Errorf("%w: continuity anchor %s: %v", errYoungPredecessorUnverifiable, anchorMeta.version, err)
+			return false, false, "", fmt.Errorf("%w: continuity anchor %s: %w", errAnchorUninspectable, anchorMeta.version, err)
 		}
 		if s.cfg.FailMode == FailClosed {
 			return false, false, "", err
@@ -1083,6 +1109,11 @@ var errYoungPredecessorUnverifiable = errors.New("young predecessor could not be
 // skips deterministically uninspectable predecessors rather than failing the
 // target install with HTTP 503 retries.
 var errPredecessorUninspectable = errors.New("predecessor archive could not be inspected")
+
+// errAnchorUninspectable wraps errPredecessorUninspectable when encountered on
+// a continuity anchor so the walk records the anchor in w.uninspectable instead
+// of w.unavailable and preserves fail-closed handling for later transient errors.
+var errAnchorUninspectable = errors.New("predecessor continuity anchor could not be inspected")
 
 // ContinuityWindow is how long a release must have been public before it can
 // anchor trust on its own: long enough for OSV and the community to flag it.

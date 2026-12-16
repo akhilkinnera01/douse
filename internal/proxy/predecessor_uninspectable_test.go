@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -172,6 +173,129 @@ func TestDeterministicPredecessorInspectionFailureSkipsToOlderOrNoBaseline(t *te
 		})
 		if got := coldDecision(t, reg.URL, pkg, "1.0.2"); got != string(model.DecisionAllowFastLane) {
 			t.Fatalf("clean target after uninspectable continuity anchor got %q, want ALLOW_FAST_LANE", got)
+		}
+	})
+
+	t.Run("transient_error_after_uninspectable_predecessor_still_fails_closed_503", func(t *testing.T) {
+		pkg := "bad-prev-then-503"
+		v100Valid := buildTestTarball(t, pkg, "1.0.0", nil, map[string]string{"index.js": `exports.v = 1;`})
+		v101Bad := buildConflictingDuplicateTarball(t, pkg, "1.0.1")
+		v102Clean := buildTestTarball(t, pkg, "1.0.2", nil, map[string]string{"index.js": `exports.v = 2;`})
+
+		var upstream *httptest.Server
+		upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/" + pkg:
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"name":%q,"dist-tags":{"latest":"1.0.2"},"time":{"1.0.0":%q,"1.0.1":%q,"1.0.2":%q},"versions":{`+
+					`"1.0.0":{"name":%q,"version":"1.0.0","dist":{"tarball":"%s/%s/-/%s-1.0.0.tgz","integrity":%q}},`+
+					`"1.0.1":{"name":%q,"version":"1.0.1","dist":{"tarball":"%s/%s/-/%s-1.0.1.tgz","integrity":%q}},`+
+					`"1.0.2":{"name":%q,"version":"1.0.2","dist":{"tarball":"%s/%s/-/%s-1.0.2.tgz","integrity":%q}}}}`,
+					pkg, days(40).UTC().Format(time.RFC3339), days(20).UTC().Format(time.RFC3339), days(1).UTC().Format(time.RFC3339),
+					pkg, upstream.URL, pkg, pkg, sriSHA512(v100Valid),
+					pkg, upstream.URL, pkg, pkg, sriSHA512(v101Bad),
+					pkg, upstream.URL, pkg, pkg, sriSHA512(v102Clean),
+				)
+			case "/" + pkg + "/-/" + pkg + "-1.0.0.tgz":
+				http.Error(w, "transient upstream outage", http.StatusServiceUnavailable)
+			case "/" + pkg + "/-/" + pkg + "-1.0.1.tgz":
+				_, _ = w.Write(v101Bad)
+			case "/" + pkg + "/-/" + pkg + "-1.0.2.tgz":
+				_, _ = w.Write(v102Clean)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer upstream.Close()
+
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL:          upstream.URL,
+			Store:                st,
+			FailMode:             FailClosed,
+			AllowPrivateUpstream: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		resp, err := http.Get(ts.URL + "/" + pkg + "/-/" + pkg + "-1.0.2.tgz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 fail-closed when older predecessor hits transient outage after skipping uninspectable predecessor", resp.StatusCode)
+		}
+	})
+
+	t.Run("transient_error_after_uninspectable_anchor_still_fails_closed_503", func(t *testing.T) {
+		pkg := "bad-anchor-then-503"
+		v090Valid := buildTestTarball(t, pkg, "0.9.0", nil, map[string]string{"index.js": `exports.v = 0;`})
+		v100Bad := buildConflictingDuplicateTarball(t, pkg, "1.0.0")
+		v101Sens := buildTestTarball(t, pkg, "1.0.1", nil, map[string]string{
+			"index.js": `exports.send = () => fetch("https://api.example/v1", { headers: { k: process.env.KEY } });`,
+		})
+		v102Clean := buildTestTarball(t, pkg, "1.0.2", nil, map[string]string{"index.js": `exports.v = 2;`})
+
+		var upstream *httptest.Server
+		upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/" + pkg:
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"name":%q,"dist-tags":{"latest":"1.0.2"},"time":{"0.9.0":%q,"1.0.0":%q,"1.0.1":%q,"1.0.2":%q},"versions":{`+
+					`"0.9.0":{"name":%q,"version":"0.9.0","dist":{"tarball":"%s/%s/-/%s-0.9.0.tgz","integrity":%q}},`+
+					`"1.0.0":{"name":%q,"version":"1.0.0","dist":{"tarball":"%s/%s/-/%s-1.0.0.tgz","integrity":%q}},`+
+					`"1.0.1":{"name":%q,"version":"1.0.1","dist":{"tarball":"%s/%s/-/%s-1.0.1.tgz","integrity":%q}},`+
+					`"1.0.2":{"name":%q,"version":"1.0.2","dist":{"tarball":"%s/%s/-/%s-1.0.2.tgz","integrity":%q}}}}`,
+					pkg, days(60).UTC().Format(time.RFC3339), days(40).UTC().Format(time.RFC3339), days(20).UTC().Format(time.RFC3339), days(1).UTC().Format(time.RFC3339),
+					pkg, upstream.URL, pkg, pkg, sriSHA512(v090Valid),
+					pkg, upstream.URL, pkg, pkg, sriSHA512(v100Bad),
+					pkg, upstream.URL, pkg, pkg, sriSHA512(v101Sens),
+					pkg, upstream.URL, pkg, pkg, sriSHA512(v102Clean),
+				)
+			case "/" + pkg + "/-/" + pkg + "-0.9.0.tgz":
+				http.Error(w, "transient upstream outage", http.StatusServiceUnavailable)
+			case "/" + pkg + "/-/" + pkg + "-1.0.0.tgz":
+				_, _ = w.Write(v100Bad)
+			case "/" + pkg + "/-/" + pkg + "-1.0.1.tgz":
+				_, _ = w.Write(v101Sens)
+			case "/" + pkg + "/-/" + pkg + "-1.0.2.tgz":
+				_, _ = w.Write(v102Clean)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer upstream.Close()
+
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL:          upstream.URL,
+			Store:                st,
+			FailMode:             FailClosed,
+			AllowPrivateUpstream: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		resp, err := http.Get(ts.URL + "/" + pkg + "/-/" + pkg + "-1.0.2.tgz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 fail-closed when older predecessor hits transient outage after skipping uninspectable continuity anchor", resp.StatusCode)
 		}
 	})
 }
