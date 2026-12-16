@@ -28,6 +28,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	lockfilePath := fs.String("lockfile", "", "lockfile path to compare when using --base (default package-lock.json, or pnpm-lock.yaml when only that exists)")
 	offline := fs.Bool("offline", false, "check lockfile metadata only without fetching tarballs")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
+	_ = fs.Bool("audit-only", false, "downgrade capability-delta quarantines to warnings without altering detection rules (blocklist and OSV malware advisories still quarantine)")
 	compareProfile := fs.String("compare-profile", "", "optional second policy profile to dry-run for impact comparison (balanced|strict|audit-only)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	_ = fs.String("policy-ref", "", policyRefFlagUsage)
@@ -355,7 +356,11 @@ func runGit(dir string, args ...string) ([]byte, string, error) {
 }
 
 func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
-	fmt.Fprintf(w, "douse lockdiff (%s, profile=%s, flow-diff=%s)\n", rep.Mode, rep.Profile, rep.FlowDiff)
+	auditLabel := ""
+	if rep.AuditOnly && rep.Profile != policy.ProfileAuditOnly {
+		auditLabel = ", audit-only=on"
+	}
+	fmt.Fprintf(w, "douse lockdiff (%s, profile=%s%s, flow-diff=%s)\n", rep.Mode, rep.Profile, auditLabel, rep.FlowDiff)
 	fmt.Fprintf(w, "Base: %s | Head: %s\n", rep.BaseLockfile, rep.HeadLockfile)
 	if rep.Policy != nil {
 		fmt.Fprintln(w, describePolicySource(*rep.Policy))

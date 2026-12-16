@@ -121,6 +121,36 @@ func TestGetTrustedPrevFingerprint_SkipsVersionsTheCallerRejects(t *testing.T) {
 	}
 }
 
+func TestGetTrustedPrevFingerprint_SkipsDigestMismatch(t *testing.T) {
+	st, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha101 := SHA512Hex([]byte("v1.0.1"))
+	sha102A := SHA512Hex([]byte("v1.0.2-a"))
+	sha102B := SHA512Hex([]byte("v1.0.2-b"))
+	if err := st.PutFingerprint(model.Fingerprint{Package: "pkg", Version: "1.0.1", SHA512: sha101}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDecision(model.DecisionRecord{Package: "pkg", Version: "1.0.1", SHA512: sha101, State: model.TrustAdmitted}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutFingerprint(model.Fingerprint{Package: "pkg", Version: "1.0.2", SHA512: sha102B}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDecision(model.DecisionRecord{Package: "pkg", Version: "1.0.2", SHA512: sha102A, State: model.TrustApproved}); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := st.GetTrustedPrevFingerprint("pkg", "1.0.3", nil)
+	if err != nil {
+		t.Fatalf("GetTrustedPrevFingerprint: %v", err)
+	}
+	if prev.Version != "1.0.1" || prev.SHA512 != sha101 {
+		t.Fatalf("expected mismatching 1.0.2 to be skipped for 1.0.1, got %s (%s)", prev.Version, prev.SHA512)
+	}
+}
+
 func TestAppendAudit_FailClosedOnCorruptedLog(t *testing.T) {
 	dir := t.TempDir()
 	st, err := New(dir)

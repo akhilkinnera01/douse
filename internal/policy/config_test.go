@@ -240,3 +240,46 @@ func TestParsePolicyFileRejectsCaseVariantAndDuplicateKeys(t *testing.T) {
 		t.Fatalf("unexpected opts from nullable fields: %+v", opts)
 	}
 }
+
+func TestPolicyFileAuditOnlyPreservesStrictDetection(t *testing.T) {
+	t.Parallel()
+
+	opts, err := ParsePolicyFile([]byte(`{"profile":"strict","audit_only":true}`), "strict-audit.json", DefaultOptions())
+	if err != nil {
+		t.Fatalf("ParsePolicyFile: %v", err)
+	}
+	if opts.Profile != ProfileStrict || !opts.AuditOnly || !opts.QuarantineOnAnyAddedCapability || !opts.QuarantineBrandNewWithAnyCap || !opts.QuarantinePlatformBinaryRecompile {
+		t.Fatalf("strict+audit_only must preserve strict switches: %+v", opts)
+	}
+	eng := NewEngine(opts)
+	if !eng.AuditOnly() {
+		t.Fatal("Engine.AuditOnly() = false, want true")
+	}
+	prev := &model.Fingerprint{Package: "util-lib", Version: "1.0.0"}
+	next := model.Fingerprint{Package: "util-lib", Version: "1.0.1", SHA512: "sha-env", Capabilities: model.CapEnvAccess}
+	dec := eng.Evaluate(model.DeltaReport{Added: model.CapEnvAccess}, next, prev, nil, nil)
+	if dec.Decision != model.DecisionAllowWarn || !strings.HasPrefix(dec.Reason, "[audit-only] would quarantine:") {
+		t.Fatalf("strict+audit_only decision = %s (%s), want ALLOW_WARN with [audit-only] would quarantine", dec.Decision, dec.Reason)
+	}
+
+	// Contradictory profile=audit-only with audit_only=false must be rejected.
+	if _, err := ParsePolicyFile([]byte(`{"profile":"audit-only","audit_only":false}`), "bad-audit.json", DefaultOptions()); err == nil {
+		t.Fatal("expected error for profile=audit-only with audit_only=false")
+	}
+
+	// HasStrictDetection tracks ProfileStrict explicitly, not individual capability switches.
+	strictCustom, err := ParsePolicyFile([]byte(`{"profile":"strict","quarantine_platform_binary_recompile":false,"audit_only":true}`), "strict-custom.json", DefaultOptions())
+	if err != nil {
+		t.Fatalf("ParsePolicyFile strict custom: %v", err)
+	}
+	if !NewEngine(strictCustom).HasStrictDetection() {
+		t.Fatal("strict policy with customized switch must still have HasStrictDetection() == true")
+	}
+	balAllSwitches, err := ParsePolicyFile([]byte(`{"profile":"balanced","quarantine_on_any_added_capability":true,"quarantine_brand_new_with_any_cap":true,"quarantine_platform_binary_recompile":true}`), "bal-switches.json", DefaultOptions())
+	if err != nil {
+		t.Fatalf("ParsePolicyFile balanced switches: %v", err)
+	}
+	if NewEngine(balAllSwitches).HasStrictDetection() {
+		t.Fatal("balanced policy enabling capability switches must not flip HasStrictDetection() to true")
+	}
+}

@@ -514,6 +514,104 @@ func TestValidateEffectiveNPMRunConfigRealNPM(t *testing.T) {
 			t.Fatalf("with logs-dir in .npmrc: logsDirSet=%v err=%v", plan.logsDirSet, err)
 		}
 	})
+
+	t.Run("cli_ignore_scripts_overrides_rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		if err := os.WriteFile("package.json", []byte(`{"name":"scripts-app","version":"1.0.0"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// .npmrc ignore-scripts=false is overridden by NPM_CONFIG_IGNORE_SCRIPTS=true.
+		if err := os.WriteFile(".npmrc", []byte("ignore-scripts=false\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"), "NPM_CONFIG_IGNORE_SCRIPTS=true")
+		for _, args := range [][]string{
+			{npmBin, "install", "--no-ignore-scripts"},
+			{npmBin, "install", "--ignore-scripts=false"},
+			{npmBin, "ci", "--ignore-scripts", "false"},
+			{npxBin, "--yes", "--no-ignore-scripts", "semver"},
+		} {
+			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", args, env); err == nil || !strings.Contains(err.Error(), "override NPM_CONFIG_IGNORE_SCRIPTS") {
+				t.Fatalf("expected CLI ignore-scripts override %v to be rejected, got %v", args[1:], err)
+			}
+		}
+		for _, args := range [][]string{
+			{npmBin, "ci"},
+			{npmBin, "install", "--ignore-scripts"},
+			{npxBin, "--yes", "--", "semver", "--no-ignore-scripts"},
+		} {
+			if _, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", args, env); err != nil {
+				t.Fatalf("expected %v to keep ignore-scripts=true, got %v", args[1:], err)
+			}
+		}
+		// Explicitly opting out via douse run --ignore-scripts=false allows CLI script flags.
+		if _, err := validateEffectiveNPMRunConfigOpts(context.Background(), "https://registry.npmjs.org", []string{npmBin, "install", "--no-ignore-scripts"}, env, false); err != nil {
+			t.Fatalf("expected enforceIgnoreScripts=false to allow --no-ignore-scripts, got %v", err)
+		}
+	})
+
+	t.Run("missing_redacted_cache_diagnostic_distinguished_from_override", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		if err := os.WriteFile("package.json", []byte(`{"name":"uuid-cache-app","version":"1.0.0"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// npm 11 redacts cache paths containing UUIDs and omits "cache" from config list --json.
+		// Douse must stay fail-closed without falsely accusing the user of a CLI --cache flag.
+		uuidCache := filepath.Join(dir, "dab51ee5-3db3-4f95-884c-6a545439fb29", "npm-cache")
+		env := baseEnv(filepath.Join(dir, "u.npmrc"), filepath.Join(dir, "g.npmrc"), "NPM_CONFIG_CACHE="+uuidCache)
+		_, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{npmBin, "ci"}, env)
+		if err != nil {
+			if strings.Contains(err.Error(), "CLI arguments override NPM_CONFIG_CACHE") {
+				t.Fatalf("omitted/redacted cache must not accuse caller of CLI override: %v", err)
+			}
+			if !strings.Contains(err.Error(), "npm omitted effective cache") {
+				t.Fatalf("unexpected error for omitted/redacted cache: %v", err)
+			}
+		}
+	})
+}
+
+func TestValidateEffectiveNPMRunConfigMissingFieldsDiagnostics(t *testing.T) {
+	prevHook := npmConfigProbeHook
+	t.Cleanup(func() { npmConfigProbeHook = prevHook })
+
+	t.Run("omitted_cache_does_not_claim_cli_override", func(t *testing.T) {
+		npmConfigProbeHook = func(_ context.Context, _, _ string, _ []string, _ []string, sentinel string) (npmProbeResult, error) {
+			return npmProbeResult{
+				effective: npmEffectiveConfig{
+					Registry:            "https://registry.npmjs.org/",
+					ReplaceRegistryHost: "npmjs",
+					Cache:               "",
+				},
+				sentinel: npmEffectiveConfig{Registry: sentinel},
+				prefix:   "/tmp/proj",
+			}, nil
+		}
+		_, err := validateEffectiveNPMRunConfig(context.Background(), "https://registry.npmjs.org", []string{"npm", "ci"}, []string{"NPM_CONFIG_CACHE=/tmp/run-cache"})
+		if err == nil || !strings.Contains(err.Error(), "npm omitted effective cache") || strings.Contains(err.Error(), "CLI arguments override NPM_CONFIG_CACHE") {
+			t.Fatalf("unexpected error for omitted cache: %v", err)
+		}
+	})
+
+	t.Run("omitted_ignore_scripts_fails_closed", func(t *testing.T) {
+		npmConfigProbeHook = func(_ context.Context, _, _ string, _ []string, _ []string, sentinel string) (npmProbeResult, error) {
+			return npmProbeResult{
+				effective: npmEffectiveConfig{
+					Registry:            "https://registry.npmjs.org/",
+					ReplaceRegistryHost: "npmjs",
+					IgnoreScripts:       nil,
+				},
+				sentinel: npmEffectiveConfig{Registry: sentinel},
+				prefix:   "/tmp/proj",
+			}, nil
+		}
+		_, err := validateEffectiveNPMRunConfigOpts(context.Background(), "https://registry.npmjs.org", []string{"npm", "ci"}, []string{"NPM_CONFIG_IGNORE_SCRIPTS=true"}, true)
+		if err == nil || !strings.Contains(err.Error(), "npm omitted effective ignore-scripts") {
+			t.Fatalf("unexpected error for omitted ignore-scripts: %v", err)
+		}
+	})
 }
 
 func TestSetNPMConfigEnvVarReplacesMixedCase(t *testing.T) {

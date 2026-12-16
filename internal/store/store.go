@@ -1064,6 +1064,9 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 				if requireTrusted && !rec.State.IsTrustedBaseline() {
 					continue
 				}
+				if requireTrusted && rec.SHA512 != "" && !strings.EqualFold(strings.TrimSpace(rec.SHA512), strings.TrimSpace(item.sha512)) {
+					continue
+				}
 				rec = cloneDecisionRecord(rec)
 			} else if requireTrusted {
 				continue
@@ -1088,6 +1091,9 @@ func (s *Store) getPrevFingerprint(pkg, currentVersion string, requireTrusted bo
 		}
 		fp, err := s.readFingerprintLocked(path)
 		if err == nil {
+			if requireTrusted && !strings.EqualFold(strings.TrimSpace(fp.SHA512), strings.TrimSpace(m.sha512)) {
+				continue
+			}
 			if accept != nil && !accept(m.rec, fp) {
 				continue
 			}

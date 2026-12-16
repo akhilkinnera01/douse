@@ -38,7 +38,6 @@ var (
 		"--no-versions",
 		"--no-timing",
 		"--no-progress",
-		"--ignore-scripts",
 		"--no-update-notifier",
 		"--loglevel=error",
 	}
@@ -80,6 +79,7 @@ type npmEffectiveConfig struct {
 	ReplaceRegistryHost string `json:"replace-registry-host"`
 	Cache               string `json:"cache"`
 	LogsDir             string `json:"logs-dir"`
+	IgnoreScripts       *bool  `json:"ignore-scripts"`
 }
 
 type npmProbeResult struct {
@@ -446,9 +446,15 @@ func sameCanonicalRegistryOrigin(got, want string) bool {
 
 // validateEffectiveNPMRunConfig validates that a wrapped npm/npx command uses
 // the public npm registry (https://registry.npmjs.org), the only default
-// registry douse run supports, and does not override NPM_CONFIG_REGISTRY via
-// CLI arguments before Douse binds its proxy or starts npm.
+// registry douse run supports, and does not override NPM_CONFIG_REGISTRY,
+// NPM_CONFIG_CACHE, or NPM_CONFIG_IGNORE_SCRIPTS via CLI arguments before
+// Douse binds its proxy or starts npm.
 func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs []string, env []string) (npmRunPlan, error) {
+	enforceIgnoreScripts := strings.EqualFold(strings.TrimSpace(envValueCaseInsensitive(env, "NPM_CONFIG_IGNORE_SCRIPTS")), "true")
+	return validateEffectiveNPMRunConfigOpts(ctx, upstream, cmdArgs, env, enforceIgnoreScripts)
+}
+
+func validateEffectiveNPMRunConfigOpts(ctx context.Context, upstream string, cmdArgs []string, env []string, enforceIgnoreScripts bool) (npmRunPlan, error) {
 	inv := detectNPMInvocation(cmdArgs)
 	if !inv.isNPM {
 		if pinv := detectPnpmInvocation(cmdArgs); pinv.isPnpm {
@@ -502,10 +508,31 @@ func validateEffectiveNPMRunConfig(ctx context.Context, upstream string, cmdArgs
 	// flag outranks the environment, and it would bring back packages that
 	// npm cached outside this run.
 	if want := envValueCaseInsensitive(env, "NPM_CONFIG_CACHE"); want != "" && !sameLocalPath(res.effective.Cache, want) {
+		if strings.TrimSpace(res.effective.Cache) == "" {
+			return npmRunPlan{}, errors.New(
+				"npm omitted effective cache from 'npm config list --json' (npm redacts config values whose path contains a UUID or token-like segment, or the probe returned an empty cache), so Douse could not verify that CLI arguments do not override NPM_CONFIG_CACHE; use a --data-dir path without UUID/token-like segments and ensure no CLI --cache flag is set",
+			)
+		}
 		return npmRunPlan{}, fmt.Errorf(
 			"CLI arguments override NPM_CONFIG_CACHE (effective cache %q): douse run gives npm an empty cache of its own so that every package comes through Douse, and another cache would let npm install or run packages it cached without Douse; remove CLI cache flags (or separate executed-command flags after '--' for npx)",
 			redactDiagnosticText(res.effective.Cache),
 		)
+	}
+
+	// douse run injects NPM_CONFIG_IGNORE_SCRIPTS=true unless the caller
+	// explicitly passed --ignore-scripts=false. Only a CLI flag outranks the
+	// environment, and it would silently allow package lifecycle scripts.
+	if enforceIgnoreScripts {
+		if res.effective.IgnoreScripts == nil {
+			return npmRunPlan{}, errors.New(
+				"npm omitted effective ignore-scripts from 'npm config list --json', so Douse could not verify that lifecycle scripts remain disabled; pass 'douse run --ignore-scripts=false' only if you intentionally allow lifecycle scripts",
+			)
+		}
+		if !*res.effective.IgnoreScripts {
+			return npmRunPlan{}, errors.New(
+				"CLI arguments override NPM_CONFIG_IGNORE_SCRIPTS (effective ignore-scripts=false): douse run disables package lifecycle scripts by default; remove CLI --no-ignore-scripts / --ignore-scripts=false flags (or pass 'douse run --ignore-scripts=false' explicitly to allow lifecycle scripts)",
+			)
+		}
 	}
 
 	return npmRunPlan{

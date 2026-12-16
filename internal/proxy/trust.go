@@ -77,18 +77,39 @@ func (s *Server) ensurePrevFingerprint(
 	}
 
 	// Fallback: only consult strictly older locally trusted (ADMITTED/APPROVED)
-	// baselines. Nothing can be verified here, so an ADMITTED record that would
-	// have to be verified again is passed over for an older one. One that OSV
-	// has flagged as malware since it was trusted is rejected as above, which
-	// drops it from the store's trusted set, and the next older one is tried.
+	// baselines. Nothing can be verified here, so every candidate must pass the
+	// exact same trust, approval-expiry, digest-consistency, analyzer, manifest
+	// identity, and reverification checks as loadTrustedCachedFingerprint. Ineligible
+	// candidates are skipped inside usable so an outdated or expired entry never
+	// hides a valid older baseline. One that OSV has flagged as malware since it
+	// was trusted is rejected as above, which drops it from the store's trusted
+	// set, and the next older one is tried.
+	var matchedFP *model.Fingerprint
+	var matchedSrc string
 	usable := func(rec model.DecisionRecord, fp *model.Fingerprint) bool {
-		if meta != nil {
-			cp := withPublishTime(*fp, meta.versions[rec.Version].publishedAt)
-			fp = &cp
+		ver := rec.Version
+		if ver == "" && fp != nil {
+			ver = fp.Version
 		}
-		return !s.needsReverification(rec, fp)
+		var pubAt time.Time
+		if meta != nil {
+			pubAt = meta.versions[ver].publishedAt
+		}
+		sha := ""
+		if fp != nil {
+			sha = fp.SHA512
+		}
+		cand, src, ok := s.trustedBaselineCandidate(pkg, ver, sha, rec, fp, pubAt)
+		if !ok {
+			return false
+		}
+		matchedFP = cand
+		matchedSrc = src
+		return true
 	}
 	for range maxPredecessorBootstrapHops {
+		matchedFP = nil
+		matchedSrc = ""
 		prevFP, err := s.cfg.Store.GetTrustedPrevFingerprint(pkg, targetVer, usable)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -96,11 +117,8 @@ func (s *Server) ensurePrevFingerprint(
 			}
 			return nil, "none", "", err
 		}
-		if !s.fingerprintUsable(prevFP) || s.isDisallowedBaseline(pkg, prevFP.Version, prevFP.SHA512) {
-			break
-		}
-		if s.cfg.FailMode == FailClosed && validateManifestIdentityFields(pkg, prevFP.Version, prevFP.HasManifest, prevFP.ManifestName, prevFP.ManifestVersion) != nil {
-			break
+		if matchedFP != nil {
+			prevFP = matchedFP
 		}
 		malID, osvStatus, err := s.baselineMalware(ctx, pkg, prevFP.Version)
 		if err != nil {
@@ -110,15 +128,7 @@ func (s *Server) ensurePrevFingerprint(
 			s.rejectMalwareBaseline(pkg, prevFP.Version, prevFP.SHA512, malID)
 			continue
 		}
-		src := "cached_admitted"
-		if rec, decErr := s.cfg.Store.GetDecision(pkg, prevFP.Version); decErr == nil && rec != nil {
-			if rec.State == model.TrustApproved {
-				src = "cached_approved"
-			} else if rec.BaselineSource == "lockfile_seed" {
-				src = "lockfile_seed"
-			}
-		}
-		return prevFP, src, osvStatus, nil
+		return prevFP, matchedSrc, osvStatus, nil
 	}
 	return nil, "none", "", nil
 }
@@ -398,15 +408,14 @@ func (s *Server) recordCandidate(rec model.DecisionRecord, ifAbsent bool) error 
 	return nil
 }
 
-// approvesBaseline reports whether an approval lets pkg@version, recorded
-// with digest sha512Hex, serve as a baseline: a local approval that has not
-// expired and names that digest, or any digest for a record that names none,
-// or a project approval of that exact digest.
+// approvesBaseline reports whether a standing local or project approval covers
+// the exact bytes (sha512Hex) of pkg@version, using the shared approval resolver.
 func (s *Server) approvesBaseline(pkg, version, sha512Hex string) bool {
-	if app, err := s.cfg.Store.GetApproval(pkg, version); err == nil && app != nil && !app.IsExpired(time.Now()) && (sha512Hex == "" || app.SHA512 == sha512Hex) {
-		return true
+	sha := strings.ToLower(strings.TrimSpace(sha512Hex))
+	if sha == "" {
+		return false
 	}
-	return sha512Hex != "" && s.approvals.ApprovesProject(pkg, version, sha512Hex)
+	return s.approvals.Approves(pkg, version, sha)
 }
 
 // isDisallowedBaseline reports whether pkg@version may not serve as a
@@ -419,8 +428,14 @@ func (s *Server) isDisallowedBaseline(p, v, h string) bool {
 	if rec, err := s.cfg.Store.GetDecision(p, v); err == nil && rec != nil {
 		if rec.State == model.TrustRevoked || rec.State == model.TrustWarned {
 			// WARNED versions are never allowed to act as a trusted baseline
-			// unless explicitly approved via SHA-512 override.
-			if rec.State == model.TrustWarned && s.approvesBaseline(p, v, rec.SHA512) {
+			// unless explicitly approved for these exact bytes via SHA-512 override.
+			targetSHA := strings.ToLower(strings.TrimSpace(h))
+			if targetSHA == "" {
+				targetSHA = strings.ToLower(strings.TrimSpace(rec.SHA512))
+			}
+			if rec.State == model.TrustWarned &&
+				(rec.SHA512 == "" || strings.EqualFold(strings.TrimSpace(rec.SHA512), targetSHA)) &&
+				s.approvesBaseline(p, v, targetSHA) {
 				return false
 			}
 			return true
@@ -514,36 +529,64 @@ func (s *Server) loadTrustedCachedFingerprint(pkg, version string, publishedAt t
 	if err != nil || rec == nil || !rec.State.IsTrustedBaseline() {
 		return nil, "", false
 	}
+	prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, version)
+	if err != nil || prevSHA == "" {
+		return nil, "", false
+	}
+	prevFP, err := s.cfg.Store.GetFingerprint(prevSHA)
+	if err != nil {
+		return nil, "", false
+	}
+	return s.trustedBaselineCandidate(pkg, version, prevSHA, *rec, prevFP, publishedAt)
+}
+
+// trustedBaselineCandidate enforces the shared baseline-eligibility checks for
+// both the primary predecessor walk and the stored-baseline fallback: trust
+// state, malware absence, exact SHA-512 consistency between index/decision/
+// fingerprint, standing approval validity, disallow/blocklist checks, analyzer
+// compatibility, fail-closed manifest identity, and admission-rule reverification.
+func (s *Server) trustedBaselineCandidate(pkg, version, expectedSHA512 string, rec model.DecisionRecord, fp *model.Fingerprint, publishedAt time.Time) (*model.Fingerprint, string, bool) {
+	if fp == nil || !rec.State.IsTrustedBaseline() || rec.HasMalwareAdvisory() {
+		return nil, "", false
+	}
+	expectedSHA := strings.ToLower(strings.TrimSpace(expectedSHA512))
+	fpSHA := strings.ToLower(strings.TrimSpace(fp.SHA512))
+	if expectedSHA == "" {
+		expectedSHA = fpSHA
+	}
+	if expectedSHA == "" || fpSHA == "" || fpSHA != expectedSHA {
+		return nil, "", false
+	}
+	recSHA := strings.ToLower(strings.TrimSpace(rec.SHA512))
+	if recSHA != "" && recSHA != expectedSHA {
+		return nil, "", false
+	}
 	src := "cached_admitted"
 	if rec.State == model.TrustApproved {
-		// Re-check that approval has not expired or been revoked.
-		if !s.approvesBaseline(pkg, version, rec.SHA512) {
+		// Re-check that approval for these exact bytes has not expired or been revoked.
+		if !s.approvesBaseline(pkg, version, expectedSHA) {
 			return nil, "", false
 		}
 		src = "cached_approved"
 	} else if rec.BaselineSource == "lockfile_seed" {
 		src = "lockfile_seed"
 	}
-	prevSHA, err := s.cfg.Store.GetVersionSHA512(pkg, version)
-	if err != nil || prevSHA == "" {
+	if s.isDisallowedBaseline(pkg, version, expectedSHA) {
 		return nil, "", false
 	}
-	if rec.SHA512 != "" && rec.SHA512 != prevSHA {
+	if !s.fingerprintUsable(fp) {
 		return nil, "", false
 	}
-	prevFP, err := s.cfg.Store.GetFingerprint(prevSHA)
-	if err != nil || !s.fingerprintUsable(prevFP) {
+	if s.cfg.FailMode == FailClosed && validateManifestIdentityFields(pkg, version, fp.HasManifest, fp.ManifestName, fp.ManifestVersion) != nil {
 		return nil, "", false
 	}
-	if s.cfg.FailMode == FailClosed && validateManifestIdentityFields(pkg, version, prevFP.HasManifest, prevFP.ManifestName, prevFP.ManifestVersion) != nil {
-		return nil, "", false
-	}
-	cp := withPublishTime(*prevFP, publishedAt)
-	if s.needsReverification(*rec, &cp) {
+	cp := withPublishTime(*fp, publishedAt)
+	if s.needsReverification(rec, &cp) {
 		return nil, "", false
 	}
 	cp.Package = pkg
 	cp.Version = version
+	cp.SHA512 = expectedSHA
 	return &cp, src, true
 }
 

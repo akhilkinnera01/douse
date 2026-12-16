@@ -84,6 +84,30 @@ type RunCoverage struct {
 	PolicyDigest string `json:"policy_digest,omitempty"`
 }
 
+// HasRefusedInstalledArtifacts reports whether the post-run tree audit found
+// at least one npm-fulfilled artifact that Douse refuses under this run's
+// settings (blocklist, malware advisory, revocation, or current-policy
+// quarantine).
+func (c RunCoverage) HasRefusedInstalledArtifacts() bool {
+	return c.NPMFulfilledVerdictRefused > 0
+}
+
+// HasIncompleteCoverage reports whether installed-tree coverage could not be
+// verified (unreadable or missing node_modules/.package-lock.json), whether any
+// installed artifact from Douse's upstream registry lacked a current Douse
+// verdict (refused, stale, never judged, or unattributed), or whether proxy
+// artifact tracking was truncated.
+func (c RunCoverage) HasIncompleteCoverage() bool {
+	if c.InstalledTreeSource != "node_modules/.package-lock.json" {
+		return true
+	}
+	return c.TrackingTruncated ||
+		c.InstalledUnattributed > 0 ||
+		c.NPMFulfilledVerdictRefused > 0 ||
+		c.NPMFulfilledVerdictStale > 0 ||
+		c.NPMFulfilledVerdictNone > 0
+}
+
 // RecordedVerdictSample names an npm-fulfilled artifact whose verdict on
 // record is refused, stale or missing, and why.
 type RecordedVerdictSample struct {
@@ -246,6 +270,7 @@ func auditRunCoverage(plan npmRunPlan, proxyURL string, srv *proxy.Server, summa
 	}
 	root, err := os.OpenRoot(lockRoot)
 	if err != nil {
+		cov.InstalledTreeSource = "unreadable"
 		return cov
 	}
 	defer root.Close()

@@ -202,6 +202,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
+	_ = fs.Bool("audit-only", false, "downgrade capability-delta quarantines to warnings without altering detection rules (blocklist and OSV malware advisories still quarantine)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	_ = fs.String("policy-ref", "", policyRefFlagUsage)
 	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
@@ -366,6 +367,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
+	_ = fs.Bool("audit-only", false, "downgrade capability-delta quarantines to warnings without altering detection rules (blocklist and OSV malware advisories still quarantine)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	_ = fs.String("policy-ref", "", policyRefFlagUsage)
 	_ = fs.String("policy-sha256", "", policySHA256FlagUsage)
@@ -374,7 +376,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open installs and records the lookup as unavailable, closed answers 503")
 	requireTimestamps := fs.Bool("require-publish-timestamps", true, "require registry publish timestamps for aged cold-cache continuity anchors and new dependencies (set false for private registries without time map)")
 	ignoreScripts := fs.Bool("ignore-scripts", true, "inject NPM_CONFIG_IGNORE_SCRIPTS=true into wrapped command")
-	failOnQuarantine := fs.Bool("fail-on-quarantine", true, "exit 1 if Douse quarantined any package during the run even when the wrapped command exited 0 (set false to explicitly accept an incomplete install)")
+	failOnQuarantine := fs.Bool("fail-on-quarantine", true, "exit 1 if Douse quarantined any package during the run or found refused artifacts in node_modules even when the wrapped command exited 0 (set false to explicitly accept an incomplete install)")
+	requireFullCoverage := fs.Bool("require-full-coverage", false, "exit 1 if post-run tree coverage finds any public installed artifact without a current Douse verdict (refused, stale, never judged, unattributed, or tracking truncated)")
 	maxCacheMB := fs.Int64("max-cache-mb", 1024, "CAS tarball disk quota in MiB (<=0 disables)")
 	maxAuditMB := fs.Int64("max-audit-mb", 10, "audit.jsonl rotation threshold in MiB (<=0 disables)")
 	auditWebhook := fs.String("audit-webhook", "", "optional external HTTP/HTTPS webhook URL for hash-chained audit events")
@@ -478,9 +481,12 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	defer func() { _ = npmCache.Remove() }()
 	runEnv := setNPMConfigEnvVar(callerEnv, "NPM_CONFIG_CACHE", npmCache.Path())
+	if *ignoreScripts {
+		runEnv = setNPMConfigEnvVar(runEnv, "NPM_CONFIG_IGNORE_SCRIPTS", "true")
+	}
 
 	probeStart := time.Now()
-	runPlan, err := validateEffectiveNPMRunConfig(sigCtx, *upstream, cmdArgs, runEnv)
+	runPlan, err := validateEffectiveNPMRunConfigOpts(sigCtx, *upstream, cmdArgs, runEnv, *ignoreScripts)
 	probeDur := time.Since(probeStart)
 	if err != nil {
 		return rejectConfig(err)
@@ -593,9 +599,6 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	cmd.Stdout = stdout
 	cmd.Stderr = safeStderr
 	env := setNPMConfigEnvVar(runEnv, "NPM_CONFIG_REGISTRY", proxyURL)
-	if *ignoreScripts {
-		env = setNPMConfigEnvVar(env, "NPM_CONFIG_IGNORE_SCRIPTS", "true")
-	}
 	if runPlan.isNPM && !hasEnvVarCaseInsensitive(callerEnv, "NPM_CONFIG_UPDATE_NOTIFIER") {
 		// Suppress npm's background update-notifier fetch (GET /npm) inside the
 		// ephemeral wrapper unless explicitly configured; otherwise npm can exit
@@ -653,24 +656,26 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	resources := captureRunResources(cmd)
 
-	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, *failOnQuarantine)
+	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, coverage, *failOnQuarantine, *requireFullCoverage)
 	summaryCtx := runSummaryContext{
-		NPMCommand:       runPlan.isNPM,
-		Profile:          string(engine.Profile()),
-		FlowDiff:         string(engine.FlowDiffMode()),
-		OSVEnabled:       *enableOSV,
-		FailMode:         string(effectiveFailMode),
-		OSVFailMode:      string(effectiveOSVFailMode),
-		FailOnQuarantine: *failOnQuarantine,
-		ChildExitCode:    childCode,
-		ExitCode:         finalCode,
-		ProxyErr:         proxyErr,
-		LockfileErr:      lockErr,
-		LockRoot:         runPlan.lockRoot,
-		Coverage:         coverage,
-		Timing:           timing,
-		Resources:        resources,
-		Policy:           engine.Source(),
+		NPMCommand:          runPlan.isNPM,
+		Profile:             string(engine.Profile()),
+		AuditOnly:           engine.AuditOnly(),
+		FlowDiff:            string(engine.FlowDiffMode()),
+		OSVEnabled:          *enableOSV,
+		FailMode:            string(effectiveFailMode),
+		OSVFailMode:         string(effectiveOSVFailMode),
+		FailOnQuarantine:    *failOnQuarantine,
+		RequireFullCoverage: *requireFullCoverage,
+		ChildExitCode:       childCode,
+		ExitCode:            finalCode,
+		ProxyErr:            proxyErr,
+		LockfileErr:         lockErr,
+		LockRoot:            runPlan.lockRoot,
+		Coverage:            coverage,
+		Timing:              timing,
+		Resources:           resources,
+		Policy:              engine.Source(),
 	}
 	if jsonLogs {
 		logRunSummaryJSON(logger, summary, summaryCtx, cmdErr)
@@ -680,7 +685,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	return finalErr
 }
 
-func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, failOnQuarantine bool) (childCode int, finalCode int, finalErr error) {
+func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, coverage RunCoverage, failOnQuarantine, requireFullCoverage bool) (childCode int, finalCode int, finalErr error) {
 	if cmdErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(cmdErr, &exitErr) {
@@ -689,7 +694,10 @@ func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, f
 		}
 		return -1, 2, cmdErr
 	}
-	if failOnQuarantine && summary.HasUnresolvedQuarantines() {
+	if failOnQuarantine && (summary.HasUnresolvedQuarantines() || coverage.HasRefusedInstalledArtifacts()) {
+		return 0, 1, exitCodeError{code: 1}
+	}
+	if requireFullCoverage && coverage.HasIncompleteCoverage() {
 		return 0, 1, exitCodeError{code: 1}
 	}
 	if summary.HasUnresolvedRefusals() {
@@ -705,21 +713,23 @@ func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, f
 }
 
 type runSummaryContext struct {
-	NPMCommand       bool // the wrapped command is npm or npx
-	Profile          string
-	FlowDiff         string
-	OSVEnabled       bool
-	FailMode         string
-	OSVFailMode      string
-	FailOnQuarantine bool
-	ChildExitCode    int
-	ExitCode         int
-	ProxyErr         error
-	LockfileErr      error
-	LockRoot         string
-	Coverage         RunCoverage
-	Timing           RunTiming
-	Resources        RunResources
+	NPMCommand          bool // the wrapped command is npm or npx
+	Profile             string
+	AuditOnly           bool
+	FlowDiff            string
+	OSVEnabled          bool
+	FailMode            string
+	OSVFailMode         string
+	FailOnQuarantine    bool
+	RequireFullCoverage bool
+	ChildExitCode       int
+	ExitCode            int
+	ProxyErr            error
+	LockfileErr         error
+	LockRoot            string
+	Coverage            RunCoverage
+	Timing              RunTiming
+	Resources           RunResources
 	// Policy is the policy file the run enforced, or nil when it enforced
 	// a profile alone.
 	Policy *policy.Source
@@ -769,6 +779,12 @@ func logRunSummaryJSON(logger *slog.Logger, summary proxy.RunSummary, ctx runSum
 	if ctx.Policy != nil {
 		attrs = append(attrs, slog.Any("policy", ctx.Policy))
 	}
+	if ctx.AuditOnly {
+		attrs = append(attrs, slog.Bool("audit_only", true))
+	}
+	if ctx.RequireFullCoverage {
+		attrs = append(attrs, slog.Bool("require_full_coverage", true))
+	}
 	if cmdErr != nil {
 		attrs = append(attrs, slog.String("child_error", cmdErr.Error()))
 	}
@@ -798,9 +814,39 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 			osvState = "on"
 		}
 	}
-	fmt.Fprintf(w, "[douse] %s | profile=%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
-		version, ctx.Profile, ctx.FlowDiff, osvState, ctx.FailMode)
+	auditLabel := ""
+	if ctx.AuditOnly && ctx.Profile != string(policy.ProfileAuditOnly) {
+		auditLabel = " | audit-only=on"
+	}
+	fmt.Fprintf(w, "[douse] %s | profile=%s%s | flow-diff=%s | osv=%s | fail-mode=%s\n",
+		version, ctx.Profile, auditLabel, ctx.FlowDiff, osvState, ctx.FailMode)
 	printRunCoverageLine(w, ctx.Coverage)
+
+	printCoverageExitNotice := func() {
+		if cmdErr != nil {
+			return
+		}
+		refusedExit := ctx.FailOnQuarantine && ctx.Coverage.HasRefusedInstalledArtifacts()
+		fullCovExit := ctx.RequireFullCoverage && ctx.Coverage.HasIncompleteCoverage()
+		if !hasQuarantines && ctx.Coverage.HasRefusedInstalledArtifacts() {
+			if refusedExit {
+				fmt.Fprintf(w, "[douse] Exiting 1 because the installed tree contains %d artifact(s) that Douse refuses on record. Remove node_modules and reinstall through Douse (or pass --fail-on-quarantine=false to ignore).\n", ctx.Coverage.NPMFulfilledVerdictRefused)
+				return
+			}
+			if !fullCovExit {
+				fmt.Fprintln(w, "[douse] Not failing on refused installed artifact(s) because --fail-on-quarantine=false was explicitly set.")
+				return
+			}
+			fmt.Fprintln(w, "[douse] Not failing on refused installed artifact(s) via --fail-on-quarantine=false; --require-full-coverage still fails this run.")
+		}
+		if fullCovExit && !(hasQuarantines && ctx.FailOnQuarantine) {
+			if ctx.Coverage.InstalledTreeSource != "node_modules/.package-lock.json" {
+				fmt.Fprintf(w, "[douse] Exiting 1 because --require-full-coverage is set and installed tree coverage could not be verified (source=%s).\n", ctx.Coverage.InstalledTreeSource)
+			} else {
+				fmt.Fprintln(w, "[douse] Exiting 1 because --require-full-coverage is set and not all public installed artifacts have a current Douse verdict.")
+			}
+		}
+	}
 
 	if summary.TarballDecisions == 0 && !hasRefusals && !hasQuarantines && ctx.ProxyErr == nil && ctx.LockfileErr == nil {
 		switch {
@@ -815,6 +861,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		default:
 			fmt.Fprintln(w, "[douse] No package tarballs were downloaded through Douse on this run (metadata requests only; package-manager cache may have satisfied archives).")
 		}
+		printCoverageExitNotice()
 		return
 	}
 
@@ -858,13 +905,14 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		if cmdErr == nil {
 			if ctx.FailOnQuarantine {
 				fmt.Fprintln(w, "  Exiting 1 because Douse blocked package(s) during this install. Pass --fail-on-quarantine=false to intentionally accept an incomplete install.")
-			} else if !hasRefusals && ctx.ProxyErr == nil && ctx.LockfileErr == nil {
+			} else if ctx.ExitCode == 0 {
 				fmt.Fprintln(w, "  Allowing exit 0 because --fail-on-quarantine=false was explicitly set.")
 			} else {
-				fmt.Fprintln(w, "  Not failing on quarantined package(s) because --fail-on-quarantine=false was set; unresolved inspection, proxy, or lockfile errors still fail this run.")
+				fmt.Fprintln(w, "  Not failing on quarantined package(s) because --fail-on-quarantine=false was set; other coverage, inspection, proxy, or lockfile errors still fail this run.")
 			}
 		}
 	}
+	printCoverageExitNotice()
 
 	if hasRefusals {
 		if cmdErr == nil {
@@ -1166,6 +1214,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
+	_ = fs.Bool("audit-only", false, "downgrade capability-delta quarantines to warnings without altering detection rules (blocklist and OSV malware advisories still quarantine)")
 	policyPath := fs.String("policy", "", "optional JSON policy file path")
 	_ = fs.Bool("allow-young-platform-binary", false, "allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in balanced mode")
 	jsonOut := fs.Bool("json", false, "output JSON")
@@ -1525,8 +1574,10 @@ type policySettings struct {
 	// explicitProfile is set when --profile was given: it then replaces the
 	// policy file's profile.
 	explicitProfile bool
-	policyData      []byte
-	policySource    *policy.Source
+	// auditOnly is --audit-only, when it was given on the CLI.
+	auditOnly    *bool
+	policyData   []byte
+	policySource *policy.Source
 	// allowYoungBin is --allow-young-platform-binary, when it was given.
 	allowYoungBin *bool
 }
@@ -1538,6 +1589,9 @@ func readPolicySettings(fs *flag.FlagSet, profileName, policyPath string) (polic
 			switch f.Name {
 			case "profile":
 				s.explicitProfile = true
+			case "audit-only":
+				audit := strings.EqualFold(f.Value.String(), "true")
+				s.auditOnly = &audit
 			case "allow-young-platform-binary":
 				allow := strings.EqualFold(f.Value.String(), "true")
 				s.allowYoungBin = &allow
@@ -1575,17 +1629,34 @@ func newPolicyEngine(s policySettings, osvClient *osv.Client) (*policy.Engine, e
 		if s.explicitProfile {
 			// Explicit CLI --profile takes precedence over the policy file's default profile
 			// while preserving blocklists, deny_capabilities, and slopsquat settings.
+			// When --profile audit-only overlays a strict policy file, preserve ProfileStrict
+			// and all configured detection switches while enabling AuditOnly so audit-only
+			// reports identically to strict enforcement (#166).
 			profOpts, err := policy.OptionsForProfile(policy.Profile(s.profile))
 			if err != nil {
 				return nil, err
 			}
-			opts.Profile = profOpts.Profile
-			opts.AuditOnly = profOpts.AuditOnly
-			opts.QuarantineOnAnyAddedCapability = profOpts.QuarantineOnAnyAddedCapability
-			opts.QuarantineBrandNewWithAnyCap = profOpts.QuarantineBrandNewWithAnyCap
-			opts.QuarantinePlatformBinaryRecompile = profOpts.QuarantinePlatformBinaryRecompile
+			if profOpts.Profile == policy.ProfileAuditOnly {
+				opts.AuditOnly = true
+				if opts.Profile != policy.ProfileStrict {
+					opts.Profile = policy.ProfileAuditOnly
+				}
+			} else {
+				opts.Profile = profOpts.Profile
+				opts.AuditOnly = profOpts.AuditOnly
+				opts.QuarantineOnAnyAddedCapability = profOpts.QuarantineOnAnyAddedCapability
+				opts.QuarantineBrandNewWithAnyCap = profOpts.QuarantineBrandNewWithAnyCap
+				opts.QuarantinePlatformBinaryRecompile = profOpts.QuarantinePlatformBinaryRecompile
+			}
 		}
 		opts.OSVClient = osvClient
+	}
+	if s.auditOnly != nil {
+		cliAuditOnlyProfile := s.explicitProfile && strings.EqualFold(strings.TrimSpace(s.profile), string(policy.ProfileAuditOnly))
+		if (opts.Profile == policy.ProfileAuditOnly || cliAuditOnlyProfile) && !*s.auditOnly {
+			return nil, fmt.Errorf("policy: profile %q conflicts with --audit-only=false", policy.ProfileAuditOnly)
+		}
+		opts.AuditOnly = *s.auditOnly
 	}
 	if s.allowYoungBin != nil {
 		opts.AllowYoungPlatformBinaryRecompile = *s.allowYoungBin

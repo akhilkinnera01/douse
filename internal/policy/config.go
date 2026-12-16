@@ -22,6 +22,7 @@ const (
 // PolicyFile is the declarative JSON policy schema loaded via --policy.
 type PolicyFile struct {
 	Profile                           Profile  `json:"profile,omitempty"`
+	AuditOnly                         *bool    `json:"audit_only,omitempty"`
 	BlockedPackages                   []string `json:"blocked_packages,omitempty"`
 	DenyCapabilities                  []string `json:"deny_capabilities,omitempty"`
 	QuarantineOnAnyAddedCapability    *bool    `json:"quarantine_on_any_added_capability,omitempty"`
@@ -91,6 +92,8 @@ func ParsePolicyFile(data []byte, name string, base Options) (Options, error) {
 			}
 			pf.Profile = Profile(s)
 			return nil
+		case "audit_only":
+			return dec.BoolPtr(&pf.AuditOnly)
 		case "blocked_packages":
 			return dec.StringSlice(&pf.BlockedPackages)
 		case "deny_capabilities":
@@ -135,6 +138,12 @@ func ParsePolicyFile(data []byte, name string, base Options) (Options, error) {
 		profOpts.OSVClient = base.OSVClient
 		profOpts.Now = base.Now
 		opts = profOpts
+	}
+	if pf.AuditOnly != nil {
+		if opts.Profile == ProfileAuditOnly && !*pf.AuditOnly {
+			return Options{}, fmt.Errorf("policy: %s: profile %q conflicts with audit_only=false", name, ProfileAuditOnly)
+		}
+		opts.AuditOnly = *pf.AuditOnly
 	}
 
 	if len(pf.BlockedPackages) > 0 {
