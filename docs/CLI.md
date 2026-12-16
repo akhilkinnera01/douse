@@ -467,7 +467,9 @@ douse doctor [flags]
 
 ### `douse seed`
 
-Seeds trusted baseline records into the local store from a reviewed `package-lock.json` (v1/v2/v3). Useful when onboarding an existing repository or using private registries without publish timestamps.
+Records eligible entries from a reviewed `package-lock.json` (v1/v2/v3) in the local store as trusted baselines for later upgrades. For example, if you seed `pkg@1.0.0`, Douse can compare `pkg@1.1.0` against it when the `1.0.0` tarball matches the recorded SHA-512 digest.
+
+**Seeding is not approval.** Douse still evaluates `pkg@1.0.0` itself and can block the first install. Seeding does not clear existing quarantines.
 
 ```bash
 douse seed --lockfile package-lock.json [--data-dir ~/.douse] [--json]
