@@ -2097,8 +2097,8 @@ func TestWarmCacheManifestIdentityParity(t *testing.T) {
 		{"/pkg-a/-/pkg-a-2.0.0.tgz", "manifest identity check failed"},
 	} {
 		stCode, body := doAuthGet(t, coldTS.URL+tc.path, "")
-		if stCode != http.StatusBadGateway || !strings.Contains(string(body), tc.want) {
-			t.Fatalf("cold %s: status=%d body=%s, want 502 %q", tc.path, stCode, body, tc.want)
+		if stCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), tc.want) {
+			t.Fatalf("cold %s: status=%d body=%s, want 422 %q", tc.path, stCode, body, tc.want)
 		}
 	}
 
@@ -2124,15 +2124,15 @@ func TestWarmCacheManifestIdentityParity(t *testing.T) {
 	if warmSrv.Metrics().CacheHits != 1 {
 		t.Fatalf("expected CacheHits=1 for warm pkg-a@1.0.0, got %d", warmSrv.Metrics().CacheHits)
 	}
-	// Warm hits for mismatched identities sharing pkg-a@1.0.0's SHA-512 must fail 502.
+	// Warm hits for mismatched identities sharing pkg-a@1.0.0's SHA-512 must fail 422.
 	for _, path := range []string{"/pkg-b/-/pkg-b-1.0.0.tgz", "/pkg-a/-/pkg-a-2.0.0.tgz"} {
 		stCode, body := doAuthGet(t, warmTS.URL+path, "")
-		if stCode != http.StatusBadGateway || !strings.Contains(string(body), "manifest identity check failed") {
-			t.Fatalf("warm %s: status=%d body=%s, want 502 manifest identity check failed", path, stCode, body)
+		if stCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), "manifest identity check failed") {
+			t.Fatalf("warm %s: status=%d body=%s, want 422 manifest identity check failed", path, stCode, body)
 		}
 	}
 
-	// 3. Manifestless tarball cached under FailOpen must fail 502 when requested under FailClosed.
+	// 3. Manifestless tarball cached under FailOpen must fail 422 when requested under FailClosed.
 	sharedStore, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -2154,11 +2154,11 @@ func TestWarmCacheManifestIdentityParity(t *testing.T) {
 	}
 	closedTS := httptest.NewServer(closedSrv)
 	defer closedTS.Close()
-	if stCode, body := doAuthGet(t, closedTS.URL+"/no-manifest/-/no-manifest-1.0.0.tgz", ""); stCode != http.StatusBadGateway || !strings.Contains(string(body), "missing required package.json") {
-		t.Fatalf("FailClosed warm hit on FailOpen-cached manifestless tarball: status=%d body=%s, want 502 missing package.json", stCode, body)
+	if stCode, body := doAuthGet(t, closedTS.URL+"/no-manifest/-/no-manifest-1.0.0.tgz", ""); stCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), "missing required package.json") {
+		t.Fatalf("FailClosed warm hit on FailOpen-cached manifestless tarball: status=%d body=%s, want 422 missing package.json", stCode, body)
 	}
 
-	// 4. Legacy AnalyzerVersion=16 entry without manifest fields is invalidated and fails 502.
+	// 4. Legacy AnalyzerVersion entry without manifest fields is invalidated and fails 422.
 	legacyStore, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -2181,7 +2181,7 @@ func TestWarmCacheManifestIdentityParity(t *testing.T) {
 	}
 	legacyTS := httptest.NewServer(legacySrv)
 	defer legacyTS.Close()
-	if stCode, body := doAuthGet(t, legacyTS.URL+"/pkg-b/-/pkg-b-1.0.0.tgz", ""); stCode != http.StatusBadGateway || !strings.Contains(string(body), "manifest identity check failed") {
-		t.Fatalf("legacy AnalyzerVersion mismatched pkg-b: status=%d body=%s, want 502 manifest identity check failed", stCode, body)
+	if stCode, body := doAuthGet(t, legacyTS.URL+"/pkg-b/-/pkg-b-1.0.0.tgz", ""); stCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), "manifest identity check failed") {
+		t.Fatalf("legacy AnalyzerVersion mismatched pkg-b: status=%d body=%s, want 422 manifest identity check failed", stCode, body)
 	}
 }

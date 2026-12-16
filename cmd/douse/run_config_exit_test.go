@@ -89,4 +89,18 @@ func TestCLIRunExitsTwoOnConfigurationErrors(t *testing.T) {
 			t.Fatalf("no run_config_rejected event in stderr:\n%s", errBuf.String())
 		}
 	})
+
+	t.Run("typo_command_exits_two_immediately_without_hanging", func(t *testing.T) {
+		for i := 0; i < 20; i++ {
+			var out, errBuf bytes.Buffer
+			err := run([]string{"run", "--osv=false", "--data-dir", t.TempDir(), "--", "douse-definitely-missing-cmd-xyz", "ci"}, &out, &errBuf)
+			var ec exitCodeError
+			if !asExitCode(err, &ec) || ec.code != 2 {
+				t.Fatalf("iter %d: got err=%v, want exit 2\nstderr:\n%s", i, err, errBuf.String())
+			}
+			if !strings.Contains(ec.msg+errBuf.String(), "douse-definitely-missing-cmd-xyz") {
+				t.Fatalf("iter %d: error %q does not mention missing command", i, ec.msg)
+			}
+		}
+	})
 }

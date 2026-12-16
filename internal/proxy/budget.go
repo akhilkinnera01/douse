@@ -295,7 +295,7 @@ func (s *Server) reserveInspectionStaged(ctx context.Context, pkg, version, dige
 	if scanWeight > s.memBudget.limit {
 		err := fmt.Errorf("%w: archive scan requires %d estimated bytes, archive budget %d (raise --max-inflight-mb to at least %d)", tarball.ErrLimitExceeded, scanWeight, s.memBudget.limit, s.minInFlightHintMB(scanWeight))
 		s.rememberLimit(digest, err)
-		return nil, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}
+		return nil, &httpStatusError{code: http.StatusUnprocessableEntity, msg: err.Error()}
 	}
 	release, err := s.memBudget.Acquire(ctx, scanWeight)
 	if err != nil {
@@ -310,7 +310,7 @@ func (s *Server) reserveInspectionStaged(ctx context.Context, pkg, version, dige
 	if err != nil {
 		s.rememberLimit(digest, err)
 		return nil, &httpStatusError{
-			code: http.StatusBadGateway,
+			code: inspectionFailureStatus(err),
 			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, version, err),
 		}
 	}
@@ -318,13 +318,26 @@ func (s *Server) reserveInspectionStaged(ctx context.Context, pkg, version, dige
 	if weight > s.memBudget.limit {
 		err := fmt.Errorf("%w: inspection requires %d estimated bytes, archive budget %d (raise --max-inflight-mb to at least %d)", tarball.ErrLimitExceeded, weight, s.memBudget.limit, s.minInFlightHintMB(weight))
 		s.rememberLimit(digest, err)
-		return nil, &httpStatusError{code: http.StatusBadGateway, msg: err.Error()}
+		return nil, &httpStatusError{code: http.StatusUnprocessableEntity, msg: err.Error()}
 	}
 	release, err = s.memBudget.Acquire(ctx, weight)
 	if err != nil {
 		return nil, saturated(err)
 	}
 	return release, nil
+}
+
+// inspectionFailureStatus returns 422 for deterministic archive, manifest, or
+// analysis-limit refusals (so npm fails fast instead of retrying for ~70s), and
+// 502 for local filesystem I/O errors (such as reading a spilled temp file) that
+// may succeed on retry.
+func inspectionFailureStatus(err error) int {
+	var pe *os.PathError
+	var se *os.SyscallError
+	if errors.As(err, &pe) || errors.As(err, &se) {
+		return http.StatusBadGateway
+	}
+	return http.StatusUnprocessableEntity
 }
 
 // Remember only deterministic analysis limits for verified content. Each
@@ -357,7 +370,7 @@ func (s *Server) inspectionRefusal(integrity string) error {
 	s.refusalMu.Lock()
 	defer s.refusalMu.Unlock()
 	if time.Now().Before(s.refusedUntil[digest]) {
-		return &httpStatusError{code: http.StatusBadGateway, msg: "archive exceeds inspection limits (cached refusal)"}
+		return &httpStatusError{code: http.StatusUnprocessableEntity, msg: "archive exceeds inspection limits (cached refusal)"}
 	}
 	delete(s.refusedUntil, digest)
 	return nil

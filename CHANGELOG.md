@@ -4,6 +4,17 @@ All notable changes to `douse` (formerly `capgate`) are documented in this file.
 
 ## [Unreleased]
 
+### Security
+- **Tarball parser parity with `node-tar` (`internal/tarball`):** Accept a `git archive` PAX global header (`TypeXGlobalHeader`) **only** when it is the very first 512-byte tar block and carries exclusively a 40- or 64-character lowercase hex `comment` (unblocking GitHub-archived npm packages like `busboy@1.6.0` and `streamsearch@1.1.0` without opening `node-tar` global-`size` or `x`-before-`g` smuggling). Also reject PAX records containing `\n`, non-directory entries with a trailing `/`, and regular files with a non-empty link target.
+- **Sanitized terminal evidence output (`douse explain`):** Escape control characters and ANSI escape sequences in printed forensic evidence lines.
+
+### Fixed & Changed
+- **`douse run` startup/shutdown race & missing commands:** Synchronized `Server.StartListener` and `Server.Shutdown` so fast-failing child commands can never hang waiting for proxy shutdown, and pre-checked `exec.LookPath` so typo'd/missing commands fail fast with exit `2`.
+- **`douse lockdiff` parity on Douse-written `package-lock.json`:** Treat omitted `resolved` entries as the configured default registry URL on npm lockfiles (matching pnpm behavior and `douse run`'s lockfile normalization), eliminating false `integrity-mutation` failures while preserving hash and external-URL mutation checks.
+- **Exempt RFC 5987 percent-escape hex decoders (`AnalyzerVersion = 24`):** Narrowly exempt `%`-guarded `parseInt(str[i+1]+str[i+2], 16)` / `slice` / `substr` calls in `String.fromCharCode` (fixing the `content-disposition@1.1.0` false positive in Express 5) while keeping unguarded hex loops, cipher transforms, and `.map`/`.reduce` decoders flagged.
+- **Fail-fast HTTP `422` on deterministic inspection refusals:** Return HTTP `422 Unprocessable Entity` (non-retryable by npm) instead of `502` for deterministic archive, manifest-identity, limit, and dependency-cap refusals, ending ~70s npm retry loops while keeping `502`/`503` for transient upstream, OSV, disk-I/O, and saturation errors.
+- **`file:line` evidence in `douse explain` for quarantined packages:** Persist bounded forensic `evidence` lines (`omitempty`, hash-chain compatible) on quarantined and warned audit events so `douse explain` displays source locations even though quarantined artifacts stay out of CAS fingerprints.
+
 ---
 
 ## [v1.2.1] - 2026-12-15

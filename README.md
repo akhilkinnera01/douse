@@ -105,7 +105,7 @@ douse replay                                   # run the built-in offline incide
 | Verify audit hash chain & proxy routing | `douse audit --verify` / `douse doctor` |
 | Run a persistent local or CI registry proxy | `douse start` |
 
-CI verifies `npm` 11 on Node 24 (`douse run` also routes `npx` and `pnpm`; Yarn 2+ and Bun use `douse start`). See [docs/PACKAGE_MANAGERS.md](docs/PACKAGE_MANAGERS.md) and [docs/CLI.md](docs/CLI.md).
+CI verifies `npm` 11 on Node 24 (`douse run` also routes `npx` and `pnpm`, and sets `NPM_CONFIG_REGISTRY` for Yarn 1 and Bun; Yarn 2+ requires `douse start`, and Yarn 1 / Bun lockfiles record the proxy URL under `douse run`). See [docs/PACKAGE_MANAGERS.md](docs/PACKAGE_MANAGERS.md) and [docs/CLI.md](docs/CLI.md).
 
 ## How it works
 

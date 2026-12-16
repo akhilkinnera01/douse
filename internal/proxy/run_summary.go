@@ -69,8 +69,8 @@ type RunEvent struct {
 }
 
 // RunRefusal records an unresolved non-policy inspection refusal (such as HTTP
-// 502/503 budget, integrity, delivery, or upstream failures) observed during a
-// wrapped run.
+// 422 deterministic archive/limit refusals or HTTP 502/503 budget, integrity,
+// delivery, or upstream failures) observed during a wrapped run.
 type RunRefusal struct {
 	Registry    string `json:"registry,omitempty"`
 	Package     string `json:"package"`

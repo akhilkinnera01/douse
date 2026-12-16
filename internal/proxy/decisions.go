@@ -629,6 +629,17 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 	if flowBaseline != "partial" && flowBaseline != "unavailable" {
 		flowBaseline = ""
 	}
+	var auditEvidence []string
+	if (decision.Decision == model.DecisionQuarantine || decision.Decision == model.DecisionAllowWarn) && len(decision.ForensicLines) > 0 {
+		auditEvidence = make([]string, 0, len(decision.ForensicLines))
+		for _, line := range decision.ForensicLines {
+			if strings.HasPrefix(line, "douse approve ") ||
+				strings.HasPrefix(line, "SHA-512 approvals do not override ") {
+				continue
+			}
+			auditEvidence = append(auditEvidence, line)
+		}
+	}
 	return s.appendVerdictAudit(model.AuditEvent{
 		FlowBaseline:              flowBaseline,
 		Timestamp:                 time.Now().UTC(),
@@ -657,6 +668,7 @@ func (s *Server) recordAudit(decision model.PolicyDecision, prevFP *model.Finger
 		LatencyMs:                 decision.Delta.LatencyMs,
 		CacheHit:                  cacheHit,
 		FlowFindings:              decision.Delta.FlowAuditStrings(),
+		Evidence:                  auditEvidence,
 	})
 }
 

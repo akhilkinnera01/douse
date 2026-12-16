@@ -44,6 +44,7 @@ type synthPkg struct {
 type statusCounts struct {
 	HTTP200         int64 `json:"http_200"`
 	HTTP403         int64 `json:"http_403"`
+	HTTP422         int64 `json:"http_422"`
 	HTTP502         int64 `json:"http_502"`
 	HTTP503         int64 `json:"http_503"`
 	HTTPOther       int64 `json:"http_other"`
@@ -75,6 +76,8 @@ func (sc *statusCounts) recordHTTP(code int) {
 		atomic.AddInt64(&sc.HTTP200, 1)
 	case http.StatusForbidden:
 		atomic.AddInt64(&sc.HTTP403, 1)
+	case http.StatusUnprocessableEntity:
+		atomic.AddInt64(&sc.HTTP422, 1)
 	case http.StatusBadGateway:
 		atomic.AddInt64(&sc.HTTP502, 1)
 	case http.StatusServiceUnavailable:
@@ -286,7 +289,7 @@ type saturationRow struct {
 	VmHWMMiB        float64      `json:"isolated_process_vm_hwm_mib"`
 }
 
-func runSaturationWorker(t *testing.T, label string, budgetMB int64, expect502 bool) saturationRow {
+func runSaturationWorker(t *testing.T, label string, budgetMB int64, expect422 bool) saturationRow {
 	debug.SetMemoryLimit(384 << 20)
 	const nLarge = 16
 	largePkgs := make([]synthPkg, nLarge)
@@ -394,12 +397,12 @@ func runSaturationWorker(t *testing.T, label string, budgetMB int64, expect502 b
 	if sc.Timeouts != 0 || sc.TransportErrors != 0 || sc.BodyReadErrors != 0 {
 		t.Fatalf("%s: unexpected transport=%d bodyRead=%d errors", label, sc.TransportErrors, sc.BodyReadErrors)
 	}
-	if expect502 {
-		if sc.HTTP502 != nLarge || sc.HTTP200 != 0 || sc.HTTP403 != 0 || sc.HTTP503 != 0 || sc.HTTPOther != 0 {
-			t.Fatalf("%s: expected %d HTTP 502 responses, got %+v", label, nLarge, sc)
+	if expect422 {
+		if sc.HTTP422 != nLarge || sc.HTTP200 != 0 || sc.HTTP403 != 0 || sc.HTTP502 != 0 || sc.HTTP503 != 0 || sc.HTTPOther != 0 {
+			t.Fatalf("%s: expected %d HTTP 422 responses, got %+v", label, nLarge, sc)
 		}
 	} else {
-		if sc.HTTP200 != nLarge || sc.HTTP502 != 0 || sc.HTTP503 != 0 || sc.HTTP403 != 0 || sc.HTTPOther != 0 {
+		if sc.HTTP200 != nLarge || sc.HTTP422 != 0 || sc.HTTP502 != 0 || sc.HTTP503 != 0 || sc.HTTP403 != 0 || sc.HTTPOther != 0 {
 			t.Fatalf("%s: expected %d HTTP 200 responses, got %+v", label, nLarge, sc)
 		}
 	}
@@ -441,8 +444,8 @@ func TestSaturationChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expect502 := parts[2] == "502"
-	row := runSaturationWorker(t, label, budgetMB, expect502)
+	expect422 := parts[2] == "422"
+	row := runSaturationWorker(t, label, budgetMB, expect422)
 	b, err := json.Marshal(row)
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +579,7 @@ func TestAnalyzer21ThroughputAndSaturation(t *testing.T) {
 	configs := []struct {
 		label     string
 		budgetMB  int64
-		expect502 bool
+		expect422 bool
 	}{
 		{"default_budget_320mib", 320, false},
 		{"tight_budget_128mib", 128, false},
@@ -586,8 +589,8 @@ func TestAnalyzer21ThroughputAndSaturation(t *testing.T) {
 	for _, cfg := range configs {
 		outFile := filepath.Join(t.TempDir(), cfg.label+".json")
 		expect := "200"
-		if cfg.expect502 {
-			expect = "502"
+		if cfg.expect422 {
+			expect = "422"
 		}
 		cmd := exec.Command(exe, "-test.run=^TestSaturationChild$", "-test.v")
 		cmd.Env = append(os.Environ(),
@@ -606,8 +609,8 @@ func TestAnalyzer21ThroughputAndSaturation(t *testing.T) {
 		if err := json.Unmarshal(raw, &sr); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("isolated %-22s budget=%3dMiB 200=%2d 502=%2d 503=%2d err=%d p50=%6.1fms spill=%.2fMiB leftover=%d alloc=%.1fMiB gc=%d(%.2fms) vmHWM=%.1fMiB",
-			sr.Label, sr.BudgetMB, sr.StatusCounts.HTTP200, sr.StatusCounts.HTTP502, sr.StatusCounts.HTTP503,
+		t.Logf("isolated %-22s budget=%3dMiB 200=%2d 422=%2d 502=%2d 503=%2d err=%d p50=%6.1fms spill=%.2fMiB leftover=%d alloc=%.1fMiB gc=%d(%.2fms) vmHWM=%.1fMiB",
+			sr.Label, sr.BudgetMB, sr.StatusCounts.HTTP200, sr.StatusCounts.HTTP422, sr.StatusCounts.HTTP502, sr.StatusCounts.HTTP503,
 			sr.StatusCounts.TransportErrors+sr.StatusCounts.BodyReadErrors, sr.P50Ms, sr.PeakSpillDiskMB,
 			sr.LeftoverTemps, sr.TotalAllocMiB, sr.NumGC, sr.GCPauseTotalMs, sr.VmHWMMiB)
 		satRows = append(satRows, sr)

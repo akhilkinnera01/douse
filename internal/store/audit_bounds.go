@@ -49,8 +49,8 @@ var (
 	// keeps any event's line under MaxAuditLineBytes even when every byte
 	// of its text needs a six-byte JSON escape: 1 KiB of reason, 256 bytes
 	// of each of the ten other text fields and 4 entries of 128 bytes in
-	// each of the six lists come to under 40 KiB escaped, and with the
-	// three advisory lists of valid IDs the line stays under 48 KiB
+	// each of the seven lists come to under 44 KiB escaped, and with the
+	// three advisory lists of valid IDs the line stays under 52 KiB
 	// (TestAppendAuditKeepsEveryEventWithinTheLineLimit).
 	auditBoundsFinal = auditBounds{reason: 1 << 10, field: 256, listEntries: 4, listEntry: 128, advisories: true}
 )
@@ -165,6 +165,7 @@ func boundAuditEvent(ev model.AuditEvent, b auditBounds) model.AuditEvent {
 	list(&ev.UnverifiedDependencies)
 	list(&ev.AddedCaps)
 	list(&ev.FlowFindings)
+	list(&ev.Evidence)
 
 	if b.advisories {
 		var c1, c2, c3 bool

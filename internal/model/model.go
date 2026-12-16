@@ -452,6 +452,11 @@ type AuditEvent struct {
 	CacheHit          bool         `json:"cache_hit"`
 	FlowBaseline      string       `json:"flow_baseline,omitempty"`
 	FlowFindings      []string     `json:"flow_findings,omitempty"`
+	// Evidence holds bounded file:line forensic lines for quarantined and
+	// warned decisions so `douse explain` can display source locations even
+	// when quarantined artifacts are not persisted in the CAS fingerprint store.
+	// It is omitempty so older audit entries keep their exact chain hashes.
+	Evidence []string `json:"evidence,omitempty"`
 	// Dropped describes the audit file rotation deleted, on an
 	// AUDIT_HISTORY_DROPPED event.
 	Dropped *AuditDrop `json:"dropped,omitempty"`

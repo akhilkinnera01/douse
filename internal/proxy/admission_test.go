@@ -172,8 +172,8 @@ func TestWarmCacheBindsRequestedIdentityAndInvalidatesOldAnalyzerVersion(t *test
 	}
 	b2, _ := io.ReadAll(r2.Body)
 	r2.Body.Close()
-	if r2.StatusCode != http.StatusBadGateway || !strings.Contains(string(b2), "manifest identity check failed") {
-		t.Fatalf("fail-closed shared-SHA mismatched alias status=%d body=%s, want 502 manifest identity check failed", r2.StatusCode, b2)
+	if r2.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(b2), "manifest identity check failed") {
+		t.Fatalf("fail-closed shared-SHA mismatched alias status=%d body=%s, want 422 manifest identity check failed", r2.StatusCode, b2)
 	}
 
 	srvOpen, err := NewServer(Config{

@@ -70,7 +70,7 @@ func TestRepeatedManifestKeyIsRefused(t *testing.T) {
 	})
 	_, _, ts := newOSVTestProxy(t, reg.URL, dropperProfiles[0], nil, nil)
 	out := getTarball(t, ts, pkg, "1.0.0")
-	if out.status != http.StatusBadGateway || !strings.Contains(out.body, `ambiguous package.json rejected: key \"main\" appears more than once`) {
-		t.Fatalf("got HTTP %d (%s), want 502 naming the repeated key", out.status, out.body)
+	if out.status != http.StatusUnprocessableEntity || !strings.Contains(out.body, `ambiguous package.json rejected: key \"main\" appears more than once`) {
+		t.Fatalf("got HTTP %d (%s), want 422 naming the repeated key", out.status, out.body)
 	}
 }

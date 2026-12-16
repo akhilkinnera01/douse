@@ -260,6 +260,7 @@ type Server struct {
 
 	srvMu   sync.Mutex
 	httpSrv *http.Server
+	stopped bool
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -472,10 +473,15 @@ func (s *Server) StartListener(ln net.Listener) error {
 	}
 
 	s.srvMu.Lock()
+	if s.stopped {
+		s.srvMu.Unlock()
+		_ = ln.Close()
+		return nil
+	}
 	s.httpSrv = srv
+	s.wg.Add(1)
 	s.srvMu.Unlock()
 
-	s.wg.Add(1)
 	go s.sweepLoop()
 
 	err := srv.Serve(ln)
@@ -494,6 +500,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	})
 
 	s.srvMu.Lock()
+	s.stopped = true
 	srv := s.httpSrv
 	s.srvMu.Unlock()
 

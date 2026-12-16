@@ -452,7 +452,16 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 	}()
 
 	uncompLR := io.LimitReader(pgz.gz, limits.MaxUncompressedBytes+1).(*io.LimitedReader)
-	tr := tar.NewReader(uncompLR)
+	tarBR := bufio.NewReaderSize(uncompLR, 512)
+	firstBlock, _ := tarBR.Peek(512)
+	if compLR.N <= 0 {
+		return nil, fmt.Errorf("%w: compressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxCompressedBytes)
+	}
+	if uncompLR.N <= 0 {
+		return nil, fmt.Errorf("%w: uncompressed stream exceeds %d bytes", ErrLimitExceeded, limits.MaxUncompressedBytes)
+	}
+	firstBlockIsGlobalPAX := len(firstBlock) >= 512 && firstBlock[156] == tar.TypeXGlobalHeader
+	tr := tar.NewReader(tarBR)
 
 	graph := newModuleGraph(limits)
 	defer graph.close()
@@ -505,6 +514,35 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			return nil, fmt.Errorf("%w: entry path of %d bytes exceeds limit %d", ErrLimitExceeded, len(hdr.Name), maxArchivePathLen)
 		}
 
+		if hdr.Typeflag == tar.TypeXGlobalHeader {
+			// Only accept a git-archive-style PAX global header when it is the
+			// very first 512-byte tar block (no preceding x/L/K header that
+			// node-tar would carry across meta entries) and carries exclusively
+			// a hex commit hash comment (no global size/path or embedded newline
+			// that node-tar's PAX splitter would reinterpret).
+			if entryCount == 1 && firstBlockIsGlobalPAX && isGitArchivePAXGlobalHeader(hdr) {
+				continue
+			}
+			return nil, fmt.Errorf("%w: %q has disallowed PAX global header", ErrUnsupportedEntry, hdr.Name)
+		}
+
+		// node-tar splits PAX extended header records on '\n' (pax.js), while
+		// Go's archive/tar permits '\n' inside non-path PAX values. Reject any
+		// PAX key or value containing '\n' so an archive cannot smuggle hidden
+		// PAX fields (such as size=0) to npm.
+		for k, v := range hdr.PAXRecords {
+			if strings.ContainsRune(k, '\n') || strings.ContainsRune(v, '\n') {
+				return nil, fmt.Errorf("%w: %q has newline in PAX record %q", ErrUnsupportedEntry, hdr.Name, k)
+			}
+		}
+
+		// node-tar coerces a regular-file entry whose raw name ends in '/' into
+		// a 0-byte directory and parses its body as subsequent tar headers,
+		// whereas Go keeps it as TypeReg and path.Clean strips the slash.
+		if hdr.Typeflag != tar.TypeDir && strings.HasSuffix(hdr.Name, "/") {
+			return nil, fmt.Errorf("%w: non-directory entry %q has trailing slash", ErrUnsupportedEntry, hdr.Name)
+		}
+
 		cleanName, err := validateArchivePath(hdr.Name, hdr.Typeflag == tar.TypeDir)
 		if err != nil {
 			return nil, err
@@ -517,6 +555,14 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			// node-tar forces size=0 on directories and parses any following
+			// bytes as tar headers, whereas Go's archive/tar skips hdr.Size
+			// bytes. Reject directories with non-zero size to prevent hiding
+			// entries inside a directory body (including V7 NUL-type trailing-/
+			// entries that Go converts to TypeDir).
+			if hdr.Size != 0 {
+				return nil, fmt.Errorf("%w: directory %q has non-zero size %d", ErrUnsupportedEntry, hdr.Name, hdr.Size)
+			}
 			continue
 
 		case tar.TypeSymlink:
@@ -540,6 +586,11 @@ func inspect(r io.Reader, limits Limits, keep bool) (_ *Result, retErr error) {
 			continue
 
 		case tar.TypeReg:
+			// node-tar rejects regular files with a linkpath and skips the
+			// header without consuming the body (desynchronizing the stream).
+			if hdr.Linkname != "" {
+				return nil, fmt.Errorf("%w: regular file %q has disallowed link target %q", ErrUnsupportedEntry, hdr.Name, hdr.Linkname)
+			}
 			if seenPaths[cleanName] {
 				return nil, fmt.Errorf("%w: %q", ErrDuplicatePath, cleanName)
 			}
@@ -970,6 +1021,28 @@ func validateHardlink(cleanName, linkname string) error {
 		}
 	}
 	return nil
+}
+
+// isGitArchivePAXGlobalHeader reports whether hdr is the exact PAX global
+// extended header written by `git archive` (used by GitHub release tarballs
+// such as busboy@1.6.0 and streamsearch@1.1.0): a single "comment" record
+// holding a 40- or 64-character lowercase hex commit hash, with zero payload
+// size. Any other key (such as "size") or character (such as '\n') is rejected.
+func isGitArchivePAXGlobalHeader(hdr *tar.Header) bool {
+	if hdr == nil || hdr.Size != 0 || len(hdr.PAXRecords) != 1 {
+		return false
+	}
+	comment, ok := hdr.PAXRecords["comment"]
+	if !ok || (len(comment) != 40 && len(comment) != 64) {
+		return false
+	}
+	for i := 0; i < len(comment); i++ {
+		c := comment[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasWindowsDrive(p string) bool {

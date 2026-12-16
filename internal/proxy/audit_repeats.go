@@ -122,6 +122,7 @@ func (t *auditRepeatTracker) finish(key [32]byte, ev model.AuditEvent, logged bo
 	summary.UnimportedDependencies = nil
 	summary.UnverifiedDependencies = nil
 	summary.FlowFindings = nil
+	summary.Evidence = nil
 	summary.LatencyMs, summary.CacheHit = 0, false
 	e.summary = &summary
 }

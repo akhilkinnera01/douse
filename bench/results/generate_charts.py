@@ -371,23 +371,29 @@ def throughput():
     name = "analyzer22_throughput"
     d = load(name)
     rows, bars, sat = [], [], []
+    has_422 = any("http_422" in r["status_counts"] for r in d["budget_saturation"])
     for r in d["concurrency_sweep"] + d["budget_saturation"]:
         s = r["status_counts"]
-        expected = "http_502" if r.get("max_inflight_mb") == 80 else "http_200"
         n = r.get("total_packages", r.get("tarball_count"))
-        require(s[expected] == n and sum(s.values()) == n and r["leftover_temp_files"] == 0, f"HTTP or staging check: {r}")
+        if r.get("max_inflight_mb") == 80:
+            expected_count = s["http_422"] if "http_422" in s else s["http_502"]
+        else:
+            expected_count = s["http_200"]
+        require(expected_count == n and sum(s.values()) == n and r["leftover_temp_files"] == 0, f"HTTP or staging check: {r}")
         if "total_packages" in r:
             rate = r["packages_per_sec"]
             rows.append([r["concurrency"], n, rate, r["p50_ms"], r["p95_ms"], r["p99_ms"], r["cpu_cores_used"]])
             worker_label = "1 worker" if r["concurrency"] == 1 else f"{r['concurrency']} workers"
             bars.append((worker_label, rate, f"{rate:.1f}", COLORS[0]))
         else:
-            sat.append([r["max_inflight_mb"], n, s["http_200"], s["http_502"], s["http_503"], r["p50_ms"],
+            refused = s["http_422"] if has_422 else s["http_502"]
+            sat.append([r["max_inflight_mb"], n, s["http_200"], refused, s["http_503"], r["p50_ms"],
                         r["peak_spill_disk_mib"], r["isolated_process_vm_hwm_mib"], r["leftover_temp_files"]])
+    refused_col = "422" if has_422 else "502"
     return [chart("concurrent_throughput", "Cold-cache throughput", "Completed package downloads per second at each concurrency", [("Loopback proxy", bars)], " pkg/s"),
             table(["Workers", "Completed", "Packages/s", "p50 (ms)", "p95 (ms)", "p99 (ms)", "CPU cores"], rows),
             "Packages have distinct synthetic JavaScript payloads and a fresh store for each worker count. Filesystem sync is a possible contributor to the plateau. No attribution profile was collected.",
-            "### Budget saturation", table(["Budget (MiB)", "Requests", "HTTP 200", "502", "503", "p50 (ms)", "Sampled peak spill (MiB)", "Process RSS (MiB)", "Files left"], sat),
+            "### Budget saturation", table(["Budget (MiB)", "Requests", "HTTP 200", refused_col, "503", "p50 (ms)", "Sampled peak spill (MiB)", "Process RSS (MiB)", "Files left"], sat),
             "Each budget runs in a separate process. Peak spill is sampled at 5 ms. The final file count is checked before directory cleanup. The raw results also distinguish 403, other HTTP statuses, timeouts, other transport failures and body-read errors.",
             f"Reproduce on Linux with `go test -tags throughputbench -count=1 -v ./bench/results`. {runner(d)}. {raw(name)}"]
 

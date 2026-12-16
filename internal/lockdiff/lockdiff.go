@@ -717,8 +717,8 @@ func packageNameFromLockPath(pathKey string) string {
 // with the number of packages removed in head.
 func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts []string) ([]Change, int) {
 	allowedHosts := buildAllowedHosts(registryURL, extraAllowedHosts)
-	baseResolved := comparableResolver(base.Format, registryURL)
-	headResolved := comparableResolver(head.Format, registryURL)
+	baseResolved := comparableResolver(registryURL)
+	headResolved := comparableResolver(registryURL)
 
 	baseByPkg := make(map[string][]Entry)
 	for _, e := range base.Entries {
@@ -731,7 +731,7 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 
 	for _, he := range head.Entries {
 		headPkgs[he.Package] = true
-		dedupKey := he.Package + "\x00" + he.Version + "\x00" + he.SHA512 + "\x00" + he.Resolved
+		dedupKey := he.Package + "\x00" + he.Version + "\x00" + he.SHA512 + "\x00" + headResolved(he)
 		if seenHead[dedupKey] {
 			continue
 		}
@@ -841,20 +841,18 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 
 // comparableResolver returns the function that gives an entry's download
 // location for deciding whether a base and a head entry are the same
-// artifact. pnpm records only the integrity for packages from the registry,
-// so such entries stand for the standard tarball URL on the configured
-// registry. That lets an npm lockfile be compared with a pnpm lockfile, while
-// a pnpm entry that moves to an explicit tarball elsewhere still differs.
-func comparableResolver(format LockfileFormat, registryURL string) func(Entry) string {
-	if format != FormatPNPM {
-		return func(e Entry) string { return e.Resolved }
-	}
+// artifact. Both pnpm lockfiles and npm lockfiles normalized by `douse run`
+// omit `resolved` for packages fetched from the default registry, so an
+// omitted `resolved` stands for the standard tarball URL on the configured
+// registry. An entry that moves to a non-default registry or another package's
+// tarball URL still differs and triggers ChangeIntegrityMutation.
+func comparableResolver(registryURL string) func(Entry) string {
 	if strings.TrimSpace(registryURL) == "" {
 		registryURL = defaultRegistryURL
 	}
 	regURL, err := url.Parse(registryURL)
 	return func(e Entry) string {
-		if e.Resolved != "" || err != nil {
+		if e.Resolved != "" || err != nil || e.Package == "" || e.Version == "" {
 			return e.Resolved
 		}
 		return resolveTarballURL("", regURL, e.Package, e.Version)
