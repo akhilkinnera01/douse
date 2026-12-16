@@ -78,7 +78,7 @@ func runExplain(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	last := fs.Bool("last", false, "explain the most recent quarantined or warned decision(s)")
-	lockfilePath := fs.String("lockfile", "", "optional package-lock.json or pnpm-lock.yaml path for dependency-path and workspace attribution (default package-lock.json, or pnpm-lock.yaml when only that exists)")
+	lockfilePath := fs.String("lockfile", "", "optional npm-shrinkwrap.json, package-lock.json, or pnpm-lock.yaml path for dependency-path and workspace attribution (default npm-shrinkwrap.json, else package-lock.json, else pnpm-lock.yaml)")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 
@@ -87,7 +87,7 @@ func runExplain(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) > 1 || (*last && len(pos) > 0) {
-		return errors.New("usage: douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile package-lock.json|pnpm-lock.yaml] [--json] [--data-dir ~/.douse]")
+		return errors.New("usage: douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml] [--json] [--data-dir ~/.douse]")
 	}
 
 	st, err := store.New(*dataDir)

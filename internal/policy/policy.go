@@ -162,11 +162,16 @@ func (e *Engine) EvaluateWithContext(
 	}
 	if len(cves) == 0 && len(delta.CVEList) > 0 {
 		cves = delta.CVEList
-	} else if cves == nil && e.opts.OSVClient != nil && prev != nil && delta.Added == 0 {
+	} else if cves == nil && e.opts.OSVClient != nil && !delta.OSVStatus.Skipped() &&
+		delta.PrevOSVStatus == "" && prev != nil && delta.Added == 0 {
 		// Two-sided OSV verification: compare prev.Version's and next.Version's
 		// vulnerabilities (fail-open) so we distinguish CVE_REMEDIATED vs
 		// CVE_PERSISTS vs CVE_INTRODUCED.
 		prevCVEs, prevErr := e.opts.OSVClient.QueryNPM(ctx, next.Package, prev.Version)
+		delta.PrevOSVStatus = model.OSVAnswered
+		if prevErr != nil {
+			delta.PrevOSVStatus = model.OSVUnavailable
+		}
 		nextCVEs := delta.NewVersionCVEs
 		if prevErr == nil && len(prevCVEs) > 0 {
 			cves = prevCVEs

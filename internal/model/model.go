@@ -230,6 +230,7 @@ type DeltaReport struct {
 	MalwareOnRecord         []string          `json:"malware_advisories_on_record,omitempty"`
 	OnRecordOmitted         int               `json:"malware_advisories_on_record_omitted,omitempty"`
 	OSVStatus               OSVStatus         `json:"osv_status,omitempty"`
+	PrevOSVStatus           OSVStatus         `json:"previous_version_osv_status,omitempty"`
 	SlopsquatMatch          string            `json:"slopsquat_match,omitempty"`
 	SlopsquatDist           int               `json:"slopsquat_dist,omitempty"`
 	// Established marks a delta with no baseline (PrevVersion empty) for a
@@ -270,7 +271,14 @@ const (
 	OSVUnavailable OSVStatus = "unavailable"
 	// OSVDisabled means no OSV client is configured (--osv=false).
 	OSVDisabled OSVStatus = "disabled"
+	// Public OSV is only queried by default for known public npm artifacts.
+	OSVSkippedPrivate OSVStatus = "skipped_private"
+	OSVSkippedUnknown OSVStatus = "skipped_unknown"
 )
+
+func (s OSVStatus) Skipped() bool {
+	return s == OSVSkippedPrivate || s == OSVSkippedUnknown
+}
 
 // DecisionKind represents the policy verdict for a package version request.
 type DecisionKind string

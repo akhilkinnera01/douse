@@ -25,11 +25,12 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	lockfilePath := fs.String("lockfile", "", "lockfile to monitor: package-lock.json or pnpm-lock.yaml (default package-lock.json, or pnpm-lock.yaml when only that exists)")
+	lockfilePath := fs.String("lockfile", "", "lockfile to monitor: npm-shrinkwrap.json, package-lock.json, or pnpm-lock.yaml (default npm-shrinkwrap.json, else package-lock.json, else pnpm-lock.yaml)")
 	enableOSV := fs.Bool("osv", true, "query OSV /v1/querybatch for newly disclosed malware (MAL-*) and CVE advisories")
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	osvTimeout := fs.Duration("osv-timeout", 15*time.Second, "per-request timeout for OSV batch and hydration queries")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailClosed), "OSV failure policy for scan (closed|open): closed exits non-zero when OSV cannot be reached so scheduled jobs do not falsely report clean")
+	osvIncludePrivate := fs.Bool("osv-include-private", false, "allow sending private or unknown-origin package names and versions to the public api.osv.dev service (custom --osv-url endpoints always query all packages)")
 	failOnCVE := fs.Bool("fail-on-cve", false, "exit non-zero on CVE/GHSA vulnerability advisories in addition to malware and local quarantines")
 	dataDir := fs.String("data-dir", defaultDataDir, "optional douse data directory to also check durable malware marks and quarantines")
 	jsonOut := fs.Bool("json", false, "output structured JSON scan report")
@@ -41,13 +42,24 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 		return operationalExitError(err)
 	}
 	if len(pos) > 1 {
-		return operationalExitError(errors.New("usage: douse scan [--lockfile package-lock.json|pnpm-lock.yaml] [--osv=true] [--osv-fail-mode closed|open] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]"))
+		return operationalExitError(errors.New("usage: douse scan [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode closed|open] [--osv-include-private=false] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]"))
 	}
+	explicitLockfile := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "lockfile" {
+			explicitLockfile = true
+		}
+	})
 	if len(pos) == 1 && strings.TrimSpace(pos[0]) != "" {
 		*lockfilePath = strings.TrimSpace(pos[0])
+		explicitLockfile = true
 	}
 	if strings.TrimSpace(*lockfilePath) == "" {
 		*lockfilePath = defaultProjectLockfile(".")
+	} else if explicitLockfile {
+		if err := checkShrinkwrapShadowingOnDisk(*lockfilePath); err != nil {
+			return operationalExitError(err)
+		}
 	}
 
 	explicitDataDir := false
@@ -129,12 +141,14 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 	}
 
 	rep, err := lockdiff.ScanLockfile(context.Background(), &lf, lockdiff.ScanOptions{
-		LockfilePath:     *lockfilePath,
-		OSVClient:        osvClient,
-		OSVFailClosed:    mode == proxy.FailClosed,
-		Store:            st,
-		LocalStoreStatus: localStoreStatus,
-		FailOnCVE:        *failOnCVE,
+		LockfilePath:      *lockfilePath,
+		OSVClient:         osvClient,
+		OSVFailClosed:     mode == proxy.FailClosed,
+		OSVPublicService:  lockdiff.IsPublicOSVEndpoint(*osvURL),
+		OSVIncludePrivate: *osvIncludePrivate,
+		Store:             st,
+		LocalStoreStatus:  localStoreStatus,
+		FailOnCVE:         *failOnCVE,
 	})
 	if err != nil {
 		return operationalExitError(err)
@@ -162,7 +176,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 	if rep.BlockingCount > 0 {
 		return exitCodeError{code: 1}
 	}
-	if rep.OSVEnabled && rep.OSVUnavailable && mode == proxy.FailClosed {
+	if rep.NoAdvisoryCoverage() || (rep.OSVEnabled && rep.OSVUnavailable && mode == proxy.FailClosed) {
 		return exitCodeError{code: 2}
 	}
 	return nil
@@ -171,8 +185,16 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 func printScanReport(w io.Writer, rep *lockdiff.ScanReport) {
 	fmt.Fprintf(w, "douse scan (%s): %s\n", version, rep.Lockfile)
 	fmt.Fprintf(w, "Sources: osv=%s | local_store=%s\n", lockdiff.ReportOSVStatus(rep), lockdiff.ReportLocalStoreStatus(rep))
-	fmt.Fprintf(w, "Checked %d unique locked package(s) | malware=%d local_quarantined=%d cves=%d blocking=%d\n",
+	fmt.Fprintf(w, "Found %d unique locked package-version(s) | malware=%d local_quarantined=%d cves=%d blocking=%d",
 		rep.TotalPackages, rep.MalwareCount, rep.LocalQuarantineCount, rep.CVECount, rep.BlockingCount)
+	if rep.IntegrityConflictCount > 0 {
+		fmt.Fprintf(w, " integrity_conflicts=%d", rep.IntegrityConflictCount)
+	}
+	fmt.Fprintln(w)
+	if skipped := rep.OSVSkippedPrivate + rep.OSVSkippedUnknown; skipped > 0 {
+		fmt.Fprintf(w, "Note: Excluded %d package(s) from public OSV (private=%d, unknown_origin=%d); pass --osv-include-private or configure --osv-url to query them.\n",
+			skipped, rep.OSVSkippedPrivate, rep.OSVSkippedUnknown)
+	}
 	if rep.OSVUnavailable {
 		fmt.Fprintf(w, "WARNING: OSV lookup incomplete (%s)\n", rep.OSVError)
 	}
@@ -183,6 +205,10 @@ func printScanReport(w io.Writer, rep *lockdiff.ScanReport) {
 		switch {
 		case rep.OSVUnavailable:
 			fmt.Fprintln(w, "No local findings recorded; re-run once OSV is reachable.")
+		case rep.NoAdvisoryCoverage():
+			fmt.Fprintln(w, "No advisory sources covered this lockfile. Configure an approved advisory endpoint or a local store.")
+		case rep.OSVSkippedPrivate+rep.OSVSkippedUnknown > 0:
+			fmt.Fprintln(w, "No findings in checked sources. Live advisory coverage is incomplete.")
 		case !rep.OSVEnabled:
 			fmt.Fprintln(w, "No local quarantines or recorded malware marks found (live OSV lookup disabled).")
 		case lockdiff.ReportLocalStoreStatus(rep) != "checked":

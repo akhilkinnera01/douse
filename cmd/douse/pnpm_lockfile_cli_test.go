@@ -43,6 +43,12 @@ func TestDefaultProjectLockfile(t *testing.T) {
 	if got, want := defaultProjectLockfile(dir), filepath.Join(dir, "package-lock.json"); got != want {
 		t.Fatalf("project with both lockfiles: got %q, want %q", got, want)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "npm-shrinkwrap.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := defaultProjectLockfile(dir), filepath.Join(dir, "npm-shrinkwrap.json"); got != want {
+		t.Fatalf("project with shrinkwrap + package-lock: got %q, want %q", got, want)
+	}
 }
 
 // The same workspace change, written by pnpm and by npm, must produce the
