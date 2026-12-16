@@ -875,3 +875,101 @@ func TestOnlineLockdiffSharpPrereleaseParityAndSemverBinaryMasking(t *testing.T)
 		t.Fatalf("expected unrecognized -backdoor binary suffix to quarantine, got %+v", repBad)
 	}
 }
+
+func TestComputeChanges_OmittedResolvedMatchesDefaultRegistryOnNPM(t *testing.T) {
+	t.Parallel()
+
+	sriA := fakeSRI("pkg-a-1.0.0")
+	sriScoped := fakeSRI("scope-b-2.3.4")
+	sriMutated := fakeSRI("pkg-a-tampered")
+
+	explicitLock := Lockfile{
+		Format: FormatNPM,
+		Entries: []Entry{
+			{
+				Package:   "pkg-a",
+				Version:   "1.0.0",
+				Resolved:  "https://registry.npmjs.org/pkg-a/-/pkg-a-1.0.0.tgz",
+				Integrity: sriA,
+				SHA512:    ParseIntegritySHA512(sriA),
+			},
+			{
+				Package:   "@scope/pkg-b",
+				Version:   "2.3.4",
+				Resolved:  "https://registry.npmjs.org/@scope/pkg-b/-/pkg-b-2.3.4.tgz",
+				Integrity: sriScoped,
+				SHA512:    ParseIntegritySHA512(sriScoped),
+			},
+		},
+	}
+
+	omittedLock := Lockfile{
+		Format: FormatNPM,
+		Entries: []Entry{
+			{
+				Package:   "pkg-a",
+				Version:   "1.0.0",
+				Integrity: sriA,
+				SHA512:    ParseIntegritySHA512(sriA),
+			},
+			{
+				Package:   "@scope/pkg-b",
+				Version:   "2.3.4",
+				Integrity: sriScoped,
+				SHA512:    ParseIntegritySHA512(sriScoped),
+			},
+		},
+	}
+
+	// 1. Plain npm -> douse-normalized lockfile (resolved omitted): zero changes.
+	if changes, removed := ComputeChanges(explicitLock, omittedLock, defaultRegistryURL, nil); len(changes) != 0 || removed != 0 {
+		t.Fatalf("explicit -> omitted: got changes=%+v removed=%d, want none", changes, removed)
+	}
+	// 2. douse-normalized -> plain npm lockfile (resolved restored): zero changes.
+	if changes, removed := ComputeChanges(omittedLock, explicitLock, defaultRegistryURL, nil); len(changes) != 0 || removed != 0 {
+		t.Fatalf("omitted -> explicit: got changes=%+v removed=%d, want none", changes, removed)
+	}
+
+	// 3. Omitting resolved while mutating integrity MUST still flag ChangeIntegrityMutation.
+	mutatedHash := Lockfile{
+		Format: FormatNPM,
+		Entries: []Entry{
+			{
+				Package:   "pkg-a",
+				Version:   "1.0.0",
+				Integrity: sriMutated,
+				SHA512:    ParseIntegritySHA512(sriMutated),
+			},
+			omittedLock.Entries[1],
+		},
+	}
+	changes, _ := ComputeChanges(explicitLock, mutatedHash, defaultRegistryURL, nil)
+	if len(changes) != 1 || changes[0].Kind != ChangeIntegrityMutation || changes[0].Package != "pkg-a" {
+		t.Fatalf("mutated hash with omitted resolved: got %+v, want single ChangeIntegrityMutation for pkg-a", changes)
+	}
+
+	// 4. Moving from omitted resolved to an external/non-default URL MUST still flag ChangeIntegrityMutation.
+	evilURL := Lockfile{
+		Format: FormatNPM,
+		Entries: []Entry{
+			{
+				Package:   "pkg-a",
+				Version:   "1.0.0",
+				Resolved:  "https://evil.example/pkg-a-1.0.0.tgz",
+				Integrity: sriA,
+				SHA512:    ParseIntegritySHA512(sriA),
+			},
+			omittedLock.Entries[1],
+		},
+	}
+	changes, _ = ComputeChanges(omittedLock, evilURL, defaultRegistryURL, nil)
+	if len(changes) != 1 || changes[0].Kind != ChangeIntegrityMutation || !changes[0].NonRegistry {
+		t.Fatalf("omitted -> external URL: got %+v, want single non-registry ChangeIntegrityMutation", changes)
+	}
+
+	// 5. Moving from a non-default URL to omitted resolved MUST still flag ChangeIntegrityMutation.
+	changes, _ = ComputeChanges(evilURL, omittedLock, defaultRegistryURL, nil)
+	if len(changes) != 1 || changes[0].Kind != ChangeIntegrityMutation {
+		t.Fatalf("external URL -> omitted: got %+v, want single ChangeIntegrityMutation", changes)
+	}
+}

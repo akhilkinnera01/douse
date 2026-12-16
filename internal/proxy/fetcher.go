@@ -179,7 +179,7 @@ func (s *Server) tryServeFromCAS(
 	if s.cfg.FailMode == FailClosed {
 		if err := validateManifestIdentityFields(pkg, vm.version, fp.HasManifest, fp.ManifestName, fp.ManifestVersion); err != nil {
 			return tarballEvalResult{}, false, &httpStatusError{
-				code: http.StatusBadGateway,
+				code: http.StatusUnprocessableEntity,
 				msg:  fmt.Sprintf("manifest identity check failed for %s@%s: %v", pkg, vm.version, err),
 			}
 		}
@@ -578,7 +578,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	if err != nil {
 		addElapsedNs(&s.telemetry.tarballInspectNs, inspectStart)
 		return tarballEvalResult{}, &httpStatusError{
-			code: http.StatusBadGateway,
+			code: inspectionFailureStatus(err),
 			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, vm.version, err),
 		}
 	}
@@ -586,7 +586,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		if err := validateTarballManifestIdentity(pkg, vm.version, res); err != nil {
 			addElapsedNs(&s.telemetry.tarballInspectNs, inspectStart)
 			return tarballEvalResult{}, &httpStatusError{
-				code: http.StatusBadGateway,
+				code: http.StatusUnprocessableEntity,
 				msg:  fmt.Sprintf("manifest identity check failed for %s@%s: %v", pkg, vm.version, err),
 			}
 		}
@@ -597,7 +597,7 @@ func (s *Server) fetchAndEvaluateTarball(
 	if err != nil {
 		s.rememberLimit(sha512Hex, err)
 		return tarballEvalResult{}, &httpStatusError{
-			code: http.StatusBadGateway,
+			code: http.StatusUnprocessableEntity,
 			msg:  fmt.Sprintf("tarball inspection failed for %s@%s: %v", pkg, vm.version, err),
 		}
 	}

@@ -47,8 +47,8 @@ func TestOversizedPolyglotIsRefused(t *testing.T) {
 				})
 				_, _, ts := newOSVTestProxy(t, reg.URL, profile, nil, nil)
 				out := getTarball(t, ts, pkg, "1.0.1")
-				if out.status != http.StatusBadGateway || !strings.Contains(out.body, tc.file) || !strings.Contains(out.body, "exceeds limit") {
-					t.Fatalf("got HTTP %d, decision %q (%s); want 502 refusing %s", out.status, out.decision, out.body, tc.file)
+				if out.status != http.StatusUnprocessableEntity || !strings.Contains(out.body, tc.file) || !strings.Contains(out.body, "exceeds limit") {
+					t.Fatalf("got HTTP %d, decision %q (%s); want 422 refusing %s", out.status, out.decision, out.body, tc.file)
 				}
 			})
 		}

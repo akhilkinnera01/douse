@@ -22,7 +22,7 @@ var dependencyName = regexp.MustCompile(`^(?:@[A-Za-z0-9_~-][A-Za-z0-9._~-]*/)?[
 func (s *Server) checkDependencyHistory(ctx context.Context, d *model.DeltaReport, next *model.Fingerprint, h http.Header) error {
 	const maxLookups = 128
 	if len(d.AddedRegistryDependencies) > maxLookups {
-		return &httpStatusError{code: http.StatusBadGateway, msg: "too many new registry dependencies to verify in one upgrade"}
+		return &httpStatusError{code: http.StatusUnprocessableEntity, msg: "too many new registry dependencies to verify in one upgrade"}
 	}
 	for _, name := range d.AddedRegistryDependencies {
 		if err := ctx.Err(); err != nil {
@@ -30,7 +30,7 @@ func (s *Server) checkDependencyHistory(ctx context.Context, d *model.DeltaRepor
 		}
 		target := next.RegistryDependencies[name]
 		if len(target) > 214 || !dependencyName.MatchString(target) {
-			return &httpStatusError{code: http.StatusBadGateway, msg: "invalid registry dependency name"}
+			return &httpStatusError{code: http.StatusUnprocessableEntity, msg: "invalid registry dependency name"}
 		}
 		meta, err := s.getOrFetchPackument(ctx, target, h)
 		if err != nil {

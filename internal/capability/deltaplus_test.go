@@ -476,3 +476,165 @@ func TestUTF16SurrogatePairPolyfill_NoFalsePositiveAndAdversarialStillCaught(t *
 		})
 	}
 }
+
+func TestPercentEscapeHexDecoder_NoFalsePositiveAndAdversarialStillCaught(t *testing.T) {
+	benignCases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "content_disposition_1_1_0_decodeHexEscapes",
+			src: `function decodeHexEscapes (str) {
+  const firstEscape = str.indexOf('%')
+  if (firstEscape === -1) return str
+
+  let result = str.slice(0, firstEscape)
+  for (let idx = firstEscape; idx < str.length; idx++) {
+    if (
+      str[idx] === '%' &&
+      idx + 2 < str.length &&
+      isHexDigit(str[idx + 1]) &&
+      isHexDigit(str[idx + 2])
+    ) {
+      result += String.fromCharCode(Number.parseInt(str[idx + 1] + str[idx + 2], 16))
+      idx += 2
+    } else {
+      result += str[idx]
+    }
+  }
+  return result
+}`,
+		},
+		{
+			name: "slice_percent_decoder_with_charCodeAt_guard",
+			src: `function unescapePercent(s) {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) === 0x25 && i + 2 < s.length) {
+      out += String.fromCharCode(parseInt(s.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
+}`,
+		},
+		{
+			name: "substr_percent_decoder_reversed_guard",
+			src: `function dec(input) {
+  let out = "";
+  for (let k = 0; k < input.length; k++) {
+    if ('%' === input[k] && k + 2 < input.length) {
+      out += String.fromCharCode(parseInt(input.substr(k + 1, 2), 16));
+      k += 2;
+    }
+  }
+  return out;
+}`,
+		},
+	}
+	for _, tc := range benignCases {
+		t.Run("benign/"+tc.name, func(t *testing.T) {
+			_, caps, ev := capability.AnalyzeSource("index.js", []byte(tc.src))
+			if caps.HasAny(model.CapDynamicReflection | model.CapObfuscation) {
+				t.Fatalf("benign percent decoder %q triggered %s (evidence=%+v)", tc.name, caps, ev)
+			}
+		})
+	}
+
+	// Regression: upgrading content-disposition 1.0.1 -> 1.1.0 must stay ALLOW_FAST_LANE.
+	prev := capability.BuildFingerprint("content-disposition", "1.0.1", "sha-prev", nil, false, map[string][]byte{
+		"index.js": []byte(`function pdecode(str, hex) { return String.fromCharCode(parseInt(hex, 16)); }`),
+	}, nil)
+	next := capability.BuildFingerprint("content-disposition", "1.1.0", "sha-next", nil, false, map[string][]byte{
+		"index.js": []byte(benignCases[0].src),
+	}, nil)
+	delta := capability.ComputeDelta(&prev, next)
+	for _, prof := range []policy.Profile{policy.ProfileBalanced, policy.ProfileStrict} {
+		opts, err := policy.OptionsForProfile(prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec := policy.NewEngine(opts).Evaluate(delta, next, &prev, nil, nil)
+		if dec.Decision != model.DecisionAllowFastLane {
+			t.Fatalf("profile=%s: expected ALLOW_FAST_LANE for content-disposition@1.1.0 upgrade, got %s (%s)", prof, dec.Decision, dec.Reason)
+		}
+	}
+
+	adversarialCases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "unguarded_raw_hex_stream_decoder",
+			src: `function decodeHex(h) {
+  let out = "";
+  for (let i = 0; i < h.length; i += 2) {
+    out += String.fromCharCode(parseInt(h[i] + h[i + 1], 16));
+  }
+  return out;
+}`,
+		},
+		{
+			name: "xor_cipher_wrapping_parseInt",
+			src: `function dec(str) {
+  let out = "";
+  for (let idx = 0; idx < str.length; idx++) {
+    if (str[idx] === '%') {
+      out += String.fromCharCode(Number.parseInt(str[idx + 1] + str[idx + 2], 16) ^ 0x55);
+    }
+  }
+  return out;
+}`,
+		},
+		{
+			name: "caesar_shift_wrapping_parseInt",
+			src: `function dec(str) {
+  let out = "";
+  for (let idx = 0; idx < str.length; idx++) {
+    if (str[idx] === '%') {
+      out += String.fromCharCode(parseInt(str.slice(idx + 1, idx + 3), 16) - 1);
+    }
+  }
+  return out;
+}`,
+		},
+		{
+			name: "percent_decoder_inside_map_callback",
+			src:  `const out = arr.map((str, idx) => str[idx] === '%' ? String.fromCharCode(Number.parseInt(str[idx + 1] + str[idx + 2], 16)) : '').join('');`,
+		},
+		{
+			name: "non_hex_radix_10",
+			src: `function dec(str) {
+  let out = "";
+  for (let idx = 0; idx < str.length; idx++) {
+    if (str[idx] === '%') {
+      out += String.fromCharCode(Number.parseInt(str[idx + 1] + str[idx + 2], 10));
+    }
+  }
+  return out;
+}`,
+		},
+		{
+			name: "guard_on_different_variable",
+			src: `function dec(str, secret) {
+  let out = "";
+  for (let idx = 0; idx < secret.length; idx++) {
+    if (str[idx] === '%') {
+      out += String.fromCharCode(Number.parseInt(secret[idx + 1] + secret[idx + 2], 16));
+    }
+  }
+  return out;
+}`,
+		},
+	}
+	for _, tc := range adversarialCases {
+		t.Run("adversarial/"+tc.name, func(t *testing.T) {
+			_, caps, _ := capability.AnalyzeSource("evil.js", []byte(tc.src))
+			if !caps.Has(model.CapDynamicReflection | model.CapObfuscation) {
+				t.Fatalf("adversarial case %q must still emit DYNAMIC_REFLECTION|OBFUSCATION, got %s", tc.name, caps)
+			}
+		})
+	}
+}

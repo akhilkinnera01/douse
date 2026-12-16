@@ -181,6 +181,7 @@ func TestAppendAuditKeepsEveryEventWithinTheLineLimit(t *testing.T) {
 		UnverifiedDependencies:    worstList(),
 		AddedCaps:                 worstList(),
 		FlowFindings:              worstList(),
+		Evidence:                  worstList(),
 		MalwareAdvisories:         manyNames(100, 64, "m"),
 		MalwareOnRecord:           manyNames(100, 64, "o"),
 		NewVersionCVEs:            manyNames(100, 64, "c"),

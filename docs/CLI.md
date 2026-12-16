@@ -16,11 +16,11 @@ This document covers every `douse` subcommand, flag, default value, and exit cod
 | `1` | Security finding: one or more packages were quarantined, matched a malware advisory, or failed policy |
 | `2` | Operational error: invalid flags, missing lockfile, Git failure, network/OSV outage under fail-closed mode, or corrupted store |
 
-**`douse run`** wraps a child command (`npm`, `pnpm`, `yarn`, `npx`; see [PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) for what is tested with each):
+**`douse run`** wraps a child command (`npm`, `npx`, `pnpm`, `pnpx`, Yarn 1, or Bun; see [PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) for what is tested with each):
 - If the wrapped command exits non-zero, `douse run` propagates that child exit code (so an `npm` network/script/syntax failure returns whatever non-zero code `npm` returned).
 - If the wrapped command exits `0` and `--fail-on-quarantine=true` (the default) with one or more still-unresolved quarantined packages, `douse run` exits `1` (for example, after `npm` skips a quarantined optional dependency).
-- If the wrapped command exits `0` and one or more requested artifacts still have unresolved inspection refusals (such as persistent HTTP `502`/`503` upstream, OSV fail-closed, budget, or delivery failures that did not recover on retry), `douse run` exits `2`.
-- Otherwise, `douse run` exits `0`, or exits `2` on proxy startup/configuration errors: anything that stops it before the wrapped command starts, such as a flag or a `--policy` file that does not load, an unusable `--data-dir`, or a proxy that fails to start. With `--log-format json` the reason is a `run_config_rejected` event on stderr.
+- If the wrapped command exits `0` and one or more requested artifacts still have unresolved inspection refusals (such as HTTP `422` deterministic archive/manifest/limit refusals or persistent HTTP `502`/`503` upstream, OSV fail-closed, saturation, or delivery failures that did not recover on retry), `douse run` exits `2`.
+- Otherwise, `douse run` exits `0`, or exits `2` on proxy startup/configuration errors: anything that stops it before the wrapped command starts, such as a flag or a `--policy` file that does not load, an unusable `--data-dir`, a missing wrapped command, or a proxy that fails to start. With `--log-format json` the reason is a `run_config_rejected` event on stderr.
 
 ### Default Data Directory
 
@@ -50,7 +50,7 @@ the failed check:
 |---|---|---|
 | A predecessor or continuity anchor cannot be fetched | `503` | The version is evaluated without a baseline |
 | A new dependency's release history cannot be fetched | `503` | Allowed with a warning (`dependency history unavailable`) |
-| The archive's `package.json` name or version differs from the request | `502` | Served |
+| The archive's `package.json` name or version differs from the request | `422` | Served |
 | The packument gives neither `dist.integrity` nor `dist.shasum` | Refused | Served without a digest check |
 | An audit record cannot be written | `500` | Served; the error is logged |
 | Durable decision records cannot be read after an OSV lookup failed | `500` | Evaluation continues without them |
@@ -71,19 +71,21 @@ effort (events dropped from a full queue stay in `audit.jsonl`).
 
 ### `douse run`
 
-Runs a package-manager command (`npm`, `npx`, `pnpm`, `pnpx`, or Yarn 1; see [PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) for what is tested with each) through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` (plus `PNPM_CONFIG_REGISTRY` for pnpm), an empty npm cache of its own in `NPM_CONFIG_CACHE`, and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true` (`PNPM_CONFIG_IGNORE_SCRIPTS=true` for pnpm), emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, a persistent HTTP `502`/`503` on an optional dependency).
+Runs a package-manager command (`npm`, `npx`, `pnpm`, `pnpx`, Yarn 1, or Bun; see [PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) for what is tested with each) through an ephemeral loopback Douse proxy (`127.0.0.1:0`) without editing `~/.npmrc`. Injects `NPM_CONFIG_REGISTRY` (plus `PNPM_CONFIG_REGISTRY` for pnpm), an isolated empty `NPM_CONFIG_CACHE` for npm/npx (Yarn 1 and Bun use their own caches; see [PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md#known-ways-around-a-registry-proxy)), and (by default) `NPM_CONFIG_IGNORE_SCRIPTS=true` (`PNPM_CONFIG_IGNORE_SCRIPTS=true` for pnpm), emits a run summary on stderr (structured JSON when `--log-format json`), exits `1` if any package remains quarantined even when the package manager exits `0`, and exits `2` if any requested artifact has a still-unresolved inspection refusal (for example, an HTTP `422` deterministic archive/limit refusal or a persistent HTTP `502`/`503` on an optional dependency).
 
 ```bash
 douse run [flags] -- <command> [args...]
 ```
 
-**Package managers.** `douse run` routes npm, npx and Yarn 1 through
+**Package managers.** `douse run` routes npm, npx, Yarn 1, and Bun through
 `NPM_CONFIG_*` environment variables, and pnpm/pnpx through both `NPM_CONFIG_*`
 and `PNPM_CONFIG_*` (which pnpm 11 and later read). Douse validates effective
-registry configuration before starting npm, npx, pnpm or pnpx (below). Yarn 2
-and later ignore `NPM_CONFIG_*` and `.npmrc`, so `douse run` does not route
-their installs at all; point Yarn 2 and later (and Bun) at `douse start` with
-their own registry setting instead (see
+registry configuration before starting npm, npx, pnpm or pnpx (below) and strips
+loopback proxy URLs from `package-lock.json` (`yarn.lock` and `bun.lock` keep
+the ephemeral proxy URL under `douse run`, so prefer `douse start` if you commit
+those lockfiles). Yarn 2 and later ignore `NPM_CONFIG_*` and `.npmrc`, so
+`douse run` does not route their installs at all; point Yarn 2+ at `douse start`
+with `npmRegistryServer` instead (see
 [PACKAGE_MANAGERS.md](PACKAGE_MANAGERS.md) and
 [CONFIGURATION.md](CONFIGURATION.md#6-private-registries-package-manager-routing-reverse-proxies-and-webhooks)).
 
@@ -256,7 +258,7 @@ each cache and lockfile state is in
 | `--require-publish-timestamps` | `true` | Require registry publish timestamps for aged continuity anchors and for dependencies an upgrade adds, where a dependency with no publish time counts as younger than 72h (set `false` for private registries lacking a `time` map; such a dependency then only warns) |
 | `--max-cache-mb` | `1024` | CAS tarball disk quota in MiB (`<= 0` disables) |
 | `--max-audit-mb` | `10` | `audit.jsonl` rotation threshold in MiB (`<= 0` disables) |
-| `--audit-webhook` | `""` | Optional HTTP/HTTPS webhook URL for hash-chained audit events |
+| `--audit-webhook` | `""` | Optional HTTP/HTTPS webhook URL for hash-chained audit events (quarantined and warned events include bounded `file:line` evidence snippets) |
 | `--audit-webhook-secret-env` | `DOUSE_AUDIT_WEBHOOK_SECRET` | Env var holding optional HMAC-SHA256 signing secret |
 | `--audit-webhook-token-env` | `DOUSE_AUDIT_WEBHOOK_TOKEN` | Env var holding optional Bearer token |
 | `--audit-webhook-allow-private` | `false` | Allow private/RFC1918 webhook targets |
@@ -281,7 +283,7 @@ each cache and lockfile state is in
 | Check that cannot be completed | `closed` | `open` |
 |---|---|---|
 | Fetch or inspection of a release that the baseline walk needs (the predecessor, or an older release that it is checked against) | The request fails with `503`, except that a young predecessor whose older release cannot be fetched is passed over | The walk passes over the release, and the version may be evaluated with no baseline (`baseline_source: none`) |
-| The tarball's `package.json` names the requested package and version | `502` | The tarball is evaluated anyway |
+| The tarball's `package.json` names the requested package and version | `422` | The tarball is evaluated anyway |
 | A predecessor's `package.json` names that predecessor | The predecessor is not used as a baseline | The predecessor can be the baseline |
 | The packument gives `dist.integrity` or `dist.shasum` for the version | `502` | The tarball is accepted under the SHA-512 of the bytes received |
 | Packument of a registry dependency that the version adds | `503` | The dependency is listed in `unverified_dependencies` |

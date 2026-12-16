@@ -100,11 +100,11 @@ func TestBudgetRefusalIncludesMaxInFlightHint(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 
-	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("expected 502 on budget refusal, got %d: %s", resp.StatusCode, string(body))
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on budget refusal, got %d: %s", resp.StatusCode, string(body))
 	}
 	if !strings.Contains(string(body), "--max-inflight-mb") {
-		t.Fatalf("expected --max-inflight-mb hint in 502 body, got: %s", string(body))
+		t.Fatalf("expected --max-inflight-mb hint in 422 body, got: %s", string(body))
 	}
 }
 

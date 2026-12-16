@@ -229,6 +229,70 @@ jobs:
             }
             console.log("Parity verified: esutils@2.0.3 (prev 2.0.2) and @modelcontextprotocol/server@2.5.0 (prev 2.4.0) ALLOW_FAST_LANE in both lockdiff and run.");
           '
+      - name: Real-app lockfile gate (Express + Multer, NestJS, lockdiff parity, missing-cmd fail-fast)
+        run: |
+          set -euo pipefail
+          # 1. Typo'd command must fail fast with exit 2 and never hang on proxy shutdown.
+          set +e
+          timeout 10 "${GITHUB_WORKSPACE}/bin/douse" run --osv=false --data-dir /tmp/douse-typo-data -- douse-nonexistent-cmd-ci ci
+          typo_code=$?
+          set -e
+          if [ "$typo_code" -ne 2 ]; then
+            echo "expected exit 2 for missing command, got $typo_code"
+            exit 1
+          fi
+
+          # 2. Express 5.1 + Multer 2.0 (exercises content-disposition@1.1.0, busboy@1.6.0, streamsearch@1.1.0)
+          #    plus lockdiff parity between plain-npm and douse-written package-lock.json.
+          mkdir -p /tmp/douse-express && cd /tmp/douse-express
+          cat > package.json <<'EOF'
+          {
+            "name": "douse-express-smoke",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "express": "5.1.0",
+              "multer": "2.0.0"
+            }
+          }
+          EOF
+          npm install --package-lock-only --no-audit --no-fund --before=2026-12-15T00:00:00Z
+          cp package-lock.json /tmp/express-plain-lock.json
+          "${GITHUB_WORKSPACE}/bin/douse" run --profile balanced --data-dir /tmp/douse-realapp-data -- \
+            npm ci --no-audit --no-fund
+          rm -rf node_modules package-lock.json
+          "${GITHUB_WORKSPACE}/bin/douse" run --profile balanced --data-dir /tmp/douse-realapp-data -- \
+            npm install --no-audit --no-fund --before=2026-12-15T00:00:00Z
+          "${GITHUB_WORKSPACE}/bin/douse" lockdiff /tmp/express-plain-lock.json package-lock.json --offline --json > /tmp/express-lockdiff.json
+          node -e '
+            const fs = require("fs");
+            const ld = JSON.parse(fs.readFileSync("/tmp/express-lockdiff.json", "utf8"));
+            if (!ld.passed || ld.total_changed !== 0 || ld.integrity_mutations !== 0) {
+              console.error("douse-written lockfile diverged in lockdiff:", ld);
+              process.exit(1);
+            }
+          '
+
+          # 3. NestJS starter + Multer (exercises PAX global headers across a ~100-package lockfile).
+          mkdir -p /tmp/douse-nest && cd /tmp/douse-nest
+          cat > package.json <<'EOF'
+          {
+            "name": "douse-nest-smoke",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@nestjs/common": "11.2.12",
+              "@nestjs/core": "11.2.12",
+              "@nestjs/platform-express": "11.2.12",
+              "multer": "2.5.0",
+              "reflect-metadata": "0.2.2",
+              "rxjs": "7.8.2"
+            }
+          }
+          EOF
+          npm install --package-lock-only --no-audit --no-fund --before=2026-12-15T00:00:00Z
+          "${GITHUB_WORKSPACE}/bin/douse" run --profile balanced --data-dir /tmp/douse-realapp-data -- \
+            npm ci --no-audit --no-fund
 
   docker-hardened-smoke:
     runs-on: ubuntu-latest

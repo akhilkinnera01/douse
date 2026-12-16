@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/akhilkinnera01/douse/internal/lockdiff"
 	"github.com/akhilkinnera01/douse/internal/model"
@@ -386,7 +387,11 @@ func buildExplainFromEvent(st *store.Store, graph *lockdiff.Graph, ev model.Audi
 		}
 	}
 
-	if entry.SHA512 != "" {
+	if len(ev.Evidence) > 0 {
+		limit := min(len(ev.Evidence), maxExplainEvidence)
+		entry.Evidence = append(entry.Evidence, ev.Evidence[:limit]...)
+	}
+	if len(entry.Evidence) == 0 && entry.SHA512 != "" {
 		if fp, err := st.GetFingerprint(entry.SHA512); err == nil && fp != nil && len(fp.Evidence) > 0 {
 			wantedCaps := make(map[string]bool, len(entry.AddedCaps))
 			for _, c := range entry.AddedCaps {
@@ -586,7 +591,7 @@ func printExplainReport(w io.Writer, rep explainReport) {
 		if len(e.Evidence) > 0 {
 			fmt.Fprintln(w, "Evidence:")
 			for _, line := range e.Evidence {
-				fmt.Fprintf(w, "  - %s\n", line)
+				fmt.Fprintf(w, "  - %s\n", sanitizeExplainTerminalLine(line))
 			}
 		}
 		fmt.Fprintf(w, "Approval:   %s\n", e.ApprovalStatus)
@@ -595,6 +600,42 @@ func printExplainReport(w io.Writer, rep explainReport) {
 			fmt.Fprintf(w, "Pin Digest: %s\n", e.ApproveCommand)
 		}
 	}
+}
+
+func isUnsafeTerminalRune(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+		(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+}
+
+func sanitizeExplainTerminalLine(s string) string {
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size == 1) || isUnsafeTerminalRune(r) {
+			var b strings.Builder
+			b.Grow(len(s) + 8)
+			b.WriteString(s[:i])
+			for j := i; j < len(s); {
+				cr, csize := utf8.DecodeRuneInString(s[j:])
+				if cr == utf8.RuneError && csize == 1 {
+					fmt.Fprintf(&b, `\x%02x`, s[j])
+					j++
+				} else if isUnsafeTerminalRune(cr) {
+					if cr <= 0xff {
+						fmt.Fprintf(&b, `\x%02x`, cr)
+					} else {
+						fmt.Fprintf(&b, `\u%04x`, cr)
+					}
+					j += csize
+				} else {
+					b.WriteRune(cr)
+					j += csize
+				}
+			}
+			return b.String()
+		}
+		i += size
+	}
+	return s
 }
 
 func shortExplainHash(h string) string {

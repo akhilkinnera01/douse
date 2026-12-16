@@ -576,6 +576,10 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		_ = ln.Close()
 		return rejectConfig(err)
 	}
+	if _, err := exec.LookPath(cmdArgs[0]); err != nil {
+		_ = ln.Close()
+		return rejectConfig(fmt.Errorf("wrapped command not found: %w", err))
+	}
 	warnOSVFailModeWithoutOSV(logger, *enableOSV, effectiveOSVFailMode)
 
 	srvErrCh := make(chan error, 1)
@@ -636,6 +640,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		lockErr = normalizeRunLockfiles(runPlan.lockRoot, beforeLocks, proxyURL, srv.PublicLockfileBinding)
 		lockNormDur += time.Since(normStart)
 	}
+	stop()
 
 	timing := RunTiming{
 		TotalMs:             roundDurationMs(time.Since(runStart)),

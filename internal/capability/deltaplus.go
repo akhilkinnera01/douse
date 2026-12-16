@@ -429,7 +429,7 @@ func (s *fileScan) isDynamicCharCodeUse(idx int) bool {
 				}
 				// Arithmetic or bitwise cipher expression: `c ^ k`, `n - 1`, `b + 3`
 				if len(arg.tokens) >= 3 {
-					if s.isUTF16SurrogateCharCodeArg(idx, arg.tokens) {
+					if s.isUTF16SurrogateCharCodeArg(idx, arg.tokens) || s.isPercentEscapeHexCharCodeArg(idx, arg.tokens) {
 						continue
 					}
 					s.spend(len(arg.tokens))
@@ -827,6 +827,180 @@ func hasUTF16BMPGuardBefore(tokens []lexer.Token, idx int) bool {
 
 func isHexOrDec(val, hexLower, dec string) bool {
 	return val == dec || strings.EqualFold(val, hexLower)
+}
+
+// isPercentEscapeHexCharCodeArg reports whether a String.fromCharCode /
+// String.fromCodePoint argument is a standard RFC 3986 / RFC 5987 percent-
+// escape byte decoder (`parseInt(str[i + 1] + str[i + 2], 16)` or
+// `parseInt(str.slice(i + 1, i + 3), 16)`) guarded by a preceding `%` check on
+// the same string and index (e.g. content-disposition@1.1.0's decodeHexEscapes).
+// Outer arithmetic/bitwise transforms (e.g. `parseInt(..., 16) ^ k`), unguarded
+// raw hex-stream loops, and `.map`/`.reduce` callbacks stay flagged.
+func (s *fileScan) isPercentEscapeHexCharCodeArg(idx int, argTokens []lexer.Token) bool {
+	tokens := s.tokens
+	if idx < 2 || tokens[idx-1].Value != "." || tokens[idx-2].Kind != lexer.TokenIdent || tokens[idx-2].Value != "String" {
+		return false
+	}
+	// Expect exact `parseInt(<expr>, 16)` or `Number.parseInt(<expr>, 16)` with
+	// no surrounding operators on the returned code unit.
+	pos := 0
+	if len(argTokens) >= 7 &&
+		argTokens[0].Kind == lexer.TokenIdent && argTokens[0].Value == "Number" &&
+		argTokens[1].Kind == lexer.TokenPunct && argTokens[1].Value == "." {
+		pos = 2
+	}
+	if pos+5 >= len(argTokens) ||
+		argTokens[pos].Kind != lexer.TokenIdent || argTokens[pos].Value != "parseInt" ||
+		argTokens[pos+1].Kind != lexer.TokenPunct || argTokens[pos+1].Value != "(" ||
+		argTokens[len(argTokens)-1].Kind != lexer.TokenPunct || argTokens[len(argTokens)-1].Value != ")" {
+		return false
+	}
+	// Last two tokens inside parseInt(...) must be `, 16` (or `, 0x10`).
+	commaIdx := len(argTokens) - 3
+	radixTok := argTokens[len(argTokens)-2]
+	if argTokens[commaIdx].Kind != lexer.TokenPunct || argTokens[commaIdx].Value != "," ||
+		radixTok.Kind != lexer.TokenNumber || !isHexOrDec(radixTok.Value, "0x10", "16") {
+		return false
+	}
+
+	expr := argTokens[pos+2 : commaIdx]
+	strIdent, idxIdent, ok := matchPercentHexExpr(expr)
+	if !ok {
+		return false
+	}
+	return hasPercentEscapeGuardBefore(tokens, idx, strIdent, idxIdent)
+}
+
+// matchPercentHexExpr matches the two-hex-digit slice immediately following a
+// `%` escape at strIdent[idxIdent]:
+//   - `strIdent[idxIdent + 1] + strIdent[idxIdent + 2]`
+//   - `strIdent.slice(idxIdent + 1, idxIdent + 3)` / `substring(...)`
+//   - `strIdent.substr(idxIdent + 1, 2)`
+func matchPercentHexExpr(expr []lexer.Token) (strIdent, idxIdent string, ok bool) {
+	isOffset := func(toks []lexer.Token, idxName, want string) bool {
+		return len(toks) == 3 &&
+			toks[0].Kind == lexer.TokenIdent && toks[0].Value == idxName &&
+			toks[1].Kind == lexer.TokenPunct && toks[1].Value == "+" &&
+			toks[2].Kind == lexer.TokenNumber && toks[2].Value == want
+	}
+
+	// Form A: str[idx + 1] + str[idx + 2]
+	if len(expr) == 13 &&
+		expr[0].Kind == lexer.TokenIdent && !isSensitiveSpreadIdent(expr[0].Value) &&
+		expr[1].Value == "[" && expr[5].Value == "]" &&
+		expr[6].Kind == lexer.TokenPunct && expr[6].Value == "+" &&
+		expr[7].Kind == lexer.TokenIdent && expr[7].Value == expr[0].Value &&
+		expr[8].Value == "[" && expr[12].Value == "]" &&
+		expr[2].Kind == lexer.TokenIdent && !isSensitiveSpreadIdent(expr[2].Value) &&
+		isOffset(expr[2:5], expr[2].Value, "1") &&
+		isOffset(expr[9:12], expr[2].Value, "2") {
+		return expr[0].Value, expr[2].Value, true
+	}
+
+	// Form B: str.slice(idx + 1, idx + 3) or str.substring(idx + 1, idx + 3)
+	if len(expr) == 12 &&
+		expr[0].Kind == lexer.TokenIdent && !isSensitiveSpreadIdent(expr[0].Value) &&
+		expr[1].Value == "." &&
+		expr[2].Kind == lexer.TokenIdent && (expr[2].Value == "slice" || expr[2].Value == "substring") &&
+		expr[3].Value == "(" && expr[7].Value == "," && expr[11].Value == ")" &&
+		expr[4].Kind == lexer.TokenIdent && !isSensitiveSpreadIdent(expr[4].Value) &&
+		isOffset(expr[4:7], expr[4].Value, "1") &&
+		isOffset(expr[8:11], expr[4].Value, "3") {
+		return expr[0].Value, expr[4].Value, true
+	}
+
+	// Form C: str.substr(idx + 1, 2)
+	if len(expr) == 10 &&
+		expr[0].Kind == lexer.TokenIdent && !isSensitiveSpreadIdent(expr[0].Value) &&
+		expr[1].Value == "." &&
+		expr[2].Kind == lexer.TokenIdent && expr[2].Value == "substr" &&
+		expr[3].Value == "(" && expr[7].Value == "," && expr[9].Value == ")" &&
+		expr[4].Kind == lexer.TokenIdent && !isSensitiveSpreadIdent(expr[4].Value) &&
+		isOffset(expr[4:7], expr[4].Value, "1") &&
+		expr[8].Kind == lexer.TokenNumber && expr[8].Value == "2" {
+		return expr[0].Value, expr[4].Value, true
+	}
+
+	return "", "", false
+}
+
+// hasPercentEscapeGuardBefore checks within the current function/block (at most
+// 64 tokens before idx) for a guard confirming strIdent[idxIdent] (or
+// strIdent.charCodeAt(idxIdent)) is '%' (0x25 / 37), while rejecting `.map` /
+// `.reduce` callback decoders.
+func hasPercentEscapeGuardBefore(tokens []lexer.Token, idx int, strIdent, idxIdent string) bool {
+	limit := idx - 64
+	if limit < 0 {
+		limit = 0
+	}
+	isEqOp := func(tok lexer.Token) bool {
+		return tok.Kind == lexer.TokenPunct && (tok.Value == "===" || tok.Value == "==")
+	}
+	isPercentStr := func(tok lexer.Token) bool {
+		return tok.IsStringLiteral() && tok.Value == "%"
+	}
+	isPercentCode := func(tok lexer.Token) bool {
+		return tok.Kind == lexer.TokenNumber && isHexOrDec(tok.Value, "0x25", "37")
+	}
+
+	foundGuard := false
+	for j := idx - 1; j >= limit; j-- {
+		tok := tokens[j]
+		if tok.Kind == lexer.TokenIdent && (tok.Value == "map" || tok.Value == "reduce") &&
+			j > 0 && tokens[j-1].Value == "." &&
+			j+1 < len(tokens) && tokens[j+1].Value == "(" {
+			return false
+		}
+		if tok.Kind == lexer.TokenKeyword && tok.Value == "function" {
+			if j >= 3 && tokens[j-1].Value == "(" &&
+				(tokens[j-2].Value == "map" || tokens[j-2].Value == "reduce") &&
+				tokens[j-3].Value == "." {
+				return false
+			}
+			return foundGuard
+		}
+
+		// Match `strIdent[idxIdent] === '%'` or `'%' === strIdent[idxIdent]`.
+		if j+5 < idx &&
+			tokens[j].Kind == lexer.TokenIdent && tokens[j].Value == strIdent &&
+			tokens[j+1].Value == "[" &&
+			tokens[j+2].Kind == lexer.TokenIdent && tokens[j+2].Value == idxIdent &&
+			tokens[j+3].Value == "]" &&
+			isEqOp(tokens[j+4]) && isPercentStr(tokens[j+5]) {
+			foundGuard = true
+		}
+		if j+5 < idx &&
+			isPercentStr(tokens[j]) && isEqOp(tokens[j+1]) &&
+			tokens[j+2].Kind == lexer.TokenIdent && tokens[j+2].Value == strIdent &&
+			tokens[j+3].Value == "[" &&
+			tokens[j+4].Kind == lexer.TokenIdent && tokens[j+4].Value == idxIdent &&
+			tokens[j+5].Value == "]" {
+			foundGuard = true
+		}
+
+		// Match `strIdent.charCodeAt(idxIdent) === 0x25` (or 37) and reversed.
+		if j+7 < idx &&
+			tokens[j].Kind == lexer.TokenIdent && tokens[j].Value == strIdent &&
+			tokens[j+1].Value == "." &&
+			tokens[j+2].Kind == lexer.TokenIdent && tokens[j+2].Value == "charCodeAt" &&
+			tokens[j+3].Value == "(" &&
+			tokens[j+4].Kind == lexer.TokenIdent && tokens[j+4].Value == idxIdent &&
+			tokens[j+5].Value == ")" &&
+			isEqOp(tokens[j+6]) && isPercentCode(tokens[j+7]) {
+			foundGuard = true
+		}
+		if j+7 < idx &&
+			isPercentCode(tokens[j]) && isEqOp(tokens[j+1]) &&
+			tokens[j+2].Kind == lexer.TokenIdent && tokens[j+2].Value == strIdent &&
+			tokens[j+3].Value == "." &&
+			tokens[j+4].Kind == lexer.TokenIdent && tokens[j+4].Value == "charCodeAt" &&
+			tokens[j+5].Value == "(" &&
+			tokens[j+6].Kind == lexer.TokenIdent && tokens[j+6].Value == idxIdent &&
+			tokens[j+7].Value == ")" {
+			foundGuard = true
+		}
+	}
+	return foundGuard
 }
 
 // decodeStaticEncodedLiteral attempts bounded decoding of a static base64/hex

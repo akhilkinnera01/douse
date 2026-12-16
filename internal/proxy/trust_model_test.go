@@ -316,8 +316,8 @@ func TestManifestIdentity_RejectsMismatchedPackageJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("expected 502 Bad Gateway on mismatched package.json identity, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 Unprocessable Entity on mismatched package.json identity, got %d", resp.StatusCode)
 	}
 }
 

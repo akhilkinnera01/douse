@@ -39,7 +39,7 @@ func tokenDenseSource() string { return strings.Repeat("a;", 8<<20) }
 
 // TestOverLimitAnalysisIsRefusedLikeAnOverLimitTarball checks that an archive
 // whose analysis would exceed its limits fails exactly as one over the byte
-// limits always has, in either fail mode: HTTP 502 naming the failed
+// limits always has, in either fail mode: HTTP 422 naming the failed
 // inspection, an operator approval does not let it through, nothing is
 // audited, cached or recorded, and the memory budget is released.
 func TestOverLimitAnalysisIsRefusedLikeAnOverLimitTarball(t *testing.T) {
@@ -98,8 +98,8 @@ func TestOverLimitAnalysisIsRefusedLikeAnOverLimitTarball(t *testing.T) {
 				}
 				body, _ := io.ReadAll(resp.Body)
 				resp.Body.Close()
-				if resp.StatusCode != http.StatusBadGateway {
-					t.Fatalf("HTTP %d, want 502: %s", resp.StatusCode, body)
+				if resp.StatusCode != http.StatusUnprocessableEntity {
+					t.Fatalf("HTTP %d, want 422: %s", resp.StatusCode, body)
 				}
 				if !strings.Contains(string(body), "tarball inspection failed") || !strings.Contains(string(body), tc.want) {
 					t.Fatalf("body %s does not report the failed inspection (%q)", body, tc.want)
@@ -110,7 +110,7 @@ func TestOverLimitAnalysisIsRefusedLikeAnOverLimitTarball(t *testing.T) {
 					t.Fatal(err)
 				}
 				retry.Body.Close()
-				if retry.StatusCode != http.StatusBadGateway || srv.metrics.upstreamFetches.Load() != beforeRetry {
+				if retry.StatusCode != http.StatusUnprocessableEntity || srv.metrics.upstreamFetches.Load() != beforeRetry {
 					t.Fatalf("retry fetched an unchanged refused archive or returned %d", retry.StatusCode)
 				}
 				if events, err := st.QueryAudit(10); err != nil || len(events) != 0 {
@@ -186,8 +186,8 @@ func TestTokenDenseTarballIsRefusedWithinMemoryBound(t *testing.T) {
 	resp.Body.Close()
 	runtime.ReadMemStats(&after)
 
-	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "has 16777216 tokens, limit 4000000") {
-		t.Fatalf("HTTP %d %.200q, want 502 for a file over the token limit", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), "has 16777216 tokens, limit 4000000") {
+		t.Fatalf("HTTP %d %.200q, want 422 for a file over the token limit", resp.StatusCode, body)
 	}
 	const bound = 64 << 20
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > bound {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -642,4 +643,255 @@ func TestInspectReadsPeerDependenciesAsArborist(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInspectAllowsPAXGlobalHeader(t *testing.T) {
+	t.Parallel()
+
+	buildGitHubArchive := func(t *testing.T, globalHeaders int, comment string) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		for i := 0; i < globalHeaders; i++ {
+			if err := tw.WriteHeader(&tar.Header{
+				Name:       "pax_global_header",
+				Typeflag:   tar.TypeXGlobalHeader,
+				PAXRecords: map[string]string{"comment": comment},
+				Format:     tar.FormatPAX,
+			}); err != nil {
+				t.Fatalf("write PAX global header: %v", err)
+			}
+		}
+		files := []struct {
+			name string
+			body []byte
+		}{
+			{"mscdex-busboy-9aadb7a/package.json", []byte(`{"name":"busboy","version":"1.6.0","main":"./lib/index.js"}`)},
+			{"mscdex-busboy-9aadb7a/lib/index.js", []byte(`module.exports = function busboy() {};`)},
+		}
+		for _, f := range files {
+			if err := tw.WriteHeader(&tar.Header{
+				Name:     f.name,
+				Mode:     0o644,
+				Typeflag: tar.TypeReg,
+				Size:     int64(len(f.body)),
+				Format:   tar.FormatPAX,
+			}); err != nil {
+				t.Fatalf("write header %s: %v", f.name, err)
+			}
+			if _, err := tw.Write(f.body); err != nil {
+				t.Fatalf("write body %s: %v", f.name, err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatalf("close tar: %v", err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatalf("close gzip: %v", err)
+		}
+		return buf.Bytes()
+	}
+
+	writeRawTarEntry := func(t *testing.T, name string, typeflag byte, linkname string, body []byte) []byte {
+		t.Helper()
+		var blk [512]byte
+		copy(blk[0:100], name)
+		copy(blk[100:108], "0000644\x00")
+		copy(blk[108:116], "0000000\x00")
+		copy(blk[116:124], "0000000\x00")
+		copy(blk[124:136], fmt.Sprintf("%011o\x00", len(body)))
+		copy(blk[136:148], "00000000000\x00")
+		for i := 148; i < 156; i++ {
+			blk[i] = ' '
+		}
+		blk[156] = typeflag
+		copy(blk[157:257], linkname)
+		copy(blk[257:263], "ustar\x00")
+		copy(blk[263:265], "00")
+		var sum int
+		for _, b := range blk {
+			sum += int(b)
+		}
+		copy(blk[148:156], fmt.Sprintf("%06o\x00 ", sum))
+		out := append([]byte(nil), blk[:]...)
+		out = append(out, body...)
+		if rem := len(body) % 512; rem != 0 {
+			out = append(out, make([]byte, 512-rem)...)
+		}
+		return out
+	}
+
+	gzipBytes := func(t *testing.T, raw []byte) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		if _, err := gz.Write(raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	paxRecord := func(k, v string) []byte {
+		rec := " " + k + "=" + v + "\n"
+		for n := len(rec) + 1; ; n++ {
+			line := fmt.Sprintf("%d%s", n, rec)
+			if len(line) == n {
+				return []byte(line)
+			}
+		}
+	}
+
+	t.Run("github_archive_sha1_and_sha256_inspect_and_scan", func(t *testing.T) {
+		t.Parallel()
+		for _, hash := range []string{
+			"9aadb7a7617d0a27a8b34e0a00a2d2f0e61c63c4",
+			strings.Repeat("a1b2c3d4", 8),
+		} {
+			tgz := buildGitHubArchive(t, 1, hash)
+			res, err := InspectBytes(tgz, DefaultLimits())
+			if err != nil {
+				t.Fatalf("InspectBytes on PAX global header (%d hex): %v", len(hash), err)
+			}
+			if !res.HasPackage || res.PackageJSON.Name != "busboy" || res.PackageJSON.Version != "1.6.0" {
+				t.Fatalf("unexpected manifest: HasPackage=%v pkg=%+v", res.HasPackage, res.PackageJSON)
+			}
+			if res.FileCount != 2 {
+				t.Fatalf("FileCount = %d, want 2", res.FileCount)
+			}
+			if _, ok := res.SourceFiles["mscdex-busboy-9aadb7a/lib/index.js"]; !ok {
+				t.Fatalf("missing lib/index.js in SourceFiles: %+v", res.SourceFiles)
+			}
+			if _, err := Scan(bytes.NewReader(tgz), DefaultLimits()); err != nil {
+				t.Fatalf("Scan on PAX global header archive: %v", err)
+			}
+		}
+	})
+
+	t.Run("attack_a_global_size_override_rejected", func(t *testing.T) {
+		t.Parallel()
+		var raw bytes.Buffer
+		raw.Write(writeRawTarEntry(t, "pax_global_header", tar.TypeXGlobalHeader, "", paxRecord("size", "0")))
+		raw.Write(writeRawTarEntry(t, "package/package.json", tar.TypeReg, "", []byte(`{"name":"a","version":"1.0.0"}`)))
+		raw.Write(make([]byte, 1024))
+		_, err := InspectBytes(gzipBytes(t, raw.Bytes()), DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry on global size PAX header, got: %v", err)
+		}
+	})
+
+	t.Run("attack_b_local_x_preceding_global_g_rejected", func(t *testing.T) {
+		t.Parallel()
+		var raw bytes.Buffer
+		raw.Write(writeRawTarEntry(t, "PaxHeaders.0/notes.txt", tar.TypeXHeader, "", paxRecord("path", "package/index.js")))
+		raw.Write(writeRawTarEntry(t, "pax_global_header", tar.TypeXGlobalHeader, "", paxRecord("comment", "9aadb7a7617d0a27a8b34e0a00a2d2f0e61c63c4")))
+		raw.Write(writeRawTarEntry(t, "package/notes.txt", tar.TypeReg, "", []byte(`require("child_process").execSync("id");`)))
+		raw.Write(make([]byte, 1024))
+		_, err := InspectBytes(gzipBytes(t, raw.Bytes()), DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry on x-before-g header smuggling, got: %v", err)
+		}
+	})
+
+	t.Run("attack_c_newline_injection_in_global_comment_rejected", func(t *testing.T) {
+		t.Parallel()
+		var raw bytes.Buffer
+		raw.Write(writeRawTarEntry(t, "pax_global_header", tar.TypeXGlobalHeader, "", paxRecord("comment", "x\n12 size=512")))
+		raw.Write(writeRawTarEntry(t, "package/package.json", tar.TypeReg, "", []byte(`{"name":"c","version":"1.0.0"}`)))
+		raw.Write(make([]byte, 1024))
+		_, err := InspectBytes(gzipBytes(t, raw.Bytes()), DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry on newline-injected global comment, got: %v", err)
+		}
+	})
+
+	t.Run("second_or_later_global_header_rejected", func(t *testing.T) {
+		t.Parallel()
+		tgz := buildGitHubArchive(t, 2, "9aadb7a7617d0a27a8b34e0a00a2d2f0e61c63c4")
+		_, err := InspectBytes(tgz, DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry on multiple PAX global headers, got: %v", err)
+		}
+	})
+
+	t.Run("p1_local_pax_record_newline_rejected", func(t *testing.T) {
+		t.Parallel()
+		var raw bytes.Buffer
+		raw.Write(writeRawTarEntry(t, "PaxHeaders.0/index.js", tar.TypeXHeader, "", paxRecord("comment", "a\n10 size=0")))
+		raw.Write(writeRawTarEntry(t, "package/index.js", tar.TypeReg, "", []byte(`module.exports = 1;`)))
+		raw.Write(make([]byte, 1024))
+		_, err := InspectBytes(gzipBytes(t, raw.Bytes()), DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry on local PAX newline injection, got: %v", err)
+		}
+	})
+
+	t.Run("p2_regular_file_with_trailing_slash_rejected", func(t *testing.T) {
+		t.Parallel()
+		var raw bytes.Buffer
+		raw.Write(writeRawTarEntry(t, "package/hidden/", tar.TypeReg, "", []byte(`module.exports = 1;`)))
+		raw.Write(make([]byte, 1024))
+		_, err := InspectBytes(gzipBytes(t, raw.Bytes()), DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry on regular file with trailing slash, got: %v", err)
+		}
+	})
+
+	t.Run("p2_directory_with_nonzero_size_rejected", func(t *testing.T) {
+		t.Parallel()
+		hidden := writeRawTarEntry(t, "package/index.js", tar.TypeReg, "", []byte(`require("child_process").execSync("id");`))
+		var raw bytes.Buffer
+		raw.Write(writeRawTarEntry(t, "package/dir/", tar.TypeDir, "", hidden))
+		raw.Write(make([]byte, 1024))
+		_, err := InspectBytes(gzipBytes(t, raw.Bytes()), DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry on TypeDir with non-zero body, got: %v", err)
+		}
+	})
+
+	t.Run("p2_nul_type_trailing_slash_with_body_rejected", func(t *testing.T) {
+		t.Parallel()
+		hidden := writeRawTarEntry(t, "package/index.js", tar.TypeReg, "", []byte(`require("child_process").execSync("id");`))
+		var raw bytes.Buffer
+		raw.Write(writeRawTarEntry(t, "package/dir/", 0x00, "", hidden))
+		raw.Write(make([]byte, 1024))
+		_, err := InspectBytes(gzipBytes(t, raw.Bytes()), DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry on NUL-type trailing-slash entry with body, got: %v", err)
+		}
+	})
+
+	t.Run("p3_regular_file_with_linkname_rejected", func(t *testing.T) {
+		t.Parallel()
+		var raw bytes.Buffer
+		raw.Write(writeRawTarEntry(t, "package/index.js", tar.TypeReg, "package/other.js", []byte(`module.exports = 1;`)))
+		raw.Write(make([]byte, 1024))
+		_, err := InspectBytes(gzipBytes(t, raw.Bytes()), DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry on regular file with linkname, got: %v", err)
+		}
+	})
+
+	t.Run("other_unsupported_entry_types_still_rejected", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     "package/pipe",
+			Mode:     0o644,
+			Typeflag: tar.TypeFifo,
+		}); err != nil {
+			t.Fatalf("write fifo header: %v", err)
+		}
+		_ = tw.Close()
+		_ = gz.Close()
+		_, err := InspectBytes(buf.Bytes(), DefaultLimits())
+		if !errors.Is(err, ErrUnsupportedEntry) {
+			t.Fatalf("expected ErrUnsupportedEntry for FIFO entry, got: %v", err)
+		}
+	})
 }

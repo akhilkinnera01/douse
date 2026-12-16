@@ -1138,3 +1138,72 @@ func TestNpmPingAuditSearchPassthroughAndReadOnlyReject(t *testing.T) {
 		t.Fatalf("PUT publish = (%d, %q), want 405 read-only message", putResp.StatusCode, putBody)
 	}
 }
+
+func TestServerShutdownBeforeAndConcurrentWithStartListenerNeverHangs(t *testing.T) {
+	newSrv := func(t *testing.T) (*Server, net.Listener) {
+		t.Helper()
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(Config{
+			UpstreamURL: "https://registry.npmjs.org",
+			ListenAddr:  ln.Addr().String(),
+			Store:       st,
+		})
+		if err != nil {
+			_ = ln.Close()
+			t.Fatal(err)
+		}
+		return srv, ln
+	}
+
+	t.Run("shutdown_before_start_listener", func(t *testing.T) {
+		srv, ln := newSrv(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- srv.StartListener(ln)
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("StartListener after Shutdown returned %v, want nil", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("StartListener hung after Shutdown")
+		}
+	})
+
+	t.Run("immediate_shutdown_race_stress", func(t *testing.T) {
+		for i := 0; i < 64; i++ {
+			srv, ln := newSrv(t)
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- srv.StartListener(ln)
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			shutdownErr := srv.Shutdown(ctx)
+			cancel()
+			if shutdownErr != nil {
+				t.Fatalf("iter %d: Shutdown: %v", i, shutdownErr)
+			}
+			select {
+			case err := <-errCh:
+				if err != nil {
+					t.Fatalf("iter %d: StartListener: %v", i, err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("iter %d: StartListener hung waiting on errCh after Shutdown", i)
+			}
+		}
+	})
+}
