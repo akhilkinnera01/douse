@@ -35,7 +35,7 @@ var fileScratchPool = sync.Pool{
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 25
+const AnalyzerVersion = 26
 
 const (
 	maxSnippetLen      = 160
@@ -245,7 +245,7 @@ func sourceTokensInto(filename string, src []byte, budget *lexer.FoldBudget, dst
 	return propagateConstStrings(tokens, budget)
 }
 
-type percentHexCandidate struct {
+type stringDataCandidate struct {
 	file   string
 	line   int
 	method string
@@ -254,7 +254,7 @@ type percentHexCandidate struct {
 type fileScanSignals struct {
 	hasDynamicRequire       bool
 	hasPercentObfuscatedLit bool
-	exemptPercentHex        []percentHexCandidate
+	exemptStringData        []stringDataCandidate
 }
 
 // analyzeSourceDetailed inspects the tokens of one file, returning its
@@ -478,7 +478,7 @@ func (s *fileScan) analyze(
 	hasEvalOrExecInFile := hasStaticCodeExec
 	hasDynamicRootSubscript := false
 	hasPercentObfuscatedLit := false
-	var percentHexCandidates []percentHexCandidate
+	var stringDataCandidates []stringDataCandidate
 	charCodeCalls := 0
 	literalCharCodeCalls := 0
 	charCodeFirstLine := 0
@@ -662,10 +662,10 @@ func (s *fileScan) analyze(
 			}
 			if s.isCharCodeFlood(i) {
 				addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("constructs string via String.%s() numeric sequence", tok.Value))
-			} else if dyn, deferredPct := s.classifyDynamicCharCodeUse(i); dyn {
+			} else if dyn, deferred := s.classifyDynamicCharCodeUse(i); dyn && !s.isProvenStringDataUse(i) {
 				addEvidence(model.CapDynamicReflection|model.CapObfuscation, tok.Line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", tok.Value))
-			} else if deferredPct {
-				percentHexCandidates = append(percentHexCandidates, percentHexCandidate{
+			} else if dyn || deferred {
+				stringDataCandidates = append(stringDataCandidates, stringDataCandidate{
 					file:   filename,
 					line:   tok.Line,
 					method: tok.Value,
@@ -737,20 +737,20 @@ func (s *fileScan) analyze(
 		addEvidence(model.CapObfuscation, 1, fmt.Sprintf("minified single-line blob (%d bytes on %d lines with short identifiers)", len(src), countSourceLines(src)))
 	}
 
-	// 6. Revoke the narrow percent-escape hex decoder exemption whenever this
-	// file also performs dynamic require/reflection/execution, embeds percent-
-	// obfuscated string literals, or holds sensitive capabilities.
-	var deferredPercentHex []percentHexCandidate
-	if len(percentHexCandidates) > 0 {
-		const unsafePercentHexFileCaps = model.CapCodeExec | model.CapNetEgress | model.CapEnvAccess |
+	// 6. Revoke local string data attribution when the surrounding file
+	// contains dynamic require, reflection, execution, obfuscated literals
+	// or sensitive capabilities.
+	var deferredStringData []stringDataCandidate
+	if len(stringDataCandidates) > 0 {
+		const unsafeStringDataFileCaps = model.CapCodeExec | model.CapNetEgress | model.CapEnvAccess |
 			model.CapSecretPaths | model.CapDynamicReflection | model.CapDownloadExec
 		if hasDynamicRequire || hasEvalOrExecInFile || hasDynamicRootSubscript ||
-			hasPercentObfuscatedLit || caps.HasAny(unsafePercentHexFileCaps) {
-			for _, cand := range percentHexCandidates {
+			hasPercentObfuscatedLit || caps.HasAny(unsafeStringDataFileCaps) {
+			for _, cand := range stringDataCandidates {
 				addEvidence(model.CapDynamicReflection|model.CapObfuscation, cand.line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", cand.method))
 			}
 		} else {
-			deferredPercentHex = percentHexCandidates
+			deferredStringData = stringDataCandidates
 		}
 	}
 
@@ -762,7 +762,7 @@ func (s *fileScan) analyze(
 	return evidence, caps, artifacts, fileScanSignals{
 		hasDynamicRequire:       hasDynamicRequire,
 		hasPercentObfuscatedLit: hasPercentObfuscatedLit,
-		exemptPercentHex:        deferredPercentHex,
+		exemptStringData:        deferredStringData,
 	}
 }
 
@@ -1053,7 +1053,7 @@ func buildFingerprint(
 	var (
 		pkgHasDynamicRequire       bool
 		pkgHasPercentObfuscatedLit bool
-		pkgExemptPercentHex        []percentHexCandidate
+		pkgExemptStringData        []stringDataCandidate
 	)
 	for _, name := range filenames {
 		content := files[name]
@@ -1085,8 +1085,8 @@ func buildFingerprint(
 		if sig.hasPercentObfuscatedLit {
 			pkgHasPercentObfuscatedLit = true
 		}
-		if len(sig.exemptPercentHex) > 0 {
-			pkgExemptPercentHex = append(pkgExemptPercentHex, sig.exemptPercentHex...)
+		if len(sig.exemptStringData) > 0 {
+			pkgExemptStringData = append(pkgExemptStringData, sig.exemptStringData...)
 		}
 		if flow != nil {
 			flow.AddWithPairs(name, content, tokens, nextGroups, 0)
@@ -1115,20 +1115,19 @@ func buildFingerprint(
 		}
 	}
 
-	// Revoke any per-file percent-escape hex decoder exemption when another file
-	// in the same package performs dynamic require, embeds percent-obfuscated
-	// literals, defines install hooks, or holds sensitive capabilities.
-	if len(pkgExemptPercentHex) > 0 {
-		const unsafePercentHexPkgCaps = model.CapInstallHook | model.CapPhantomGyp | model.CapNativeBinary |
+	// Revoke local string data attribution when the package contains dynamic
+	// require, obfuscated literals, install hooks or sensitive capabilities.
+	if len(pkgExemptStringData) > 0 {
+		const unsafeStringDataPkgCaps = model.CapInstallHook | model.CapPhantomGyp | model.CapNativeBinary |
 			model.CapCodeExec | model.CapNetEgress | model.CapEnvAccess |
 			model.CapSecretPaths | model.CapDynamicReflection | model.CapDownloadExec
-		if pkgHasDynamicRequire || pkgHasPercentObfuscatedLit || fp.Capabilities.HasAny(unsafePercentHexPkgCaps) {
+		if pkgHasDynamicRequire || pkgHasPercentObfuscatedLit || fp.Capabilities.HasAny(unsafeStringDataPkgCaps) {
 			const revCaps = model.CapDynamicReflection | model.CapObfuscation
 			fp.Capabilities |= revCaps
 			if fp.FileCaps == nil {
 				fp.FileCaps = make(map[string]model.Capability)
 			}
-			for _, cand := range pkgExemptPercentHex {
+			for _, cand := range pkgExemptStringData {
 				fp.FileCaps[cand.file] |= revCaps
 				revEv := []model.Evidence{{
 					Capability: revCaps,

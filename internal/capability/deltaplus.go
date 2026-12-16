@@ -881,7 +881,7 @@ func (s *fileScan) isSafePercentEscapeHexCharCodeArg(idx int, argTokens []lexer.
 	if !ok {
 		return false
 	}
-	return s.percentHexHelperIsSafeInFile(fnName, declIdentIdx)
+	return s.localStringHelperIsSafeInFile(fnName, declIdentIdx)
 }
 
 // enclosingLocalFunctionName returns the name and identifier token index of the
@@ -952,11 +952,11 @@ func (s *fileScan) enclosingLocalFunctionName(idx int) (string, int, bool) {
 	return "", 0, false
 }
 
-// percentHexHelperIsSafeInFile checks that every non-declaration reference to
+// localStringHelperIsSafeInFile checks that every non-declaration reference to
 // fnName in the file is a direct call on a non-literal expression, never
 // exported, aliased, placed inside a computed bracket key, or passed directly
 // to require/eval/Function/import.
-func (s *fileScan) percentHexHelperIsSafeInFile(fnName string, declIdentIdx int) bool {
+func (s *fileScan) localStringHelperIsSafeInFile(fnName string, declIdentIdx int) bool {
 	tokens := s.tokens
 	n := len(tokens)
 	s.spend(n)
