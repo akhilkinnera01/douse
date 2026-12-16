@@ -438,7 +438,7 @@ func TestCLIExplainShowsQuarantineFileLineEvidence(t *testing.T) {
 	// Control characters, raw invalid bytes (e.g. 0x9b CSI), ANSI escapes, and
 	// bidi overrides in hostile evidence must be escaped before printing.
 	got := sanitizeExplainTerminalLine("pkg/a.js:1: bad [\x1b[31mred\x1b[0m \x9b2J \u202eevil]")
-	if strings.ContainsAny(got, "\x1b\x9b") || strings.ContainsRune(got, '\u202e') ||
+	if strings.IndexByte(got, 0x1b) >= 0 || strings.IndexByte(got, 0x9b) >= 0 || strings.ContainsRune(got, '\u202e') ||
 		!strings.Contains(got, `\x1b[31m`) || !strings.Contains(got, `\x9b2J`) || !strings.Contains(got, `\u202eevil`) {
 		t.Fatalf("sanitizeExplainTerminalLine did not escape unsafe terminal sequences: %q", got)
 	}
