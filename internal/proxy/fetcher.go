@@ -812,6 +812,7 @@ func (s *Server) fetchUpstreamTarballStaged(
 			return nil, &httpStatusError{
 				code: http.StatusBadGateway,
 				msg:  fmt.Sprintf("upstream payload exceeds %d byte limit", maxBytes),
+				err:  err,
 			}
 		}
 		return nil, &httpStatusError{

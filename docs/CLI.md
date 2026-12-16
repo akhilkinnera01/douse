@@ -255,7 +255,7 @@ each cache and lockfile state is in
 | `--allow-young-platform-binary` | `false` | Allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in `balanced` mode |
 | `--ignore-scripts` | `true` | Inject `NPM_CONFIG_IGNORE_SCRIPTS=true` into the wrapped command and verify effective npm config does not override it via CLI flags |
 | `--fail-on-quarantine` | `true` | Exit `1` if any package is quarantined during the run or if post-run coverage finds refused artifacts in `node_modules`, even if the wrapped command exits `0` |
-| `--require-full-coverage` | `false` | Exit `1` if installed-tree coverage cannot be verified (`node_modules/.package-lock.json` missing or unreadable) or if any public installed artifact lacks a current Douse verdict (`refused`, `stale`, `none`, unattributed, or truncated tracking) |
+| `--require-full-coverage` | `false` | Exit `1` if installed-tree coverage cannot be verified (`node_modules/.package-lock.json` missing or unreadable) or if any installed artifact lacks a current Douse verdict (including packages resolved from another registry via scoped `.npmrc` entries, `refused`, `stale`, `none`, unattributed, or truncated tracking) |
 | `--osv` | `true` | Enable OSV advisory lookups (`MAL-*` malware quarantine and CVE context) |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials) |
 | `--osv-fail-mode` | `open` | Behavior on OSV lookup failure (`open` records `unavailable`; `closed` returns HTTP `503`) |

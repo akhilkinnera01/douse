@@ -35,7 +35,7 @@ var fileScratchPool = sync.Pool{
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 24
+const AnalyzerVersion = 25
 
 const (
 	maxSnippetLen      = 160
@@ -245,13 +245,25 @@ func sourceTokensInto(filename string, src []byte, budget *lexer.FoldBudget, dst
 	return propagateConstStrings(tokens, budget)
 }
 
+type percentHexCandidate struct {
+	file   string
+	line   int
+	method string
+}
+
+type fileScanSignals struct {
+	hasDynamicRequire       bool
+	hasPercentObfuscatedLit bool
+	exemptPercentHex        []percentHexCandidate
+}
+
 // analyzeSourceDetailed inspects the tokens of one file, returning its
 // evidence, capabilities, MCP artifacts, egress hosts and suspicious egress
 // sinks. If bounded, a file whose scans take more steps than its tokens
 // allow fails with ErrAnalysisLimit.
 func analyzeSourceDetailed(filename string, src []byte, tokens []lexer.Token, bounded bool) ([]model.Evidence, model.Capability, []model.MCPArtifact, []string, []string, error) {
 	var egressHosts, suspiciousEgress destinations
-	ev, caps, arts, _, _, err := analyzeSourceDetailedInto(filename, src, tokens, bounded, nil, nil, nil, nil, &egressHosts, &suspiciousEgress)
+	ev, caps, arts, _, _, _, err := analyzeSourceDetailedInto(filename, src, tokens, bounded, nil, nil, nil, nil, &egressHosts, &suspiciousEgress)
 	if err != nil {
 		return nil, 0, nil, nil, nil, err
 	}
@@ -267,13 +279,13 @@ func analyzeSourceDetailedInto(
 	registryDeps map[string]string,
 	imported map[string]bool,
 	egressHosts, suspiciousEgress *destinations,
-) ([]model.Evidence, model.Capability, []model.MCPArtifact, []int32, []int32, error) {
+) ([]model.Evidence, model.Capability, []model.MCPArtifact, []int32, []int32, fileScanSignals, error) {
 	s := initFileScan(tokens, bounded, pairsBuf, groupsBuf)
-	ev, caps, arts := s.analyze(filename, src, registryDeps, imported, egressHosts, suspiciousEgress)
+	ev, caps, arts, sig := s.analyze(filename, src, registryDeps, imported, egressHosts, suspiciousEgress)
 	if s.over() {
-		return nil, 0, nil, s.pairs, s.groups, fmt.Errorf("%w: more than %d steps for %d tokens", ErrAnalysisLimit, s.limit, len(tokens))
+		return nil, 0, nil, s.pairs, s.groups, fileScanSignals{}, fmt.Errorf("%w: more than %d steps for %d tokens", ErrAnalysisLimit, s.limit, len(tokens))
 	}
-	return ev, caps, arts, s.pairs, s.groups, nil
+	return ev, caps, arts, s.pairs, s.groups, sig, nil
 }
 
 func isInterestingChainRoot(name string, osAliases, vmAliases map[string]bool) bool {
@@ -290,7 +302,7 @@ func (s *fileScan) analyze(
 	registryDeps map[string]string,
 	imported map[string]bool,
 	egressHosts, suspiciousEgress *destinations,
-) ([]model.Evidence, model.Capability, []model.MCPArtifact) {
+) ([]model.Evidence, model.Capability, []model.MCPArtifact, fileScanSignals) {
 	tokens := s.tokens
 	var (
 		evidence []model.Evidence
@@ -465,6 +477,8 @@ func (s *fileScan) analyze(
 	var base64Calls []base64Call
 	hasEvalOrExecInFile := hasStaticCodeExec
 	hasDynamicRootSubscript := false
+	hasPercentObfuscatedLit := false
+	var percentHexCandidates []percentHexCandidate
 	charCodeCalls := 0
 	literalCharCodeCalls := 0
 	charCodeFirstLine := 0
@@ -535,6 +549,25 @@ func (s *fileScan) analyze(
 			if tok.Kind == lexer.TokenString || tok.Kind == lexer.TokenTemplate {
 				if ent, runeLen, ok := isObfuscatedHighEntropyLiteral(tok.Value); ok {
 					addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("high-entropy string literal (%.2f bits/char, len=%d)", ent, runeLen))
+				}
+				if decoded, ok := decodePercentObfuscatedLiteral(tok.Value); ok {
+					hasPercentObfuscatedLit = true
+					decCaps, decReasons, decHosts, decSusp := inspectPercentDecodedLiteral(tok.Value, decoded)
+					if decCaps != 0 {
+						for _, r := range decReasons {
+							addEvidence(decCaps, tok.Line, r)
+						}
+						if decCaps.Has(model.CapCodeExec) {
+							hasEvalOrExecInFile = true
+						}
+					}
+					egressHosts.add(decHosts...)
+					if len(decSusp) > 0 {
+						suspiciousEgress.add(decSusp...)
+						for _, susp := range decSusp {
+							addEvidence(model.CapNetEgress|model.CapObfuscation, tok.Line, fmt.Sprintf("percent-encoded literal references suspicious egress sink %q", susp))
+						}
+					}
 				}
 			}
 			continue
@@ -629,8 +662,14 @@ func (s *fileScan) analyze(
 			}
 			if s.isCharCodeFlood(i) {
 				addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("constructs string via String.%s() numeric sequence", tok.Value))
-			} else if s.isDynamicCharCodeUse(i) {
+			} else if dyn, deferredPct := s.classifyDynamicCharCodeUse(i); dyn {
 				addEvidence(model.CapDynamicReflection|model.CapObfuscation, tok.Line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", tok.Value))
+			} else if deferredPct {
+				percentHexCandidates = append(percentHexCandidates, percentHexCandidate{
+					file:   filename,
+					line:   tok.Line,
+					method: tok.Value,
+				})
 			}
 
 		case "atob", "Buffer":
@@ -698,12 +737,33 @@ func (s *fileScan) analyze(
 		addEvidence(model.CapObfuscation, 1, fmt.Sprintf("minified single-line blob (%d bytes on %d lines with short identifiers)", len(src), countSourceLines(src)))
 	}
 
+	// 6. Revoke the narrow percent-escape hex decoder exemption whenever this
+	// file also performs dynamic require/reflection/execution, embeds percent-
+	// obfuscated string literals, or holds sensitive capabilities.
+	var deferredPercentHex []percentHexCandidate
+	if len(percentHexCandidates) > 0 {
+		const unsafePercentHexFileCaps = model.CapCodeExec | model.CapNetEgress | model.CapEnvAccess |
+			model.CapSecretPaths | model.CapDynamicReflection | model.CapDownloadExec
+		if hasDynamicRequire || hasEvalOrExecInFile || hasDynamicRootSubscript ||
+			hasPercentObfuscatedLit || caps.HasAny(unsafePercentHexFileCaps) {
+			for _, cand := range percentHexCandidates {
+				addEvidence(model.CapDynamicReflection|model.CapObfuscation, cand.line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", cand.method))
+			}
+		} else {
+			deferredPercentHex = percentHexCandidates
+		}
+	}
+
 	fillSnippets(src, evidence)
 	var artifacts []model.MCPArtifact
 	if hasMCPMethod || hasDescriptionKey {
 		artifacts = s.extractMCPArtifacts(filename, hasMCPMethod, hasDescriptionKey)
 	}
-	return evidence, caps, artifacts
+	return evidence, caps, artifacts, fileScanSignals{
+		hasDynamicRequire:       hasDynamicRequire,
+		hasPercentObfuscatedLit: hasPercentObfuscatedLit,
+		exemptPercentHex:        deferredPercentHex,
+	}
 }
 
 // PackageExtras carries additional archive-level security signals extracted
@@ -990,6 +1050,11 @@ func buildFingerprint(
 		}
 		fileScratchPool.Put(scratch)
 	}()
+	var (
+		pkgHasDynamicRequire       bool
+		pkgHasPercentObfuscatedLit bool
+		pkgExemptPercentHex        []percentHexCandidate
+	)
 	for _, name := range filenames {
 		content := files[name]
 		fp.TotalBytes += int64(len(content))
@@ -1005,7 +1070,7 @@ func buildFingerprint(
 			clear(tokBuf[:cap(tokBuf)])
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
 		}
-		ev, caps, arts, nextPairs, nextGroups, err := analyzeSourceDetailedInto(
+		ev, caps, arts, nextPairs, nextGroups, sig, err := analyzeSourceDetailedInto(
 			name, content, tokens, bounded, pairsBuf, groupsBuf, fp.RegistryDependencies, imported, &egressHosts, &suspiciousEgress,
 		)
 		pairsBuf, groupsBuf = nextPairs, nextGroups
@@ -1013,6 +1078,15 @@ func buildFingerprint(
 			clear(tokens)
 			tokBuf = tokens[:0]
 			return model.Fingerprint{}, fmt.Errorf("analyze %s: %w", name, err)
+		}
+		if sig.hasDynamicRequire {
+			pkgHasDynamicRequire = true
+		}
+		if sig.hasPercentObfuscatedLit {
+			pkgHasPercentObfuscatedLit = true
+		}
+		if len(sig.exemptPercentHex) > 0 {
+			pkgExemptPercentHex = append(pkgExemptPercentHex, sig.exemptPercentHex...)
 		}
 		if flow != nil {
 			flow.AddWithPairs(name, content, tokens, nextGroups, 0)
@@ -1037,6 +1111,34 @@ func buildFingerprint(
 		if bounded {
 			if err := checkFingerprintCaps(len(egressHosts), len(suspiciousEgress), len(fp.MCPArtifacts), codeArtifactText); err != nil {
 				return model.Fingerprint{}, err
+			}
+		}
+	}
+
+	// Revoke any per-file percent-escape hex decoder exemption when another file
+	// in the same package performs dynamic require, embeds percent-obfuscated
+	// literals, defines install hooks, or holds sensitive capabilities.
+	if len(pkgExemptPercentHex) > 0 {
+		const unsafePercentHexPkgCaps = model.CapInstallHook | model.CapPhantomGyp | model.CapNativeBinary |
+			model.CapCodeExec | model.CapNetEgress | model.CapEnvAccess |
+			model.CapSecretPaths | model.CapDynamicReflection | model.CapDownloadExec
+		if pkgHasDynamicRequire || pkgHasPercentObfuscatedLit || fp.Capabilities.HasAny(unsafePercentHexPkgCaps) {
+			const revCaps = model.CapDynamicReflection | model.CapObfuscation
+			fp.Capabilities |= revCaps
+			if fp.FileCaps == nil {
+				fp.FileCaps = make(map[string]model.Capability)
+			}
+			for _, cand := range pkgExemptPercentHex {
+				fp.FileCaps[cand.file] |= revCaps
+				revEv := []model.Evidence{{
+					Capability: revCaps,
+					CapName:    revCaps.String(),
+					File:       cand.file,
+					Line:       cand.line,
+					Reason:     fmt.Sprintf("dynamic/callback String.%s() runtime string construction", cand.method),
+				}}
+				fillSnippets(files[cand.file], revEv)
+				fp.Evidence = appendEvidence(fp.Evidence, revEv...)
 			}
 		}
 	}

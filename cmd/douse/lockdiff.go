@@ -54,7 +54,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return operationalExitError(err)
 	}
-	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
+	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
 
 	outFormats := 0
 	if *jsonOut {

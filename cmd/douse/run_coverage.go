@@ -94,14 +94,15 @@ func (c RunCoverage) HasRefusedInstalledArtifacts() bool {
 
 // HasIncompleteCoverage reports whether installed-tree coverage could not be
 // verified (unreadable or missing node_modules/.package-lock.json), whether any
-// installed artifact from Douse's upstream registry lacked a current Douse
-// verdict (refused, stale, never judged, or unattributed), or whether proxy
-// artifact tracking was truncated.
+// installed artifact lacked a current Douse verdict (including packages fetched
+// from another registry via scoped .npmrc routes, refused, stale, never judged,
+// or unattributed), or whether proxy artifact tracking was truncated.
 func (c RunCoverage) HasIncompleteCoverage() bool {
 	if c.InstalledTreeSource != "node_modules/.package-lock.json" {
 		return true
 	}
 	return c.TrackingTruncated ||
+		c.InstalledOtherRegistry > 0 ||
 		c.InstalledUnattributed > 0 ||
 		c.NPMFulfilledVerdictRefused > 0 ||
 		c.NPMFulfilledVerdictStale > 0 ||

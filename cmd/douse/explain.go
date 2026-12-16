@@ -389,7 +389,9 @@ func buildExplainFromEvent(st *store.Store, graph *lockdiff.Graph, ev model.Audi
 
 	if len(ev.Evidence) > 0 {
 		limit := min(len(ev.Evidence), maxExplainEvidence)
-		entry.Evidence = append(entry.Evidence, ev.Evidence[:limit]...)
+		for _, line := range ev.Evidence[:limit] {
+			entry.Evidence = append(entry.Evidence, normalizeExplainEvidenceLine(line))
+		}
 	}
 	if len(entry.Evidence) == 0 && entry.SHA512 != "" {
 		if fp, err := st.GetFingerprint(entry.SHA512); err == nil && fp != nil && len(fp.Evidence) > 0 {
@@ -413,15 +415,36 @@ func buildExplainFromEvent(st *store.Store, graph *lockdiff.Graph, ev model.Audi
 	return entry
 }
 
+// normalizeExplainEvidenceLine strips the redundant npm tarball root wrapper
+// ("package/") from leading file:line paths so manifest entries
+// ("package.json:1", "binding.gyp:1") and archive source/binary paths
+// ("index.js:2", "bin/tool:1") share one consistent package-relative style.
+func normalizeExplainEvidenceLine(line string) string {
+	const prefix = "package/"
+	if !strings.HasPrefix(line, prefix) {
+		return line
+	}
+	rest := line[len(prefix):]
+	colon := strings.IndexByte(rest, ':')
+	if colon <= 0 || colon+1 >= len(rest) {
+		return line
+	}
+	if rest[colon+1] < '0' || rest[colon+1] > '9' {
+		return line
+	}
+	return rest
+}
+
 func formatExplainEvidence(fe model.Evidence) string {
+	file := strings.TrimPrefix(fe.File, "package/")
 	snip := strings.TrimSpace(fe.Snippet)
 	if len(snip) > 90 {
 		snip = snip[:90] + "..."
 	}
 	if snip != "" {
-		return fmt.Sprintf("%s:%d [%s] %s: %s", fe.File, fe.Line, fe.CapName, fe.Reason, snip)
+		return fmt.Sprintf("%s:%d [%s] %s: %s", file, fe.Line, fe.CapName, fe.Reason, snip)
 	}
-	return fmt.Sprintf("%s:%d [%s] %s", fe.File, fe.Line, fe.CapName, fe.Reason)
+	return fmt.Sprintf("%s:%d [%s] %s", file, fe.Line, fe.CapName, fe.Reason)
 }
 
 func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd string) {

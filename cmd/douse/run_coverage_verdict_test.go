@@ -544,6 +544,9 @@ func TestRunCoverageUnreadableAndMissingTreeFailRequireFullCoverage(t *testing.T
 	if (RunCoverage{InstalledTreeSource: "node_modules/.package-lock.json"}).HasIncompleteCoverage() {
 		t.Fatal("successfully inspected empty tree must not count as incomplete coverage")
 	}
+	if !(RunCoverage{InstalledTreeSource: "node_modules/.package-lock.json", InstalledOtherRegistry: 1}).HasIncompleteCoverage() {
+		t.Fatal("artifacts resolved from another registry must count as incomplete coverage")
+	}
 
 	// End-to-end: malformed node_modules/.package-lock.json must fail --require-full-coverage.
 	workDir := t.TempDir()
@@ -637,6 +640,113 @@ func TestPrintRunSummaryRequireFullCoverageWithFailOnQuarantineFalse(t *testing.
 		}
 		if !strings.Contains(got, "Exiting 1 because --require-full-coverage is set") {
 			t.Fatalf("expected full-coverage exit 1 notice alongside live quarantine:\n%s", got)
+		}
+	})
+
+	t.Run("operational_exit_2_takes_precedence_over_require_full_coverage", func(t *testing.T) {
+		cov := RunCoverage{
+			InstalledTreeSource:    "node_modules/.package-lock.json",
+			InstalledArtifacts:     1,
+			InstalledUnobserved:    1,
+			InstalledOtherRegistry: 1,
+		}
+		cases := []struct {
+			name     string
+			proxyErr error
+			lockErr  error
+			sum      proxy.RunSummary
+			wantText string
+		}{
+			{
+				name:     "unresolved_refusal",
+				sum:      proxy.RunSummary{UnresolvedRefusals: 1},
+				wantText: "Exiting 2 because Douse could not complete inspection",
+			},
+			{
+				name:     "proxy_shutdown_error",
+				proxyErr: errors.New("shutdown timed out"),
+				wantText: "Exiting 2 because in-flight proxy inspections",
+			},
+			{
+				name:     "lockfile_error",
+				lockErr:  errors.New("lockfile broken"),
+				wantText: "Exiting 2 because the lockfile could not be verified",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, finalCode, finalErr := resolveRunExit(nil, tc.proxyErr, tc.lockErr, tc.sum, cov, true, true)
+				var ec exitCodeError
+				if finalCode != 2 || !errors.As(finalErr, &ec) || ec.code != 2 {
+					t.Fatalf("%s: finalCode=%d err=%v, want exit 2", tc.name, finalCode, finalErr)
+				}
+				var buf bytes.Buffer
+				printRunSummary(&buf, tc.sum, runSummaryContext{
+					Profile:             "balanced",
+					FlowDiff:            "shadow",
+					OSVEnabled:          true,
+					OSVFailMode:         "open",
+					FailMode:            "closed",
+					FailOnQuarantine:    true,
+					RequireFullCoverage: true,
+					ExitCode:            finalCode,
+					ProxyErr:            tc.proxyErr,
+					LockfileErr:         tc.lockErr,
+					Coverage:            cov,
+				}, nil)
+				got := buf.String()
+				if !strings.Contains(got, tc.wantText) {
+					t.Fatalf("%s: expected %q in summary:\n%s", tc.name, tc.wantText, got)
+				}
+				if strings.Contains(got, "Exiting 1 because --require-full-coverage") {
+					t.Fatalf("%s: must not print Exiting 1 notice when exiting 2:\n%s", tc.name, got)
+				}
+			})
+		}
+	})
+
+	t.Run("other_registry_fails_require_full_coverage_and_banner_shows_osv_fail_mode", func(t *testing.T) {
+		cov := RunCoverage{
+			InstalledTreeSource:    "node_modules/.package-lock.json",
+			InstalledArtifacts:     1,
+			InstalledUnobserved:    1,
+			InstalledOtherRegistry: 1,
+		}
+		_, finalCode, _ := resolveRunExit(nil, nil, nil, proxy.RunSummary{OSVUnavailable: 2}, cov, true, true)
+		if finalCode != 1 {
+			t.Fatalf("other_registry with --require-full-coverage: finalCode = %d, want 1", finalCode)
+		}
+		var buf bytes.Buffer
+		printRunSummary(&buf, proxy.RunSummary{OSVUnavailable: 2}, runSummaryContext{
+			Profile:             "balanced",
+			FlowDiff:            "shadow",
+			OSVEnabled:          true,
+			OSVFailMode:         "open",
+			FailMode:            "closed",
+			FailOnQuarantine:    true,
+			RequireFullCoverage: true,
+			ExitCode:            finalCode,
+			Coverage:            cov,
+		}, nil)
+		got := buf.String()
+		for _, want := range []string{
+			"osv=unavailable (2 lookup(s) failed; integrity & static checks completed) | osv-fail-mode=open | fail-mode=closed",
+			"bypassed Douse via another registry",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("expected %q in summary:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("usage_lists_audit_only_and_require_full_coverage", func(t *testing.T) {
+		var buf bytes.Buffer
+		printUsage(&buf)
+		usage := buf.String()
+		for _, want := range []string{"--audit-only", "--require-full-coverage"} {
+			if !strings.Contains(usage, want) {
+				t.Fatalf("printUsage missing %q:\n%s", want, usage)
+			}
 		}
 	})
 }

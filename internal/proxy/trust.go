@@ -220,6 +220,16 @@ func (w *predecessorWalk) checkCandidate(ctx context.Context, i int) candidateCh
 	fp, err := s.fetchPredecessorFingerprint(ctx, pkg, prevMeta, w.authHeaders, w.authScope)
 	if err != nil {
 		s.metrics.prevFetchErrors.Add(1)
+		if errors.Is(err, errPredecessorUninspectable) {
+			// A predecessor that deterministically fails archive, manifest, or
+			// analysis-limit inspection can never serve as a baseline; retrying
+			// with 503 would stall npm for minutes. Skip it and check older
+			// releases (or evaluate with no baseline if none qualifies, which is
+			// strictly more conservative).
+			s.logger.Warn("predecessor archive could not be inspected; trying older releases", "pkg", pkg, "predecessor", prevMeta.version, "error", err)
+			w.unavailable[prevMeta.version] = true
+			return candidateCheck{step: stepNext}
+		}
 		if len(w.unavailable) > 0 {
 			// The walk only got this far because an anchor was
 			// unavailable; a second failed download ends it without a
@@ -708,7 +718,7 @@ func (s *Server) fetchPredecessorFingerprint(
 		// reservation and the fetch slot if the download panics; the explicit
 		// calls below give them back as soon as it is done.
 		if err := s.inspectionRefusal(prevMeta.integrity); err != nil {
-			return (*model.Fingerprint)(nil), err
+			return (*model.Fingerprint)(nil), fmt.Errorf("%w: %w", errPredecessorUninspectable, err)
 		}
 		// Bound temporary files through evaluation. Predecessors have independent
 		// slots so a target waiting for its baseline can always make progress.
@@ -729,6 +739,9 @@ func (s *Server) fetchPredecessorFingerprint(
 		archive, err := s.fetchUpstreamTarballStaged(sfCtx, pkg, prevMeta, authHeaders, maxComp)
 		releasePrev()
 		if err != nil {
+			if errors.Is(err, ErrTarballTooLarge) {
+				return (*model.Fingerprint)(nil), fmt.Errorf("%w: %w", errPredecessorUninspectable, err)
+			}
 			return (*model.Fingerprint)(nil), err
 		}
 		defer archive.Close()
@@ -736,22 +749,29 @@ func (s *Server) fetchPredecessorFingerprint(
 		sha512Hex := archive.SHA512Hex()
 		releaseInspect, err := s.reserveInspectionStaged(sfCtx, pkg, prevMeta.version, sha512Hex, archive)
 		if err != nil {
+			var httpErr *httpStatusError
+			if errors.As(err, &httpErr) && httpErr.code == http.StatusUnprocessableEntity {
+				return (*model.Fingerprint)(nil), fmt.Errorf("%w: %w", errPredecessorUninspectable, err)
+			}
 			return (*model.Fingerprint)(nil), err
 		}
 		defer releaseInspect()
 		res, err := s.inspectTarball(archive.Reader(), s.cfg.TarballLimits)
 		if err != nil {
+			if inspectionFailureStatus(err) == http.StatusUnprocessableEntity {
+				return (*model.Fingerprint)(nil), fmt.Errorf("%w: %w", errPredecessorUninspectable, err)
+			}
 			return (*model.Fingerprint)(nil), err
 		}
 		if s.cfg.FailMode == FailClosed {
 			if err := validateTarballManifestIdentity(pkg, prevMeta.version, res); err != nil {
-				return (*model.Fingerprint)(nil), fmt.Errorf("predecessor manifest identity mismatch for %s@%s: %w", pkg, prevMeta.version, err)
+				return (*model.Fingerprint)(nil), fmt.Errorf("%w: predecessor manifest identity mismatch for %s@%s: %w", errPredecessorUninspectable, pkg, prevMeta.version, err)
 			}
 		}
 		fp, err := s.fingerprintFromTarballResult(pkg, prevMeta.version, sha512Hex, res)
 		if err != nil {
 			s.rememberLimit(sha512Hex, err)
-			return (*model.Fingerprint)(nil), err
+			return (*model.Fingerprint)(nil), fmt.Errorf("%w: %w", errPredecessorUninspectable, err)
 		}
 		fp.PublishedAt = prevMeta.publishedAt
 		if s.requiresWarmTarballAuth(pkg, prevMeta, authScope) {
@@ -990,7 +1010,13 @@ func (s *Server) verifyPredecessorTrust(
 		// An OSV refusal under osv-fail-mode closed is answered with 503
 		// whatever FailMode says, so --fail-mode open must not turn it into
 		// an unavailable anchor.
-		if s.cfg.FailMode == FailClosed || isOSVRefusal(err) {
+		if isOSVRefusal(err) {
+			return false, false, "", err
+		}
+		if errors.Is(err, errPredecessorUninspectable) {
+			return false, false, "", fmt.Errorf("%w: continuity anchor %s: %v", errYoungPredecessorUnverifiable, anchorMeta.version, err)
+		}
+		if s.cfg.FailMode == FailClosed {
 			return false, false, "", err
 		}
 		return false, false, "older continuity anchor unavailable", nil
@@ -1050,6 +1076,13 @@ func (s *Server) verifyPredecessorTrust(
 // instead of failing the request, and falls back to no baseline if none
 // qualifies.
 var errYoungPredecessorUnverifiable = errors.New("young predecessor could not be verified against an older release")
+
+// errPredecessorUninspectable wraps deterministic local archive, manifest, or
+// analysis-limit failures on a predecessor tarball (as opposed to transient
+// upstream, OSV, budget-saturation, or disk I/O errors). The predecessor walk
+// skips deterministically uninspectable predecessors rather than failing the
+// target install with HTTP 503 retries.
+var errPredecessorUninspectable = errors.New("predecessor archive could not be inspected")
 
 // ContinuityWindow is how long a release must have been public before it can
 // anchor trust on its own: long enough for OSV and the community to flag it.
