@@ -235,10 +235,17 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 
 	// 2. Wrapped command exits 0 despite 403 optional dependency -> loud "Install incomplete" banner + explain --last + digest-assisted approve.
 	t.Run("optional_dep_403_incomplete_and_explain_approve", func(t *testing.T) {
-		dataDir := t.TempDir()
+		t.Chdir(t.TempDir())
+		dataDir := "custom store $HOME"
+		abs, err := filepath.Abs(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirFlag := " --data-dir '" + abs + "'"
+		wantCommand := "douse approve opt-bin@1.0.0 --sha512 " + badSHA + dirFlag
 		t.Setenv("GO_WANT_DOUSE_UX_CHILD", "fetch_optional_403_exit_0")
 		var out, errBuf bytes.Buffer
-		err := run([]string{
+		err = run([]string{
 			"run", "--upstream", upstream.URL, "--data-dir", dataDir, "--osv=false",
 			"--", os.Args[0], "-test.run=^TestHelperUXChildProcess$",
 		}, &out, &errBuf)
@@ -250,7 +257,7 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 		for _, want := range []string{
 			"WARNING: Install incomplete",
 			"opt-bin@1.0.0",
-			"douse explain --last",
+			"douse explain --last" + dirFlag,
 		} {
 			if !strings.Contains(stderrStr, want) {
 				t.Fatalf("expected %q in stderr summary, got:\n%s", want, stderrStr)
@@ -270,10 +277,27 @@ func TestCLIRunZeroDownloadsIncompleteInstallAndSlowProgress(t *testing.T) {
 			"SHA-512:    " + badSHA,
 			"Evidence:",
 			"bin/tool:1",
-			"douse approve opt-bin@1.0.0",
+			"Pin Digest: " + wantCommand,
 		} {
 			if !strings.Contains(expText, want) {
 				t.Fatalf("expected %q in explain output, got:\n%s", want, expText)
+			}
+		}
+
+		out.Reset()
+		if err := run([]string{"explain", "opt-bin@1.0.0", "--data-dir", dataDir, "--json"}, &out, &errBuf); err != nil {
+			t.Fatal(err)
+		}
+		var report explainReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Entries) != 1 || report.Entries[0].ApproveCommand != wantCommand {
+			t.Fatalf("JSON should pin both the digest and store: %s", out.String())
+		}
+		for _, line := range report.Entries[0].Evidence {
+			if strings.Contains(line, "--data-dir") || strings.Contains(line, dataDir) {
+				t.Fatalf("local store leaked into audit evidence: %q", line)
 			}
 		}
 

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/akhilkinnera01/douse/internal/hints"
 	"github.com/akhilkinnera01/douse/internal/lockdiff"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -411,7 +412,7 @@ func buildExplainFromEvent(st *store.Store, graph *lockdiff.Graph, ev model.Audi
 		}
 	}
 
-	entry.RootCause, entry.NextStep, entry.ApproveCommand = classifyExplainGuidance(entry)
+	entry.RootCause, entry.NextStep, entry.ApproveCommand = classifyExplainGuidance(entry, st.BaseDir())
 	return entry
 }
 
@@ -447,7 +448,7 @@ func formatExplainEvidence(fe model.Evidence) string {
 	return fmt.Sprintf("%s:%d [%s] %s", file, fe.Line, fe.CapName, fe.Reason)
 }
 
-func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd string) {
+func classifyExplainGuidance(e explainEntry, dataDir string) (rootCause, nextStep, approveCmd string) {
 	hasLiveMalware := len(e.MalwareAdvisories) > 0 || e.MalwareOmitted > 0
 	hasRecordMalware := len(e.MalwareOnRecord) > 0 || e.OnRecordOmitted > 0
 	pkgVer := e.Package + "@" + e.Version
@@ -478,30 +479,27 @@ func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd st
 
 	switch e.Decision {
 	case model.DecisionQuarantine:
-		cmd := fmt.Sprintf("douse approve %s", pkgVer)
-		if e.SHA512 != "" {
-			cmd = fmt.Sprintf("douse approve %s --sha512 %s", pkgVer, e.SHA512)
-		}
+		cmd := hints.Approve(pkgVer, e.SHA512, dataDir)
 		switch {
 		case strings.Contains(lowerReason, "native or webassembly binary") || strings.Contains(lowerReason, "precompiled native binary"):
 			return "native_binary",
-				fmt.Sprintf("Verify that the native/WASM binary change in %s is an expected upstream release, then run `douse approve %s` (or pass `--sha512` explicitly) and retry.", pkgVer, pkgVer),
+				fmt.Sprintf("Verify that the native/WASM binary change in %s is an expected upstream release, then approve the reviewed release and retry.", pkgVer),
 				cmd
 		case strings.Contains(lowerReason, "flowdiff:"):
 			return "flow_diff",
-				fmt.Sprintf("Review the newly introduced destination(s) in %s. If expected, allowlist the host in policy.json or run `douse approve %s` and retry.", pkgVer, pkgVer),
+				fmt.Sprintf("Review the newly introduced destination(s) in %s. If expected, allowlist the host in policy.json or approve the reviewed release and retry.", pkgVer),
 				cmd
 		case strings.Contains(lowerReason, "install lifecycle") || strings.Contains(lowerReason, "phantom gyp"):
 			return "install_hook",
-				fmt.Sprintf("Inspect the install script or binding.gyp change in %s before approving. If expected, run `douse approve %s` and retry.", pkgVer, pkgVer),
+				fmt.Sprintf("Inspect the install script or binding.gyp change in %s before approving. If expected, approve the reviewed release and retry.", pkgVer),
 				cmd
 		case strings.Contains(lowerReason, "slopsquatting"):
 			return "slopsquatting",
-				fmt.Sprintf("Double-check the spelling of %q (possible typosquat/slopsquat). If you genuinely intended this package, run `douse approve %s`.", e.Package, pkgVer),
+				fmt.Sprintf("Double-check the spelling of %q (possible typosquat/slopsquat). Approve only if you intended to install this package.", e.Package),
 				cmd
 		default:
 			return "policy_capability_delta",
-				fmt.Sprintf("Inspect the capability change in %s. If the change is expected, run `douse approve %s` (or pin the exact digest with `--sha512`) and retry.", pkgVer, pkgVer),
+				fmt.Sprintf("Inspect the capability change in %s. If the change is expected, approve the reviewed release and retry.", pkgVer),
 				cmd
 		}
 
@@ -512,8 +510,8 @@ func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd st
 				""
 		}
 		return "policy_warning",
-			fmt.Sprintf("%s was allowed with a warning. Review the added capability or dependency signal; warned versions do not promote to trusted baselines unless explicitly approved (`douse approve %s`).", pkgVer, pkgVer),
-			""
+			fmt.Sprintf("%s was allowed with a warning. Review the added capability or dependency signal; warned versions do not promote to trusted baselines unless explicitly approved.", pkgVer),
+			hints.Approve(pkgVer, e.SHA512, dataDir)
 
 	case model.DecisionAllowApproved:
 		if e.ApprovalSource != "" {
@@ -538,7 +536,7 @@ func classifyExplainGuidance(e explainEntry) (rootCause, nextStep, approveCmd st
 }
 
 func printExplainReport(w io.Writer, rep explainReport) {
-	fmt.Fprintf(w, "douse explain (%s | data-dir=%s)\n", rep.DouseVersion, rep.DataDir)
+	fmt.Fprintf(w, "douse explain (%s | data-dir=%s)\n", rep.DouseVersion, sanitizeExplainTerminalLine(rep.DataDir))
 	for i, e := range rep.Entries {
 		if i > 0 {
 			fmt.Fprintln(w, strings.Repeat("-", 64))

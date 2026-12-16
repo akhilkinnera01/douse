@@ -26,6 +26,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/capability"
 	"github.com/akhilkinnera01/douse/internal/eval"
 	"github.com/akhilkinnera01/douse/internal/flowdiff"
+	"github.com/akhilkinnera01/douse/internal/hints"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -658,6 +659,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	childCode, finalCode, finalErr := resolveRunExit(cmdErr, proxyErr, lockErr, summary, coverage, *failOnQuarantine, *requireFullCoverage)
 	summaryCtx := runSummaryContext{
+		DataDir:             st.BaseDir(),
 		NPMCommand:          runPlan.isNPM,
 		Profile:             string(engine.Profile()),
 		AuditOnly:           engine.AuditOnly(),
@@ -713,6 +715,7 @@ func resolveRunExit(cmdErr, proxyErr, lockErr error, summary proxy.RunSummary, c
 }
 
 type runSummaryContext struct {
+	DataDir             string
 	NPMCommand          bool // the wrapped command is npm or npx
 	Profile             string
 	AuditOnly           bool
@@ -878,6 +881,7 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		lockRoot = ctx.LockRoot
 	}
 	var lfGraph = loadOptionalLockfileGraph(defaultProjectLockfile(lockRoot))
+	explain := hints.InStore("douse explain --last", ctx.DataDir)
 
 	quarCount := max(summary.UnresolvedQuarantines, len(summary.Quarantined))
 	if hasQuarantines {
@@ -909,7 +913,9 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		if summary.QuarantineOverflowEvents > 0 {
 			fmt.Fprintf(w, "  ... plus %d additional quarantine event(s) after tracking capacity was reached (may include retries)\n", summary.QuarantineOverflowEvents)
 		}
-		fmt.Fprintln(w, "  Next step: run `douse explain --last` to inspect evidence and recovery options.")
+		if explain != "" {
+			fmt.Fprintf(w, "  Next step: run `%s` to inspect evidence and recovery options.\n", explain)
+		}
 		if cmdErr == nil {
 			if ctx.FailOnQuarantine {
 				fmt.Fprintln(w, "  Exiting 1 because Douse blocked package(s) during this install. Pass --fail-on-quarantine=false to intentionally accept an incomplete install.")
@@ -981,7 +987,9 @@ func printRunSummary(w io.Writer, summary proxy.RunSummary, ctx runSummaryContex
 		if summary.WarnedOverflowEvents > 0 {
 			fmt.Fprintf(w, "  ... plus %d additional warning event(s) after tracking capacity was reached (may include retries)\n", summary.WarnedOverflowEvents)
 		}
-		fmt.Fprintln(w, "  Details: run `douse explain --last` (or `douse explain <pkg>@<ver>`).")
+		if explain != "" {
+			fmt.Fprintf(w, "  Details: run `%s`.\n", explain)
+		}
 	}
 }
 

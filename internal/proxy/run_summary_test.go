@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -218,6 +219,11 @@ func TestRunSummaryTracksFinalOutcomePerArtifact(t *testing.T) {
 	sum = srv.RunSummary()
 	if sum.UnresolvedRefusals != 0 || sum.UnresolvedQuarantines != 1 || len(sum.Quarantined) != 1 || sum.Quarantined[0].Package != "pkg-d" {
 		t.Fatalf("expected pkg-d refusal superseded by quarantine, got %+v", sum)
+	}
+
+	wantHint := "douse approve pkg-d@1.0.0 --sha512 " + store.SHA512Hex(evilD) + " --data-dir '" + st.BaseDir() + "'"
+	if !slices.Contains(sum.Quarantined[0].ForensicLines, wantHint) {
+		t.Fatalf("run summary missing store-bound hint: %q", sum.Quarantined[0].ForensicLines)
 	}
 
 	// 4. Persistent 502 (pkg-b) and persistent 503 (pkg-c) stay unresolved in deterministic order.
