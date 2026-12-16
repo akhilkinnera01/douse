@@ -365,7 +365,9 @@ type PolicyDelta struct {
 // would impact the packages in this lockfile diff without extra downloads.
 type PolicyComparison struct {
 	BaseProfile        policy.Profile `json:"base_profile"`
+	BaseAuditOnly      bool           `json:"base_audit_only,omitempty"`
 	CompareProfile     policy.Profile `json:"compare_profile"`
+	CompareAuditOnly   bool           `json:"compare_audit_only,omitempty"`
 	NewlyQuarantined   []PolicyDelta  `json:"newly_quarantined,omitempty"`
 	NewlyWarned        []PolicyDelta  `json:"newly_warned,omitempty"`
 	NewlyAllowed       []PolicyDelta  `json:"newly_allowed,omitempty"`
@@ -378,6 +380,7 @@ type Report struct {
 	HeadLockfile       string            `json:"head_lockfile,omitempty"`
 	Mode               string            `json:"mode"`
 	Profile            policy.Profile    `json:"profile"`
+	AuditOnly          bool              `json:"audit_only,omitempty"`
 	FlowDiff           flowdiff.Mode     `json:"flow_diff,omitempty"`
 	TotalChanged       int               `json:"total_changed"`
 	Added              int               `json:"added"`
@@ -940,6 +943,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		HeadLockfile: opts.HeadPath,
 		Mode:         mode,
 		Profile:      opts.Profile,
+		AuditOnly:    opts.Engine.AuditOnly(),
 		FlowDiff:     opts.FlowDiff,
 		Policy:       opts.Engine.Source(),
 		TotalChanged: len(changes),
@@ -1026,8 +1030,10 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 	var cmpWS map[string]bool
 	if opts.CompareProfile != "" {
 		policyCmp = &PolicyComparison{
-			BaseProfile:    opts.Profile,
-			CompareProfile: opts.CompareProfile,
+			BaseProfile:      opts.Profile,
+			BaseAuditOnly:    opts.Engine.AuditOnly(),
+			CompareProfile:   opts.CompareProfile,
+			CompareAuditOnly: opts.CompareEngine != nil && opts.CompareEngine.AuditOnly(),
 		}
 		cmpWS = make(map[string]bool)
 	}
@@ -1121,14 +1127,36 @@ func withBlocklist(c Change, engine *policy.Engine, quarantine bool, reasons []s
 
 // uninspectedVerdict decides a change whose tarball is not inspected from its
 // lockfile-level findings and the blocklist alone.
-func uninspectedVerdict(quarantine, warn bool, reasons []string) (model.DecisionKind, string) {
+func uninspectedVerdict(quarantine, warn, auditOnly, blocked bool, reasons []string) (model.DecisionKind, string) {
 	switch {
-	case quarantine:
+	case quarantine && (!auditOnly || blocked):
 		return model.DecisionQuarantine, strings.Join(reasons, "; ")
+	case quarantine:
+		return model.DecisionAllowWarn, "[audit-only] would quarantine: " + strings.Join(reasons, "; ")
 	case warn:
 		return model.DecisionAllowWarn, strings.Join(reasons, "; ")
 	}
 	return model.DecisionAllowFastLane, "offline metadata check: no lockfile-level violations"
+}
+
+func isStrictLockPolicy(prof policy.Profile, engine *policy.Engine) bool {
+	return prof == policy.ProfileStrict || (engine != nil && engine.HasStrictDetection())
+}
+
+// isHardLockRefusal reports whether a lockfile entry triggers an unconditional
+// quarantine that audit-only never downgrades (integrity mutation, non-registry
+// URL, or policy blocklist match).
+func isHardLockRefusal(c Change, engine *policy.Engine) bool {
+	return c.Kind == ChangeIntegrityMutation || c.NonRegistry || (engine != nil && engine.IsBlocked(c.Package, c.NextVersion))
+}
+
+func formatAuditOnlyLockReason(lockReasons []string, policyReason string) string {
+	const prefix = "[audit-only] would quarantine: "
+	parts := append([]string(nil), lockReasons...)
+	if trimmed := strings.TrimPrefix(policyReason, prefix); trimmed != "" {
+		parts = append(parts, trimmed)
+	}
+	return prefix + strings.Join(parts, "; ")
 }
 
 func decisionRank(d model.DecisionKind) int {
@@ -1155,8 +1183,10 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		lockQuarantine = true
 		lockReasons = append(lockReasons, fmt.Sprintf("non-registry resolved URL introduced: %s", c.NextResolved))
 	}
+	strictLock := isStrictLockPolicy(opts.Profile, opts.Engine)
+	auditOnly := opts.Engine != nil && opts.Engine.AuditOnly()
 	if c.InstallScriptAdded {
-		if opts.Profile == policy.ProfileStrict || c.Kind == ChangeAdded {
+		if strictLock || c.Kind == ChangeAdded {
 			lockQuarantine = true
 		} else {
 			lockWarn = true
@@ -1164,7 +1194,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		lockReasons = append(lockReasons, "lockfile metadata indicates newly introduced install script (hasInstallScript=true)")
 	}
 	if c.MissingIntegrity {
-		if opts.Profile == policy.ProfileStrict {
+		if strictLock {
 			lockQuarantine = true
 		} else {
 			lockWarn = true
@@ -1185,10 +1215,11 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		}
 		approved := approvedBy(opts.Engine)
 		if approved {
-			lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(withoutApprovedScript(c), opts.Profile)
+			lockQuarantine, lockWarn, lockReasons = recomputeLockFlagsForPolicy(withoutApprovedScript(c), strictLock)
 			lockQuarantine, lockReasons = withBlocklist(c, opts.Engine, lockQuarantine, lockReasons)
 		}
-		dec, reason := uninspectedVerdict(lockQuarantine, lockWarn, lockReasons)
+		hardRefusal := isHardLockRefusal(c, opts.Engine)
+		dec, reason := uninspectedVerdict(lockQuarantine, lockWarn, auditOnly, hardRefusal, lockReasons)
 		if dec == model.DecisionAllowFastLane && approved {
 			dec = model.DecisionAllowApproved
 			reason = policy.ApprovedReason(approval.Approval, c.NextSHA512)
@@ -1207,9 +1238,12 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 			if cmpApproved {
 				cmpChange = withoutApprovedScript(c)
 			}
-			cmpQ, cmpW, cmpReasons := recomputeLockFlags(cmpChange, opts.CompareProfile)
+			cmpStrict := isStrictLockPolicy(opts.CompareProfile, opts.CompareEngine)
+			cmpAuditOnly := opts.CompareEngine != nil && opts.CompareEngine.AuditOnly()
+			cmpHardRefusal := isHardLockRefusal(c, opts.CompareEngine)
+			cmpQ, cmpW, cmpReasons := recomputeLockFlagsForPolicy(cmpChange, cmpStrict)
 			cmpQ, cmpReasons = withBlocklist(c, opts.CompareEngine, cmpQ, cmpReasons)
-			item.CompareDecision, item.CompareReason = uninspectedVerdict(cmpQ, cmpW, cmpReasons)
+			item.CompareDecision, item.CompareReason = uninspectedVerdict(cmpQ, cmpW, cmpAuditOnly, cmpHardRefusal, cmpReasons)
 			if item.CompareDecision == model.DecisionAllowFastLane && cmpApproved {
 				item.CompareDecision = model.DecisionAllowApproved
 				item.CompareReason = policy.ApprovedReason(approval.Approval, c.NextSHA512)
@@ -1317,7 +1351,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 				// policy governs consistently.
 				if hasInstallScript(&agedFP) && c.InstallScriptAdded {
 					c.InstallScriptAdded = false
-					lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(c, opts.Profile)
+					lockQuarantine, lockWarn, lockReasons = recomputeLockFlagsForPolicy(c, strictLock)
 				}
 			}
 		}
@@ -1325,7 +1359,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 
 	if c.installScriptsUnrecorded {
 		deriveInstallScriptAdded(&c, prevFP, &nextFP, baselineSource)
-		lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(c, opts.Profile)
+		lockQuarantine, lockWarn, lockReasons = recomputeLockFlagsForPolicy(c, strictLock)
 	}
 
 	delta := proxy.ComputeFullDelta(prevFP, &nextFP)
@@ -1376,14 +1410,19 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 	}
 	polDec := opts.Engine.EvaluateWithContext(ctx, delta, nextFP, prevFP, approval.Approval, nil)
 	if polDec.Decision == model.DecisionAllowApproved {
-		lockQuarantine, lockWarn, lockReasons = recomputeLockFlags(withoutApprovedScript(c), opts.Profile)
+		lockQuarantine, lockWarn, lockReasons = recomputeLockFlagsForPolicy(withoutApprovedScript(c), strictLock)
 	}
 
 	finalDec := polDec.Decision
 	reason := polDec.Reason
 	if lockQuarantine && finalDec != model.DecisionQuarantine {
-		finalDec = model.DecisionQuarantine
-		reason = strings.Join(append(lockReasons, polDec.Reason), "; ")
+		if auditOnly && !isHardLockRefusal(c, opts.Engine) {
+			finalDec = model.DecisionAllowWarn
+			reason = formatAuditOnlyLockReason(lockReasons, polDec.Reason)
+		} else {
+			finalDec = model.DecisionQuarantine
+			reason = strings.Join(append(lockReasons, polDec.Reason), "; ")
+		}
 	} else if lockWarn && finalDec == model.DecisionAllowFastLane {
 		finalDec = model.DecisionAllowWarn
 		reason = strings.Join(append(lockReasons, polDec.Reason), "; ")
@@ -1407,12 +1446,19 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		if cmpPol.Decision == model.DecisionAllowApproved {
 			cmpChange = withoutApprovedScript(c)
 		}
-		cmpQ, cmpW, cmpLockReasons := recomputeLockFlags(cmpChange, opts.CompareProfile)
+		cmpStrict := isStrictLockPolicy(opts.CompareProfile, opts.CompareEngine)
+		cmpAuditOnly := opts.CompareEngine.AuditOnly()
+		cmpQ, cmpW, cmpLockReasons := recomputeLockFlagsForPolicy(cmpChange, cmpStrict)
 		cmpDec := cmpPol.Decision
 		cmpReason := cmpPol.Reason
 		if cmpQ && cmpDec != model.DecisionQuarantine {
-			cmpDec = model.DecisionQuarantine
-			cmpReason = strings.Join(append(cmpLockReasons, cmpPol.Reason), "; ")
+			if cmpAuditOnly && !isHardLockRefusal(c, opts.CompareEngine) {
+				cmpDec = model.DecisionAllowWarn
+				cmpReason = formatAuditOnlyLockReason(cmpLockReasons, cmpPol.Reason)
+			} else {
+				cmpDec = model.DecisionQuarantine
+				cmpReason = strings.Join(append(cmpLockReasons, cmpPol.Reason), "; ")
+			}
 		} else if cmpW && cmpDec == model.DecisionAllowFastLane {
 			cmpDec = model.DecisionAllowWarn
 			cmpReason = strings.Join(append(cmpLockReasons, cmpPol.Reason), "; ")
@@ -1457,6 +1503,10 @@ func hasInstallScript(fp *model.Fingerprint) bool {
 }
 
 func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bool, reasons []string) {
+	return recomputeLockFlagsForPolicy(c, prof == policy.ProfileStrict)
+}
+
+func recomputeLockFlagsForPolicy(c Change, strictLock bool) (quarantine bool, warn bool, reasons []string) {
 	if c.Kind == ChangeIntegrityMutation {
 		quarantine = true
 		reasons = append(reasons, fmt.Sprintf("integrity digest or resolved URL changed for existing version %s@%s", c.Package, c.NextVersion))
@@ -1466,7 +1516,7 @@ func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bo
 		reasons = append(reasons, fmt.Sprintf("non-registry resolved URL introduced: %s", c.NextResolved))
 	}
 	if c.InstallScriptAdded {
-		if prof == policy.ProfileStrict || c.Kind == ChangeAdded {
+		if strictLock || c.Kind == ChangeAdded {
 			quarantine = true
 		} else {
 			warn = true
@@ -1478,7 +1528,7 @@ func recomputeLockFlags(c Change, prof policy.Profile) (quarantine bool, warn bo
 		}
 	}
 	if c.MissingIntegrity {
-		if prof == policy.ProfileStrict {
+		if strictLock {
 			quarantine = true
 		} else {
 			warn = true

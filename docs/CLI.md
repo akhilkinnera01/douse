@@ -211,15 +211,18 @@ the project prefix, not npx's own cache directory):
 For `npm_fulfilled` artifacts, a second line says what Douse's records say
 about the same bytes: `current` (let through under this run's settings and
 analyzer, with an OSV answer when OSV is on, and refused by nothing on record
-since), `stale` (let through under other verdict settings, meaning the policy,
-`--fail-mode` or `--require-publish-timestamps`, another analyzer or admission
-rules, without an OSV answer, from a lockfile seed, on an approval that is
-gone, or before Douse recorded these settings; or refused and approved since),
-`refused` (quarantined, revoked, carrying a malware advisory on record, or on
-this run's blocklist) or `none` (never judged). OSV is not asked about these
-artifacts again, so an advisory published after the verdict is not seen;
-`douse scan` checks a lockfile against OSV. A `refused` artifact prints a
-warning, and none of this changes the exit code.
+since — honoring both local and trusted project approvals), `stale` (let
+through under other verdict settings, meaning the policy, `--fail-mode` or
+`--require-publish-timestamps`, another analyzer or admission rules, without
+an OSV answer, from a lockfile seed, on an approval that is gone, quarantined
+under different or unrecorded settings, or refused and approved since),
+`refused` (quarantined under this run's policy, revoked outside `audit-only`,
+carrying a malware advisory on record, or on this run's blocklist) or `none`
+(never judged). OSV is not asked about these artifacts again, so an advisory
+published after the verdict is not seen; `douse scan` checks a lockfile
+against OSV. A `refused` artifact prints a warning and exits `1` when
+`--fail-on-quarantine` is enabled (the default); pass `--require-full-coverage`
+to also exit `1` on `stale`, `none`, unattributed, or truncated coverage.
 
 When no package tarball passed through the proxy and nothing was refused or
 quarantined, the summary ends with one of four notices depending on the wrapped
@@ -244,13 +247,15 @@ each cache and lockfile state is in
 |---|---|---|
 | `--upstream` | `https://registry.npmjs.org` | Upstream npm registry URL |
 | `--data-dir` | `~/.douse` | Content-addressed store and audit directory |
-| `--profile` | `balanced` | Policy guardrail profile (`balanced`, `strict`, `audit-only`) |
+| `--profile` | `balanced` | Policy guardrail profile (`balanced`, `strict`, `audit-only`). When `--profile audit-only` overlays a `--policy` file, the file's detection switches are preserved |
+| `--audit-only` | `false` | Downgrade capability-delta quarantines to `ALLOW_WARN` without changing detection rules (blocklist and OSV malware advisories still quarantine) |
 | `--policy` | `""` | Path to a JSON policy file (see [CONFIGURATION.md](CONFIGURATION.md)). Its path and SHA-256 are printed at startup and recorded in the JSON `run_summary` |
 | `--policy-ref` | `""` (off) | Git revision to read the `--policy` file from instead of the working tree, such as a commit of a central policy repository, read once at startup. The path names the file in the repository that holds it; a revision without the file, or with a symlink or a file over 4 MiB in its place, stops the command. See [Pinning the policy file](CONFIGURATION.md#pinning-the-policy-file) |
 | `--policy-sha256` | `""` (off) | SHA-256 the `--policy` file must have, as 64 hexadecimal digits. A file with another digest, read from disk or from `--policy-ref`, stops the command before it is parsed |
 | `--allow-young-platform-binary` | `false` | Allow same-path binary recompiles in pure OS+CPU platform packages younger than 72h in `balanced` mode |
-| `--ignore-scripts` | `true` | Inject `NPM_CONFIG_IGNORE_SCRIPTS=true` into the wrapped command |
-| `--fail-on-quarantine` | `true` | Exit `1` if any package is quarantined during the run, even if the wrapped command exits `0` |
+| `--ignore-scripts` | `true` | Inject `NPM_CONFIG_IGNORE_SCRIPTS=true` into the wrapped command and verify effective npm config does not override it via CLI flags |
+| `--fail-on-quarantine` | `true` | Exit `1` if any package is quarantined during the run or if post-run coverage finds refused artifacts in `node_modules`, even if the wrapped command exits `0` |
+| `--require-full-coverage` | `false` | Exit `1` if installed-tree coverage cannot be verified (`node_modules/.package-lock.json` missing or unreadable) or if any public installed artifact lacks a current Douse verdict (`refused`, `stale`, `none`, unattributed, or truncated tracking) |
 | `--osv` | `true` | Enable OSV advisory lookups (`MAL-*` malware quarantine and CVE context) |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials) |
 | `--osv-fail-mode` | `open` | Behavior on OSV lookup failure (`open` records `unavailable`; `closed` returns HTTP `503`) |

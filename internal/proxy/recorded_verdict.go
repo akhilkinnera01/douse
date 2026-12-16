@@ -30,14 +30,16 @@ const (
 	// Douse let these exact bytes through under another policy, analyzer or
 	// admission rules, without an answer from OSV, on an approval that is
 	// gone, from a lockfile seed, or before Douse recorded what a verdict was
-	// reached under; or it refused them and an approval of the bytes has
+	// reached under; it quarantined them under different settings or without
+	// recorded settings; or it refused them and an approval of the bytes has
 	// been granted since.
 	VerdictStale VerdictStanding = "stale"
-	// VerdictRefused means Douse refuses these bytes on record: the verdict
-	// was a quarantine or the approval it rested on was revoked (and no
-	// approval of the bytes stands now), a malware advisory is on record for
-	// the version, or the version matches the blocklist of this run's
-	// policy. A request through Douse judges them again.
+	// VerdictRefused means Douse refuses these bytes under this run's settings:
+	// the verdict was a quarantine under this run's policy or the approval it
+	// rested on was revoked (and no local or project approval of the bytes
+	// stands now, outside audit-only), a malware advisory is on record for
+	// the version, or the version matches the blocklist of this run's policy.
+	// A request through Douse judges them again.
 	VerdictRefused VerdictStanding = "refused"
 )
 
@@ -110,20 +112,43 @@ func (s *Server) RecordedVerdict(pkg, version, sha512Hex string) RecordedVerdict
 			out.Standing, out.Why = VerdictStale, "approved after the verdict on record and not judged since"
 			return out
 		}
-		out.Standing = VerdictRefused
-		switch {
-		case rec.State == model.TrustRevoked:
-			out.Why = "approval revoked"
-		case rec.PolicyDigest != "" && rec.PolicyDigest != s.verdictDigest:
-			out.Why = "quarantined under other settings"
-		default:
-			out.Why = "quarantined"
+		if rec.State == model.TrustRevoked {
+			if s.cfg.Engine.AuditOnly() {
+				out.Standing, out.Why = VerdictStale, "approval revoked (not enforced in audit-only)"
+				return out
+			}
+			out.Standing, out.Why = VerdictRefused, "approval revoked"
+			return out
 		}
+		if policy.IsBlocklistReason(rec.Reason) {
+			out.Standing, out.Why = VerdictStale, "previously blocked by policy blocklist (no longer blocked under this policy)"
+			return out
+		}
+		if s.cfg.Engine.AuditOnly() {
+			out.Standing, out.Why = VerdictStale, "quarantined under enforcing settings (audit-only does not refuse)"
+			return out
+		}
+		if rec.PolicyDigest == "" {
+			out.Standing, out.Why = VerdictStale, "quarantined without recorded settings"
+			return out
+		}
+		if rec.PolicyDigest != s.verdictDigest {
+			out.Standing, out.Why = VerdictStale, "quarantined under other settings"
+			return out
+		}
+		if rec.AnalyzerVersion != capability.AnalyzerVersion {
+			out.Standing, out.Why = VerdictStale, fmt.Sprintf("quarantined with analyzer revision %d (now %d)", rec.AnalyzerVersion, capability.AnalyzerVersion)
+			return out
+		}
+		out.Standing, out.Why = VerdictRefused, "quarantined"
 		return out
 	case model.TrustApproved:
 		if !s.approvalStands(pkg, version, sha) {
+			// When a standing approval is gone or expired, re-evaluate under
+			// this run's settings rather than assuming an older historical
+			// quarantine (possibly from another profile or analyzer) still holds.
 			if rec.Quarantined {
-				out.Standing, out.Why = VerdictRefused, "quarantined; the approval that let it through is gone or expired"
+				out.Standing, out.Why = VerdictStale, "previously quarantined; the approval it rested on is gone or expired"
 				return out
 			}
 			out.Standing, out.Why = VerdictStale, "the approval it rested on is gone or expired"
@@ -153,12 +178,8 @@ func (s *Server) RecordedVerdict(pkg, version, sha512Hex string) RecordedVerdict
 	return out
 }
 
-// approvalStands reports whether a SHA-512 approval for pkg@version that
-// covers sha is on record and has not expired.
+// approvalStands reports whether a standing local or project SHA-512 approval
+// for pkg@version covers sha, using the shared approval resolver.
 func (s *Server) approvalStands(pkg, version, sha string) bool {
-	app, err := s.cfg.Store.GetApproval(pkg, version)
-	if err != nil || app == nil || app.IsExpired(time.Now()) {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(app.SHA512), sha)
+	return s.approvals.Approves(pkg, version, strings.ToLower(strings.TrimSpace(sha)))
 }

@@ -83,6 +83,18 @@ func (e *Engine) Profile() Profile {
 	return e.opts.Profile
 }
 
+// AuditOnly reports whether capability-delta quarantines are downgraded to
+// ALLOW_WARN without changing detection rules (blocklist and OSV malware
+// advisories still quarantine).
+func (e *Engine) AuditOnly() bool {
+	return e != nil && e.opts.AuditOnly
+}
+
+// HasStrictDetection reports whether the engine uses strict detection rules.
+func (e *Engine) HasStrictDetection() bool {
+	return e != nil && e.opts.Profile == ProfileStrict
+}
+
 // Source returns where the policy file the engine enforces was read, or nil
 // when the engine enforces a profile without a policy file.
 func (e *Engine) Source() *Source {
@@ -403,6 +415,12 @@ func (e *Engine) BlockedBy(pkg, version string) (string, bool) {
 // made.
 func BlocklistReason(pattern string) string {
 	return fmt.Sprintf("package matches policy blocklist pattern %q", pattern)
+}
+
+// IsBlocklistReason reports whether reason came from BlocklistReason (including
+// when project-approval notes are appended after it).
+func IsBlocklistReason(reason string) bool {
+	return strings.HasPrefix(strings.TrimSpace(reason), "package matches policy blocklist pattern ")
 }
 
 func (e *Engine) quarantineReasons(delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint) []string {

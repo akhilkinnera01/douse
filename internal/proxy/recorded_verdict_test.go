@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akhilkinnera01/douse/internal/approvals"
 	"github.com/akhilkinnera01/douse/internal/capability"
 	"github.com/akhilkinnera01/douse/internal/model"
 	"github.com/akhilkinnera01/douse/internal/policy"
@@ -118,11 +119,20 @@ func TestRecordedVerdictReadsEachRecord(t *testing.T) {
 		{name: "approved, approval of other bytes", rec: func(r *model.DecisionRecord) { r.State, r.TrustRules = model.TrustApproved, 0 }, approval: &approval{sha: otherSHA}, want: VerdictStale, why: "approval it rested on"},
 		{name: "approved over a quarantine, approval gone", rec: func(r *model.DecisionRecord) {
 			r.State, r.TrustRules, r.Quarantined = model.TrustApproved, 0, true
-		}, want: VerdictRefused, why: "quarantined; the approval"},
+		}, want: VerdictStale, why: "previously quarantined; the approval"},
+		{name: "approved over a quarantine under other settings, approval gone", rec: func(r *model.DecisionRecord) {
+			r.State, r.TrustRules, r.Quarantined, r.PolicyDigest = model.TrustApproved, 0, true, "other"
+		}, want: VerdictStale, why: "previously quarantined; the approval"},
 		{name: "quarantined", rec: func(r *model.DecisionRecord) { r.State, r.TrustRules = model.TrustQuarantined, 0 }, want: VerdictRefused, why: "quarantined"},
+		{name: "quarantined with older analyzer", rec: func(r *model.DecisionRecord) {
+			r.State, r.TrustRules, r.AnalyzerVersion = model.TrustQuarantined, 0, capability.AnalyzerVersion-1
+		}, want: VerdictStale, why: fmt.Sprintf("analyzer revision %d", capability.AnalyzerVersion-1)},
 		{name: "quarantined under other settings", rec: func(r *model.DecisionRecord) {
 			r.State, r.TrustRules, r.PolicyDigest = model.TrustQuarantined, 0, "other"
-		}, want: VerdictRefused, why: "quarantined under other settings"},
+		}, want: VerdictStale, why: "quarantined under other settings"},
+		{name: "quarantined without recorded settings", rec: func(r *model.DecisionRecord) {
+			r.State, r.TrustRules, r.PolicyDigest = model.TrustQuarantined, 0, ""
+		}, want: VerdictStale, why: "quarantined without recorded settings"},
 		{name: "quarantined, approved since", rec: func(r *model.DecisionRecord) { r.State, r.TrustRules = model.TrustQuarantined, 0 }, approval: &approval{sha: sha}, want: VerdictStale, why: "approved after"},
 		{name: "revoked", rec: func(r *model.DecisionRecord) { r.State, r.TrustRules = model.TrustRevoked, 0 }, want: VerdictRefused, why: "approval revoked"},
 		{name: "revoked, approved again since", rec: func(r *model.DecisionRecord) { r.State, r.TrustRules = model.TrustRevoked, 0 }, approval: &approval{sha: sha}, want: VerdictStale, why: "approved after"},
@@ -188,6 +198,44 @@ func TestRecordedVerdictReadsEachRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectStanding(t, "revoked, never fetched", srv.RecordedVerdict("record-demo-unseen", "1.0.0", sha), VerdictRefused, "approval revoked")
+
+	// Under audit-only, capability quarantines and revocations are stale (not
+	// refused), whereas blocklist entries and OSV malware advisories remain refused.
+	auditSrv := f.server(t, policy.ProfileAuditOnly, true, func(o *policy.Options) {
+		o.BlockedPackages = []string{"audit-blocked@1.0.0"}
+	})
+	auditSt := auditSrv.cfg.Store
+	if err := auditSt.PutDecisionAfterOSVAnswer(model.DecisionRecord{
+		Package: "audit-quar", Version: "1.0.0", SHA512: sha, State: model.TrustQuarantined,
+		PolicyDigest: srv.PolicyDigest(), AnalyzerVersion: capability.AnalyzerVersion, OSVStatus: model.OSVAnswered, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := auditSt.PutDecisionAfterOSVAnswer(model.DecisionRecord{
+		Package: "audit-mal", Version: "1.0.0", SHA512: sha, State: model.TrustQuarantined,
+		MalwareAdvisories: []string{"MAL-2026-9999"}, PolicyDigest: srv.PolicyDigest(), AnalyzerVersion: capability.AnalyzerVersion, OSVStatus: model.OSVAnswered, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := auditSt.MarkRevoked("audit-revoked", "1.0.0", "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	expectStanding(t, "audit-only quarantine is stale", auditSrv.RecordedVerdict("audit-quar", "1.0.0", sha), VerdictStale, "audit-only")
+	expectStanding(t, "audit-only revoked is stale", auditSrv.RecordedVerdict("audit-revoked", "1.0.0", sha), VerdictStale, "audit-only")
+	expectStanding(t, "audit-only blocklist remains refused", auditSrv.RecordedVerdict("audit-blocked", "1.0.0", sha), VerdictRefused, "blocklist")
+	expectStanding(t, "audit-only malware remains refused", auditSrv.RecordedVerdict("audit-mal", "1.0.0", sha), VerdictRefused, "MAL-2026-9999")
+
+	// A quarantine persisted solely because of a blocklist pattern becomes stale
+	// (not refused) once that pattern is removed from the current policy, even
+	// though PolicyDigest excludes the blocklist.
+	if err := st.PutDecisionAfterOSVAnswer(model.DecisionRecord{
+		Package: "unblocked-demo", Version: "1.0.0", SHA512: sha, State: model.TrustQuarantined,
+		Reason: policy.BlocklistReason("unblocked-demo@1.0.0"), PolicyDigest: srv.PolicyDigest(),
+		AnalyzerVersion: capability.AnalyzerVersion, OSVStatus: model.OSVAnswered, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expectStanding(t, "removed blocklist entry is stale", srv.RecordedVerdict("unblocked-demo", "1.0.0", sha), VerdictStale, "no longer blocked")
 }
 
 // A tarball request counts whatever came of it, by the version once the
@@ -255,4 +303,55 @@ func TestNPMTarballFileName(t *testing.T) {
 			t.Errorf("npmTarballFileName(%q) = %q, want %q", pkg, got, want)
 		}
 	}
+}
+
+func TestRecordedVerdictHonorsProjectApprovals(t *testing.T) {
+	f := newVerdictFixture(t, "proj-verdict-demo")
+	sha := strings.Repeat("ab", 64)
+	otherSHA := strings.Repeat("cd", 64)
+	now := time.Now().UTC()
+	past := now.Add(-time.Hour)
+	future := now.Add(24 * time.Hour)
+
+	proj := projectOf([]approvals.Entry{
+		{Package: "proj-current", Version: "1.0.0", SHA512: sha, Reason: "approved in repo", ApprovedBy: "alice", CreatedAt: now.Add(-time.Hour), ExpiresAt: future},
+		{Package: "proj-over-quar", Version: "1.0.0", SHA512: sha, Reason: "approved in repo", ApprovedBy: "alice", CreatedAt: now.Add(-time.Hour), ExpiresAt: future},
+		{Package: "proj-after-quar", Version: "1.0.0", SHA512: sha, Reason: "approved after quarantine", ApprovedBy: "alice", CreatedAt: now.Add(-time.Hour), ExpiresAt: future},
+		{Package: "proj-expired", Version: "1.0.0", SHA512: sha, Reason: "expired", ApprovedBy: "alice", CreatedAt: now.Add(-2 * time.Hour), ExpiresAt: past},
+		{Package: "proj-wrong-sha", Version: "1.0.0", SHA512: otherSHA, Reason: "other bytes", ApprovedBy: "alice", CreatedAt: now.Add(-time.Hour), ExpiresAt: future},
+	}, []approvals.Entry{
+		{Package: "proj-untrusted-head", Version: "1.0.0", SHA512: sha, Reason: "head only", ApprovedBy: "alice", CreatedAt: now.Add(-time.Hour), ExpiresAt: future},
+	})
+	srv := f.server(t, policy.ProfileBalanced, true, nil, func(c *Config) { c.Approvals = proj })
+	st := srv.cfg.Store
+
+	seed := func(pkg string, state model.TrustState, quarantined bool) {
+		if err := st.PutDecisionAfterOSVAnswer(model.DecisionRecord{
+			Package:         pkg,
+			Version:         "1.0.0",
+			SHA512:          sha,
+			State:           state,
+			Quarantined:     quarantined,
+			PolicyDigest:    srv.PolicyDigest(),
+			AnalyzerVersion: capability.AnalyzerVersion,
+			OSVStatus:       model.OSVAnswered,
+			UpdatedAt:       now,
+		}); err != nil {
+			t.Fatalf("seed %s: %v", pkg, err)
+		}
+	}
+
+	seed("proj-current", model.TrustApproved, false)
+	seed("proj-over-quar", model.TrustApproved, true)
+	seed("proj-after-quar", model.TrustQuarantined, true)
+	seed("proj-expired", model.TrustApproved, true)
+	seed("proj-wrong-sha", model.TrustApproved, true)
+	seed("proj-untrusted-head", model.TrustApproved, true)
+
+	expectStanding(t, "trusted project approval stands", srv.RecordedVerdict("proj-current", "1.0.0", sha), VerdictCurrent, "")
+	expectStanding(t, "trusted project approval over quarantine stands", srv.RecordedVerdict("proj-over-quar", "1.0.0", sha), VerdictCurrent, "")
+	expectStanding(t, "trusted project approval granted after quarantine", srv.RecordedVerdict("proj-after-quar", "1.0.0", sha), VerdictStale, "approved after")
+	expectStanding(t, "expired project approval over quarantine requires re-evaluation", srv.RecordedVerdict("proj-expired", "1.0.0", sha), VerdictStale, "gone or expired")
+	expectStanding(t, "wrong-sha project approval over quarantine requires re-evaluation", srv.RecordedVerdict("proj-wrong-sha", "1.0.0", sha), VerdictStale, "gone or expired")
+	expectStanding(t, "untrusted head-only project approval requires re-evaluation", srv.RecordedVerdict("proj-untrusted-head", "1.0.0", sha), VerdictStale, "gone or expired")
 }

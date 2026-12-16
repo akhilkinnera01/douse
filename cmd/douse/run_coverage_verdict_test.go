@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/akhilkinnera01/douse/internal/lockdiff"
 	"github.com/akhilkinnera01/douse/internal/proxy"
 )
 
@@ -122,7 +123,7 @@ func TestRunCoverageReportsVerdictsOnRecordForNPMFulfilledArtifacts(t *testing.T
 		return parseRunSummaryJSONLog(t, errBuf.String()).Coverage, errBuf.String(), err
 	}
 
-	// npm supplies bytes Douse never judged.
+	// npm supplies bytes Douse never judged: warns by default, fails with --require-full-coverage.
 	cov, _, err := runChild(t, "cache_only_install", "json")
 	if err != nil {
 		t.Fatalf("cache-only run on an empty data directory failed: %v", err)
@@ -131,16 +132,22 @@ func TestRunCoverageReportsVerdictsOnRecordForNPMFulfilledArtifacts(t *testing.T
 	if cov.NPMFulfilledNotCurrentSample[0].Artifact != "verdict-cov@1.0.0" || cov.NPMFulfilledNotCurrentSample[0].Standing != string(proxy.VerdictNone) {
 		t.Fatalf("unexpected sample %+v", cov.NPMFulfilledNotCurrentSample)
 	}
+	cov, _, err = runChild(t, "cache_only_install", "json", "--require-full-coverage")
+	var covEC exitCodeError
+	if !errors.As(err, &covEC) || covEC.code != 1 {
+		t.Fatalf("--require-full-coverage with never-judged artifact must exit 1, got %v", err)
+	}
+	expectNPMFulfilled(t, "never judged (require-full-coverage)", cov, verdictCoverage{fulfilled: 1, none: 1}, "never judged")
 
 	// A request through Douse judges them; afterwards npm's copy has a
-	// current verdict on record.
+	// current verdict on record and passes --require-full-coverage.
 	cov, _, err = runChild(t, "fetch_and_install", "json")
 	if err != nil || cov.InstalledEvaluatedFresh != 1 || cov.InstalledUnobserved != 0 {
 		t.Fatalf("fetch through Douse: err=%v coverage=%+v", err, cov)
 	}
-	cov, _, err = runChild(t, "cache_only_install", "json")
+	cov, _, err = runChild(t, "cache_only_install", "json", "--require-full-coverage")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("current verdict must pass --require-full-coverage: %v", err)
 	}
 	expectNPMFulfilled(t, "same settings", cov, verdictCoverage{fulfilled: 1, current: 1}, "")
 
@@ -151,7 +158,7 @@ func TestRunCoverageReportsVerdictsOnRecordForNPMFulfilledArtifacts(t *testing.T
 	}
 	expectNPMFulfilled(t, "run without OSV", cov, verdictCoverage{fulfilled: 1, current: 1}, "")
 
-	// Settings that change verdicts make it stale; the run still succeeds.
+	// Settings that change verdicts make it stale; default succeeds, --require-full-coverage exits 1.
 	for _, flags := range [][]string{{"--profile", "strict"}, {"--fail-mode", "open"}, {"--require-publish-timestamps=false"}} {
 		cov, _, err = runChild(t, "cache_only_install", "json", flags...)
 		if err != nil {
@@ -159,18 +166,28 @@ func TestRunCoverageReportsVerdictsOnRecordForNPMFulfilledArtifacts(t *testing.T
 		}
 		expectNPMFulfilled(t, strings.Join(flags, " "), cov, verdictCoverage{fulfilled: 1, stale: 1}, "another policy")
 	}
+	_, _, err = runChild(t, "cache_only_install", "json", "--profile", "strict", "--require-full-coverage")
+	if !errors.As(err, &covEC) || covEC.code != 1 {
+		t.Fatalf("--require-full-coverage with stale verdict must exit 1, got %v", err)
+	}
 
 	// A blocklist entry refuses the bytes on record whatever verdict Douse
-	// reached before.
+	// reached before, and fails the protected install with exit 1 (unless
+	// --fail-on-quarantine=false is explicitly passed).
 	cov, _, err = runChild(t, "cache_only_install", "json", "--policy", blockPolicy)
-	if err != nil {
-		t.Fatalf("a refusal on record must not change the exit code: %v", err)
+	if !errors.As(err, &covEC) || covEC.code != 1 {
+		t.Fatalf("a blocklist refusal on record must exit 1, got %v", err)
 	}
 	expectNPMFulfilled(t, "blocklisted", cov, verdictCoverage{fulfilled: 1, refused: 1}, "blocklist")
+	cov, _, err = runChild(t, "cache_only_install", "json", "--policy", blockPolicy, "--fail-on-quarantine=false")
+	if err != nil {
+		t.Fatalf("--fail-on-quarantine=false must allow exit 0: %v", err)
+	}
+	expectNPMFulfilled(t, "blocklisted (--fail-on-quarantine=false)", cov, verdictCoverage{fulfilled: 1, refused: 1}, "blocklist")
 
 	// OSV flags the version. A request through Douse refuses it and records
 	// the advisory; npm's copy of the same bytes is then refused on record,
-	// and the text summary says so.
+	// exits 1, and the text summary says so.
 	osvMalware.Store(true)
 	_, _, err = runChild(t, "fetch_and_install", "json")
 	var ec exitCodeError
@@ -178,24 +195,25 @@ func TestRunCoverageReportsVerdictsOnRecordForNPMFulfilledArtifacts(t *testing.T
 		t.Fatalf("expected the flagged version to be refused, got %v", err)
 	}
 	cov, _, err = runChild(t, "cache_only_install", "json")
-	if err != nil {
-		t.Fatalf("a refusal on record must not change the exit code: %v", err)
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("a malware refusal on record must exit 1, got %v", err)
 	}
 	expectNPMFulfilled(t, "malware advisory on record", cov, verdictCoverage{fulfilled: 1, refused: 1}, "MAL-2026-7777")
-	// The record outlives OSV: a run without OSV still sees the refusal.
+	// The record outlives OSV: a run without OSV still sees the refusal and exits 1.
 	cov, _, err = runChild(t, "cache_only_install", "json", "--osv=false")
-	if err != nil {
-		t.Fatal(err)
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("malware refusal without OSV must still exit 1, got %v", err)
 	}
 	expectNPMFulfilled(t, "malware advisory, run without OSV", cov, verdictCoverage{fulfilled: 1, refused: 1}, "MAL-2026-7777")
 	_, text, err := runChild(t, "cache_only_install", "text")
-	if err != nil {
-		t.Fatal(err)
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("text summary run with malware refusal on record must exit 1, got %v", err)
 	}
 	for _, want := range []string{
 		"unobserved=1 (npm_fulfilled=1, other_registry=0, unattributed=0)",
 		"npm supplied 1 artifact(s) itself (no tarball request reached Douse); Douse's verdict on record for the same bytes: current=0 stale=0 refused=1 none=0",
 		"WARNING: Douse refuses 1 of them on record: verdict-cov@1.0.0 (malware advisory on record (MAL-2026-7777))",
+		"Exiting 1 because the installed tree contains 1 artifact(s) that Douse refuses on record.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("text summary lacks %q:\n%s", want, text)
@@ -398,13 +416,227 @@ func TestRunCoverageRealNPMExistingTreeVerdicts(t *testing.T) {
 
 	// The existing tree still holds the bytes npm installed before. The
 	// repeat install does not ask Douse, and douse run reports them as
-	// refused on record.
+	// refused on record and exits 1 so a known prohibited package cannot
+	// produce a successful protected install.
 	cov, err = runDouseNPM(t, projectDir, nil, "install")
-	if err != nil {
-		t.Fatalf("repeat install after the advisory failed: %v", err)
+	var ec exitCodeError
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("repeat install after the advisory must exit 1, got %v", err)
 	}
 	expectNPMFulfilled(t, "existing tree, advisory on record", cov, verdictCoverage{fulfilled: 1, refused: 1}, "MAL-2026-6666")
 	if cov.NPMFulfilledNotCurrentSample[0].Artifact != "cov-tree@1.0.0" {
 		t.Fatalf("unexpected sample %+v", cov.NPMFulfilledNotCurrentSample)
 	}
+}
+
+// End-to-end invariant check:
+//  1. A package quarantined under strict fails repeat install under strict (exit 1),
+//     but is treated as stale (not refused) under balanced and audit-only (exit 0).
+//  2. A package approved via a trusted project approvals file (--approvals-ref) is
+//     recognized as current in post-run coverage and never causes a false exit 1.
+func TestRunCoverageProjectApprovalAndCrossPolicyQuarantineExit(t *testing.T) {
+	tarBytes, sri := buildTestTarball(t, "cap-cov", "1.0.0",
+		map[string][]byte{"index.js": []byte("exports.env = () => process.env.SECRET;\n")}, nil)
+
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cap-cov":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"name":"cap-cov","dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{"name":"cap-cov","version":"1.0.0","dist":{"tarball":"%s/cap-cov/-/cap-cov-1.0.0.tgz","integrity":%q}}}}`, upstream.URL, sri)
+		case "/cap-cov/-/cap-cov-1.0.0.tgz":
+			_, _ = w.Write(tarBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	repo := newApprovalsRepo(t)
+	dataDir := t.TempDir()
+	runChild := func(t *testing.T, workDir, mode string, extraFlags ...string) (RunCoverage, error) {
+		t.Helper()
+		t.Chdir(workDir)
+		t.Setenv("DOUSE_TEST_COVERAGE_CHILD", mode)
+		t.Setenv("DOUSE_TEST_COVERAGE_UPSTREAM", upstream.URL)
+		t.Setenv("DOUSE_TEST_COVERAGE_PKG", "cap-cov")
+		t.Setenv("DOUSE_TEST_COVERAGE_VER", "1.0.0")
+		t.Setenv("DOUSE_TEST_COVERAGE_SRI", sri)
+		t.Setenv("DOUSE_TEST_COVERAGE_RESOLVED", "")
+		args := []string{
+			"run",
+			"--upstream", upstream.URL,
+			"--allow-private-upstream",
+			"--data-dir", dataDir,
+			"--osv=false",
+			"--log-format", "json",
+		}
+		args = append(args, extraFlags...)
+		args = append(args, "--", os.Args[0], "-test.run=^TestHelperCoverageChild$")
+		var out, errBuf bytes.Buffer
+		err := run(args, &out, &errBuf)
+		return parseRunSummaryJSONLog(t, errBuf.String()).Coverage, err
+	}
+
+	// 1. Strict quarantines brand-new package with ENV_ACCESS.
+	_, err := runChild(t, repo, "fetch_and_install", "--profile", "strict")
+	var ec exitCodeError
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("expected strict to quarantine cap-cov@1.0.0, got %v", err)
+	}
+
+	// Same strict policy with existing tree: refused -> exit 1.
+	cov, err := runChild(t, repo, "cache_only_install", "--profile", "strict")
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("existing tree with current-policy quarantine must exit 1, got %v", err)
+	}
+	expectNPMFulfilled(t, "strict quarantine on record", cov, verdictCoverage{fulfilled: 1, refused: 1}, "quarantined")
+
+	// Different policy (balanced or audit-only): stale -> exit 0.
+	cov, err = runChild(t, repo, "cache_only_install", "--profile", "balanced")
+	if err != nil {
+		t.Fatalf("prior strict quarantine under balanced must be stale (exit 0), got %v", err)
+	}
+	expectNPMFulfilled(t, "prior strict quarantine under balanced", cov, verdictCoverage{fulfilled: 1, stale: 1}, "other settings")
+
+	cov, err = runChild(t, repo, "cache_only_install", "--profile", "strict", "--audit-only")
+	if err != nil {
+		t.Fatalf("prior strict quarantine under strict --audit-only must be stale (exit 0), got %v", err)
+	}
+	expectNPMFulfilled(t, "prior strict quarantine under audit-only", cov, verdictCoverage{fulfilled: 1, stale: 1}, "audit-only")
+
+	// 2. Commit a project approval on main, install through Douse with --approvals-ref main,
+	//    then repeat over existing tree: must be current (exit 0, even with --require-full-coverage).
+	t.Chdir(repo)
+	if _, err := runCLI(t, "approvals", "add", "cap-cov@1.0.0", "--sha512", parseTestSRIHex(t, sri), "--reason", "Reviewed env access"); err != nil {
+		t.Fatalf("approvals add: %v", err)
+	}
+	runGitOrFail(t, repo, "add", "douse-approvals.json")
+	runGitOrFail(t, repo, "commit", "-q", "-m", "approve cap-cov")
+
+	cov, err = runChild(t, repo, "fetch_and_install", "--profile", "strict", "--approvals-ref", "main")
+	if err != nil || cov.InstalledEvaluatedFresh != 1 {
+		t.Fatalf("project-approved fetch under strict failed: err=%v cov=%+v", err, cov)
+	}
+	cov, err = runChild(t, repo, "cache_only_install", "--profile", "strict", "--approvals-ref", "main", "--require-full-coverage")
+	if err != nil {
+		t.Fatalf("project-approved artifact in existing tree must be current (exit 0), got %v (cov=%+v)", err, cov)
+	}
+	expectNPMFulfilled(t, "project-approved current", cov, verdictCoverage{fulfilled: 1, current: 1}, "")
+}
+
+func parseTestSRIHex(t *testing.T, sri string) string {
+	t.Helper()
+	cov := installedEntrySHA512(lockdiff.Entry{Integrity: sri})
+	if cov == "" {
+		t.Fatalf("failed to decode SRI %q", sri)
+	}
+	return cov
+}
+
+func TestRunCoverageUnreadableAndMissingTreeFailRequireFullCoverage(t *testing.T) {
+	if !(RunCoverage{InstalledTreeSource: "unreadable"}).HasIncompleteCoverage() {
+		t.Fatal("unreadable installed tree must count as incomplete coverage")
+	}
+	if !(RunCoverage{InstalledTreeSource: "none"}).HasIncompleteCoverage() {
+		t.Fatal("missing installed tree source must count as incomplete coverage")
+	}
+	if (RunCoverage{InstalledTreeSource: "node_modules/.package-lock.json"}).HasIncompleteCoverage() {
+		t.Fatal("successfully inspected empty tree must not count as incomplete coverage")
+	}
+
+	// End-to-end: malformed node_modules/.package-lock.json must fail --require-full-coverage.
+	workDir := t.TempDir()
+	nmDir := filepath.Join(workDir, "node_modules")
+	if err := os.MkdirAll(nmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nmDir, ".package-lock.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(workDir)
+	t.Setenv("GO_WANT_DOUSE_UX_CHILD", "noop")
+	var out, errBuf bytes.Buffer
+	err := run([]string{
+		"run",
+		"--data-dir", t.TempDir(),
+		"--osv=false",
+		"--require-full-coverage",
+		"--", os.Args[0], "-test.run=^TestHelperUXChildProcess$",
+	}, &out, &errBuf)
+	var ec exitCodeError
+	if !errors.As(err, &ec) || ec.code != 1 {
+		t.Fatalf("unreadable installed tree with --require-full-coverage must exit 1, got err=%v stderr=%s", err, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "source=unreadable") {
+		t.Fatalf("expected stderr to explain source=unreadable, got:\n%s", errBuf.String())
+	}
+}
+
+func TestPrintRunSummaryRequireFullCoverageWithFailOnQuarantineFalse(t *testing.T) {
+	t.Run("refused_installed_artifact_still_explains_full_coverage_exit_1", func(t *testing.T) {
+		cov := RunCoverage{
+			InstalledTreeSource:        "node_modules/.package-lock.json",
+			InstalledArtifacts:         1,
+			InstalledUnobserved:        1,
+			InstalledNPMFulfilled:      1,
+			NPMFulfilledVerdictRefused: 1,
+		}
+		_, finalCode, _ := resolveRunExit(nil, nil, nil, proxy.RunSummary{}, cov, false, true)
+		if finalCode != 1 {
+			t.Fatalf("finalCode = %d, want 1", finalCode)
+		}
+		var buf bytes.Buffer
+		printRunSummary(&buf, proxy.RunSummary{}, runSummaryContext{
+			Profile:             "balanced",
+			FlowDiff:            "shadow",
+			FailMode:            "closed",
+			FailOnQuarantine:    false,
+			RequireFullCoverage: true,
+			ExitCode:            finalCode,
+			Coverage:            cov,
+		}, nil)
+		got := buf.String()
+		if !strings.Contains(got, "Exiting 1 because --require-full-coverage is set") {
+			t.Fatalf("expected full-coverage exit 1 notice, got:\n%s", got)
+		}
+		if strings.Contains(got, "Allowing exit 0") {
+			t.Fatalf("must not claim exit 0 when exiting 1:\n%s", got)
+		}
+	})
+
+	t.Run("live_quarantine_plus_incomplete_coverage_never_claims_exit_0", func(t *testing.T) {
+		cov := RunCoverage{
+			InstalledTreeSource:     "node_modules/.package-lock.json",
+			InstalledArtifacts:      1,
+			InstalledUnobserved:     1,
+			InstalledNPMFulfilled:   1,
+			NPMFulfilledVerdictNone: 1,
+		}
+		sum := proxy.RunSummary{
+			TarballDecisions:      1,
+			UnresolvedQuarantines: 1,
+		}
+		_, finalCode, _ := resolveRunExit(nil, nil, nil, sum, cov, false, true)
+		if finalCode != 1 {
+			t.Fatalf("finalCode = %d, want 1", finalCode)
+		}
+		var buf bytes.Buffer
+		printRunSummary(&buf, sum, runSummaryContext{
+			Profile:             "balanced",
+			FlowDiff:            "shadow",
+			FailMode:            "closed",
+			FailOnQuarantine:    false,
+			RequireFullCoverage: true,
+			ExitCode:            finalCode,
+			Coverage:            cov,
+		}, nil)
+		got := buf.String()
+		if strings.Contains(got, "Allowing exit 0") {
+			t.Fatalf("must not claim exit 0 when --require-full-coverage exits 1:\n%s", got)
+		}
+		if !strings.Contains(got, "Exiting 1 because --require-full-coverage is set") {
+			t.Fatalf("expected full-coverage exit 1 notice alongside live quarantine:\n%s", got)
+		}
+	})
 }

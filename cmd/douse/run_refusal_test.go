@@ -597,7 +597,7 @@ func TestCLIRunRealNPMOptionalRefusals(t *testing.T) {
 func TestCLIRunShutdownErrorAndOverflowHandling(t *testing.T) {
 	// 1. Proxy shutdown timeout after child exit 0 must fail closed with exit 2
 	// and surface in both text and JSON diagnostics.
-	childCode, finalCode, finalErr := resolveRunExit(nil, context.DeadlineExceeded, nil, proxy.RunSummary{}, true)
+	childCode, finalCode, finalErr := resolveRunExit(nil, context.DeadlineExceeded, nil, proxy.RunSummary{}, RunCoverage{}, true, false)
 	var ec exitCodeError
 	if childCode != 0 || finalCode != 2 || !asExitCode(finalErr, &ec) || ec.code != 2 {
 		t.Fatalf("shutdown error: got child=%d final=%d err=%v, want exit 2", childCode, finalCode, finalErr)
@@ -630,7 +630,7 @@ func TestCLIRunShutdownErrorAndOverflowHandling(t *testing.T) {
 	}
 
 	// 2. Quarantine still takes exit code 1 precedence over shutdown/lockfile errors when --fail-on-quarantine=true.
-	_, finalCode, finalErr = resolveRunExit(nil, context.DeadlineExceeded, nil, proxy.RunSummary{UnresolvedQuarantines: 1}, true)
+	_, finalCode, finalErr = resolveRunExit(nil, context.DeadlineExceeded, nil, proxy.RunSummary{UnresolvedQuarantines: 1}, RunCoverage{}, true, false)
 	if finalCode != 1 || !asExitCode(finalErr, &ec) || ec.code != 1 {
 		t.Fatalf("quarantine + shutdown error: got final=%d err=%v, want exit 1", finalCode, finalErr)
 	}
@@ -638,7 +638,7 @@ func TestCLIRunShutdownErrorAndOverflowHandling(t *testing.T) {
 	// 3. Conservative overflow events (even with zero detailed items) still fail closed with exit 2
 	// and distinguish overflow events from exact unique tracked counts.
 	overflowSum := proxy.RunSummary{RefusalOverflowEvents: 3}
-	_, finalCode, finalErr = resolveRunExit(nil, nil, nil, overflowSum, true)
+	_, finalCode, finalErr = resolveRunExit(nil, nil, nil, overflowSum, RunCoverage{}, true, false)
 	if finalCode != 2 || !asExitCode(finalErr, &ec) || ec.code != 2 {
 		t.Fatalf("overflow refusal events: got final=%d err=%v, want exit 2", finalCode, finalErr)
 	}
@@ -659,7 +659,7 @@ func TestCLIRunShutdownErrorAndOverflowHandling(t *testing.T) {
 	// 4. Lockfile normalization error after child exit 0 must fail closed with exit 2
 	// and surface cleanly in both text and JSON diagnostics.
 	lockErr := fmt.Errorf("package-lock.json: cannot establish a portable registry binding")
-	_, finalCode, finalErr = resolveRunExit(nil, nil, lockErr, proxy.RunSummary{}, true)
+	_, finalCode, finalErr = resolveRunExit(nil, nil, lockErr, proxy.RunSummary{}, RunCoverage{}, true, false)
 	if finalCode != 2 || !asExitCode(finalErr, &ec) || ec.code != 2 {
 		t.Fatalf("lockfile error: got final=%d err=%v, want exit 2", finalCode, finalErr)
 	}
