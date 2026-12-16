@@ -23,20 +23,23 @@ const ScanCommentMarker = "<!-- douse-lockfile-scan -->"
 type ScanSeverity string
 
 const (
-	ScanSeverityMalware     ScanSeverity = "MALWARE"
-	ScanSeverityQuarantined ScanSeverity = "QUARANTINED"
-	ScanSeverityCVE         ScanSeverity = "CVE"
+	ScanSeverityMalware           ScanSeverity = "MALWARE"
+	ScanSeverityIntegrityConflict ScanSeverity = "INTEGRITY_CONFLICT"
+	ScanSeverityQuarantined       ScanSeverity = "QUARANTINED"
+	ScanSeverityCVE               ScanSeverity = "CVE"
 )
 
 // ScanOptions configures a fast scheduled/on-demand lockfile monitor scan.
 type ScanOptions struct {
-	LockfilePath     string
-	OSVClient        *osv.Client
-	OSVFailClosed    bool
-	Store            *store.Store
-	LocalStoreStatus string // optional explicit source state: "checked", "not_found", or "disabled"
-	FailOnCVE        bool
-	Now              func() time.Time
+	LockfilePath      string
+	OSVClient         *osv.Client
+	OSVFailClosed     bool
+	OSVPublicService  bool // true when querying public api.osv.dev (excludes private/unknown origins by default)
+	OSVIncludePrivate bool // opt-in: allow sending private/unknown-origin package names and versions to public OSV
+	Store             *store.Store
+	LocalStoreStatus  string // optional explicit source state: "checked", "not_found", or "disabled"
+	FailOnCVE         bool
+	Now               func() time.Time
 }
 
 // ScanFinding captures one affected package version in the scanned lockfile.
@@ -44,7 +47,12 @@ type ScanFinding struct {
 	ReviewID             string           `json:"review_id,omitempty"`
 	Package              string           `json:"package"`
 	Version              string           `json:"version"`
+	Origin               PackageOrigin    `json:"origin,omitempty"`
 	SHA512               string           `json:"sha512,omitempty"`
+	IntegrityStatus      string           `json:"integrity_status,omitempty"`
+	LockfileSHA512s      []string         `json:"lockfile_sha512s,omitempty"`
+	LocalDecisionSHA512  string           `json:"local_decision_sha512,omitempty"`
+	LocalDecisionScope   string           `json:"local_decision_scope,omitempty"`
 	Severity             ScanSeverity     `json:"severity"`
 	Blocking             bool             `json:"blocking"`
 	MalwareAdvisories    []string         `json:"malware_advisories,omitempty"`
@@ -64,30 +72,42 @@ type ScanFinding struct {
 
 // ScanReport summarizes a lockfile advisory & local-quarantine monitor run.
 type ScanReport struct {
-	Lockfile             string        `json:"lockfile"`
-	ScannedAt            time.Time     `json:"scanned_at"`
-	TotalPackages        int           `json:"total_packages"`
-	OSVEnabled           bool          `json:"osv_enabled"`
-	OSVStatus            string        `json:"osv_status,omitempty"`
-	LocalStoreStatus     string        `json:"local_store_status,omitempty"`
-	OSVUnavailable       bool          `json:"osv_unavailable,omitempty"`
-	OSVError             string        `json:"osv_error,omitempty"`
-	FailOnCVE            bool          `json:"fail_on_cve"`
-	MalwareCount         int           `json:"malware_count"`
-	LocalQuarantineCount int           `json:"local_quarantine_count"`
-	CVECount             int           `json:"cve_count"`
-	BlockingCount        int           `json:"blocking_count"`
-	AffectedWorkspaces   []string      `json:"affected_workspaces,omitempty"`
-	Passed               bool          `json:"passed"`
-	Findings             []ScanFinding `json:"findings"`
+	Lockfile               string        `json:"lockfile"`
+	ScannedAt              time.Time     `json:"scanned_at"`
+	TotalPackages          int           `json:"total_packages"`
+	OSVEnabled             bool          `json:"osv_enabled"`
+	OSVPublicService       bool          `json:"osv_public_service,omitempty"`
+	OSVStatus              string        `json:"osv_status,omitempty"`
+	OSVCheckedPackages     int           `json:"osv_checked_packages"`
+	OSVSkippedPrivate      int           `json:"osv_skipped_private,omitempty"`
+	OSVSkippedUnknown      int           `json:"osv_skipped_unknown,omitempty"`
+	LocalStoreStatus       string        `json:"local_store_status,omitempty"`
+	OSVUnavailable         bool          `json:"osv_unavailable,omitempty"`
+	OSVError               string        `json:"osv_error,omitempty"`
+	FailOnCVE              bool          `json:"fail_on_cve"`
+	MalwareCount           int           `json:"malware_count"`
+	IntegrityConflictCount int           `json:"integrity_conflict_count,omitempty"`
+	LocalQuarantineCount   int           `json:"local_quarantine_count"`
+	CVECount               int           `json:"cve_count"`
+	BlockingCount          int           `json:"blocking_count"`
+	AffectedWorkspaces     []string      `json:"affected_workspaces,omitempty"`
+	Passed                 bool          `json:"passed"`
+	Findings               []ScanFinding `json:"findings"`
 }
 
 type uniqueLockPkg struct {
-	Package  string
-	Version  string
-	SHA512   string
-	Dev      bool
-	Optional bool
+	Package             string
+	Version             string
+	SHA512Set           map[string]struct{}
+	SHA512s             []string
+	HasMissingIntegrity bool
+	IntegrityStatus     string
+	hasPublicOrigin     bool
+	hasPrivateOrigin    bool
+	hasUnknownOrigin    bool
+	Origin              PackageOrigin
+	Dev                 bool
+	Optional            bool
 }
 
 // ScanLockfile inspects every unique pkg@ver in lf against OSV /v1/querybatch
@@ -106,7 +126,9 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 		nowFn = time.Now
 	}
 
-	// Collapse multiple nested node_modules copies of the same pkg@ver.
+	// Collapse multiple nested node_modules copies of the same pkg@ver while
+	// preserving every distinct integrity digest and package origin so
+	// conflicting digests and private/unknown routes are never silently lost.
 	byKey := make(map[string]*uniqueLockPkg, len(lf.Entries))
 	orderedKeys := make([]string, 0, len(lf.Entries))
 	for _, e := range lf.Entries {
@@ -116,29 +138,71 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 			continue
 		}
 		key := pkg + "@" + ver
-		if existing, ok := byKey[key]; ok {
-			if existing.SHA512 == "" && e.SHA512 != "" {
-				existing.SHA512 = e.SHA512
+		sha := strings.ToLower(strings.TrimSpace(e.SHA512))
+		origin := ClassifyPackageOrigin(e.Resolved)
+		u, ok := byKey[key]
+		if !ok {
+			u = &uniqueLockPkg{
+				Package:   pkg,
+				Version:   ver,
+				SHA512Set: make(map[string]struct{}, 1),
+				Dev:       e.Dev,
+				Optional:  e.Optional,
 			}
+			byKey[key] = u
+			orderedKeys = append(orderedKeys, key)
+		} else {
 			// If any occurrence is non-dev or non-optional, clear the flag.
 			if !e.Dev {
-				existing.Dev = false
+				u.Dev = false
 			}
 			if !e.Optional {
-				existing.Optional = false
+				u.Optional = false
 			}
-			continue
 		}
-		byKey[key] = &uniqueLockPkg{
-			Package:  pkg,
-			Version:  ver,
-			SHA512:   e.SHA512,
-			Dev:      e.Dev,
-			Optional: e.Optional,
+		if sha == "" {
+			u.HasMissingIntegrity = true
+		} else {
+			u.SHA512Set[sha] = struct{}{}
 		}
-		orderedKeys = append(orderedKeys, key)
+		switch origin {
+		case OriginPublicNPM:
+			u.hasPublicOrigin = true
+		case OriginPrivate:
+			u.hasPrivateOrigin = true
+		default:
+			u.hasUnknownOrigin = true
+		}
 	}
 	slices.Sort(orderedKeys)
+	for _, key := range orderedKeys {
+		u := byKey[key]
+		if len(u.SHA512Set) > 0 {
+			u.SHA512s = make([]string, 0, len(u.SHA512Set))
+			for d := range u.SHA512Set {
+				u.SHA512s = append(u.SHA512s, d)
+			}
+			slices.Sort(u.SHA512s)
+		}
+		switch {
+		case len(u.SHA512s) > 1:
+			u.IntegrityStatus = "conflicting"
+		case len(u.SHA512s) == 1 && u.HasMissingIntegrity:
+			u.IntegrityStatus = "partial"
+		case len(u.SHA512s) == 1:
+			u.IntegrityStatus = "present"
+		default:
+			u.IntegrityStatus = "absent"
+		}
+		switch {
+		case u.hasPrivateOrigin:
+			u.Origin = OriginPrivate
+		case u.hasUnknownOrigin:
+			u.Origin = OriginUnknown
+		default:
+			u.Origin = OriginPublicNPM
+		}
+	}
 
 	localStoreStatus := strings.TrimSpace(opts.LocalStoreStatus)
 	if localStoreStatus == "" {
@@ -158,26 +222,42 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 		ScannedAt:        nowFn().UTC(),
 		TotalPackages:    len(orderedKeys),
 		OSVEnabled:       opts.OSVClient != nil,
+		OSVPublicService: opts.OSVClient != nil && opts.OSVPublicService,
 		OSVStatus:        osvStatus,
 		LocalStoreStatus: localStoreStatus,
 		FailOnCVE:        opts.FailOnCVE,
 		Findings:         []ScanFinding{},
 	}
 
-	// 1. Batch-query OSV for every unique pkg@ver in the lockfile.
+	// 1. Batch-query OSV for eligible pkg@ver entries in the lockfile.
+	//    When targeting the public api.osv.dev service, private and unknown
+	//    package origins are excluded by default unless OSVIncludePrivate is set.
 	var osvRes map[string]osv.Advisories
 	if opts.OSVClient != nil && len(orderedKeys) > 0 {
 		queries := make([]osv.PackageVersion, 0, len(orderedKeys))
 		for _, key := range orderedKeys {
 			u := byKey[key]
+			if !ShouldQueryOSV(u.Origin, opts.OSVPublicService, opts.OSVIncludePrivate) {
+				if u.Origin == OriginPrivate {
+					rep.OSVSkippedPrivate++
+				} else {
+					rep.OSVSkippedUnknown++
+				}
+				continue
+			}
 			queries = append(queries, osv.PackageVersion{Package: u.Package, Version: u.Version})
 		}
-		res, err := opts.OSVClient.LookupBatch(ctx, queries)
-		osvRes = res
-		if err != nil {
-			rep.OSVUnavailable = true
-			rep.OSVStatus = "unavailable"
-			rep.OSVError = err.Error()
+		rep.OSVCheckedPackages = len(queries)
+		if len(queries) > 0 {
+			res, err := opts.OSVClient.LookupBatch(ctx, queries)
+			osvRes = res
+			if err != nil {
+				rep.OSVUnavailable = true
+				rep.OSVStatus = "unavailable"
+				rep.OSVError = err.Error()
+			}
+		} else if rep.OSVSkippedPrivate+rep.OSVSkippedUnknown > 0 {
+			rep.OSVStatus = "skipped"
 		}
 	}
 
@@ -201,28 +281,57 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 
 		hasLiveMalware := len(adv.Malware) > 0 || adv.MalwareOmitted > 0
 		hasLocalMalware := hasRec && rec.HasMalwareAdvisory()
-		hasLocalQuarantine := hasRec && (rec.Quarantined || rec.State == model.TrustQuarantined || rec.State == model.TrustRevoked)
+		hasLocalRevoked := hasRec && rec.State == model.TrustRevoked
+		hasLocalQuarantine := hasRec && !hasLocalRevoked && (rec.Quarantined || rec.State == model.TrustQuarantined)
+		hasIntegrityConflict := u.IntegrityStatus == "conflicting"
 		hasCVEs := len(adv.Vulns) > 0 || adv.VulnsOmitted > 0
 
-		if !hasLiveMalware && !hasLocalMalware && !hasLocalQuarantine && !hasCVEs {
+		if !hasLiveMalware && !hasLocalMalware && !hasLocalRevoked && !hasLocalQuarantine && !hasIntegrityConflict && !hasCVEs {
 			continue
 		}
 
-		sha := u.SHA512
-		if sha == "" && hasRec {
-			sha = rec.SHA512
+		// Preserve artifact identity honestly: only attach a single SHA-512 when
+		// the lockfile itself pins one unambiguous digest, never silently
+		// substituting a local decision's digest as the lockfile's bytes.
+		lockSHA := ""
+		if len(u.SHA512s) == 1 {
+			lockSHA = u.SHA512s[0]
 		}
+		recSHA := ""
+		if hasRec {
+			recSHA = strings.ToLower(strings.TrimSpace(rec.SHA512))
+		}
+		localScope := ""
+		switch {
+		case hasLocalMalware || hasLocalRevoked:
+			localScope = "version_wide"
+		case hasLocalQuarantine:
+			switch {
+			case recSHA == "" || len(u.SHA512s) == 0:
+				localScope = "digest_unverified"
+			case slices.Contains(u.SHA512s, recSHA):
+				localScope = "digest_match"
+			default:
+				localScope = "digest_mismatch"
+			}
+		}
+
 		paths, workspaces := lf.TracePackagePaths(u.Package, u.Version, 3)
 
 		finding := ScanFinding{
-			ReviewID:        model.ReviewID(u.Package, u.Version, sha),
+			ReviewID:        model.ReviewID(u.Package, u.Version, lockSHA),
 			Package:         u.Package,
 			Version:         u.Version,
-			SHA512:          sha,
+			Origin:          u.Origin,
+			SHA512:          lockSHA,
+			IntegrityStatus: u.IntegrityStatus,
 			Dev:             u.Dev,
 			Optional:        u.Optional,
 			DependencyPaths: paths,
 			Workspaces:      workspaces,
+		}
+		if hasIntegrityConflict {
+			finding.LockfileSHA512s = slices.Clone(u.SHA512s)
 		}
 		if hasLiveMalware {
 			finding.MalwareAdvisories = slices.Clone(adv.Malware)
@@ -232,9 +341,11 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 			finding.LocalMalwareOnRecord = slices.Clone(rec.MalwareAdvisories)
 			finding.LocalMalwareOmitted = rec.MalwareOmitted
 		}
-		if hasLocalQuarantine {
+		if hasLocalRevoked || hasLocalQuarantine {
 			finding.LocalState = rec.State
 			finding.LocalReason = rec.Reason
+			finding.LocalDecisionSHA512 = recSHA
+			finding.LocalDecisionScope = localScope
 		}
 		if hasCVEs {
 			finding.CVEs = slices.Clone(adv.Vulns)
@@ -246,9 +357,15 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 			finding.Severity = ScanSeverityMalware
 			finding.Blocking = true
 			rep.MalwareCount++
-		case hasLocalQuarantine:
-			finding.Severity = ScanSeverityQuarantined
+		case hasIntegrityConflict:
+			finding.Severity = ScanSeverityIntegrityConflict
 			finding.Blocking = true
+			rep.IntegrityConflictCount++
+		case hasLocalRevoked || hasLocalQuarantine:
+			finding.Severity = ScanSeverityQuarantined
+			// Digest-mismatched local quarantines are surfaced for triage without
+			// falsely claiming the lockfile's different bytes were quarantined.
+			finding.Blocking = localScope != "digest_mismatch"
 			rep.LocalQuarantineCount++
 		default:
 			finding.Severity = ScanSeverityCVE
@@ -291,27 +408,62 @@ func scanSeverityRank(s ScanSeverity) int {
 	switch s {
 	case ScanSeverityMalware:
 		return 0
-	case ScanSeverityQuarantined:
+	case ScanSeverityIntegrityConflict:
 		return 1
-	default:
+	case ScanSeverityQuarantined:
 		return 2
+	default:
+		return 3
 	}
+}
+
+func shortScanDigest(d string) string {
+	if len(d) <= 12 {
+		return d
+	}
+	return d[:12]
 }
 
 func buildScanSummary(f ScanFinding) string {
 	var parts []string
 	if len(f.MalwareAdvisories) > 0 || f.MalwareOmitted > 0 {
 		ids := formatAdvisoryList(f.MalwareAdvisories, f.MalwareOmitted, osv.InvalidIDLabel)
-		parts = append(parts, "OSV malware advisory: "+ids)
+		parts = append(parts, "OSV malware advisory (version-wide): "+ids)
 	} else if len(f.LocalMalwareOnRecord) > 0 || f.LocalMalwareOmitted > 0 {
 		ids := formatAdvisoryList(f.LocalMalwareOnRecord, f.LocalMalwareOmitted, osv.InvalidIDLabel)
-		parts = append(parts, "recorded OSV malware advisory: "+ids)
+		parts = append(parts, "recorded OSV malware advisory (version-wide): "+ids)
 	}
-	if f.LocalState == model.TrustQuarantined || f.LocalState == model.TrustRevoked {
+	if f.IntegrityStatus == "conflicting" && len(f.LockfileSHA512s) > 1 {
+		shortDigests := make([]string, 0, len(f.LockfileSHA512s))
+		for _, d := range f.LockfileSHA512s {
+			shortDigests = append(shortDigests, shortScanDigest(d))
+		}
+		parts = append(parts, fmt.Sprintf("conflicting lockfile SHA-512 digests (%s)", strings.Join(shortDigests, ", ")))
+	}
+	if f.LocalState == model.TrustRevoked {
 		if f.LocalReason != "" {
-			parts = append(parts, fmt.Sprintf("local %s: %s", f.LocalState, f.LocalReason))
+			parts = append(parts, fmt.Sprintf("local REVOKED (version-wide): %s", f.LocalReason))
 		} else {
-			parts = append(parts, fmt.Sprintf("local %s", f.LocalState))
+			parts = append(parts, "local REVOKED (version-wide)")
+		}
+	} else if f.LocalState == model.TrustQuarantined {
+		label := "local QUARANTINED"
+		switch f.LocalDecisionScope {
+		case "digest_match":
+			label = "local QUARANTINED (digest match)"
+		case "digest_mismatch":
+			label = fmt.Sprintf("local QUARANTINED for different digest (local %s != lockfile %s)", shortScanDigest(f.LocalDecisionSHA512), shortScanDigest(f.SHA512))
+		case "digest_unverified":
+			if f.IntegrityStatus == "absent" || f.IntegrityStatus == "partial" {
+				label = fmt.Sprintf("local QUARANTINED (lockfile integrity %s; digest unverified)", f.IntegrityStatus)
+			} else {
+				label = "local QUARANTINED (digest unverified)"
+			}
+		}
+		if f.LocalReason != "" {
+			parts = append(parts, fmt.Sprintf("%s: %s", label, f.LocalReason))
+		} else {
+			parts = append(parts, label)
 		}
 	}
 	if len(f.CVEs) > 0 || f.CVEsOmitted > 0 {
@@ -402,6 +554,10 @@ func ScanToMarkdown(douseVersion string, rep *ScanReport) string {
 		fmt.Fprintf(&b, "> **Warning:** OSV lookup was incomplete (`%s`). Results below reflect local decisions and any completed OSV batches only.\n\n",
 			escapeMDInline(rep.OSVError))
 	}
+	if skipped := rep.OSVSkippedPrivate + rep.OSVSkippedUnknown; skipped > 0 {
+		fmt.Fprintf(&b, "> **Note:** Excluded **%d** package(s) from public OSV queries (private=%d, unknown_origin=%d) to keep non-public inventory off `api.osv.dev`. Pass `--osv-include-private` or point `--osv-url` at an approved advisory endpoint to query them.\n\n",
+			skipped, rep.OSVSkippedPrivate, rep.OSVSkippedUnknown)
+	}
 
 	if len(rep.AffectedWorkspaces) > 0 {
 		fmt.Fprintf(&b, "**Affected workspace(s):** `%s`\n\n", strings.Join(rep.AffectedWorkspaces, "`, `"))
@@ -440,6 +596,9 @@ func ScanToMarkdown(douseVersion string, rep *ScanReport) string {
 			case ScanSeverityMalware:
 				fmt.Fprintf(&b, "- `%s` (`%s`): **OSV malware advisory**. Remove or upgrade immediately and rotate credentials exposed in CI/developer environments; do not approve.\n",
 					escapeMDInline(pkgVer), f.ReviewID)
+			case ScanSeverityIntegrityConflict:
+				fmt.Fprintf(&b, "- `%s`: **conflicting lockfile SHA-512 digests** for the same version. Regenerate the lockfile from a clean install and inspect why two different tarballs share one version.\n",
+					escapeMDInline(pkgVer))
 			case ScanSeverityQuarantined:
 				fmt.Fprintf(&b, "- `%s` (`%s`): locally quarantined. Inspect with `douse explain %s` and upgrade or remove.\n",
 					escapeMDInline(pkgVer), f.ReviewID, f.ReviewID)
@@ -533,11 +692,19 @@ func ScanToSARIF(toolVersion string, rep *ScanReport) sarif.Log {
 				ruleName = "MalwareAdvisory"
 				ruleDesc = "Locked package matches a known OpenSSF Malicious Packages (MAL-*) advisory"
 				level = "error"
+			case ScanSeverityIntegrityConflict:
+				ruleID = "DOUSE017"
+				ruleName = "LockfileIntegrityConflict"
+				ruleDesc = "Locked package version appears with conflicting SHA-512 integrity digests in the same lockfile"
+				level = "error"
 			case ScanSeverityQuarantined:
 				ruleID = "DOUSE022"
 				ruleName = "LocalQuarantinedPackage"
 				ruleDesc = "Locked package is marked quarantined or revoked in local douse decisions"
 				level = "error"
+				if !f.Blocking {
+					level = "warning"
+				}
 			default:
 				ruleID = "DOUSE019"
 				ruleName = "VulnerabilityAdvisory"

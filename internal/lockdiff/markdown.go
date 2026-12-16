@@ -34,6 +34,8 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 		statusBadge += ")"
 	case rep.OperationalErrors > 0:
 		statusBadge = fmt.Sprintf("Incomplete (%d operational error(s))", rep.OperationalErrors)
+	case !rep.Passed && rep.OSVFailClosed && rep.OSVUnavailableCount > 0:
+		statusBadge = fmt.Sprintf("Incomplete (OSV unavailable for %d change(s))", rep.OSVUnavailableCount)
 	case rep.Quarantined > 0 || rep.Errors > 0:
 		statusBadge = fmt.Sprintf("Blocked (%d quarantined", rep.Quarantined)
 		if rep.Errors > 0 {
@@ -42,17 +44,40 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 		statusBadge += ")"
 	case rep.Warned > 0:
 		statusBadge = fmt.Sprintf("Passed with %d warning(s)", rep.Warned)
+		if rep.OSVUnavailableCount > 0 {
+			statusBadge += " (OSV incomplete)"
+		}
+	case rep.OSVUnavailableCount > 0:
+		statusBadge = "Passed (OSV incomplete)"
+	}
+
+	osvLabel := rep.OSVStatus
+	if osvLabel == "" {
+		if rep.OSVEnabled {
+			osvLabel = "checked"
+		} else {
+			osvLabel = "disabled"
+		}
 	}
 
 	fmt.Fprintf(&b, "## Douse Lockfile Review: %s\n\n", statusBadge)
-	fmt.Fprintf(&b, "`douse %s` · mode: `%s` · profile: `%s` · flow-diff: `%s`  \n",
-		douseVersion, rep.Mode, rep.Profile, rep.FlowDiff)
+	fmt.Fprintf(&b, "`douse %s` · mode: `%s` · profile: `%s` · flow-diff: `%s` · osv: `%s`  \n",
+		douseVersion, rep.Mode, rep.Profile, rep.FlowDiff, osvLabel)
 	if rep.Policy != nil {
 		fmt.Fprintf(&b, "Policy: `%s` · sha256: `%s`  \n", escapeMDInline(rep.Policy.String()), rep.Policy.SHA256)
 	}
 	fmt.Fprintf(&b, "Diff: `%s` → `%s` · **%d changed** (%d added, %d upgraded, %d downgraded, %d integrity mutations, %d removed)\n\n",
 		escapeMDInline(rep.BaseLockfile), escapeMDInline(rep.HeadLockfile),
 		rep.TotalChanged, rep.Added, rep.Upgraded, rep.Downgraded, rep.IntegrityMutations, rep.Removed)
+
+	if rep.OSVUnavailableCount > 0 {
+		fmt.Fprintf(&b, "> **Warning:** OSV advisory lookup was unavailable for **%d** change(s). Pass `--osv-fail-mode closed` to require live OSV completion at the PR gate.\n\n",
+			rep.OSVUnavailableCount)
+	}
+	if skipped := rep.OSVSkippedPrivate + rep.OSVSkippedUnknown; skipped > 0 {
+		fmt.Fprintf(&b, "> **Note:** Excluded **%d** change(s) from public OSV queries (private=%d, unknown_origin=%d) to keep non-public inventory off `api.osv.dev`. Pass `--osv-include-private` or point `--osv-url` at an approved advisory endpoint to query them.\n\n",
+			skipped, rep.OSVSkippedPrivate, rep.OSVSkippedUnknown)
+	}
 
 	writeMarkdownProjectApprovals(&b, rep.ProjectApprovals)
 

@@ -189,10 +189,27 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/ci/installer-smoke.ps1 -Release "$env:RUNNER_TEMP/release" -Tag $env:EXPECTED_VERSION
-      - name: Stage and smoke-test the @akhilkinnera/douse npm launcher
+      - name: Stage, pack, install, and smoke-test the @akhilkinnera/douse npm launcher
         shell: bash
         run: |
           node --test npm/douse/cli/douse.test.mjs
           node npm/douse/scripts/stage-from-release.mjs --release-dir "$RUNNER_TEMP/release" --version "$EXPECTED_VERSION"
-          node npm/douse/cli/douse.js version | tr -d '\r' | grep -Fx "douse $EXPECTED_VERSION"
-          (cd npm/douse && npm pack --dry-run)
+          node scripts/ci/npm-pack-install-smoke.mjs --package-dir npm/douse --expected-version "$EXPECTED_VERSION"
+
+  release-validation-complete:
+    name: release-validation-complete
+    needs: [snapshot, install, installer]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all cross-platform release validation jobs to pass
+        env:
+          SNAPSHOT: ${{ needs.snapshot.result }}
+          INSTALL: ${{ needs.install.result }}
+          INSTALLER: ${{ needs.installer.result }}
+        run: |
+          echo "snapshot=$SNAPSHOT install=$INSTALL installer=$INSTALLER"
+          test "$SNAPSHOT" = "success"
+          test "$INSTALL" = "success"
+          test "$INSTALLER" = "success"

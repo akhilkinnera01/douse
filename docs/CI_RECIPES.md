@@ -50,20 +50,23 @@ grep ' install.sh$' checksums.txt | sha256sum -c - && sh install.sh --version "v
 
 ## 1. Single Updating PR Comment (`douse lockdiff`)
 
-Runs only when `package-lock.json` changes on a pull request. Posts (or updates in place via `<!-- douse-lockdiff-comment -->`) one reviewer-first summary showing:
+Runs on every pull request so the required check always reports a status (a fast no-op when no lockfile changed). When `npm-shrinkwrap.json`, `package-lock.json`, or `pnpm-lock.yaml` changes, `douse lockdiff` automatically picks the active lockfile using npm's precedence (`npm-shrinkwrap.json` over `package-lock.json`, else `pnpm-lock.yaml`), handles switching lockfile types across revisions, and generates one reviewer-first summary (`<!-- douse-lockdiff-comment -->`) showing:
 
 - Blocking capability deltas, OSV `MAL-*` advisories, and deterministic Review IDs (`ds-...`)
+- Explicit OSV completeness status (`osv: checked|partial|unavailable|skipped|disabled`); pass `--osv-fail-mode closed` to require live OSV completion at the PR gate
 - Owning monorepo workspaces and dependency chains (`apps/web -> esbuild@0.25.12 -> ...`)
 - Zero-extra-download policy rollout preview (`--compare-profile strict`)
 - Clean allowed changes collapsed inside `<details>`
+
+The required **verdict job** runs with `contents: read` only, so fork pull requests evaluate cleanly without failing on read-only tokens. Optional PR comment writes run in a separate job gated on same-repository pull requests (never switch to `pull_request_target` with untrusted contributor code).
 
 Exit codes:
 
 | Exit code | Meaning | Workflow action |
 | :---: | --- | --- |
-| `0` | Valid report produced; all dependency changes passed | Create/update PR comment and pass check |
-| `1` | Valid report produced; one or more changes quarantined or failed per-package verification | Create/update PR comment and fail check |
-| `2` | Operational error (missing lockfile, invalid git ref, invalid flags, parse/config failure, or registry/network/budget failure with no confirmed security findings) | Fail job immediately **without** posting or modifying comments |
+| `0` | Valid report produced; all dependency changes passed | Upload summary (optional PR comment on same-repo PRs) and pass check |
+| `1` | Valid report produced; one or more changes quarantined or failed per-package verification | Upload summary (optional PR comment on same-repo PRs) and fail check |
+| `2` | Operational error (missing lockfile, shadowed `package-lock.json`, invalid git ref, invalid flags, parse/config failure, OSV outage under `--osv-fail-mode closed`, or registry/network/budget failure with no confirmed security findings) | Fail job immediately **without** posting or modifying comments |
 
 Save as `.github/workflows/douse-pr-review.yml`:
 
@@ -72,53 +75,95 @@ name: Douse Lockfile Review
 
 on:
   pull_request:
-    paths:
-      - "**/package-lock.json"
-      - "package-lock.json"
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   lockdiff:
     runs-on: ubuntu-latest
+    outputs:
+      has_comment: ${{ steps.lockdiff.outputs.has_comment }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
+      - name: Check whether any supported lockfile changed
+        id: changes
+        run: |
+          changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- \
+            'npm-shrinkwrap.json' '**/npm-shrinkwrap.json' \
+            'package-lock.json' '**/package-lock.json' \
+            'pnpm-lock.yaml' '**/pnpm-lock.yaml')
+          if [ -z "$changed" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No npm-shrinkwrap.json, package-lock.json, or pnpm-lock.yaml changes in this PR; passing as no-op."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Changed lockfile(s):"
+            echo "$changed"
+          fi
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: steps.changes.outputs.changed == 'true'
         with:
           go-version: "1.26.x"
 
       - name: Install douse
+        if: steps.changes.outputs.changed == 'true'
         # Or use Option A (release tarball + checksums.txt) or Option B (`npm install -g @akhilkinnera/douse@1.2.1`) above.
         run: go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1
 
-      - name: Diff lockfile and render PR comment
+      - name: Diff active lockfile and render summary
         id: lockdiff
+        if: steps.changes.outputs.changed == 'true'
         run: |
           set +e
           douse lockdiff \
             --base "origin/${{ github.base_ref }}" \
-            --lockfile package-lock.json \
             --profile balanced \
             --compare-profile strict \
+            --osv-fail-mode closed \
             --markdown > douse-pr-comment.md
           code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           if [ "$code" != "0" ] && [ "$code" != "1" ]; then
-            echo "::error::douse lockdiff failed operationally (exit $code); skipping PR comment update."
+            echo "has_comment=false" >> "$GITHUB_OUTPUT"
+            echo "::error::douse lockdiff failed operationally (exit $code); skipping PR comment upload."
             exit "$code"
           fi
           if [ ! -s douse-pr-comment.md ] || ! grep -Fq "<!-- douse-lockdiff-comment -->" douse-pr-comment.md; then
-            echo "::error::douse lockdiff produced empty or malformed markdown output; skipping PR comment update."
+            echo "has_comment=false" >> "$GITHUB_OUTPUT"
+            echo "::error::douse lockdiff produced empty or malformed markdown output; skipping PR comment upload."
             exit 2
           fi
-          cat douse-pr-comment.md
+          echo "has_comment=true" >> "$GITHUB_OUTPUT"
+          cat douse-pr-comment.md >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
+      - name: Upload PR comment markdown for same-repo PRs
+        if: steps.lockdiff.outputs.has_comment == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: douse-pr-comment
+          path: douse-pr-comment.md
+          retention-days: 1
+
+      - name: Fail check when lockdiff blocked an upgrade
+        if: steps.changes.outputs.changed == 'true' && steps.lockdiff.outputs.exit_code != '0'
+        run: exit "${{ steps.lockdiff.outputs.exit_code }}"
+
+  comment:
+    needs: lockdiff
+    if: always() && needs.lockdiff.outputs.has_comment == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: douse-pr-comment
       - name: Create or update single PR comment
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7
         with:
@@ -153,10 +198,6 @@ jobs:
                 body,
               });
             }
-
-      - name: Fail check when lockdiff blocked an upgrade
-        if: steps.lockdiff.outputs.exit_code != '0'
-        run: exit "${{ steps.lockdiff.outputs.exit_code }}"
 ```
 
 > **Tip:** To also upload findings to GitHub Code Scanning, run a second pass with `--sarif > douse.sarif` and pass it to `github/codeql-action/upload-sarif`.
@@ -205,12 +246,11 @@ jobs:
         # Or use Option A (release tarball + checksums.txt) or Option B (`npm install -g @akhilkinnera/douse@1.2.1`) above.
         run: go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1
 
-      - name: Scan package-lock.json against OSV batch advisories
+      - name: Scan active lockfile against OSV batch advisories
         id: scan
         run: |
           set +e
           douse scan \
-            --lockfile package-lock.json \
             --markdown > douse-scan.md
           code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"

@@ -270,6 +270,10 @@ const (
 	OSVUnavailable OSVStatus = "unavailable"
 	// OSVDisabled means no OSV client is configured (--osv=false).
 	OSVDisabled OSVStatus = "disabled"
+	// OSVSkippedPrivate means OSV lookup was skipped so a package from a
+	// private or unknown registry origin is not queried against the public OSV
+	// service by default.
+	OSVSkippedPrivate OSVStatus = "skipped_private"
 )
 
 // DecisionKind represents the policy verdict for a package version request.

@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/akhilkinnera01/douse/internal/lockdiff"
 	"github.com/akhilkinnera01/douse/internal/osv"
 	"github.com/akhilkinnera01/douse/internal/policy"
+	"github.com/akhilkinnera01/douse/internal/proxy"
 	"github.com/akhilkinnera01/douse/internal/tarball"
 )
 
@@ -25,7 +28,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	baseRef := fs.String("base", "", "git ref for the base lockfile (e.g. origin/main or HEAD~1)")
 	headRef := fs.String("head", "", "optional git ref for the head lockfile (defaults to working tree; requires --base)")
-	lockfilePath := fs.String("lockfile", "", "lockfile path to compare when using --base (default package-lock.json, or pnpm-lock.yaml when only that exists)")
+	lockfilePath := fs.String("lockfile", "", "lockfile path to compare when using --base (default npm-shrinkwrap.json, else package-lock.json, else pnpm-lock.yaml)")
 	offline := fs.Bool("offline", false, "check lockfile metadata only without fetching tarballs")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	_ = fs.Bool("audit-only", false, "downgrade capability-delta quarantines to warnings without altering detection rules (blocklist and OSV malware advisories still quarantine)")
@@ -40,6 +43,8 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 registry targets")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups in online mode")
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
+	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open records incomplete OSV coverage, closed exits 2 when any OSV lookup is unavailable")
+	osvIncludePrivate := fs.Bool("osv-include-private", false, "allow sending private or unknown-origin package names and versions to the public api.osv.dev service (custom --osv-url endpoints always query all packages)")
 	concurrency := fs.Int("concurrency", 8, "maximum concurrent tarball inspections")
 	fetchTimeout := fs.Duration("fetch-timeout", 60*time.Second, "per-request timeout for registry packument and tarball downloads")
 	maxInFlightMB := fs.Int64("max-inflight-mb", 256, "global in-flight archive inspection memory budget in MiB")
@@ -54,7 +59,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return operationalExitError(err)
 	}
-	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
+	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--osv-include-private=false] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
 
 	outFormats := 0
 	if *jsonOut {
@@ -77,6 +82,16 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		}
 	})
 
+	var osvMode proxy.FailMode
+	switch strings.ToLower(strings.TrimSpace(*osvFailMode)) {
+	case "", string(proxy.FailOpen):
+		osvMode = proxy.FailOpen
+	case string(proxy.FailClosed):
+		osvMode = proxy.FailClosed
+	default:
+		return operationalExitError(fmt.Errorf("--osv-fail-mode must be open or closed (got %q)", *osvFailMode))
+	}
+
 	if *maxInFlightMB <= 0 || *maxInFlightMB > maxMemoryLimitMB {
 		return operationalExitError(fmt.Errorf("invalid --max-inflight-mb %d (must be between 1 and %d)", *maxInFlightMB, int64(maxMemoryLimitMB)))
 	}
@@ -95,17 +110,18 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 			return operationalExitError(errors.New(lockdiffUsage))
 		}
 		targetLockfile := strings.TrimSpace(*lockfilePath)
+		explicitLockfile := lockfileFlagSet
 		if len(pos) == 1 {
 			if lockfileFlagSet {
 				return operationalExitError(errors.New("douse lockdiff: specify lockfile path via --lockfile or positional argument, not both"))
 			}
 			targetLockfile = strings.TrimSpace(pos[0])
+			explicitLockfile = true
 		}
 		if targetLockfile == "" {
 			targetLockfile = defaultProjectLockfile(".")
 		}
-		baseName, headName = targetLockfile, targetLockfile
-		baseRaw, headRaw, baseLabel, headLabel, err = loadGitLockfiles(targetLockfile, strings.TrimSpace(*baseRef), strings.TrimSpace(*headRef))
+		baseRaw, headRaw, baseName, headName, baseLabel, headLabel, err = loadGitLockfiles(targetLockfile, explicitLockfile, strings.TrimSpace(*baseRef), strings.TrimSpace(*headRef))
 		if err != nil {
 			return operationalExitError(err)
 		}
@@ -197,23 +213,26 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	}
 
 	rep, err := lockdiff.Evaluate(context.Background(), baseLF, headLF, lockdiff.Options{
-		Offline:          *offline,
-		RegistryURL:      *registry,
-		AllowPrivate:     *allowPrivate,
-		AllowedHosts:     splitCSV(*allowedHosts),
-		Concurrency:      *concurrency,
-		FetchTimeout:     *fetchTimeout,
-		MaxInFlightBytes: mbToOptionBytes(*maxInFlightMB),
-		TarballLimits:    tarball.DefaultLimits(),
-		Engine:           engine,
-		CompareProfile:   parsedCompare,
-		CompareEngine:    compareEngine,
-		OSVClient:        osvClient,
-		Profile:          parsedProfile,
-		FlowDiff:         effectiveFlow,
-		BasePath:         baseLabel,
-		HeadPath:         headLabel,
-		Approvals:        projectApprovals,
+		Offline:           *offline,
+		RegistryURL:       *registry,
+		AllowPrivate:      *allowPrivate,
+		AllowedHosts:      splitCSV(*allowedHosts),
+		Concurrency:       *concurrency,
+		FetchTimeout:      *fetchTimeout,
+		MaxInFlightBytes:  mbToOptionBytes(*maxInFlightMB),
+		TarballLimits:     tarball.DefaultLimits(),
+		Engine:            engine,
+		CompareProfile:    parsedCompare,
+		CompareEngine:     compareEngine,
+		OSVClient:         osvClient,
+		OSVFailClosed:     osvMode == proxy.FailClosed,
+		OSVPublicService:  lockdiff.IsPublicOSVEndpoint(*osvURL),
+		OSVIncludePrivate: *osvIncludePrivate,
+		Profile:           parsedProfile,
+		FlowDiff:          effectiveFlow,
+		BasePath:          baseLabel,
+		HeadPath:          headLabel,
+		Approvals:         projectApprovals,
 	})
 	if err != nil {
 		return operationalExitError(err)
@@ -237,7 +256,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		if rep.HasSecurityBlockingFindings() {
 			return exitCodeError{code: 1}
 		}
-		if rep.OperationalErrors > 0 {
+		if rep.OperationalErrors > 0 || (rep.OSVEnabled && rep.OSVFailClosed && rep.OSVUnavailableCount > 0) {
 			return exitCodeError{code: 2}
 		}
 		return exitCodeError{code: 1}
@@ -261,19 +280,58 @@ func validateGitRef(ref string) error {
 	return nil
 }
 
-func loadGitLockfiles(lockfilePath, baseRef, headRef string) (baseRaw, headRaw []byte, baseLabel, headLabel string, err error) {
+var projectLockfilePrecedence = []string{
+	"npm-shrinkwrap.json",
+	"package-lock.json",
+	"pnpm-lock.yaml",
+}
+
+func gitRelInDir(gitRelDir, name string) string {
+	if gitRelDir == "" || gitRelDir == "." {
+		return name
+	}
+	return path.Join(gitRelDir, name)
+}
+
+func checkShrinkwrapShadowingOnDisk(lockfilePath string) error {
+	if filepath.Base(lockfilePath) != "package-lock.json" {
+		return nil
+	}
+	shrinkwrap := filepath.Join(filepath.Dir(lockfilePath), "npm-shrinkwrap.json")
+	if _, err := os.Stat(shrinkwrap); err == nil {
+		return fmt.Errorf("lockfile %s is shadowed by %s (npm installs from npm-shrinkwrap.json); omit --lockfile or pass --lockfile %s", lockfilePath, shrinkwrap, shrinkwrap)
+	}
+	return nil
+}
+
+func gitBlobExists(repoRoot, ref, gitRelPath string) bool {
+	_, _, err := runGit(repoRoot, "cat-file", "-e", ref+":"+gitRelPath)
+	return err == nil
+}
+
+func selectActiveGitLockfile(repoRoot, ref, gitRelDir string) (string, bool) {
+	for _, name := range projectLockfilePrecedence {
+		cand := gitRelInDir(gitRelDir, name)
+		if gitBlobExists(repoRoot, ref, cand) {
+			return cand, true
+		}
+	}
+	return "", false
+}
+
+func loadGitLockfiles(lockfilePath string, explicitLockfile bool, baseRef, headRef string) (baseRaw, headRaw []byte, baseName, headName, baseLabel, headLabel string, err error) {
 	if err := validateGitRef(baseRef); err != nil {
-		return nil, nil, "", "", fmt.Errorf("base ref: %w", err)
+		return nil, nil, "", "", "", "", fmt.Errorf("base ref: %w", err)
 	}
 	if headRef != "" {
 		if err := validateGitRef(headRef); err != nil {
-			return nil, nil, "", "", fmt.Errorf("head ref: %w", err)
+			return nil, nil, "", "", "", "", fmt.Errorf("head ref: %w", err)
 		}
 	}
 
 	absLockfile, err := filepath.Abs(lockfilePath)
 	if err != nil {
-		return nil, nil, "", "", fmt.Errorf("resolve lockfile path %s: %w", lockfilePath, err)
+		return nil, nil, "", "", "", "", fmt.Errorf("resolve lockfile path %s: %w", lockfilePath, err)
 	}
 	// Resolve symlinks on the nearest existing directory so filepath.Rel matches
 	// `git rev-parse --show-toplevel` on platforms with symlinked temp dirs (e.g. macOS /var -> /private/var).
@@ -289,7 +347,7 @@ func loadGitLockfiles(lockfilePath, baseRef, headRef string) (baseRaw, headRaw [
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, nil, "", "", fmt.Errorf("locate git repository for %s: %s", lockfilePath, msg)
+		return nil, nil, "", "", "", "", fmt.Errorf("locate git repository for %s: %s", lockfilePath, msg)
 	}
 	repoRoot := strings.TrimSpace(string(topOut))
 	if resolvedRoot, err := filepath.EvalSymlinks(repoRoot); err == nil {
@@ -298,42 +356,97 @@ func loadGitLockfiles(lockfilePath, baseRef, headRef string) (baseRaw, headRaw [
 
 	relPath, err := filepath.Rel(repoRoot, absLockfile)
 	if err != nil {
-		return nil, nil, "", "", fmt.Errorf("compute repo-relative path for %s: %w", lockfilePath, err)
+		return nil, nil, "", "", "", "", fmt.Errorf("compute repo-relative path for %s: %w", lockfilePath, err)
 	}
 	gitRelPath := filepath.ToSlash(relPath)
 	if gitRelPath == "." || gitRelPath == ".." || strings.HasPrefix(gitRelPath, "../") {
-		return nil, nil, "", "", fmt.Errorf("lockfile %s is outside git repository %s", lockfilePath, repoRoot)
+		return nil, nil, "", "", "", "", fmt.Errorf("lockfile %s is outside git repository %s", lockfilePath, repoRoot)
+	}
+	gitRelDir := path.Dir(gitRelPath)
+	if gitRelDir == "." {
+		gitRelDir = ""
 	}
 
-	baseRaw, err = readGitBlob(repoRoot, baseRef, gitRelPath)
-	if err != nil {
-		return nil, nil, "", "", err
+	// Verify git refs upfront so ref errors stay clear even when probing lockfile precedence.
+	if err := verifyGitCommitRef(repoRoot, baseRef); err != nil {
+		return nil, nil, "", "", "", "", err
 	}
-	baseLabel = baseRef + ":" + gitRelPath
-
 	if headRef != "" {
-		headRaw, err = readGitBlob(repoRoot, headRef, gitRelPath)
-		if err != nil {
-			return nil, nil, "", "", err
+		if err := verifyGitCommitRef(repoRoot, headRef); err != nil {
+			return nil, nil, "", "", "", "", err
 		}
-		headLabel = headRef + ":" + gitRelPath
+	}
+
+	// Select the active head lockfile (respecting npm's shrinkwrap precedence
+	// and refusing shadowed package-lock.json when explicitly pinned).
+	headGitRel := gitRelPath
+	if headRef != "" {
+		if !explicitLockfile {
+			if active, ok := selectActiveGitLockfile(repoRoot, headRef, gitRelDir); ok {
+				headGitRel = active
+			}
+		} else if path.Base(headGitRel) == "package-lock.json" {
+			shrinkRel := gitRelInDir(gitRelDir, "npm-shrinkwrap.json")
+			if gitBlobExists(repoRoot, headRef, shrinkRel) {
+				return nil, nil, "", "", "", "", fmt.Errorf("lockfile %s at %q is shadowed by %s (npm installs from npm-shrinkwrap.json); omit --lockfile or pass --lockfile %s", headGitRel, headRef, shrinkRel, shrinkRel)
+			}
+		}
+		headRaw, err = readGitBlob(repoRoot, headRef, headGitRel)
+		if err != nil {
+			return nil, nil, "", "", "", "", err
+		}
+		headName = headGitRel
+		headLabel = headRef + ":" + headGitRel
 	} else {
+		if explicitLockfile {
+			if err := checkShrinkwrapShadowingOnDisk(lockfilePath); err != nil {
+				return nil, nil, "", "", "", "", err
+			}
+		}
 		headRaw, err = os.ReadFile(absLockfile)
 		if err != nil {
-			return nil, nil, "", "", fmt.Errorf("read working-tree lockfile %s: %w", lockfilePath, err)
+			return nil, nil, "", "", "", "", fmt.Errorf("read working-tree lockfile %s: %w", lockfilePath, err)
 		}
+		headName = lockfilePath
 		headLabel = lockfilePath
 	}
-	return baseRaw, headRaw, baseLabel, headLabel, nil
+
+	// Select the active base lockfile in the same directory so switching
+	// between npm-shrinkwrap.json, package-lock.json, and pnpm-lock.yaml across
+	// revisions is compared cleanly instead of failing or missing changes.
+	baseGitRel := headGitRel
+	if !explicitLockfile {
+		if activeBase, ok := selectActiveGitLockfile(repoRoot, baseRef, gitRelDir); ok {
+			baseGitRel = activeBase
+		}
+	} else if slices.Contains(projectLockfilePrecedence, path.Base(headGitRel)) && !gitBlobExists(repoRoot, baseRef, baseGitRel) {
+		if activeBase, ok := selectActiveGitLockfile(repoRoot, baseRef, gitRelDir); ok {
+			baseGitRel = activeBase
+		}
+	}
+	baseRaw, err = readGitBlob(repoRoot, baseRef, baseGitRel)
+	if err != nil {
+		return nil, nil, "", "", "", "", err
+	}
+	baseName = baseGitRel
+	baseLabel = baseRef + ":" + baseGitRel
+	return baseRaw, headRaw, baseName, headName, baseLabel, headLabel, nil
 }
 
-func readGitBlob(repoRoot, ref, gitRelPath string) ([]byte, error) {
+func verifyGitCommitRef(repoRoot, ref string) error {
 	if _, errOut, err := runGit(repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"); err != nil {
 		msg := strings.TrimSpace(errOut)
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, fmt.Errorf("resolve git ref %q: %s", ref, msg)
+		return fmt.Errorf("resolve git ref %q: %s", ref, msg)
+	}
+	return nil
+}
+
+func readGitBlob(repoRoot, ref, gitRelPath string) ([]byte, error) {
+	if err := verifyGitCommitRef(repoRoot, ref); err != nil {
+		return nil, err
 	}
 	out, errOut, err := runGit(repoRoot, "show", ref+":"+gitRelPath)
 	if err != nil {
@@ -360,7 +473,15 @@ func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 	if rep.AuditOnly && rep.Profile != policy.ProfileAuditOnly {
 		auditLabel = ", audit-only=on"
 	}
-	fmt.Fprintf(w, "douse lockdiff (%s, profile=%s%s, flow-diff=%s)\n", rep.Mode, rep.Profile, auditLabel, rep.FlowDiff)
+	osvLabel := rep.OSVStatus
+	if osvLabel == "" {
+		if rep.OSVEnabled {
+			osvLabel = "checked"
+		} else {
+			osvLabel = "disabled"
+		}
+	}
+	fmt.Fprintf(w, "douse lockdiff (%s, profile=%s%s, flow-diff=%s, osv=%s)\n", rep.Mode, rep.Profile, auditLabel, rep.FlowDiff, osvLabel)
 	fmt.Fprintf(w, "Base: %s | Head: %s\n", rep.BaseLockfile, rep.HeadLockfile)
 	if rep.Policy != nil {
 		fmt.Fprintln(w, describePolicySource(*rep.Policy))
@@ -369,6 +490,13 @@ func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 		rep.TotalChanged, rep.Added, rep.Upgraded, rep.Downgraded, rep.IntegrityMutations, rep.Removed)
 	fmt.Fprintf(w, "Verdicts: quarantined=%d, warned=%d, allowed=%d, errors=%d | passed=%v\n",
 		rep.Quarantined, rep.Warned, rep.Allowed, rep.Errors, rep.Passed)
+	if rep.OSVUnavailableCount > 0 {
+		fmt.Fprintf(w, "WARNING: OSV advisory coverage incomplete (%d change(s) unavailable; pass --osv-fail-mode closed to gate on live OSV)\n", rep.OSVUnavailableCount)
+	}
+	if skipped := rep.OSVSkippedPrivate + rep.OSVSkippedUnknown; skipped > 0 {
+		fmt.Fprintf(w, "Note: Excluded %d change(s) from public OSV (private=%d, unknown_origin=%d); pass --osv-include-private or configure --osv-url to query them.\n",
+			skipped, rep.OSVSkippedPrivate, rep.OSVSkippedUnknown)
+	}
 	printProjectApprovals(w, rep.ProjectApprovals)
 
 	if len(rep.Items) == 0 {
@@ -421,16 +549,14 @@ func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 }
 
 // defaultProjectLockfile returns the lockfile Douse reviews in dir when none
-// is named: package-lock.json, or pnpm-lock.yaml when the project has a pnpm
-// lockfile and no npm lockfile.
+// is named, matching npm's precedence: npm-shrinkwrap.json first, then
+// package-lock.json, then pnpm-lock.yaml.
 func defaultProjectLockfile(dir string) string {
-	npmLock := filepath.Join(dir, "package-lock.json")
-	if _, err := os.Stat(npmLock); err == nil {
-		return npmLock
+	for _, name := range projectLockfilePrecedence {
+		cand := filepath.Join(dir, name)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
 	}
-	pnpmLock := filepath.Join(dir, "pnpm-lock.yaml")
-	if _, err := os.Stat(pnpmLock); err == nil {
-		return pnpmLock
-	}
-	return npmLock
+	return filepath.Join(dir, "package-lock.json")
 }

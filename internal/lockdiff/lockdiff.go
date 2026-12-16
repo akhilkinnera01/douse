@@ -318,8 +318,11 @@ type Options struct {
 	Engine           *policy.Engine
 	CompareProfile   policy.Profile
 	CompareEngine    *policy.Engine
-	OSVClient        *osv.Client
-	Profile          policy.Profile
+	OSVClient         *osv.Client
+	OSVFailClosed     bool
+	OSVPublicService  bool // true when querying public api.osv.dev (excludes private/unknown origins by default)
+	OSVIncludePrivate bool // opt-in: allow sending private/unknown-origin package names/versions to public OSV
+	Profile           policy.Profile
 	FlowDiff         flowdiff.Mode
 	HTTPClient       *http.Client
 	Now              func() time.Time
@@ -333,12 +336,14 @@ type Options struct {
 
 // ItemResult records the security verdict for one changed transitive package.
 type ItemResult struct {
-	ReviewID         string                `json:"review_id,omitempty"`
-	Change           Change                `json:"change"`
-	DependencyPaths  []string              `json:"dependency_paths,omitempty"`
-	Workspaces       []string              `json:"workspaces,omitempty"`
-	BaselineSource   string                `json:"baseline_source,omitempty"`
-	Decision         model.DecisionKind    `json:"decision"`
+	ReviewID          string                `json:"review_id,omitempty"`
+	Change            Change                `json:"change"`
+	DependencyPaths   []string              `json:"dependency_paths,omitempty"`
+	Workspaces        []string              `json:"workspaces,omitempty"`
+	BaselineSource    string                `json:"baseline_source,omitempty"`
+	OSVStatus         model.OSVStatus       `json:"osv_status,omitempty"`
+	BaselineOSVStatus model.OSVStatus       `json:"baseline_osv_status,omitempty"`
+	Decision          model.DecisionKind    `json:"decision"`
 	Reason           string                `json:"reason,omitempty"`
 	ApprovalSource   string                `json:"approval_source,omitempty"`
 	CompareDecision  model.DecisionKind    `json:"compare_decision,omitempty"`
@@ -392,9 +397,15 @@ type Report struct {
 	Quarantined        int               `json:"quarantined"`
 	Warned             int               `json:"warned"`
 	Allowed            int               `json:"allowed"`
-	Errors             int               `json:"errors"`
-	OperationalErrors  int               `json:"operational_errors,omitempty"`
-	Passed             bool              `json:"passed"`
+	Errors              int               `json:"errors"`
+	OperationalErrors   int               `json:"operational_errors,omitempty"`
+	OSVEnabled          bool              `json:"osv_enabled"`
+	OSVStatus           string            `json:"osv_status,omitempty"`
+	OSVFailClosed       bool              `json:"osv_fail_closed,omitempty"`
+	OSVUnavailableCount int               `json:"osv_unavailable_count,omitempty"`
+	OSVSkippedPrivate   int               `json:"osv_skipped_private,omitempty"`
+	OSVSkippedUnknown   int               `json:"osv_skipped_unknown,omitempty"`
+	Passed              bool              `json:"passed"`
 	PolicyComparison   *PolicyComparison `json:"policy_comparison,omitempty"`
 	// Policy names the policy file the check enforced: where it was read,
 	// and its SHA-256. It is nil when the check enforced a profile alone.
@@ -978,6 +989,10 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 			if c.NonRegistry || c.Package == "" || c.NextVersion == "" {
 				continue
 			}
+			origin := LockdiffChangeOrigin(c.NextResolved, opts.RegistryURL)
+			if !ShouldQueryOSV(origin, opts.OSVPublicService, opts.OSVIncludePrivate) {
+				continue
+			}
 			osvQueries = append(osvQueries, osv.PackageVersion{Package: c.Package, Version: c.NextVersion})
 		}
 		if len(osvQueries) > 0 {
@@ -1038,6 +1053,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		cmpWS = make(map[string]bool)
 	}
 
+	var osvAnswered, osvUnavailable, osvSkippedPrivate, osvSkippedUnknown int
 	for _, it := range rep.Items {
 		switch it.Change.Kind {
 		case ChangeAdded:
@@ -1057,6 +1073,18 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		}
 		if it.OperationalError {
 			rep.OperationalErrors++
+		}
+		if it.OSVStatus == model.OSVUnavailable || it.BaselineOSVStatus == model.OSVUnavailable {
+			osvUnavailable++
+		} else if it.OSVStatus == model.OSVAnswered || it.BaselineOSVStatus == model.OSVAnswered {
+			osvAnswered++
+		} else if it.OSVStatus == model.OSVSkippedPrivate {
+			origin := LockdiffChangeOrigin(it.Change.NextResolved, opts.RegistryURL)
+			if origin == OriginPrivate {
+				osvSkippedPrivate++
+			} else {
+				osvSkippedUnknown++
+			}
 		}
 		switch it.Decision {
 		case model.DecisionQuarantine:
@@ -1097,7 +1125,24 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		slices.Sort(policyCmp.AffectedWorkspaces)
 		rep.PolicyComparison = policyCmp
 	}
-	rep.Passed = rep.Quarantined == 0 && rep.Errors == 0
+	rep.OSVEnabled = !opts.Offline && opts.OSVClient != nil
+	rep.OSVFailClosed = opts.OSVFailClosed
+	rep.OSVUnavailableCount = osvUnavailable
+	rep.OSVSkippedPrivate = osvSkippedPrivate
+	rep.OSVSkippedUnknown = osvSkippedUnknown
+	switch {
+	case !rep.OSVEnabled:
+		rep.OSVStatus = "disabled"
+	case osvUnavailable > 0 && osvAnswered == 0:
+		rep.OSVStatus = "unavailable"
+	case osvUnavailable > 0:
+		rep.OSVStatus = "partial"
+	case osvAnswered == 0 && osvSkippedPrivate+osvSkippedUnknown > 0:
+		rep.OSVStatus = "skipped"
+	default:
+		rep.OSVStatus = "checked"
+	}
+	rep.Passed = rep.Quarantined == 0 && rep.Errors == 0 && !(rep.OSVEnabled && rep.OSVFailClosed && rep.OSVUnavailableCount > 0)
 
 	slices.SortFunc(rep.Items, func(a, b ItemResult) int {
 		if sa, sb := decisionRank(a.Decision), decisionRank(b.Decision); sa != sb {
@@ -1314,6 +1359,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 	var prevFP *model.Fingerprint
 	var packDoc *packumentDoc
 	baselineSource := "none"
+	var baselineOSV model.OSVStatus
 
 	if prevCh != nil {
 		pr := <-prevCh
@@ -1342,10 +1388,16 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 			if ts, ok := parsePackumentTime(packDoc, c.NextVersion); ok {
 				nextFP.PublishedAt = ts
 			}
-			if agedFP, agedVer, ok := selectPredecessorBaseline(ctx, packDoc, state, c.Package, c.NextVersion, opts); ok {
+			prevOpts := opts
+			origin := LockdiffChangeOrigin(c.NextResolved, opts.RegistryURL)
+			if opts.OSVClient != nil && !ShouldQueryOSV(origin, opts.OSVPublicService, opts.OSVIncludePrivate) {
+				prevOpts.OSVClient = nil
+			}
+			if agedFP, agedVer, baseOSV, ok := selectPredecessorBaseline(ctx, packDoc, state, c.Package, c.NextVersion, prevOpts); ok {
 				prevFP = &agedFP
 				c.PrevVersion = agedVer
 				baselineSource = "registry_aged_predecessor"
+				baselineOSV = baseOSV
 				// If the verified predecessor already had install scripts, clear
 				// the lockfile-level "newly added install script" flag so delta
 				// policy governs consistently.
@@ -1364,7 +1416,12 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 
 	delta := proxy.ComputeFullDelta(prevFP, &nextFP)
 	if prevFP == nil && c.Kind == ChangeAdded && packDoc != nil {
-		if hasAgedRelease(ctx, packDoc, c.Package, c.NextVersion, opts) {
+		agedOpts := opts
+		origin := LockdiffChangeOrigin(c.NextResolved, opts.RegistryURL)
+		if opts.OSVClient != nil && !ShouldQueryOSV(origin, opts.OSVPublicService, opts.OSVIncludePrivate) {
+			agedOpts.OSVClient = nil
+		}
+		if hasAgedRelease(ctx, packDoc, c.Package, c.NextVersion, agedOpts) {
 			delta.Established = true
 			baselineSource = proxy.BaselineUnverified
 		}
@@ -1402,7 +1459,11 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		}
 	}
 
-	if osvPrewarmDone != nil {
+	origin := LockdiffChangeOrigin(c.NextResolved, opts.RegistryURL)
+	if opts.OSVClient != nil && !ShouldQueryOSV(origin, opts.OSVPublicService, opts.OSVIncludePrivate) {
+		delta.OSVStatus = model.OSVSkippedPrivate
+	}
+	if osvPrewarmDone != nil && delta.OSVStatus == "" {
 		select {
 		case <-osvPrewarmDone:
 		case <-ctx.Done():
@@ -1429,11 +1490,13 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 	}
 
 	item := ItemResult{
-		Change:         c,
-		BaselineSource: baselineSource,
-		Decision:       finalDec,
-		Reason:         approvals.WithNotes(reason, approval.NotesFor(finalDec)),
-		PolicyResult:   &polDec,
+		Change:            c,
+		BaselineSource:    baselineSource,
+		OSVStatus:         polDec.Delta.OSVStatus,
+		BaselineOSVStatus: baselineOSV,
+		Decision:          finalDec,
+		Reason:            approvals.WithNotes(reason, approval.NotesFor(finalDec)),
+		PolicyResult:      &polDec,
 	}
 	if finalDec == model.DecisionAllowApproved {
 		item.ApprovalSource = polDec.ApprovalSource
@@ -1610,8 +1673,9 @@ const (
 )
 
 type lockdiffCandidateCheck struct {
-	step lockdiffWalkStep
-	fp   model.Fingerprint
+	step      lockdiffWalkStep
+	fp        model.Fingerprint
+	osvStatus model.OSVStatus
 }
 
 type lockdiffPredecessorWalk struct {
@@ -1637,9 +1701,9 @@ func selectPredecessorBaseline(
 	state *evalState,
 	pkg, targetVer string,
 	opts Options,
-) (model.Fingerprint, string, bool) {
+) (model.Fingerprint, string, model.OSVStatus, bool) {
 	if doc == nil || len(doc.Versions) == 0 {
-		return model.Fingerprint{}, "", false
+		return model.Fingerprint{}, "", "", false
 	}
 
 	now := opts.Now().UTC()
@@ -1664,7 +1728,7 @@ func selectPredecessorBaseline(
 		})
 	}
 	if len(candidates) == 0 {
-		return model.Fingerprint{}, "", false
+		return model.Fingerprint{}, "", "", false
 	}
 
 	w := &lockdiffPredecessorWalk{
@@ -1685,12 +1749,12 @@ func selectPredecessorBaseline(
 		}
 		switch c := w.check(ctx, i); c.step {
 		case lockdiffStepFound:
-			return c.fp, c.fp.Version, true
+			return c.fp, c.fp.Version, c.osvStatus, true
 		case lockdiffStepEnd:
-			return model.Fingerprint{}, "", false
+			return model.Fingerprint{}, "", "", false
 		}
 	}
-	return model.Fingerprint{}, "", false
+	return model.Fingerprint{}, "", "", false
 }
 
 func (w *lockdiffPredecessorWalk) check(ctx context.Context, i int) lockdiffCandidateCheck {
@@ -1739,7 +1803,7 @@ func (w *lockdiffPredecessorWalk) checkCandidate(ctx context.Context, i int) loc
 	}
 
 	if w.verifyPredecessorTrust(ctx, i, fp, osvStatus) {
-		return lockdiffCandidateCheck{step: lockdiffStepFound, fp: fp}
+		return lockdiffCandidateCheck{step: lockdiffStepFound, fp: fp, osvStatus: osvStatus}
 	}
 	return lockdiffCandidateCheck{step: lockdiffStepNext}
 }
