@@ -3,6 +3,8 @@ package lockdiff
 import (
 	"net/url"
 	"strings"
+
+	"github.com/akhilkinnera01/douse/internal/model"
 )
 
 // PackageOrigin classifies where a lockfile entry was resolved from so Douse
@@ -53,17 +55,37 @@ func ClassifyPackageOrigin(resolved string) PackageOrigin {
 	return OriginPrivate
 }
 
-// LockdiffChangeOrigin determines the package origin for a lockdiff change,
-// falling back to the configured upstream registry URL when the lockfile
-// omits a resolved field (e.g. normalized npm or default-registry pnpm entries).
-func LockdiffChangeOrigin(resolved, registryURL string) PackageOrigin {
-	if strings.TrimSpace(resolved) != "" {
-		return ClassifyPackageOrigin(resolved)
+// lockfileOrigins applies a single privacy rule to scan and lockdiff. An npm
+// entry with no resolved URL or a pnpm version-only dependency could have
+// used a configured registry at install time. Neither the current fetch
+// registry nor another copy with a public URL establishes its origin. pnpm
+// explicitly named npmjs entries already carry a canonical public URL.
+func lockfileOrigins(lf Lockfile) map[packageVersion]PackageOrigin {
+	origins := make(map[packageVersion]PackageOrigin, len(lf.Entries))
+	for _, e := range lf.Entries {
+		key := packageVersion{strings.TrimSpace(e.Package), strings.TrimSpace(e.Version)}
+		origin := ClassifyPackageOrigin(e.Resolved)
+		switch origins[key] {
+		case "", OriginPublicNPM:
+			origins[key] = origin
+		case OriginUnknown:
+			if origin == OriginPrivate {
+				origins[key] = OriginPrivate
+			}
+		}
 	}
-	if strings.TrimSpace(registryURL) != "" {
-		return ClassifyPackageOrigin(registryURL)
+	return origins
+}
+
+type packageVersion struct {
+	pkg, version string
+}
+
+func skippedOSVStatus(origin PackageOrigin) model.OSVStatus {
+	if origin == OriginPrivate {
+		return model.OSVSkippedPrivate
 	}
-	return OriginUnknown
+	return model.OSVSkippedUnknown
 }
 
 // ShouldQueryOSV reports whether a package from origin may be queried against

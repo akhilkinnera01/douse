@@ -356,7 +356,7 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.js
 | `--allow-private-upstream` | `false` | Allow private/RFC1918 registry targets |
 | `--osv` | `true` | Enable OSV advisory lookups in online mode |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials), for example an internal mirror |
-| `--osv-fail-mode` | `open` | Behavior on OSV lookup failure (`open` records visible incomplete OSV status in JSON/text/Markdown; `closed` exits `2` when any OSV lookup is unavailable) |
+| `--osv-fail-mode` | `open` | `open` reports incomplete OSV coverage. `closed` exits `2` if a required target, prior-version, or baseline advisory lookup is unavailable, unless a blocking finding takes precedence (exit `1`). Privacy exclusions are reported separately. |
 | `--osv-include-private` | `false` | Allow sending private or unknown-origin package names and versions to the public `api.osv.dev` service (custom `--osv-url` advisory endpoints always query all packages) |
 | `--concurrency` | `8` | Maximum concurrent tarball inspections |
 | `--fetch-timeout` | `60s` | Per-request timeout for packument and tarball downloads |
@@ -367,6 +367,8 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.js
 | `--json` | `false` | Emit structured JSON report |
 | `--sarif` | `false` | Emit OASIS SARIF 2.1.0 JSON |
 | `--markdown` | `false` | Emit single-comment GitHub PR Markdown with `<!-- douse-lockdiff-comment -->` marker |
+
+**Origin and lockfile selection.** The default public OSV query requires a known public npm artifact on the side of the comparison being queried. An omitted npm `resolved` URL or a version-only pnpm entry does not establish that origin: the effective registry can be configured at install time. pnpm entries explicitly bound to the named `npmjs` registry retain public origin. Pass `--osv-include-private` only if you intend to send non-public inventory to public OSV, or use an approved internal endpoint. With automatic detection, a first lockfile is compared against an empty base; a missing head lockfile is an error.
 
 **Project approvals.** With `--base`, lockdiff honors the approvals in `douse-approvals.json` as the base revision holds it, so a change cannot approve its own dependencies. The copy at `--head`, or in the working tree, is read too: an approval that only it holds is listed in the report and named in the item's reason, but not honored until it is on the base revision, and a copy that is not valid fails the check with exit `2`. A project approval lifts the findings on the reviewed tarball, as an approval does in the proxy, and an install script that the lockfile shows it adds; it never lifts a blocklist match, an OSV `MAL-*` advisory, an integrity mutation, a missing integrity hash or a non-registry source. The JSON report names the approval behind an allowed item in `approval_source` and summarizes what was read in `project_approvals`; the Markdown report adds a **Project Approvals** section. See [`douse approvals`](#douse-approvals).
 
@@ -386,7 +388,7 @@ douse scan [flags]
 | `--osv` | `true` | Query OSV `/v1/querybatch` for newly disclosed malware (`MAL-*`) and vulnerabilities |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL |
 | `--osv-timeout` | `15s` | Per-request timeout for OSV batch and hydration queries |
-| `--osv-fail-mode` | `closed` | Behavior on OSV outage (`closed` exits `2`; `open` continues with local store if available) |
+| `--osv-fail-mode` | `closed` | `closed` exits `2` when an OSV lookup is unavailable unless a blocking finding takes precedence (exit `1`); `open` reports incomplete results. If all packages are excluded and no local store is checked, either mode exits `2` unless a blocking finding is already known. |
 | `--osv-include-private` | `false` | Allow sending private or unknown-origin package names and versions to the public `api.osv.dev` service (custom `--osv-url` endpoints always query all packages) |
 | `--fail-on-cve` | `false` | Exit `1` on CVE/GHSA vulnerabilities in addition to malware, integrity conflicts, and local quarantines |
 | `--data-dir` | `~/.douse` | Optional Douse data directory to also check durable local malware marks and quarantines |

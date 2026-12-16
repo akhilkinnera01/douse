@@ -418,6 +418,21 @@ func loadGitLockfiles(lockfilePath string, explicitLockfile bool, baseRef, headR
 	if !explicitLockfile {
 		if activeBase, ok := selectActiveGitLockfile(repoRoot, baseRef, gitRelDir); ok {
 			baseGitRel = activeBase
+		} else {
+			// A first lockfile has an empty baseline, but only after Git
+			// confirms all supported paths are absent at the valid base ref.
+			args := []string{"ls-tree", "-z", baseRef, "--"}
+			for _, name := range projectLockfilePrecedence {
+				args = append(args, ":(literal)"+gitRelInDir(gitRelDir, name))
+			}
+			entries, errOut, err := runGit(repoRoot, args...)
+			if err != nil {
+				return nil, nil, "", "", "", "", fmt.Errorf("check base lockfiles at git ref %q: %w: %s", baseRef, err, strings.TrimSpace(errOut))
+			}
+			if len(entries) == 0 {
+				empty := []byte(`{"lockfileVersion":3,"packages":{}}`)
+				return empty, headRaw, "package-lock.json", headName, baseRef + ":no lockfile", headLabel, nil
+			}
 		}
 	} else if slices.Contains(projectLockfilePrecedence, path.Base(headGitRel)) {
 		// Even when --lockfile package-lock.json is explicitly given after a PR
@@ -504,9 +519,9 @@ func printLockdiffReport(w io.Writer, rep *lockdiff.Report) {
 	if rep.OSVUnavailableCount > 0 {
 		fmt.Fprintf(w, "WARNING: OSV advisory coverage incomplete (%d change(s) unavailable; pass --osv-fail-mode closed to gate on live OSV)\n", rep.OSVUnavailableCount)
 	}
-	if skipped := rep.OSVSkippedPrivate + rep.OSVSkippedUnknown; skipped > 0 {
-		fmt.Fprintf(w, "Note: Excluded %d change(s) from public OSV (private=%d, unknown_origin=%d); pass --osv-include-private or configure --osv-url to query them.\n",
-			skipped, rep.OSVSkippedPrivate, rep.OSVSkippedUnknown)
+	if rep.OSVSkippedPrivate+rep.OSVSkippedUnknown > 0 {
+		fmt.Fprintf(w, "Note: Public OSV exclusions by change (private=%d, unknown_origin=%d); pass --osv-include-private or configure --osv-url to query them.\n",
+			rep.OSVSkippedPrivate, rep.OSVSkippedUnknown)
 	}
 	printProjectApprovals(w, rep.ProjectApprovals)
 

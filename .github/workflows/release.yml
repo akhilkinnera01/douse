@@ -161,49 +161,102 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Publishes @akhilkinnera/douse from the exact verified GoReleaser archives
-  # using npm OIDC Trusted Publishing (no stored NPM_TOKEN required). Enable by
-  # configuring Trusted Publishing for release.yml on npmjs.com and setting the
-  # repository variable NPM_PUBLISH_ENABLED=true.
-  npm-publish:
+  # Pack once on a runner without npm publishing permissions. The SHA-256
+  # travels separately from the artifact so every smoke and publish job must
+  # prove it is using the same bytes.
+  npm-package:
     needs: [verify, publish]
     if: github.event.repository.visibility == 'public' && vars.NPM_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
-      - name: Package only the commit that passed verification
-        env:
-          VERIFIED: ${{ needs.verify.outputs.commit }}
-        run: |
-          head=$(git rev-parse HEAD)
-          if [ "$head" != "$VERIFIED" ]; then
-            echo "::error::The tag moved from $VERIFIED to $head during the release run"
-            exit 1
-          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-archives
           path: ${{ runner.temp }}/release
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.12.0"
-      - name: Pin npm for OIDC trusted publishing
-        run: |
-          npm install --global --ignore-scripts --no-audit --no-fund npm@11.17.0
-          npm --version
-      - name: Stage, pack, install, and verify the @akhilkinnera/douse package
+          node-version: '24.12.0'
+      - name: Stage and pack the release candidate
+        id: pack
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          npm install --global --ignore-scripts --no-audit --no-fund npm@11.17.0
+          digest=$(bash scripts/ci/npm-pack-candidate.sh "$RUNNER_TEMP/release" "$TAG" "$RUNNER_TEMP/npm-candidate")
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-candidate
+          path: ${{ runner.temp }}/npm-candidate/douse.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  npm-smoke:
+    needs: [verify, npm-package]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-candidate
+          path: ${{ runner.temp }}/npm-candidate
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.12.0'
+      - name: Verify and exercise the exact npm candidate
+        env:
+          TAG: ${{ github.ref_name }}
+          EXPECTED_SHA256: ${{ needs.npm-package.outputs.sha256 }}
+        shell: bash
+        run: |
+          npm install --global --ignore-scripts --no-audit --no-fund npm@11.17.0
           node --test npm/douse/cli/douse.test.mjs
-          node npm/douse/scripts/stage-from-release.mjs --release-dir "$RUNNER_TEMP/release" --version "$TAG"
-          node scripts/ci/npm-pack-install-smoke.mjs --package-dir npm/douse --expected-version "$TAG"
-      - name: Publish @akhilkinnera/douse to npm with provenance
-        working-directory: npm/douse
-        run: npm publish --provenance --access public
+          node scripts/ci/npm-pack-install-smoke.mjs --tarball "$RUNNER_TEMP/npm-candidate/douse.tgz" --sha256 "$EXPECTED_SHA256" --expected-version "$TAG"
+
+  # Enable Trusted Publishing for release.yml on npmjs.com and set
+  # NPM_PUBLISH_ENABLED=true to publish the tested tarball with npm OIDC.
+  npm-publish:
+    needs: [npm-package, npm-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-candidate
+          path: ${{ runner.temp }}/npm-candidate
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.12.0'
+      - name: Pin npm for OIDC trusted publishing
+        run: |
+          npm install --global --ignore-scripts --no-audit --no-fund npm@11.17.0
+          test "$(npm --version)" = 11.17.0
+      - name: Publish the tested @akhilkinnera/douse tarball with provenance
+        env:
+          EXPECTED_SHA256: ${{ needs.npm-package.outputs.sha256 }}
+        run: |
+          tarball="$RUNNER_TEMP/npm-candidate/douse.tgz"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$tarball" | sha256sum --check --strict
+          npm publish "$tarball" --provenance --access public

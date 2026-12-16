@@ -176,7 +176,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 	if rep.BlockingCount > 0 {
 		return exitCodeError{code: 1}
 	}
-	if rep.OSVEnabled && rep.OSVUnavailable && mode == proxy.FailClosed {
+	if rep.NoAdvisoryCoverage() || (rep.OSVEnabled && rep.OSVUnavailable && mode == proxy.FailClosed) {
 		return exitCodeError{code: 2}
 	}
 	return nil
@@ -185,7 +185,7 @@ func runScan(args []string, stdout, stderr io.Writer) error {
 func printScanReport(w io.Writer, rep *lockdiff.ScanReport) {
 	fmt.Fprintf(w, "douse scan (%s): %s\n", version, rep.Lockfile)
 	fmt.Fprintf(w, "Sources: osv=%s | local_store=%s\n", lockdiff.ReportOSVStatus(rep), lockdiff.ReportLocalStoreStatus(rep))
-	fmt.Fprintf(w, "Checked %d unique locked package(s) | malware=%d local_quarantined=%d cves=%d blocking=%d",
+	fmt.Fprintf(w, "Found %d unique locked package-version(s) | malware=%d local_quarantined=%d cves=%d blocking=%d",
 		rep.TotalPackages, rep.MalwareCount, rep.LocalQuarantineCount, rep.CVECount, rep.BlockingCount)
 	if rep.IntegrityConflictCount > 0 {
 		fmt.Fprintf(w, " integrity_conflicts=%d", rep.IntegrityConflictCount)
@@ -205,6 +205,10 @@ func printScanReport(w io.Writer, rep *lockdiff.ScanReport) {
 		switch {
 		case rep.OSVUnavailable:
 			fmt.Fprintln(w, "No local findings recorded; re-run once OSV is reachable.")
+		case rep.NoAdvisoryCoverage():
+			fmt.Fprintln(w, "No advisory sources covered this lockfile. Configure an approved advisory endpoint or a local store.")
+		case rep.OSVSkippedPrivate+rep.OSVSkippedUnknown > 0:
+			fmt.Fprintln(w, "No findings in checked sources. Live advisory coverage is incomplete.")
 		case !rep.OSVEnabled:
 			fmt.Fprintln(w, "No local quarantines or recorded malware marks found (live OSV lookup disabled).")
 		case lockdiff.ReportLocalStoreStatus(rep) != "checked":

@@ -44,10 +44,10 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 		statusBadge += ")"
 	case rep.Warned > 0:
 		statusBadge = fmt.Sprintf("Passed with %d warning(s)", rep.Warned)
-		if rep.OSVUnavailableCount > 0 {
+		if rep.OSVUnavailableCount > 0 || rep.OSVSkippedPrivate+rep.OSVSkippedUnknown > 0 {
 			statusBadge += " (OSV incomplete)"
 		}
-	case rep.OSVUnavailableCount > 0:
+	case rep.OSVUnavailableCount > 0 || rep.OSVSkippedPrivate+rep.OSVSkippedUnknown > 0:
 		statusBadge = "Passed (OSV incomplete)"
 	}
 
@@ -74,9 +74,9 @@ func ToMarkdown(douseVersion string, rep *Report) string {
 		fmt.Fprintf(&b, "> **Warning:** OSV advisory lookup was unavailable for **%d** change(s). Pass `--osv-fail-mode closed` to require live OSV completion at the PR gate.\n\n",
 			rep.OSVUnavailableCount)
 	}
-	if skipped := rep.OSVSkippedPrivate + rep.OSVSkippedUnknown; skipped > 0 {
-		fmt.Fprintf(&b, "> **Note:** Excluded **%d** change(s) from public OSV queries (private=%d, unknown_origin=%d) to keep non-public inventory off `api.osv.dev`. Pass `--osv-include-private` or point `--osv-url` at an approved advisory endpoint to query them.\n\n",
-			skipped, rep.OSVSkippedPrivate, rep.OSVSkippedUnknown)
+	if rep.OSVSkippedPrivate+rep.OSVSkippedUnknown > 0 {
+		fmt.Fprintf(&b, "> **Note:** Public OSV exclusions by change (private=%d, unknown_origin=%d). Pass `--osv-include-private` or point `--osv-url` at an approved advisory endpoint to query them.\n\n",
+			rep.OSVSkippedPrivate, rep.OSVSkippedUnknown)
 	}
 
 	writeMarkdownProjectApprovals(&b, rep.ProjectApprovals)

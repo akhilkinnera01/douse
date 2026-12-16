@@ -19,6 +19,10 @@ import (
 // scheduled GitHub Actions jobs can open, update, or close one issue in place.
 const ScanCommentMarker = "<!-- douse-lockfile-scan -->"
 
+// ScanCompleteOSVMarker lets the monitor recipe distinguish a complete
+// advisory scan from exit 0 with intentionally excluded package-versions.
+const ScanCompleteOSVMarker = "<!-- douse-lockfile-scan-osv: checked -->"
+
 // ScanSeverity classifies a finding in a lockfile advisory/quarantine scan.
 type ScanSeverity string
 
@@ -102,9 +106,6 @@ type uniqueLockPkg struct {
 	SHA512s             []string
 	HasMissingIntegrity bool
 	IntegrityStatus     string
-	hasPublicOrigin     bool
-	hasPrivateOrigin    bool
-	hasUnknownOrigin    bool
 	Origin              PackageOrigin
 	Dev                 bool
 	Optional            bool
@@ -129,6 +130,7 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 	// Collapse multiple nested node_modules copies of the same pkg@ver while
 	// preserving every distinct integrity digest and package origin so
 	// conflicting digests and private/unknown routes are never silently lost.
+	origins := lockfileOrigins(*lf)
 	byKey := make(map[string]*uniqueLockPkg, len(lf.Entries))
 	orderedKeys := make([]string, 0, len(lf.Entries))
 	for _, e := range lf.Entries {
@@ -139,13 +141,13 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 		}
 		key := pkg + "@" + ver
 		sha := strings.ToLower(strings.TrimSpace(e.SHA512))
-		origin := ClassifyPackageOrigin(e.Resolved)
 		u, ok := byKey[key]
 		if !ok {
 			u = &uniqueLockPkg{
 				Package:   pkg,
 				Version:   ver,
 				SHA512Set: make(map[string]struct{}, 1),
+				Origin:    origins[packageVersion{pkg, ver}],
 				Dev:       e.Dev,
 				Optional:  e.Optional,
 			}
@@ -164,14 +166,6 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 			u.HasMissingIntegrity = true
 		} else {
 			u.SHA512Set[sha] = struct{}{}
-		}
-		switch origin {
-		case OriginPublicNPM:
-			u.hasPublicOrigin = true
-		case OriginPrivate:
-			u.hasPrivateOrigin = true
-		default:
-			u.hasUnknownOrigin = true
 		}
 	}
 	slices.Sort(orderedKeys)
@@ -193,14 +187,6 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 			u.IntegrityStatus = "present"
 		default:
 			u.IntegrityStatus = "absent"
-		}
-		switch {
-		case u.hasPrivateOrigin:
-			u.Origin = OriginPrivate
-		case u.hasUnknownOrigin:
-			u.Origin = OriginUnknown
-		default:
-			u.Origin = OriginPublicNPM
 		}
 	}
 
@@ -255,6 +241,11 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 				rep.OSVUnavailable = true
 				rep.OSVStatus = "unavailable"
 				rep.OSVError = err.Error()
+				if len(res) > 0 {
+					rep.OSVStatus = "partial"
+				}
+			} else if rep.OSVSkippedPrivate+rep.OSVSkippedUnknown > 0 {
+				rep.OSVStatus = "partial"
 			}
 		} else if rep.OSVSkippedPrivate+rep.OSVSkippedUnknown > 0 {
 			rep.OSVStatus = "skipped"
@@ -352,25 +343,35 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 			finding.CVEsOmitted = adv.VulnsOmitted
 		}
 
-		switch {
-		case hasLiveMalware || hasLocalMalware:
-			finding.Severity = ScanSeverityMalware
-			finding.Blocking = true
+		// Count and gate each source independently. In particular, recording
+		// a quarantine for different bytes does not negate a live CVE.
+		hasMalware := hasLiveMalware || hasLocalMalware
+		hasLocalDecision := hasLocalRevoked || hasLocalQuarantine
+		localBlocks := hasLocalDecision && localScope != "digest_mismatch"
+		if hasMalware {
 			rep.MalwareCount++
+		}
+		if hasIntegrityConflict {
+			rep.IntegrityConflictCount++
+		}
+		if hasLocalDecision {
+			rep.LocalQuarantineCount++
+		}
+		if hasCVEs {
+			rep.CVECount++
+		}
+		finding.Blocking = hasMalware || hasIntegrityConflict || localBlocks || (hasCVEs && opts.FailOnCVE)
+		switch {
+		case hasMalware:
+			finding.Severity = ScanSeverityMalware
 		case hasIntegrityConflict:
 			finding.Severity = ScanSeverityIntegrityConflict
-			finding.Blocking = true
-			rep.IntegrityConflictCount++
-		case hasLocalRevoked || hasLocalQuarantine:
+		case localBlocks:
 			finding.Severity = ScanSeverityQuarantined
-			// Digest-mismatched local quarantines are surfaced for triage without
-			// falsely claiming the lockfile's different bytes were quarantined.
-			finding.Blocking = localScope != "digest_mismatch"
-			rep.LocalQuarantineCount++
-		default:
+		case hasCVEs:
 			finding.Severity = ScanSeverityCVE
-			finding.Blocking = opts.FailOnCVE
-			rep.CVECount++
+		default:
+			finding.Severity = ScanSeverityQuarantined
 		}
 		if finding.Blocking {
 			rep.BlockingCount++
@@ -400,7 +401,8 @@ func ScanLockfile(ctx context.Context, lf *Lockfile, opts ScanOptions) (*ScanRep
 		return cmp.Or(semver.Compare(a.Version, b.Version), strings.Compare(a.Version, b.Version))
 	})
 
-	rep.Passed = rep.BlockingCount == 0 && !(rep.OSVEnabled && rep.OSVUnavailable && opts.OSVFailClosed)
+	rep.Passed = rep.BlockingCount == 0 && !rep.NoAdvisoryCoverage() &&
+		!(rep.OSVEnabled && rep.OSVUnavailable && opts.OSVFailClosed)
 	return rep, nil
 }
 
@@ -493,6 +495,12 @@ func formatAdvisoryList(ids []string, omitted int, fallback string) string {
 	return out
 }
 
+// NoAdvisoryCoverage reports a scan with a nonempty inventory, no OSV
+// queries due to privacy exclusions, and no local store to inspect.
+func (r ScanReport) NoAdvisoryCoverage() bool {
+	return r.OSVStatus == "skipped" && r.LocalStoreStatus != "checked"
+}
+
 // ReportOSVStatus returns the normalized OSV source state ("checked",
 // "unavailable", or "disabled") for display in CLI and Markdown reports.
 func ReportOSVStatus(rep *ScanReport) string {
@@ -531,13 +539,21 @@ func ScanToMarkdown(douseVersion string, rep *ScanReport) string {
 	}
 	var b strings.Builder
 	b.WriteString(ScanCommentMarker + "\n")
+	osvStatus := ReportOSVStatus(rep)
+	if osvStatus == "checked" && !rep.OSVUnavailable && rep.OSVSkippedPrivate+rep.OSVSkippedUnknown == 0 {
+		b.WriteString(ScanCompleteOSVMarker + "\n")
+	}
 
 	statusBadge := "Clean"
 	switch {
 	case rep.BlockingCount > 0:
 		statusBadge = fmt.Sprintf("Action Required (%d blocking)", rep.BlockingCount)
-	case rep.OSVEnabled && rep.OSVUnavailable:
+	case rep.OSVUnavailable:
 		statusBadge = "Incomplete (OSV unavailable)"
+	case osvStatus == "skipped" || osvStatus == "partial":
+		statusBadge = "Incomplete (OSV exclusions)"
+	case osvStatus == "disabled":
+		statusBadge = "Local-only (OSV disabled)"
 	case rep.CVECount > 0:
 		statusBadge = fmt.Sprintf("%d CVE advisory finding(s) (non-blocking)", rep.CVECount)
 	}
@@ -547,7 +563,7 @@ func ScanToMarkdown(douseVersion string, rep *ScanReport) string {
 	if lockName == "" {
 		lockName = "package-lock.json"
 	}
-	fmt.Fprintf(&b, "`douse %s` · lockfile: `%s` · sources: `osv=%s`, `local_store=%s` · packages checked: **%d** · malware: **%d** · local quarantines: **%d** · CVEs: **%d**\n\n",
+	fmt.Fprintf(&b, "`douse %s` · lockfile: `%s` · sources: `osv=%s`, `local_store=%s` · locked package-versions: **%d** · malware: **%d** · local quarantines: **%d** · CVEs: **%d**\n\n",
 		douseVersion, escapeMDInline(lockName), ReportOSVStatus(rep), ReportLocalStoreStatus(rep), rep.TotalPackages, rep.MalwareCount, rep.LocalQuarantineCount, rep.CVECount)
 
 	if rep.OSVUnavailable {
@@ -576,6 +592,10 @@ func ScanToMarkdown(douseVersion string, rep *ScanReport) string {
 		switch {
 		case rep.OSVUnavailable:
 			b.WriteString("No findings recorded before OSV became unavailable; re-run once OSV is reachable.\n")
+		case rep.NoAdvisoryCoverage():
+			b.WriteString("No advisory sources covered this lockfile. Configure an approved advisory endpoint or a local store.\n")
+		case osvStatus == "skipped" || osvStatus == "partial":
+			b.WriteString("No findings in checked sources. Live advisory coverage is incomplete.\n")
 		case !rep.OSVEnabled:
 			b.WriteString("No locally quarantined packages or recorded malware marks found in this lockfile (live OSV lookup was disabled).\n")
 		case ReportLocalStoreStatus(rep) != "checked":
@@ -611,7 +631,11 @@ func ScanToMarkdown(douseVersion string, rep *ScanReport) string {
 	}
 
 	if len(advisory) > 0 {
-		fmt.Fprintf(&b, "<details>\n<summary>Non-blocking CVE advisories (%d)</summary>\n\n", len(advisory))
+		label := "Non-blocking CVE advisories"
+		if slices.ContainsFunc(advisory, func(f ScanFinding) bool { return f.Severity != ScanSeverityCVE }) {
+			label = "Non-blocking findings"
+		}
+		fmt.Fprintf(&b, "<details>\n<summary>%s (%d)</summary>\n\n", label, len(advisory))
 		writeScanMarkdownTable(&b, advisory)
 		b.WriteString("\n</details>\n")
 	}
