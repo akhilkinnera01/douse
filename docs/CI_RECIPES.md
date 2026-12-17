@@ -4,7 +4,7 @@ Ready-to-copy workflows for running Douse in pull requests, scheduled lockfile m
 
 ### Installing `douse` in CI
 
-Pin an explicit release tag (such as `v1.2.1`) rather than `@latest` so CI always runs a CLI that supports `--markdown`, `--compare-profile`, `scan`, and exit-code separation (`0` clean / `1` blocking findings / `2` operational error).
+Pin an explicit Douse release rather than `@latest`. The installation examples below use `v1.2.1` to illustrate the syntax; that version is **not compatible with the updated workflows** below. Before enabling either workflow, set the repository's `DOUSE_VERSION` Actions variable to a trusted release tag or full commit SHA that includes these changes. In particular, the PR gate requires `douse lockdiff --osv-fail-mode closed`, and the monitor requires the full-coverage marker in `douse scan --markdown` before closing issues.
 
 **Option A: Prebuilt GitHub Release tarball + SHA-256 verification (fastest, no Go toolchain required)**
 
@@ -50,20 +50,23 @@ grep ' install.sh$' checksums.txt | sha256sum -c - && sh install.sh --version "v
 
 ## 1. Single Updating PR Comment (`douse lockdiff`)
 
-Runs only when `package-lock.json` changes on a pull request. Posts (or updates in place via `<!-- douse-lockdiff-comment -->`) one reviewer-first summary showing:
+Runs on every pull request so the required check always reports a status (a fast no-op when no lockfile changed). When `npm-shrinkwrap.json`, `package-lock.json`, or `pnpm-lock.yaml` changes, the job evaluates each changed project directory once, including independent projects nested in a monorepo. `douse lockdiff` selects the active lockfile separately on the base and head (`npm-shrinkwrap.json` over `package-lock.json`, else `pnpm-lock.yaml`), treats a new project's first lockfile as all additions, and generates one combined reviewer summary (`<!-- douse-lockdiff-comment -->`) showing:
 
 - Blocking capability deltas, OSV `MAL-*` advisories, and deterministic Review IDs (`ds-...`)
+- Explicit OSV coverage status (`osv: checked|partial|unavailable|skipped|disabled`); the PR gate fails on unavailable required lookups. Privacy exclusions are shown separately and are not retried against public OSV.
 - Owning monorepo workspaces and dependency chains (`apps/web -> esbuild@0.25.12 -> ...`)
 - Zero-extra-download policy rollout preview (`--compare-profile strict`)
 - Clean allowed changes collapsed inside `<details>`
+
+The required **verdict job** runs with `contents: read` only, so fork pull requests evaluate cleanly without failing on read-only tokens. Optional PR comment writes run in a separate job gated on same-repository pull requests (never switch to `pull_request_target` with untrusted contributor code).
 
 Exit codes:
 
 | Exit code | Meaning | Workflow action |
 | :---: | --- | --- |
-| `0` | Valid report produced; all dependency changes passed | Create/update PR comment and pass check |
-| `1` | Valid report produced; one or more changes quarantined or failed per-package verification | Create/update PR comment and fail check |
-| `2` | Operational error (missing lockfile, invalid git ref, invalid flags, parse/config failure, or registry/network/budget failure with no confirmed security findings) | Fail job immediately **without** posting or modifying comments |
+| `0` | Valid report produced; all dependency changes passed | Upload summary (optional PR comment on same-repo PRs) and pass check |
+| `1` | Valid report produced; one or more changes quarantined or failed per-package verification | Upload summary (optional PR comment on same-repo PRs) and fail check |
+| `2` | Operational error (no active head lockfile, shadowed `package-lock.json`, invalid git ref, invalid flags, parse/config failure, OSV outage under `--osv-fail-mode closed`, or registry/network/budget failure with no confirmed security findings) | Fail job immediately **without** posting or modifying comments |
 
 Save as `.github/workflows/douse-pr-review.yml`:
 
@@ -72,53 +75,115 @@ name: Douse Lockfile Review
 
 on:
   pull_request:
-    paths:
-      - "**/package-lock.json"
-      - "package-lock.json"
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   lockdiff:
     runs-on: ubuntu-latest
+    outputs:
+      has_comment: ${{ steps.lockdiff.outputs.has_comment }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether any supported lockfile changed
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed="$RUNNER_TEMP/douse-changed-lockfiles"
+          git diff --name-only --no-renames -z "$BASE_SHA" HEAD -- \
+            'npm-shrinkwrap.json' '**/npm-shrinkwrap.json' \
+            'package-lock.json' '**/package-lock.json' \
+            'pnpm-lock.yaml' '**/pnpm-lock.yaml' > "$changed"
+          if [ -s "$changed" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No supported lockfile changed."
+          fi
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: steps.changes.outputs.changed == 'true'
         with:
           go-version: "1.26.x"
 
-      - name: Install douse
-        # Or use Option A (release tarball + checksums.txt) or Option B (`npm install -g @akhilkinnera/douse@1.2.1`) above.
-        run: go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1
-
-      - name: Diff lockfile and render PR comment
-        id: lockdiff
+      - name: Install compatible Douse build
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          DOUSE_VERSION: ${{ vars.DOUSE_VERSION }}
         run: |
-          set +e
-          douse lockdiff \
-            --base "origin/${{ github.base_ref }}" \
-            --lockfile package-lock.json \
-            --profile balanced \
-            --compare-profile strict \
-            --markdown > douse-pr-comment.md
-          code=$?
-          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
-          if [ "$code" != "0" ] && [ "$code" != "1" ]; then
-            echo "::error::douse lockdiff failed operationally (exit $code); skipping PR comment update."
-            exit "$code"
-          fi
-          if [ ! -s douse-pr-comment.md ] || ! grep -Fq "<!-- douse-lockdiff-comment -->" douse-pr-comment.md; then
-            echo "::error::douse lockdiff produced empty or malformed markdown output; skipping PR comment update."
+          if [[ ! $DOUSE_VERSION =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]; then
+            echo "::error::Set DOUSE_VERSION to a compatible release tag or trusted commit SHA."
             exit 2
           fi
-          cat douse-pr-comment.md
-          exit 0
+          go install "github.com/akhilkinnera01/douse/cmd/douse@$DOUSE_VERSION"
+          help=$(douse lockdiff -h 2>&1 || true)
+          if ! grep -Fq -- '-osv-fail-mode' <<< "$help"; then
+            echo "::error::Pinned Douse build does not support lockdiff --osv-fail-mode."
+            exit 2
+          fi
 
+      - name: Diff every changed project and render combined summary
+        id: lockdiff
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          root=$PWD
+          summary="$RUNNER_TEMP/douse-pr-comment.md"
+          report="$RUNNER_TEMP/douse-project-report.md"
+          : > "$summary"
+          declare -A reviewed=()
+          result=0
+          while IFS= read -r -d '' lockfile; do
+            project=.
+            if [[ $lockfile == */* ]]; then project=${lockfile%/*}; fi
+            if [[ -n ${reviewed[$project]+x} ]]; then continue; fi
+            reviewed[$project]=1
+            code=0
+            (cd -- "$root/$project" && douse lockdiff \
+              --base "$BASE_SHA" --head HEAD \
+              --profile balanced --compare-profile strict --osv-fail-mode closed \
+              --markdown) > "$report" || code=$?
+            if [[ $code != 0 && $code != 1 ]] || ! grep -Fxq '<!-- douse-lockdiff-comment -->' "$report"; then
+              echo "has_comment=false" >> "$GITHUB_OUTPUT"
+              echo "::error::A project lockfile review failed operationally; not posting a partial report."
+              exit 2
+            fi
+            if [[ $code == 1 ]]; then result=1; fi
+            { cat "$report"; printf '\n'; } >> "$summary"
+          done < "$RUNNER_TEMP/douse-changed-lockfiles"
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          echo "has_comment=true" >> "$GITHUB_OUTPUT"
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload PR comment markdown for same-repo PRs
+        if: steps.lockdiff.outputs.has_comment == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: douse-pr-comment
+          path: ${{ runner.temp }}/douse-pr-comment.md
+          retention-days: 1
+
+      - name: Fail check when lockdiff blocked an upgrade
+        if: steps.changes.outputs.changed == 'true' && steps.lockdiff.outputs.exit_code != '0'
+        run: exit "${{ steps.lockdiff.outputs.exit_code }}"
+
+  comment:
+    needs: lockdiff
+    if: always() && needs.lockdiff.outputs.has_comment == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: douse-pr-comment
       - name: Create or update single PR comment
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7
         with:
@@ -153,28 +218,24 @@ jobs:
                 body,
               });
             }
-
-      - name: Fail check when lockdiff blocked an upgrade
-        if: steps.lockdiff.outputs.exit_code != '0'
-        run: exit "${{ steps.lockdiff.outputs.exit_code }}"
 ```
 
 > **Tip:** To also upload findings to GitHub Code Scanning, run a second pass with `--sarif > douse.sarif` and pass it to `github/codeql-action/upload-sarif`.
 
-> **Project approvals:** This workflow already honors the approvals in `douse-approvals.json` as `origin/<base branch>` holds it, because `--base` is also the revision `douse lockdiff` reads approvals from. An approval that the pull request itself adds is listed in the comment but not honored. See [section 4](#4-sharing-approvals-through-the-repository-douse-approvalsjson).
+> **Project approvals:** This workflow already honors the approvals in `douse-approvals.json` as the PR's base commit holds it, because `--base` is also the revision `douse lockdiff` reads approvals from. An approval that the pull request itself adds is listed in the comment but not honored. See [section 4](#4-sharing-approvals-through-the-repository-douse-approvalsjson).
 
 ---
 
 ## 2. Scheduled Daily Lockfile Monitor (`douse scan`)
 
-Packages that were clean at install time can later receive an OpenSSF Malicious Packages (`MAL-*`) disclosure. `douse scan` queries OSV's `/v1/querybatch` endpoint across your entire `package-lock.json` in a few batched requests (<1s for typical lockfiles), prints explicit source statuses (`osv=checked|unavailable|disabled`, `local_store=checked|not_found|disabled`), refuses to succeed when zero advisory sources are active, and traces any hit back to all affected workspaces and dependency paths.
+Packages that were clean at install time can later receive an OpenSSF Malicious Packages (`MAL-*`) disclosure. `douse scan` batches eligible entries from the active lockfile against OSV and traces findings to affected workspaces and dependency paths. It reports `osv=checked|partial|unavailable|skipped|disabled` and `local_store=checked|not_found|disabled`. To keep non-public inventory private, missing or private origin is excluded from public OSV by default. A mixed-source scan can still produce blocking findings, but an incomplete or local-only scan never auto-closes a monitoring issue.
 
 Exit codes are designed specifically for unattended issue automation:
 
 | Exit code | Meaning | Workflow action |
 | :---: | --- | --- |
-| `0` | Scan completed cleanly with no blocking findings (valid report emitted) | Close any open monitor issue as resolved |
-| `1` | Blocking finding (`MAL-*` malware, local quarantine, or CVE if `--fail-on-cve`) | Open or update one tracking issue in place |
+| `0` | No blocking findings in the sources checked | Close the monitor issue only if the report confirms complete live OSV coverage |
+| `1` | Blocking finding (`MAL-*` malware, integrity conflict, local quarantine, or CVE if `--fail-on-cve`) | Open or update one tracking issue in place |
 | `2` | Operational error (missing/invalid lockfile, invalid `--data-dir`, zero active sources) or OSV unreachable (`--osv-fail-mode closed`, default) | Fail the workflow run **without** creating, updating, or closing any issue |
 
 Save as `.github/workflows/douse-lockfile-monitor.yml`:
@@ -201,21 +262,31 @@ jobs:
         with:
           go-version: "1.26.x"
 
-      - name: Install douse
-        # Or use Option A (release tarball + checksums.txt) or Option B (`npm install -g @akhilkinnera/douse@1.2.1`) above.
-        run: go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1
+      - name: Install compatible Douse build
+        env:
+          DOUSE_VERSION: ${{ vars.DOUSE_VERSION }}
+        run: |
+          if [[ ! $DOUSE_VERSION =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]; then
+            echo "::error::Set DOUSE_VERSION to a compatible release tag or trusted commit SHA."
+            exit 2
+          fi
+          go install "github.com/akhilkinnera01/douse/cmd/douse@$DOUSE_VERSION"
+          help=$(douse scan -h 2>&1 || true)
+          if ! grep -Fq -- '-osv-include-private' <<< "$help"; then
+            echo "::error::Pinned Douse build does not support public OSV origin exclusions."
+            exit 2
+          fi
 
-      - name: Scan package-lock.json against OSV batch advisories
+      - name: Scan active lockfile against OSV batch advisories
         id: scan
         run: |
           set +e
           douse scan \
-            --lockfile package-lock.json \
             --markdown > douse-scan.md
           code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           if [ "$code" != "0" ] && [ "$code" != "1" ]; then
-            echo "::error::douse scan failed operationally or OSV was unreachable (exit $code); skipping issue state changes."
+            echo "::error::douse scan could not complete (exit $code); skipping issue state changes."
             exit "$code"
           fi
           if [ ! -s douse-scan.md ] || ! grep -Fq "<!-- douse-lockfile-scan -->" douse-scan.md; then
@@ -244,6 +315,11 @@ jobs:
               return;
             }
             const blocking = exitCode === "1";
+            const completeCoverage = body.split(/\r?\n/, 2)[1] === "<!-- douse-lockfile-scan-osv: checked -->";
+            if (!blocking && !completeCoverage) {
+              core.notice("No confirmed blocking findings, but live OSV coverage was not complete. Leaving issue state unchanged.");
+              return;
+            }
             const { owner, repo } = context.repo;
             const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner,
@@ -274,7 +350,7 @@ jobs:
                 owner,
                 repo,
                 issue_number: existing.number,
-                body: "Closing automatically: the latest `douse scan` run reported no blocking advisories in `package-lock.json`.",
+                body: "Closing automatically: the latest `douse scan` run completed live advisory coverage with no blocking findings in the active lockfile.",
               });
               await github.rest.issues.update({
                 owner,
@@ -392,6 +468,14 @@ DOUSE_TEST_PACKAGED_BINARY="$PWD/douse" go test -v -count=1 -run '^(TestPackaged
 ```
 
 On Windows, supply the absolute path to `douse.exe` instead.
+
+PR validation and tagged releases each pack one npm tarball from their verified
+GoReleaser archives. Linux, macOS, and Windows install that same SHA-256-pinned
+tarball and use its npm shim to run `version`, `doctor`, and a wrapped npm
+install against a local benign fixture. The test verifies the installed result,
+the Douse audit digest, and temp cleanup. The local fixture uses Douse's generic
+command mode; the public-registry smoke above still covers direct npm/npx mode.
+The tagged workflow publishes only the tarball that passed all three runners.
 
 ## Install script tests
 

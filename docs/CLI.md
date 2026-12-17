@@ -330,20 +330,21 @@ Douse refuses requests that a web page could make. Package managers send neither
 
 ### `douse lockdiff`
 
-Diffs two npm `package-lock.json` files (v1, v2, or v3) or two `pnpm-lock.yaml` files (`lockfileVersion: '9.0'`, as written by pnpm 9 to 12), either directly by path or across Git refs, to review every added, updated, or mutated transitive dependency in pull requests. The parser is chosen by file name (any other name is detected from its content); `yarn.lock`, `bun.lock`, and pnpm 8 or pnpm 13 lockfiles exit `2` with an error. pnpm lockfiles do not record install scripts, so an added install script is found only in online mode, from the tarball.
+Diffs two npm lockfiles (`npm-shrinkwrap.json` or `package-lock.json`, v1, v2, or v3) or `pnpm-lock.yaml` files (`lockfileVersion: '9.0'`, as written by pnpm 9 to 12), either directly by path or across Git refs (including switching lockfile types across revisions), to review every added, updated, or mutated transitive dependency in pull requests. The parser is chosen by file name (any other name is detected from its content); `yarn.lock`, `bun.lock`, and pnpm 8 or pnpm 13 lockfiles exit `2` with an error. pnpm lockfiles do not record install scripts, so an added install script is found only in online mode, from the tarball.
 
 ```bash
 douse lockdiff <base-lockfile> <head-lockfile> [flags]
-douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json|pnpm-lock.yaml] [flags]
+douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml] [flags]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `--base` | `""` | Git ref for the base lockfile (e.g., `origin/main` or `HEAD~1`) |
 | `--head` | `""` | Optional Git ref for the head lockfile (defaults to working tree; requires `--base`) |
-| `--lockfile` | `package-lock.json` | Lockfile path when using `--base`; defaults to `pnpm-lock.yaml` when the directory has no `package-lock.json` but has a pnpm lockfile |
+| `--lockfile` | auto (`npm-shrinkwrap.json` > `package-lock.json` > `pnpm-lock.yaml`) | Lockfile path when using `--base`. Passing `--lockfile package-lock.json` when `npm-shrinkwrap.json` exists in the same directory exits `2` so shadowed lockfiles are not silently reviewed |
 | `--offline` | `false` | Inspect lockfile metadata only without downloading tarballs. The policy blocklist still applies, since it names releases by name and version |
 | `--profile` | `balanced` | Guardrail profile (`balanced`, `strict`, `audit-only`) |
+| `--audit-only` | `false` | Downgrade capability-delta quarantines to `ALLOW_WARN` without changing detection rules |
 | `--compare-profile` | `""` | Optional second profile to dry-run for impact comparison (`balanced`, `strict`, `audit-only`) without extra downloads. The preview shows what the same check would decide with `--profile` set to that profile: the `--policy` file still applies |
 | `--policy` | `""` | Optional JSON policy file path. The report names it with its SHA-256 (`policy` in JSON) |
 | `--policy-ref` | `""` (off) | Git revision to read the `--policy` file from instead of the working tree, such as the `--base` ref or a commit of a central policy repository, so that the change under review cannot loosen the policy it is checked with. A revision without the file exits `2`. See [Pinning the policy file](CONFIGURATION.md#pinning-the-policy-file) |
@@ -355,6 +356,8 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 | `--allow-private-upstream` | `false` | Allow private/RFC1918 registry targets |
 | `--osv` | `true` | Enable OSV advisory lookups in online mode |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials), for example an internal mirror |
+| `--osv-fail-mode` | `open` | `open` reports incomplete OSV coverage. `closed` exits `2` if a required target, prior-version, or baseline advisory lookup is unavailable, unless a blocking finding takes precedence (exit `1`). Privacy exclusions are reported separately. |
+| `--osv-include-private` | `false` | Allow sending private or unknown-origin package names and versions to the public `api.osv.dev` service (custom `--osv-url` advisory endpoints always query all packages) |
 | `--concurrency` | `8` | Maximum concurrent tarball inspections |
 | `--fetch-timeout` | `60s` | Per-request timeout for packument and tarball downloads |
 | `--max-inflight-mb` | `256` | Global in-flight archive inspection memory budget in MiB |
@@ -365,13 +368,15 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile package-lock.json
 | `--sarif` | `false` | Emit OASIS SARIF 2.1.0 JSON |
 | `--markdown` | `false` | Emit single-comment GitHub PR Markdown with `<!-- douse-lockdiff-comment -->` marker |
 
+**Origin and lockfile selection.** The default public OSV query requires a known public npm artifact on the side of the comparison being queried. An omitted npm `resolved` URL or a version-only pnpm entry does not establish that origin: the effective registry can be configured at install time. pnpm entries explicitly bound to the named `npmjs` registry retain public origin. Pass `--osv-include-private` only if you intend to send non-public inventory to public OSV, or use an approved internal endpoint. With automatic detection, a first lockfile is compared against an empty base; a missing head lockfile is an error.
+
 **Project approvals.** With `--base`, lockdiff honors the approvals in `douse-approvals.json` as the base revision holds it, so a change cannot approve its own dependencies. The copy at `--head`, or in the working tree, is read too: an approval that only it holds is listed in the report and named in the item's reason, but not honored until it is on the base revision, and a copy that is not valid fails the check with exit `2`. A project approval lifts the findings on the reviewed tarball, as an approval does in the proxy, and an install script that the lockfile shows it adds; it never lifts a blocklist match, an OSV `MAL-*` advisory, an integrity mutation, a missing integrity hash or a non-registry source. The JSON report names the approval behind an allowed item in `approval_source` and summarizes what was read in `project_approvals`; the Markdown report adds a **Project Approvals** section. See [`douse approvals`](#douse-approvals).
 
 ---
 
 ### `douse scan`
 
-Monitors an existing `package-lock.json` or `pnpm-lock.yaml` against OSV batch advisories (`MAL-*` malware and optional CVEs) and local durable malware/quarantine records. Designed for scheduled CI monitoring (see [CI_RECIPES.md](CI_RECIPES.md)).
+Monitors an existing `npm-shrinkwrap.json`, `package-lock.json`, or `pnpm-lock.yaml` against OSV batch advisories (`MAL-*` malware and optional CVEs), conflicting lockfile integrity digests, and local durable malware/quarantine records (labeling version-wide advisories/revocations separately from digest-specific local decisions). When targeting the public `api.osv.dev` service, private and unknown-origin packages are excluded by default unless `--osv-include-private` is passed or `--osv-url` points at an approved internal advisory endpoint. Designed for scheduled CI monitoring (see [CI_RECIPES.md](CI_RECIPES.md)).
 
 ```bash
 douse scan [flags]
@@ -379,12 +384,13 @@ douse scan [flags]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--lockfile` | `package-lock.json` | Path to `package-lock.json` or `pnpm-lock.yaml`; defaults to `pnpm-lock.yaml` when there is no `package-lock.json` but there is a pnpm lockfile |
+| `--lockfile` | auto (`npm-shrinkwrap.json` > `package-lock.json` > `pnpm-lock.yaml`) | Path to `npm-shrinkwrap.json`, `package-lock.json`, or `pnpm-lock.yaml`; passing `--lockfile package-lock.json` while `npm-shrinkwrap.json` exists in the same directory exits `2` |
 | `--osv` | `true` | Query OSV `/v1/querybatch` for newly disclosed malware (`MAL-*`) and vulnerabilities |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL |
 | `--osv-timeout` | `15s` | Per-request timeout for OSV batch and hydration queries |
-| `--osv-fail-mode` | `closed` | Behavior on OSV outage (`closed` exits `2`; `open` continues with local store if available) |
-| `--fail-on-cve` | `false` | Exit `1` on CVE/GHSA vulnerabilities in addition to malware and local quarantines |
+| `--osv-fail-mode` | `closed` | `closed` exits `2` when an OSV lookup is unavailable unless a blocking finding takes precedence (exit `1`); `open` reports incomplete results. If all packages are excluded and no local store is checked, either mode exits `2` unless a blocking finding is already known. |
+| `--osv-include-private` | `false` | Allow sending private or unknown-origin package names and versions to the public `api.osv.dev` service (custom `--osv-url` endpoints always query all packages) |
+| `--fail-on-cve` | `false` | Exit `1` on CVE/GHSA vulnerabilities in addition to malware, integrity conflicts, and local quarantines |
 | `--data-dir` | `~/.douse` | Optional Douse data directory to also check durable local malware marks and quarantines |
 | `--json` | `false` | Emit structured JSON report |
 | `--sarif` | `false` | Emit OASIS SARIF 2.1.0 JSON |
@@ -405,7 +411,7 @@ douse explain <review-id> [flags]
 | Flag | Default | Description |
 |---|---|---|
 | `--last` | `false` | Explain the most recent quarantined or warned decision(s) |
-| `--lockfile` | `package-lock.json` | Optional `package-lock.json` or `pnpm-lock.yaml` for dependency-path and workspace attribution; defaults to `pnpm-lock.yaml` when there is no `package-lock.json` but there is a pnpm lockfile |
+| `--lockfile` | auto (`npm-shrinkwrap.json` > `package-lock.json` > `pnpm-lock.yaml`) | Optional `npm-shrinkwrap.json`, `package-lock.json`, or `pnpm-lock.yaml` for dependency-path and workspace attribution |
 | `--data-dir` | `~/.douse` | CAS data directory |
 | `--json` | `false` | Emit structured JSON |
 

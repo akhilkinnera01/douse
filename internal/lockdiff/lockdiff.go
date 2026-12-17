@@ -285,19 +285,21 @@ type Lockfile struct {
 
 // Change describes a single transitive package delta between base and head.
 type Change struct {
-	Kind               ChangeKind `json:"kind"`
-	Package            string     `json:"package"`
-	PrevVersion        string     `json:"prev_version,omitempty"`
-	NextVersion        string     `json:"next_version"`
-	PrevSHA512         string     `json:"prev_sha512,omitempty"`
-	NextSHA512         string     `json:"next_sha512,omitempty"`
-	PrevResolved       string     `json:"prev_resolved,omitempty"`
-	NextResolved       string     `json:"next_resolved,omitempty"`
-	NonRegistry        bool       `json:"non_registry,omitempty"`
-	InstallScriptAdded bool       `json:"install_script_added,omitempty"`
-	MissingIntegrity   bool       `json:"missing_integrity,omitempty"`
-	Dev                bool       `json:"dev,omitempty"`
-	Optional           bool       `json:"optional,omitempty"`
+	Kind               ChangeKind    `json:"kind"`
+	Package            string        `json:"package"`
+	PrevVersion        string        `json:"prev_version,omitempty"`
+	NextVersion        string        `json:"next_version"`
+	PrevSHA512         string        `json:"prev_sha512,omitempty"`
+	NextSHA512         string        `json:"next_sha512,omitempty"`
+	PrevResolved       string        `json:"prev_resolved,omitempty"`
+	NextResolved       string        `json:"next_resolved,omitempty"`
+	PrevOrigin         PackageOrigin `json:"prev_origin,omitempty"`
+	NextOrigin         PackageOrigin `json:"next_origin"`
+	NonRegistry        bool          `json:"non_registry,omitempty"`
+	InstallScriptAdded bool          `json:"install_script_added,omitempty"`
+	MissingIntegrity   bool          `json:"missing_integrity,omitempty"`
+	Dev                bool          `json:"dev,omitempty"`
+	Optional           bool          `json:"optional,omitempty"`
 
 	// installScriptsUnrecorded marks a change whose head lockfile does not
 	// record install scripts (pnpm 9 and later dropped requiresBuild), so
@@ -307,24 +309,27 @@ type Change struct {
 
 // Options configures lockfile diff evaluation.
 type Options struct {
-	Offline          bool
-	RegistryURL      string
-	AllowPrivate     bool
-	AllowedHosts     []string
-	Concurrency      int
-	MaxInFlightBytes int64
-	FetchTimeout     time.Duration
-	TarballLimits    tarball.Limits
-	Engine           *policy.Engine
-	CompareProfile   policy.Profile
-	CompareEngine    *policy.Engine
-	OSVClient        *osv.Client
-	Profile          policy.Profile
-	FlowDiff         flowdiff.Mode
-	HTTPClient       *http.Client
-	Now              func() time.Time
-	BasePath         string
-	HeadPath         string
+	Offline           bool
+	RegistryURL       string
+	AllowPrivate      bool
+	AllowedHosts      []string
+	Concurrency       int
+	MaxInFlightBytes  int64
+	FetchTimeout      time.Duration
+	TarballLimits     tarball.Limits
+	Engine            *policy.Engine
+	CompareProfile    policy.Profile
+	CompareEngine     *policy.Engine
+	OSVClient         *osv.Client
+	OSVFailClosed     bool
+	OSVPublicService  bool // true when querying public api.osv.dev (excludes private/unknown origins by default)
+	OSVIncludePrivate bool // opt-in: allow sending private/unknown-origin package names/versions to public OSV
+	Profile           policy.Profile
+	FlowDiff          flowdiff.Mode
+	HTTPClient        *http.Client
+	Now               func() time.Time
+	BasePath          string
+	HeadPath          string
 	// Approvals are the project approvals to honor, read from a trusted
 	// source such as the base revision of the change under review. Nil
 	// means that no release is approved.
@@ -333,19 +338,22 @@ type Options struct {
 
 // ItemResult records the security verdict for one changed transitive package.
 type ItemResult struct {
-	ReviewID         string                `json:"review_id,omitempty"`
-	Change           Change                `json:"change"`
-	DependencyPaths  []string              `json:"dependency_paths,omitempty"`
-	Workspaces       []string              `json:"workspaces,omitempty"`
-	BaselineSource   string                `json:"baseline_source,omitempty"`
-	Decision         model.DecisionKind    `json:"decision"`
-	Reason           string                `json:"reason,omitempty"`
-	ApprovalSource   string                `json:"approval_source,omitempty"`
-	CompareDecision  model.DecisionKind    `json:"compare_decision,omitempty"`
-	CompareReason    string                `json:"compare_reason,omitempty"`
-	PolicyResult     *model.PolicyDecision `json:"policy_decision,omitempty"`
-	Error            string                `json:"error,omitempty"`
-	OperationalError bool                  `json:"operational_error,omitempty"`
+	ReviewID          string                `json:"review_id,omitempty"`
+	Change            Change                `json:"change"`
+	DependencyPaths   []string              `json:"dependency_paths,omitempty"`
+	Workspaces        []string              `json:"workspaces,omitempty"`
+	BaselineSource    string                `json:"baseline_source,omitempty"`
+	OSVStatus         model.OSVStatus       `json:"osv_status,omitempty"`
+	BaselineOSVStatus model.OSVStatus       `json:"baseline_osv_status,omitempty"`
+	Decision          model.DecisionKind    `json:"decision"`
+	Reason            string                `json:"reason,omitempty"`
+	ApprovalSource    string                `json:"approval_source,omitempty"`
+	CompareDecision   model.DecisionKind    `json:"compare_decision,omitempty"`
+	CompareReason     string                `json:"compare_reason,omitempty"`
+	PolicyResult      *model.PolicyDecision `json:"policy_decision,omitempty"`
+	Error             string                `json:"error,omitempty"`
+	OperationalError  bool                  `json:"operational_error,omitempty"`
+	osvCoverage       osvCoverage
 }
 
 // PolicyDelta describes one package whose verdict changes between BaseProfile
@@ -376,26 +384,32 @@ type PolicyComparison struct {
 
 // Report aggregates all findings across a transitive lockfile PR diff.
 type Report struct {
-	BaseLockfile       string            `json:"base_lockfile,omitempty"`
-	HeadLockfile       string            `json:"head_lockfile,omitempty"`
-	Mode               string            `json:"mode"`
-	Profile            policy.Profile    `json:"profile"`
-	AuditOnly          bool              `json:"audit_only,omitempty"`
-	FlowDiff           flowdiff.Mode     `json:"flow_diff,omitempty"`
-	TotalChanged       int               `json:"total_changed"`
-	Added              int               `json:"added"`
-	Upgraded           int               `json:"upgraded"`
-	Downgraded         int               `json:"downgraded"`
-	Removed            int               `json:"removed"`
-	IntegrityMutations int               `json:"integrity_mutations"`
-	NonRegistryAdded   int               `json:"non_registry_added"`
-	Quarantined        int               `json:"quarantined"`
-	Warned             int               `json:"warned"`
-	Allowed            int               `json:"allowed"`
-	Errors             int               `json:"errors"`
-	OperationalErrors  int               `json:"operational_errors,omitempty"`
-	Passed             bool              `json:"passed"`
-	PolicyComparison   *PolicyComparison `json:"policy_comparison,omitempty"`
+	BaseLockfile        string            `json:"base_lockfile,omitempty"`
+	HeadLockfile        string            `json:"head_lockfile,omitempty"`
+	Mode                string            `json:"mode"`
+	Profile             policy.Profile    `json:"profile"`
+	AuditOnly           bool              `json:"audit_only,omitempty"`
+	FlowDiff            flowdiff.Mode     `json:"flow_diff,omitempty"`
+	TotalChanged        int               `json:"total_changed"`
+	Added               int               `json:"added"`
+	Upgraded            int               `json:"upgraded"`
+	Downgraded          int               `json:"downgraded"`
+	Removed             int               `json:"removed"`
+	IntegrityMutations  int               `json:"integrity_mutations"`
+	NonRegistryAdded    int               `json:"non_registry_added"`
+	Quarantined         int               `json:"quarantined"`
+	Warned              int               `json:"warned"`
+	Allowed             int               `json:"allowed"`
+	Errors              int               `json:"errors"`
+	OperationalErrors   int               `json:"operational_errors,omitempty"`
+	OSVEnabled          bool              `json:"osv_enabled"`
+	OSVStatus           string            `json:"osv_status,omitempty"`
+	OSVFailClosed       bool              `json:"osv_fail_closed,omitempty"`
+	OSVUnavailableCount int               `json:"osv_unavailable_count,omitempty"`
+	OSVSkippedPrivate   int               `json:"osv_skipped_private,omitempty"`
+	OSVSkippedUnknown   int               `json:"osv_skipped_unknown,omitempty"`
+	Passed              bool              `json:"passed"`
+	PolicyComparison    *PolicyComparison `json:"policy_comparison,omitempty"`
 	// Policy names the policy file the check enforced: where it was read,
 	// and its SHA-256. It is nil when the check enforced a profile alone.
 	Policy *policy.Source `json:"policy,omitempty"`
@@ -722,6 +736,7 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 	allowedHosts := buildAllowedHosts(registryURL, extraAllowedHosts)
 	baseResolved := comparableResolver(registryURL)
 	headResolved := comparableResolver(registryURL)
+	baseOrigins, headOrigins := lockfileOrigins(base), lockfileOrigins(head)
 
 	baseByPkg := make(map[string][]Entry)
 	for _, e := range base.Entries {
@@ -771,6 +786,8 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 				NextSHA512:         he.SHA512,
 				PrevResolved:       sameVerMismatch.Resolved,
 				NextResolved:       he.Resolved,
+				PrevOrigin:         baseOrigins[packageVersion{he.Package, sameVerMismatch.Version}],
+				NextOrigin:         headOrigins[packageVersion{he.Package, he.Version}],
 				NonRegistry:        nonReg,
 				InstallScriptAdded: he.HasInstallScript && !sameVerMismatch.HasInstallScript,
 				MissingIntegrity:   missingInt,
@@ -787,6 +804,7 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 				NextVersion:        he.Version,
 				NextSHA512:         he.SHA512,
 				NextResolved:       he.Resolved,
+				NextOrigin:         headOrigins[packageVersion{he.Package, he.Version}],
 				NonRegistry:        nonReg,
 				InstallScriptAdded: he.HasInstallScript,
 				MissingIntegrity:   missingInt,
@@ -810,6 +828,8 @@ func ComputeChanges(base, head Lockfile, registryURL string, extraAllowedHosts [
 			NextSHA512:         he.SHA512,
 			PrevResolved:       prev.Resolved,
 			NextResolved:       he.Resolved,
+			PrevOrigin:         baseOrigins[packageVersion{he.Package, prev.Version}],
+			NextOrigin:         headOrigins[packageVersion{he.Package, he.Version}],
 			NonRegistry:        nonReg,
 			InstallScriptAdded: he.HasInstallScript && !prev.HasInstallScript,
 			MissingIntegrity:   missingInt,
@@ -978,6 +998,9 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 			if c.NonRegistry || c.Package == "" || c.NextVersion == "" {
 				continue
 			}
+			if !ShouldQueryOSV(c.NextOrigin, opts.OSVPublicService, opts.OSVIncludePrivate) {
+				continue
+			}
 			osvQueries = append(osvQueries, osv.PackageVersion{Package: c.Package, Version: c.NextVersion})
 		}
 		if len(osvQueries) > 0 {
@@ -1038,6 +1061,7 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		cmpWS = make(map[string]bool)
 	}
 
+	var osvAnswered, osvUnavailable, osvSkippedPrivate, osvSkippedUnknown int
 	for _, it := range rep.Items {
 		switch it.Change.Kind {
 		case ChangeAdded:
@@ -1057,6 +1081,20 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		}
 		if it.OperationalError {
 			rep.OperationalErrors++
+		}
+		coverage := it.osvCoverage
+		coverage.record(it.OSVStatus)
+		if coverage.unavailable {
+			osvUnavailable++
+		}
+		if coverage.answered {
+			osvAnswered++
+		}
+		if coverage.skippedPrivate {
+			osvSkippedPrivate++
+		}
+		if coverage.skippedUnknown {
+			osvSkippedUnknown++
 		}
 		switch it.Decision {
 		case model.DecisionQuarantine:
@@ -1097,7 +1135,24 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		slices.Sort(policyCmp.AffectedWorkspaces)
 		rep.PolicyComparison = policyCmp
 	}
-	rep.Passed = rep.Quarantined == 0 && rep.Errors == 0
+	rep.OSVEnabled = !opts.Offline && opts.OSVClient != nil
+	rep.OSVFailClosed = opts.OSVFailClosed
+	rep.OSVUnavailableCount = osvUnavailable
+	rep.OSVSkippedPrivate = osvSkippedPrivate
+	rep.OSVSkippedUnknown = osvSkippedUnknown
+	switch {
+	case !rep.OSVEnabled:
+		rep.OSVStatus = "disabled"
+	case osvUnavailable > 0 && osvAnswered == 0:
+		rep.OSVStatus = "unavailable"
+	case osvUnavailable > 0 || (osvAnswered > 0 && osvSkippedPrivate+osvSkippedUnknown > 0):
+		rep.OSVStatus = "partial"
+	case osvAnswered == 0 && osvSkippedPrivate+osvSkippedUnknown > 0:
+		rep.OSVStatus = "skipped"
+	default:
+		rep.OSVStatus = "checked"
+	}
+	rep.Passed = rep.Quarantined == 0 && rep.Errors == 0 && !(rep.OSVEnabled && rep.OSVFailClosed && rep.OSVUnavailableCount > 0)
 
 	slices.SortFunc(rep.Items, func(a, b ItemResult) int {
 		if sa, sb := decisionRank(a.Decision), decisionRank(b.Decision); sa != sb {
@@ -1229,6 +1284,9 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 			Decision: dec,
 			Reason:   approvals.WithNotes(reason, approval.NotesFor(dec)),
 		}
+		if !opts.Offline && opts.OSVClient != nil && !ShouldQueryOSV(c.NextOrigin, opts.OSVPublicService, opts.OSVIncludePrivate) {
+			item.OSVStatus = skippedOSVStatus(c.NextOrigin)
+		}
 		if dec == model.DecisionAllowApproved {
 			item.ApprovalSource = approval.Approval.Source
 		}
@@ -1314,6 +1372,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 	var prevFP *model.Fingerprint
 	var packDoc *packumentDoc
 	baselineSource := "none"
+	baselineOSV := baselineOSVLookups{opts: opts, targetOrigin: c.NextOrigin}
 
 	if prevCh != nil {
 		pr := <-prevCh
@@ -1342,9 +1401,10 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 			if ts, ok := parsePackumentTime(packDoc, c.NextVersion); ok {
 				nextFP.PublishedAt = ts
 			}
-			if agedFP, agedVer, ok := selectPredecessorBaseline(ctx, packDoc, state, c.Package, c.NextVersion, opts); ok {
+			if agedFP, ok := selectPredecessorBaseline(ctx, packDoc, state, c.Package, c.NextVersion, &baselineOSV); ok {
 				prevFP = &agedFP
-				c.PrevVersion = agedVer
+				c.PrevVersion = agedFP.Version
+				c.PrevOrigin = ClassifyPackageOrigin(packDoc.Versions[agedFP.Version].Tarball)
 				baselineSource = "registry_aged_predecessor"
 				// If the verified predecessor already had install scripts, clear
 				// the lockfile-level "newly added install script" flag so delta
@@ -1364,7 +1424,7 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 
 	delta := proxy.ComputeFullDelta(prevFP, &nextFP)
 	if prevFP == nil && c.Kind == ChangeAdded && packDoc != nil {
-		if hasAgedRelease(ctx, packDoc, c.Package, c.NextVersion, opts) {
+		if hasAgedRelease(ctx, packDoc, c.Package, c.NextVersion, &baselineOSV) {
 			delta.Established = true
 			baselineSource = proxy.BaselineUnverified
 		}
@@ -1402,7 +1462,14 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		}
 	}
 
-	if osvPrewarmDone != nil {
+	if opts.OSVClient != nil {
+		if !ShouldQueryOSV(c.NextOrigin, opts.OSVPublicService, opts.OSVIncludePrivate) {
+			delta.OSVStatus = skippedOSVStatus(c.NextOrigin)
+		} else if prevFP != nil && delta.Added == 0 && !ShouldQueryOSV(c.PrevOrigin, opts.OSVPublicService, opts.OSVIncludePrivate) {
+			delta.PrevOSVStatus = skippedOSVStatus(c.PrevOrigin)
+		}
+	}
+	if osvPrewarmDone != nil && delta.OSVStatus == "" {
 		select {
 		case <-osvPrewarmDone:
 		case <-ctx.Done():
@@ -1428,12 +1495,16 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		reason = strings.Join(append(lockReasons, polDec.Reason), "; ")
 	}
 
+	baselineOSV.record(polDec.Delta.PrevOSVStatus)
 	item := ItemResult{
-		Change:         c,
-		BaselineSource: baselineSource,
-		Decision:       finalDec,
-		Reason:         approvals.WithNotes(reason, approval.NotesFor(finalDec)),
-		PolicyResult:   &polDec,
+		Change:            c,
+		BaselineSource:    baselineSource,
+		OSVStatus:         polDec.Delta.OSVStatus,
+		BaselineOSVStatus: baselineOSV.status(),
+		osvCoverage:       baselineOSV.osvCoverage,
+		Decision:          finalDec,
+		Reason:            approvals.WithNotes(reason, approval.NotesFor(finalDec)),
+		PolicyResult:      &polDec,
 	}
 	if finalDec == model.DecisionAllowApproved {
 		item.ApprovalSource = polDec.ApprovalSource
@@ -1442,6 +1513,8 @@ func evaluateOne(ctx context.Context, c Change, opts Options, state *evalState, 
 		// Reuse polDec.Delta (already carrying OSVStatus & advisories) so
 		// policy dry-run comparison performs zero extra tarball or OSV fetches.
 		cmpPol := opts.CompareEngine.EvaluateWithContext(ctx, polDec.Delta, nextFP, prevFP, approval.Approval, nil)
+		item.osvCoverage.record(cmpPol.Delta.PrevOSVStatus)
+		item.BaselineOSVStatus = item.osvCoverage.status()
 		cmpChange := c
 		if cmpPol.Decision == model.DecisionAllowApproved {
 			cmpChange = withoutApprovedScript(c)
@@ -1626,6 +1699,7 @@ type lockdiffPredecessorWalk struct {
 	unavailable map[string]bool
 	hops        int
 	checked     map[int]lockdiffCandidateCheck
+	osv         *baselineOSVLookups
 }
 
 // selectPredecessorBaseline runs the same cold-cache predecessor trust walk as
@@ -1636,12 +1710,13 @@ func selectPredecessorBaseline(
 	doc *packumentDoc,
 	state *evalState,
 	pkg, targetVer string,
-	opts Options,
-) (model.Fingerprint, string, bool) {
+	osv *baselineOSVLookups,
+) (model.Fingerprint, bool) {
 	if doc == nil || len(doc.Versions) == 0 {
-		return model.Fingerprint{}, "", false
+		return model.Fingerprint{}, false
 	}
 
+	opts := osv.opts
 	now := opts.Now().UTC()
 	allVersions := make([]string, 0, len(doc.Versions))
 	for ver := range doc.Versions {
@@ -1664,7 +1739,7 @@ func selectPredecessorBaseline(
 		})
 	}
 	if len(candidates) == 0 {
-		return model.Fingerprint{}, "", false
+		return model.Fingerprint{}, false
 	}
 
 	w := &lockdiffPredecessorWalk{
@@ -1678,6 +1753,7 @@ func selectPredecessorBaseline(
 		candidates:  candidates,
 		unavailable: map[string]bool{},
 		checked:     map[int]lockdiffCandidateCheck{},
+		osv:         osv,
 	}
 	for i, prevMeta := range w.candidates {
 		if w.unavailable[prevMeta.Version] {
@@ -1685,12 +1761,12 @@ func selectPredecessorBaseline(
 		}
 		switch c := w.check(ctx, i); c.step {
 		case lockdiffStepFound:
-			return c.fp, c.fp.Version, true
+			return c.fp, true
 		case lockdiffStepEnd:
-			return model.Fingerprint{}, "", false
+			return model.Fingerprint{}, false
 		}
 	}
-	return model.Fingerprint{}, "", false
+	return model.Fingerprint{}, false
 }
 
 func (w *lockdiffPredecessorWalk) check(ctx context.Context, i int) lockdiffCandidateCheck {
@@ -1733,7 +1809,7 @@ func (w *lockdiffPredecessorWalk) checkCandidate(ctx context.Context, i int) loc
 		return lockdiffCandidateCheck{step: lockdiffStepNext}
 	}
 
-	malID, osvStatus := lockdiffBaselineMalware(ctx, w.opts.OSVClient, w.pkg, prevMeta.Version)
+	malID, osvStatus := w.osv.lookup(ctx, w.doc, w.pkg, prevMeta.Version)
 	if malID != "" {
 		return lockdiffCandidateCheck{step: lockdiffStepNext}
 	}
@@ -1787,7 +1863,7 @@ func (w *lockdiffPredecessorWalk) verifyPredecessorTrust(
 			w.unavailable[anchorMeta.Version] = true
 			return false
 		}
-		if malID, _ := lockdiffBaselineMalware(ctx, w.opts.OSVClient, w.pkg, anchorFP.Version); malID != "" {
+		if malID, _ := w.osv.lookup(ctx, w.doc, w.pkg, anchorFP.Version); malID != "" {
 			return false
 		}
 		nextCopy := fp
@@ -1816,7 +1892,7 @@ func (w *lockdiffPredecessorWalk) verifyPredecessorTrust(
 		w.unavailable[anchorMeta.Version] = true
 		return false
 	}
-	if malID, _ := lockdiffBaselineMalware(ctx, w.opts.OSVClient, w.pkg, anchorFP.Version); malID != "" {
+	if malID, _ := w.osv.lookup(ctx, w.doc, w.pkg, anchorFP.Version); malID != "" {
 		return false
 	}
 	nextCopy := fp
@@ -1923,7 +1999,8 @@ func checkLockdiffDependencyHistory(ctx context.Context, state *evalState, d *mo
 	}
 }
 
-func hasAgedRelease(ctx context.Context, doc *packumentDoc, pkg, targetVer string, opts Options) bool {
+func hasAgedRelease(ctx context.Context, doc *packumentDoc, pkg, targetVer string, osv *baselineOSVLookups) bool {
+	opts := osv.opts
 	if doc == nil || len(doc.Versions) == 0 {
 		return false
 	}
@@ -1949,7 +2026,7 @@ func hasAgedRelease(ctx context.Context, doc *packumentDoc, pkg, targetVer strin
 			break
 		}
 		looked++
-		malID, _ := lockdiffBaselineMalware(ctx, opts.OSVClient, pkg, ver)
+		malID, _ := osv.lookup(ctx, doc, pkg, ver)
 		if malID == "" {
 			return true
 		}
