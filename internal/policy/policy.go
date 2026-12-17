@@ -620,18 +620,7 @@ func matchAllowedEgressHost(host string, allowlist []string) bool {
 func buildEvidenceLines(delta model.DeltaReport, next model.Fingerprint, includeContext bool) []string {
 	lines := manifestEvidenceLines(delta.ManifestConflicts, "disagrees with", maxManifestEvidenceLines)
 
-	evidence := delta.AddedEvidence
-	if len(evidence) == 0 {
-		evidence = next.Evidence
-	}
-
-	for _, ev := range evidence {
-		if len(lines) >= maxForensicEvidenceLines {
-			break
-		}
-		lines = append(lines, formatEvidenceLine(ev))
-	}
-
+	// Keep the changed artifact ahead of generic evidence within the cap.
 	for _, md := range delta.MCPDiffs {
 		if len(lines) >= maxForensicEvidenceLines {
 			break
@@ -644,11 +633,30 @@ func buildEvidenceLines(delta model.DeltaReport, next model.Fingerprint, include
 		if src == "" {
 			src = "mcp"
 		}
-		if snippet != "" {
-			lines = append(lines, fmt.Sprintf("%s:1: %s [%s]", src, md.Detail, snippet))
-		} else {
-			lines = append(lines, fmt.Sprintf("%s:1: %s", src, md.Detail))
+		// The artifact identity has no exact source line. Line 1 anchors
+		// the file for display, not the location of the changed content.
+		detail := md.Detail
+		if md.Kind != "" {
+			detail += fmt.Sprintf(" (MCP change: %s)", md.Kind)
 		}
+		detail += " (artifact-level evidence; exact line not recorded)"
+		if snippet != "" {
+			lines = append(lines, fmt.Sprintf("%s:1: %s [%s]", src, detail, snippet))
+		} else {
+			lines = append(lines, fmt.Sprintf("%s:1: %s", src, detail))
+		}
+	}
+
+	evidence := delta.AddedEvidence
+	if len(evidence) == 0 {
+		evidence = next.Evidence
+	}
+
+	for _, ev := range evidence {
+		if len(lines) >= maxForensicEvidenceLines {
+			break
+		}
+		lines = append(lines, formatEvidenceLine(ev))
 	}
 
 	if includeContext && delta.SlopsquatMatch != "" && len(lines) < maxForensicEvidenceLines {
