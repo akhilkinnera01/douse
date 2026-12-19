@@ -23,7 +23,7 @@ An install script downloads the archive for your system, checks it against `chec
 `@akhilkinnera/douse` bundles the verified GoReleaser binaries directly from the GitHub release workflow (zero install scripts, published with npm SLSA provenance) and verifies the binary's SHA-256 digest before every run:
 
 ```bash
-npm install --global @akhilkinnera/douse@1.2.1
+npm install --global @akhilkinnera/douse@1.2.2
 douse version
 ```
 
@@ -36,7 +36,7 @@ For Linux (`amd64` / `arm64`), macOS (`amd64` / `arm64`), and Windows (`amd64`).
 Download `install.sh` and `checksums.txt` from the release, and run the script only if its checksum matches:
 
 ```bash
-VERSION=1.2.1
+VERSION=1.2.2
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
 grep ' install.sh$' checksums.txt | sha256sum -c - && sh install.sh --version "v${VERSION}"
@@ -64,7 +64,7 @@ It needs `curl` or `wget`, `tar` with gzip, and `sha256sum`, `shasum` or `openss
 
 | Option | What it does |
 | --- | --- |
-| `--version VERSION` | Installs this release, such as `v1.2.1`. Without it, the script asks the GitHub API for the latest release. |
+| `--version VERSION` | Installs this release, such as `v1.2.2`. Without it, the script asks the GitHub API for the latest release. |
 | `--dir DIR` | Installs into `DIR` instead of `~/.local/bin`. |
 | `--uninstall` | Removes `douse` from the install directory. |
 | `--verify-signature` | Requires a valid cosign signature on `checksums.txt`: a missing signature, or a `cosign` that is missing or older than v3, is an error. |
@@ -106,7 +106,7 @@ If you install with `--dir`, put that directory in the line instead. If another 
 
 ### Upgrade
 
-Run the same commands with the new version in `VERSION`, or run `sh install.sh` without `--version` to install the latest release. The new release is checked the same way, and the new binary is renamed over the old one: a `douse` that is already running, such as `douse start`, keeps running the old version until you restart it, and the next `douse` command runs the new one. The script reports the change, for example `Updated douse from v1.2.0 to v1.2.1 at /home/you/.local/bin/douse.`
+Run the same commands with the new version in `VERSION`, or run `sh install.sh` without `--version` to install the latest release. The new release is checked the same way, and the new binary is renamed over the old one: a `douse` that is already running, such as `douse start`, keeps running the old version until you restart it, and the next `douse` command runs the new one. The script reports the change, for example `Updated douse from v1.2.0 to v1.2.2 at /home/you/.local/bin/douse.`
 
 ### Uninstall
 
@@ -123,7 +123,7 @@ Pass the same `--dir` if you installed somewhere else. Deleting `~/.local/bin/do
 In PowerShell (Windows PowerShell 5.1 or PowerShell 7), download `install.ps1` and `checksums.txt` from the release, and run the script only if its checksum matches:
 
 ```powershell
-$Version = "1.2.1"
+$Version = "1.2.2"
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/install.ps1" -OutFile install.ps1 -UseBasicParsing
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/checksums.txt" -OutFile checksums.txt -UseBasicParsing
 $Hash = (Get-FileHash -Algorithm SHA256 install.ps1).Hash.ToLower()
@@ -140,7 +140,7 @@ The script works like `install.sh`: it downloads `checksums.txt`, checks its sig
 
 | Parameter | What it does |
 | --- | --- |
-| `-Version VERSION` | Installs this release, such as `v1.2.1`. Without it, the script asks the GitHub API for the latest release. |
+| `-Version VERSION` | Installs this release, such as `v1.2.2`. Without it, the script asks the GitHub API for the latest release. |
 | `-Dir DIR` | Installs into `DIR` instead of `%LOCALAPPDATA%\Programs\douse\bin`. |
 | `-AddToPath` | Adds the install directory to the front of your user `PATH` if it is not on `PATH` yet. |
 | `-Uninstall` | Removes `douse.exe`. An install directory left empty is deleted and taken off your user `PATH`. |
@@ -199,7 +199,7 @@ Without the scripts, check the archive against `checksums.txt` yourself, and put
 On Linux (on macOS, use a `darwin` archive and `shasum -a 256 -c -`):
 
 ```bash
-VERSION=1.2.1
+VERSION=1.2.2
 ARCHIVE="douse_${VERSION}_linux_amd64.tar.gz" # or douse_${VERSION}_linux_arm64.tar.gz
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/${ARCHIVE}"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
@@ -211,7 +211,7 @@ Then [put `~/.local/bin` on your `PATH`](#put-the-install-directory-on-path).
 On Windows:
 
 ```powershell
-$Version = "1.2.1"
+$Version = "1.2.2"
 $Archive = "douse_${Version}_windows_amd64.zip"
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/$Archive" -OutFile $Archive -UseBasicParsing
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/checksums.txt" -OutFile checksums.txt -UseBasicParsing
@@ -227,7 +227,7 @@ Then add `%LOCALAPPDATA%\Programs\douse\bin` to your user `PATH` under Settings 
 
 ## Mirrors
 
-`--base-url` (`-BaseUrl`) downloads from a mirror laid out like GitHub's release downloads: `<URL>/v1.2.1/checksums.txt`, `<URL>/v1.2.1/douse_1.2.1_linux_amd64.tar.gz`, and so on. Name the release with `--version` (`-Version`), or point `--api-url` (`-ApiUrl`) at a JSON document whose `tag_name` field holds the latest tag. Mirror URLs must use https, except on `127.0.0.1`, `[::1]` and `localhost`.
+`--base-url` (`-BaseUrl`) downloads from a mirror laid out like GitHub's release downloads: `<URL>/v1.2.2/checksums.txt`, `<URL>/v1.2.2/douse_1.2.2_linux_amd64.tar.gz`, and so on. Name the release with `--version` (`-Version`), or point `--api-url` (`-ApiUrl`) at a JSON document whose `tag_name` field holds the latest tag. Mirror URLs must use https, except on `127.0.0.1`, `[::1]` and `localhost`.
 
 The signature check still requires Douse's release workflow as the signer, so a mirror cannot swap in its own `checksums.txt` when the check runs. With a mirror that you do not control, pass `--verify-signature` (`-VerifySignature`), so that a mirror without the signature fails instead of falling back to the SHA-256 checks alone.
 
