@@ -4,12 +4,12 @@ Ready-to-copy workflows for running Douse in pull requests, scheduled lockfile m
 
 ### Installing `douse` in CI
 
-Pin an explicit Douse release rather than `@latest`. The installation examples below use `v1.2.2`, the first release that supports the workflows below; earlier releases are **not compatible** with them. Before enabling either workflow, set the repository's `DOUSE_VERSION` Actions variable to `v1.2.2` or a later trusted release tag or full commit SHA. In particular, the PR gate requires `douse lockdiff --osv-fail-mode closed`, and the monitor requires the full-coverage marker in `douse scan --markdown` before closing issues.
+Pin an explicit Douse release rather than `@latest`. The installation examples below use `v1.2.1` to illustrate the syntax; that version is **not compatible with the updated workflows** below. Before enabling either workflow, set the repository's `DOUSE_VERSION` Actions variable to a trusted release tag or full commit SHA that includes these changes. In particular, the PR gate requires `douse lockdiff --osv-fail-mode closed`, and the monitor requires the full-coverage marker in `douse scan --markdown` before closing issues.
 
 **Option A: Prebuilt GitHub Release tarball + SHA-256 verification (fastest, no Go toolchain required)**
 
 ```bash
-VERSION=1.2.2
+VERSION=1.2.1
 curl -fsSL "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/douse_${VERSION}_linux_amd64.tar.gz" -o douse.tar.gz
 curl -fsSL "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt" -o checksums.txt
 grep " douse_${VERSION}_linux_amd64.tar.gz$" checksums.txt | sed "s/douse_${VERSION}_linux_amd64.tar.gz$/douse.tar.gz/" | sha256sum -c -
@@ -19,27 +19,27 @@ tar -xzf douse.tar.gz douse && sudo mv douse /usr/local/bin/douse
 **Option B: npm (`@akhilkinnera/douse`, Node 18+, zero install scripts, npm SLSA provenance)**
 
 ```bash
-npm install --global @akhilkinnera/douse@1.2.2
+npm install --global @akhilkinnera/douse@1.2.1
 douse version
 ```
 
 **Option C: `go install` (Go 1.26)**
 
 ```bash
-go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.2
+go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1
 ```
 
 **Option D: Build from a pinned source checkout (Go 1.26, zero external Go modules)**
 
 ```bash
-git clone --depth 1 --branch v1.2.2 https://github.com/akhilkinnera01/douse.git /tmp/douse-src
+git clone --depth 1 --branch v1.2.1 https://github.com/akhilkinnera01/douse.git /tmp/douse-src
 (cd /tmp/douse-src && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/douse ./cmd/douse) && sudo mv /tmp/douse /usr/local/bin/douse
 ```
 
 Options A and D write to `/usr/local/bin`. To install without `sudo`, use the release's install script instead (v1.2.0 and later). It checks the archive against `checksums.txt` in the same way and installs into the directory you name ([INSTALL.md](INSTALL.md)):
 
 ```bash
-VERSION=1.2.2
+VERSION=1.2.1
 echo "$HOME/.local/bin" >> "$GITHUB_PATH" # GitHub Actions: later steps find douse on PATH
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
