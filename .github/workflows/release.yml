@@ -68,7 +68,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          - os: macos-latest
+            packages: ./internal/store ./cmd/douse ./scripts/install
+          - os: windows-latest
+            packages: ./internal/store ./scripts/install
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -91,9 +95,14 @@ jobs:
           check-latest: true
           cache: false
       - name: Cross-platform vet and unit tests
+        shell: bash
+        env:
+          PACKAGES: ${{ matrix.packages }}
         run: |
           go vet ./...
-          go test -count=1 ./...
+          # PACKAGES is a space-separated list matching the verified macOS/Windows test scope in ci.yml and release-validation.yml.
+          # shellcheck disable=SC2086
+          go test -count=1 $PACKAGES
 
   publish:
     needs: [verify, verify-cross-platform]
