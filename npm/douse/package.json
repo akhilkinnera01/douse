@@ -1,6 +1,6 @@
 {
   "name": "@akhilkinnera/douse",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Differential supply-chain security gate for npm packages and MCP servers.",
   "author": "Akhil Kinnera",
   "license": "Apache-2.0",
