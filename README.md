@@ -11,7 +11,7 @@
 <p align="center">Local differential supply-chain security gate for npm packages and npm-distributed MCP servers, shipped as a single zero-dependency Go binary.</p>
 
 <p align="center">
-  <a href="https://github.com/akhilkinnera01/douse/releases/tag/v1.2.1"><img alt="Release v1.2.1" src="https://img.shields.io/badge/release-v1.2.1-5EEAD4?style=flat&labelColor=27272A" /></a>
+  <a href="https://github.com/akhilkinnera01/douse/releases/tag/v1.2.2"><img alt="Release v1.2.2" src="https://img.shields.io/badge/release-v1.2.2-5EEAD4?style=flat&labelColor=27272A" /></a>
   <a href="https://www.npmjs.com/package/@akhilkinnera/douse"><img alt="npm @akhilkinnera/douse" src="https://img.shields.io/badge/npm-%40akhilkinnera%2Fdouse-27272A?style=flat" /></a>
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/Apache_2.0-27272A?style=flat" /></a>
   <a href="go.mod"><img alt="Go 1.26" src="https://img.shields.io/badge/Go-1.26-27272A?style=flat" /></a>
@@ -56,7 +56,7 @@ douse version
 **Linux / macOS (`install.sh`, verified against `checksums.txt`):**
 
 ```bash
-VERSION=1.2.1
+VERSION=1.2.2
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/install.sh"
 curl -fsSLO "https://github.com/akhilkinnera01/douse/releases/download/v${VERSION}/checksums.txt"
 grep ' install.sh$' checksums.txt | (sha256sum -c - || shasum -a 256 -c -) && sh install.sh --version "v${VERSION}"
@@ -65,7 +65,7 @@ grep ' install.sh$' checksums.txt | (sha256sum -c - || shasum -a 256 -c -) && sh
 **Windows (PowerShell):**
 
 ```powershell
-$Version = "1.2.1"
+$Version = "1.2.2"
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/install.ps1" -OutFile install.ps1 -UseBasicParsing
 Invoke-WebRequest "https://github.com/akhilkinnera01/douse/releases/download/v$Version/checksums.txt" -OutFile checksums.txt -UseBasicParsing
 $Hash = (Get-FileHash -Algorithm SHA256 install.ps1).Hash.ToLower()
@@ -83,7 +83,7 @@ cosign verify-blob --bundle checksums.txt.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
 ```
 
-**Go 1.26 / Docker:** `go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.1`, or `make docker && docker compose up -d`. Full instructions and upgrades from `capgate`: [docs/INSTALL.md](docs/INSTALL.md) · [CHANGELOG.md](CHANGELOG.md#upgrading-from-capgate).
+**Go 1.26 / Docker:** `go install github.com/akhilkinnera01/douse/cmd/douse@v1.2.2`, or `make docker && docker compose up -d`. Full instructions and upgrades from `capgate`: [docs/INSTALL.md](docs/INSTALL.md) · [CHANGELOG.md](CHANGELOG.md#upgrading-from-capgate).
 
 </details>
 
