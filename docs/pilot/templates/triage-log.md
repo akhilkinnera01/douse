@@ -5,17 +5,19 @@ One file per project. Add one row each time Douse blocks (exit `1`), refuses (ex
 Write public packages by name and version. Write a private package as `@<scope-N>/<package-N>`, with the same number for the same scope throughout the pilot, and never paste output that contains a token or a private registry address.
 
 - **Project label:** __________
-- **Douse version (`douse version`):** __________
-- **Approval sharing:** `main` (`douse approve` per data directory) / `fix/project-approvals` (#91, `douse-approvals.json`)
+- **Douse version (`douse version`):** __________ (target: `v1.2.2`, Analyzer 26)
+- **Approval sharing:** `douse-approvals.json` (`--approvals-ref`) / local `douse approve`
 - **Profile:** `balanced` / `audit-only` / `strict`
 
 ## Events
 
-| # | Date | Who (A, B, CI) | Exit and kind (block, refusal, warn) | Package and version | Review ID | What Douse reported (added capabilities, baseline version) | Machine time of the failing command | Decision time | Decision | Evidence read | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | | | | | | | | | | | |
+| # | Date | Who (A, B, CI) | Exit and kind (block, refusal, warn) | First-use on long-used pkg? (#161) | Package and version | Predecessor baseline | Review ID | Rule fired and `file:line` evidence (`douse explain`) | Machine time of the failing command | Decision time | Decision | Evidence read | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | | | | yes (`<age>`) / no | | | | | | | | | |
 
-**Decision** is one of: approve the exact version; upgrade or downgrade to another version; replace or remove the dependency; leave it blocked; accept a warning; report a false positive (also fill a [defect issue](defect-issue.md)).
+**First-use on long-used pkg? (#161)** is `yes (<approx age in project>)` when a cold install with an empty data directory quarantined a package version the project already relied on before the pilot, or `no` for newly added/updated packages or repeat blocks.
+
+**Decision** is one of: project-approval (`douse-approvals.json`); local-approval (`douse approve`); upgrade or downgrade to another version; replace or remove the dependency; leave it blocked; accept a warning; report a false positive (also fill a [defect issue](defect-issue.md)).
 
 **Evidence read** lists what the decision rested on: `douse explain` output, the package's diff or changelog, its source, an advisory, a colleague.
 
@@ -33,8 +35,8 @@ Run once per project, with the first real block (or, if nothing blocks in week 1
 |---|---|---|---|---|
 | First attempt blocked | A | | | |
 | Read `douse explain --last` and decided | A | | | |
-| Recorded the decision (`douse approve`, or `douse approvals add` and a pull request with #91) | A | | | |
-| Decision reviewed and merged (#91 only) | reviewer | | | |
+| Recorded the decision (`douse approvals add` PR, or local `douse approve`) | A | | | |
+| Decision reviewed and merged (`douse-approvals.json`) | reviewer | | | |
 | First attempt from a fresh clone | B | | | |
 | Anything B had to do before a usable install (for example a second `douse approve`) | B | | | |
 | Usable install | B | | | |

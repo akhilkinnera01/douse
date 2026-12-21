@@ -20,8 +20,8 @@ Aim for three to five projects, with at least one of each:
 
 | Kind | Why | Notes |
 |---|---|---|
-| Single-package application with a committed `package-lock.json` | The common case | |
-| Workspace (npm workspaces, or pnpm workspaces once `fix/pnpm-lockfile-review` (#94) is merged) | Hoisting, workspace links, several importers | pnpm needs #94: on `main`, Douse reviews only `package-lock.json` |
+| Single-package application with a committed `package-lock.json` or `npm-shrinkwrap.json` | The common case | |
+| Workspace (npm workspaces, or pnpm workspaces with `pnpm-lock.yaml` v9) | Hoisting, workspace links, several importers | `v1.2.2` reviews `npm-shrinkwrap.json`, `package-lock.json`, and `pnpm-lock.yaml` (`lockfileVersion: '9.0'`) |
 | Project that installs at least one scope from an authenticated registry (GitHub Packages, Artifactory, Verdaccio or similar) | Credential routing | Only where the team already has one; never create accounts for the pilot |
 | Project whose GitHub Actions workflows install dependencies | CI introduction and caching | Can overlap with the rows above |
 
@@ -69,7 +69,7 @@ A team may stop at any point; a stop is an outcome, not a failure of the pilot.
 
 ## 6. Preparing the machine
 
-1. Install a pinned Douse release and check it against the release's `checksums.txt` (see [CI_RECIPES.md](../CI_RECIPES.md#installing-douse-in-ci); once `fix/install-on-path` (#92) is merged, use the install scripts in `docs/INSTALL.md`). Record `douse version`; every record also stores the SHA-256 of the binary it measured.
+1. Install a pinned Douse release (`v1.2.2` recommended; see [RUN_SHEET.md](RUN_SHEET.md#2-pinned-v122-machine-setup-contributors-a-and-b) and [INSTALL.md](../INSTALL.md) for the verified `install.sh` / `install.ps1` scripts or `@akhilkinnera/douse@1.2.2` on npm). Record `douse version`; every record also stores the SHA-256 of the binary it measured.
 2. Run `douse doctor` and keep its output to yourself; the pilot only needs to know whether it reported a problem.
 3. Have Node.js 20 or later (the kit was tested with Node.js 22), git, and the package manager version the project uses. The kit needs nothing else.
 4. Check that the kit works: `node scripts/pilot/pilot.mjs help`.
@@ -85,7 +85,7 @@ node scripts/pilot/pilot.mjs measure \
   --out app-a-first-use.json
 ```
 
-Use `--douse-arg=<flag>` to pass flags to `douse run` (for example `--douse-arg=--profile=audit-only`, or `--douse-arg=--approvals-ref=origin/main` once #91 is merged), `--data-dir` to measure with an existing Douse data directory, and `--seed` to seed the measured lockfile first (section 8). `--douse-mode start` measures a persistent `douse start` endpoint instead of `douse run`, and `--start-scope` with `--start-upstream` and `--start-auth-env` routes one authenticated scope through `douse start` (section 10.2). Install scripts are off for both sides unless you pass `--scripts run`; npm's audit and fund requests are off for both sides unless you pass `--npm-defaults`. Do not pass `--record-commit` for a pilot unless the maintainers agree to be named: a commit hash identifies the project.
+Use `--douse-arg=<flag>` to pass flags to `douse run` (for example `--douse-arg=--profile=audit-only`, or `--douse-arg=--approvals-ref=origin/main`), `--data-dir` to measure with an existing Douse data directory, and `--seed` to seed the measured lockfile first (section 8). `--douse-mode start` measures a persistent `douse start` endpoint instead of `douse run`, and `--start-scope` with `--start-upstream` and `--start-auth-env` routes one authenticated scope through `douse start` (section 10.2). Install scripts are off for both sides unless you pass `--scripts run`; npm's audit and fund requests are off for both sides unless you pass `--npm-defaults`. Do not pass `--record-commit` for a pilot unless the maintainers agree to be named: a commit hash identifies the project.
 
 Each trial runs these phases, each from a fresh clone unless noted:
 
@@ -127,7 +127,7 @@ Measure first (section 7), then introduce Douse for daily use. Three ways to sta
 douse run --profile audit-only -- npm ci
 ```
 
-**B. Evaluate and triage (`balanced`, the default).** Douse evaluates each package the first time it sees it, against an earlier release of the same package, and anything it quarantines must be triaged (section 9) before the install succeeds. This happens on the first install even for packages the project has used for a long time: the rehearsal hit one quarantine in a 172-package application and four in a 384-package workspace.
+**B. Evaluate and triage (`balanced`, the default).** Douse evaluates each package the first time it sees it, against an earlier release of the same package, and anything it quarantines must be triaged (section 9) before the install succeeds. This happens on the first install even for packages the project has used for a long time: the rehearsal hit one quarantine in a 172-package application and four in a 384-package workspace. Record every such first-use quarantine on a long-used package (selected predecessor baseline, rule + `file:line`, decision time, and resolution) in [templates/triage-log.md](templates/triage-log.md) so the first-use false-positive rate is measured for [#161](https://github.com/akhilkinnera01/douse/issues/161).
 
 ```bash
 douse run -- npm ci
@@ -143,7 +143,7 @@ douse seed --lockfile "${TMPDIR:-/tmp}/base-package-lock.json"
 
 `douse seed` never overrides a quarantined or revoked record or a known malware advisory. It reads `package-lock.json` and `npm-shrinkwrap.json`, not `pnpm-lock.yaml`. Measure it with `pilot.mjs measure --seed`.
 
-What introduction changes on a machine with `douse run`: Douse's data directory (`~/.douse` by default: content-addressed tarballs, decisions, approvals and the audit log). Nothing in the repository changes unless a dependency is added through Douse: entries that Douse resolved lose their `resolved` field (see [CLI.md](../CLI.md#douse-run)), and npm installs them from the default registry without Douse (the `add-ci` phase checks this). On `main`, npm's own cache also receives entries keyed to Douse's temporary loopback address; `fix/run-npx-cache` gives each run an empty npm cache of its own instead.
+What introduction changes on a machine with `douse run`: Douse's data directory (`~/.douse` by default: content-addressed tarballs, decisions, approvals and the audit log). Nothing in the repository changes unless a dependency is added through Douse: entries that Douse resolved lose their `resolved` field (see [CLI.md](../CLI.md#douse-run)), and npm installs them from the default registry without Douse (the `add-ci` phase checks this). Each `douse run` gives npm and npx an empty temporary cache under `<data-dir>/npm-cache/` that is deleted on exit, so user `~/.npm` cache entries are neither read nor polluted.
 
 What introduction changes with `douse start` as the registry: the npm configuration that points at it (an `.npmrc` line or `NPM_CONFIG_REGISTRY`), and the lockfile entries added or updated while it is in use. By default those entries record Douse's own address. A loopback address in a committed lockfile breaks installs for anyone without the same endpoint (in the rehearsal, a fresh clone without Douse could not install a dependency added through `douse start`). With the public registry as the upstream, start Douse with `--public-base-url https://registry.npmjs.org`: entries then keep the public registry's URLs, and npm still fetches through Douse because its default `replace-registry-host=npmjs` sends registry.npmjs.org URLs to the configured registry. Check that `npm config get replace-registry-host` prints `npmjs`. The rehearsal measured this setup (see [REHEARSAL.md](REHEARSAL.md)); it is not yet described in the Douse documentation, so the maintainer of Douse should confirm it before a pilot relies on it. A scope-only endpoint has no such option (section 10.2).
 
@@ -153,9 +153,9 @@ Every time Douse blocks, warns or refuses during the pilot, the contributor fill
 
 The handoff exercise, once per project with a real block or, if none happens in week 1, with the first warning:
 
-1. Contributor A hits the block (record it: `pilot.mjs step --label a-first-attempt -- douse run -- npm ci`), reads `douse explain --last`, decides, and records the decision.
-2. **On `main`:** A runs `douse approve <package>@<version> --sha512 <digest> --reason "..."`. The approval lives in A's data directory only, so A passes the review ID and SHA-512 to B, and B runs the same `douse approve` after reading the evidence.
-3. **With `fix/project-approvals` (#91):** A runs `douse approvals add <package>@<version> --sha512 <digest> --reason "..."` on a branch, opens a pull request for `douse-approvals.json`, and it is reviewed and merged like code. B installs with `douse run --approvals-ref origin/main -- npm ci` and an empty data directory.
+1. Contributor A hits the block (record it: `pilot.mjs step --label a-first-attempt -- douse run -- npm ci`), reads `douse explain --last` (passing `--data-dir` if a custom store was used; `v1.2.2` includes the store flag in approval hints automatically), decides, and records the decision.
+2. **Project approvals (recommended, shipped in `v1.2.0`+):** A runs `douse approvals add <package>@<version> --sha512 <digest> --reason "..." --ttl 90d` on a branch, opens a pull request for `douse-approvals.json`, and it is reviewed and merged like code. B installs with `douse run --approvals-ref origin/main -- npm ci` and an empty data directory.
+3. **Local-only fallback (when the team prefers not to add `douse-approvals.json` yet):** A runs `douse approve <package>@<version> --sha512 <digest> --reason "..."`, passes the review ID and SHA-512 to B, and B runs the same `douse approve` after reading the evidence.
 4. Contributor B records, from a fresh clone and an empty Douse data directory, the time until a usable install and whether anything had to be explained outside the repository.
 
 The handoff succeeds when B reaches a usable install without asking A anything that the repository, the Douse output and the approval record did not already say.
@@ -168,8 +168,8 @@ Change CI on a branch first, and follow [CI_CHECKLIST.md](CI_CHECKLIST.md). Reco
 
 A CI job starts with an empty Douse data directory unless it restores one, so its first install evaluates every package, and with the default `balanced` profile it stops at the same first-use quarantines the contributors met locally. A job honors only the approvals it can read:
 
-- **On `main`:** approvals in its own data directory. The reviewed way to put one there is a `douse approve <package>@<version> --sha512 <digest> --reason "..."` step in the workflow, before the install, so that the approval is reviewed with the workflow file. A local `douse approve` on a contributor's machine does not reach CI.
-- **With `fix/project-approvals` (#91):** approvals merged into `douse-approvals.json`, read from the base branch with `--approvals-ref`.
+- **Project approvals (recommended):** approvals merged into `douse-approvals.json`, read from the trusted base branch with `--approvals-ref "origin/${GITHUB_BASE_REF:-main}"` (requires `fetch-depth: 0`).
+- **Workflow-inline fallback:** `douse approve <package>@<version> --sha512 <digest> --reason "..." --data-dir "$RUNNER_TEMP/douse"` in a workflow step before the install so the approval is reviewed with the workflow file. A local `douse approve` on a contributor's machine does not reach CI.
 
 Until the team has triaged what Douse reports, run CI in shadow mode (`--profile audit-only`) and switch to `balanced` in a reviewed change once the approvals the job needs are in place. Record how many runs and days shadow mode lasted.
 
@@ -206,11 +206,11 @@ node scripts/pilot/pilot.mjs measure --repo ~/src/project --label scoped-a \
 Removal must give the team back exactly the workflow it had. Do it on one machine and in CI, and record each step's result in the outcome:
 
 1. Stop wrapping installs: remove `douse run --` from scripts, aliases and workflows; stop `douse start` and remove the registry, scope and token lines that point at it from `.npmrc` files and environment variables.
-2. Remove project files Douse added, if any: `douse-approvals.json` and its CODEOWNERS line (#91), workflow steps, and cache steps.
+2. Remove project files Douse added, if any: `douse-approvals.json` and its CODEOWNERS line, workflow steps, and cache steps.
 3. Check the lockfile: `node scripts/pilot/pilot.mjs residue --project .` must report no loopback URLs. Entries without `resolved` (added through `douse run`) are valid lockfile entries for npm and need no change.
 4. Check the npm cache: `node scripts/pilot/pilot.mjs residue --npm-cache "$(npm config get cache)"` counts index entries keyed to a loopback URL. They are harmless to npm, which never asks for those keys again, and `npm cache clean --force` removes them; record the count.
 5. Install from a fresh clone with plain npm and a cold cache: `npm ci` must succeed and leave the working tree clean.
-6. Uninstall the binary (`install.sh --uninstall` or `install.ps1 -Uninstall` with #92, otherwise delete it) and decide whether to keep the data directory. It holds the audit log the team may want to keep; delete it with `rm -rf ~/.douse` only when nobody needs that record. In CI, delete the cache entries (`gh cache delete <key>`) or let them expire.
+6. Uninstall the binary (`install.sh --uninstall`, `install.ps1 -Uninstall`, or `npm uninstall -g @akhilkinnera/douse`) and decide whether to keep the data directory. It holds the audit log the team may want to keep; delete it with `rm -rf ~/.douse` only when nobody needs that record. In CI, delete the cache entries (`gh cache delete <key>`) or let them expire.
 
 The `remove` phase of `pilot.mjs measure` performs steps 3 and 4 automatically after a plain install in the clone and npm cache that Douse used, with Douse stopped; the `baseline-cold` phase is step 5.
 
@@ -246,14 +246,17 @@ Stop the pilot for a project, and tell the coordinator, when:
 - Each observed defect gets one issue written with [templates/defect-issue.md](templates/defect-issue.md), reproduced with public packages or the stub registry in `scripts/pilot/stub-registry.mjs`, never with the participant's private packages. The outcome links to each issue.
 - Aggregated numbers are reported as medians and ranges over projects, never as a single averaged score.
 
-## 15. Capabilities landed in `v1.2.0`
+## 15. Capabilities active in `v1.2.2`
 
-The protocol was drafted against pre-`v1.2.0` `main` and accounts for the following capabilities, all of which are now merged on `main` and shipped in `v1.2.0`:
+The protocol targets **`v1.2.2` (Analyzer 26)**, which includes all foundational pilot capabilities and post-`v1.2.0` hardening:
 
-| Feature (originally branched as) | Active behavior in `v1.2.0` |
+| Capability | Active behavior in `v1.2.2` |
 |---|---|
-| `fix/project-approvals` (#91) | Approval handoff through `douse-approvals.json` (`douse approvals add/list/revoke`, `--approvals-ref`) instead of per-machine `douse approve` |
-| `fix/install-on-path` (#92) | Install and uninstall scripts with checksum checks; `docs/INSTALL.md` |
-| `fix/repeat-install-coverage` (#93) | Coverage standings for what npm installs from its own cache (`installed_npm_fulfilled`, `current` or `stale` verdicts) in the run summary |
-| `fix/pnpm-lockfile-review` (#94) | pnpm projects: `pnpm-lock.yaml` review and routing (`docs/PACKAGE_MANAGERS.md`) |
-| `fix/run-npx-cache` | Each `douse run` uses an empty npm cache of its own, so Douse sees every tarball on warm runs and leaves nothing in the user's npm cache |
+| Project approvals (#91) | Approval handoff through `douse-approvals.json` (`douse approvals add/list/revoke`, `--approvals-ref`) instead of per-machine `douse approve` |
+| Verified install & npm distribution (#92) | `install.sh` / `install.ps1` with checksum verification (`docs/INSTALL.md`) plus `@akhilkinnera/douse@1.2.2` on npm with SLSA provenance |
+| Repeat-install coverage (#93) | Coverage standings for `installed_npm_fulfilled`, `installed_other_registry`, and `--require-full-coverage` in the run summary |
+| Lockfile selection & pnpm support (#94) | `npm-shrinkwrap.json` > `package-lock.json` > `pnpm-lock.yaml` v9 precedence across `lockdiff`, `scan`, and `explain` |
+| Per-run empty npm cache | Each `douse run` uses an empty temporary `<data-dir>/npm-cache/`, so Douse checks every tarball on warm runs and leaves no loopback entries in `~/.npm` |
+| OSV fail-closed & privacy boundary | `--osv-fail-mode closed` across `run`, `start`, `lockdiff`, and `scan`; `--osv-include-private=false` default keeps private/unknown package names out of public `api.osv.dev` |
+| Triage & seed clarity (#162, #163) | `douse explain` includes `file:line` evidence and custom `--data-dir` approve hints; `douse seed` clarifies that seeded entries are baselines for future upgrades, not first-use admissions |
+| Analyzer 26 false-positive fixes | Eliminates documented false positives on `tr46`, `postgres-bytea`, `whatwg-mimetype`, `enhanced-resolve`, `busboy`, `streamsearch`, `content-disposition`, and duplicate `./` tar paths (`agent-base`, `https-proxy-agent`, etc.) |
