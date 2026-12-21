@@ -41,6 +41,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	registry := fs.String("registry", "https://registry.npmjs.org", "upstream npm registry URL for tarball fetches and host allowlist")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 registry targets")
+	upstreamProxy := fs.String("upstream-proxy", "", "outbound HTTP/HTTPS proxy URL for upstream registry and OSV traffic (empty honors HTTPS_PROXY/HTTP_PROXY/NO_PROXY; \"direct\" disables proxying)")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups in online mode")
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
 	osvFailMode := fs.String("osv-fail-mode", string(proxy.FailOpen), "OSV lookup failure policy (open|closed): open records incomplete OSV coverage, closed exits 2 when any OSV lookup is unavailable")
@@ -59,7 +60,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return operationalExitError(err)
 	}
-	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--osv-include-private=false] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
+	const lockdiffUsage = "usage: douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--upstream-proxy http://proxy:3128|direct] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--osv-include-private=false] [--concurrency 8] [--max-inflight-mb 256] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]"
 
 	outFormats := 0
 	if *jsonOut {
@@ -94,6 +95,9 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 
 	if *maxInFlightMB <= 0 || *maxInFlightMB > maxMemoryLimitMB {
 		return operationalExitError(fmt.Errorf("invalid --max-inflight-mb %d (must be between 1 and %d)", *maxInFlightMB, int64(maxMemoryLimitMB)))
+	}
+	if err := proxy.ValidateUpstreamProxy(*upstreamProxy); err != nil {
+		return operationalExitError(fmt.Errorf("invalid --upstream-proxy: %w", err))
 	}
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 
@@ -164,7 +168,10 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return operationalExitError(err)
 		}
-		osvClient = osv.NewClient(osv.Options{BaseURL: validOSVURL})
+		osvClient, err = buildOSVClient(validOSVURL, *upstreamProxy)
+		if err != nil {
+			return operationalExitError(fmt.Errorf("invalid --upstream-proxy: %w", err))
+		}
 	}
 	polSettings, err := readPolicySettings(fs, *profile, *policyPath)
 	if err != nil {
@@ -217,6 +224,7 @@ func runLockdiff(args []string, stdout, stderr io.Writer) error {
 		RegistryURL:       *registry,
 		AllowPrivate:      *allowPrivate,
 		AllowedHosts:      splitCSV(*allowedHosts),
+		UpstreamProxy:     *upstreamProxy,
 		Concurrency:       *concurrency,
 		FetchTimeout:      *fetchTimeout,
 		MaxInFlightBytes:  mbToOptionBytes(*maxInFlightMB),

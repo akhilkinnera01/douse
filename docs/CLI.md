@@ -279,6 +279,7 @@ each cache and lockfile state is in
 | `--max-archive-tokens` | `32000000` | Maximum total lexer tokens across a tarball |
 | `--allow-private-upstream` | `false` | Allow private/RFC1918 upstream registry targets |
 | `--allowed-tarball-hosts` | `""` | Comma-separated extra allowed tarball CDN hostnames/wildcards |
+| `--upstream-proxy` | `""` (env) | Outbound HTTP/HTTPS proxy URL for upstream registry and OSV traffic (`""` honors `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`; `"direct"` or `"none"` disables proxying). Preserves target URL allowlists, redirect checks, and cloud-metadata/link-local blocking |
 | `--approvals-ref` | `""` (off) | Git revision whose project approvals file Douse honors, such as `origin/main`, read once at startup. See [`douse approvals`](#douse-approvals) |
 | `--approvals` | `douse-approvals.json` at the repository root | Project approvals file, relative to the current directory and inside the repository; needs `--approvals-ref` |
 | `--log-format` | `text` | Structured log format (`text` or `json`) |
@@ -354,6 +355,7 @@ douse lockdiff --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.js
 | `--registry` | `https://registry.npmjs.org` | Upstream registry URL for tarball fetches and host allowlist |
 | `--allowed-tarball-hosts` | `""` | Comma-separated extra allowed tarball CDN hostnames/wildcards |
 | `--allow-private-upstream` | `false` | Allow private/RFC1918 registry targets |
+| `--upstream-proxy` | `""` (env) | Outbound HTTP/HTTPS proxy URL for upstream registry and OSV traffic (`""` honors `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`; `"direct"` or `"none"` disables proxying) |
 | `--osv` | `true` | Enable OSV advisory lookups in online mode |
 | `--osv-url` | `https://api.osv.dev` | OSV API base URL (`http://` or `https://`, no embedded credentials), for example an internal mirror |
 | `--osv-fail-mode` | `open` | `open` reports incomplete OSV coverage. `closed` exits `2` if a required target, prior-version, or baseline advisory lookup is unavailable, unless a blocking finding takes precedence (exit `1`). Privacy exclusions are reported separately. |

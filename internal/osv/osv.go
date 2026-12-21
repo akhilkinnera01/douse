@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,6 +61,7 @@ type Options struct {
 	Timeout    time.Duration
 	CacheTTL   time.Duration
 	HTTPClient *http.Client
+	ProxyFunc  func(*http.Request) (*url.URL, error)
 }
 
 // Advisories lists what OSV knows about one npm package version, split by
@@ -170,6 +172,9 @@ func NewClient(opts Options) *Client {
 			tr := base.Clone()
 			tr.MaxIdleConns = 64
 			tr.MaxIdleConnsPerHost = 32
+			if opts.ProxyFunc != nil {
+				tr.Proxy = opts.ProxyFunc
+			}
 			transport = tr
 		}
 		httpClient = &http.Client{Timeout: timeout, Transport: transport}

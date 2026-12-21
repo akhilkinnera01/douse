@@ -313,6 +313,7 @@ type Options struct {
 	RegistryURL       string
 	AllowPrivate      bool
 	AllowedHosts      []string
+	UpstreamProxy     string
 	Concurrency       int
 	MaxInFlightBytes  int64
 	FetchTimeout      time.Duration
@@ -985,7 +986,10 @@ func Evaluate(ctx context.Context, base, head Lockfile, opts Options) (*Report, 
 		if opts.HTTPClient != nil {
 			client = opts.HTTPClient
 		} else {
-			client = proxy.NewEgressHTTPClient(regURL, opts.AllowPrivate, opts.AllowedHosts, opts.FetchTimeout)
+			client, err = proxy.NewEgressHTTPClientWithProxy(regURL, opts.AllowPrivate, opts.AllowedHosts, opts.UpstreamProxy, opts.FetchTimeout)
+			if err != nil {
+				return nil, fmt.Errorf("invalid upstream proxy: %w", err)
+			}
 		}
 		budget := proxy.NewByteBudget(opts.MaxInFlightBytes)
 		state = newEvalState(client, regURL, budget, opts.Concurrency)

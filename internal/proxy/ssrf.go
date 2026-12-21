@@ -27,18 +27,38 @@ var (
 )
 
 type egressGuard struct {
-	allowLoopback  bool
-	allowPrivate   bool
-	allowHTTP      bool
-	upstreamOrigin *url.URL
-	allowedHosts   []string
+	allowLoopback      bool
+	allowPrivate       bool
+	allowHTTP          bool
+	upstreamOrigin     *url.URL
+	allowedHosts       []string
+	upstreamProxy      string
+	selfListenIP       netip.Addr
+	selfListenPort     uint16
+	selfListenLoopback bool
+	testTLSConfig      *tls.Config
 }
 
 // NewEgressHTTPClient builds an SSRF-hardened HTTP client pinned to upstream
 // and extraAllowedHosts, blocking link-local/metadata IPs unconditionally and
-// RFC1918/CGNAT ranges unless allowPrivate is true.
+// RFC1918/CGNAT ranges unless allowPrivate is true. Outbound HTTPS_PROXY,
+// HTTP_PROXY, and NO_PROXY environment variables are honored safely without
+// relaxing direct-dial or target-allowlist SSRF protections.
 func NewEgressHTTPClient(upstream *url.URL, allowPrivate bool, extraAllowedHosts []string, timeout time.Duration) *http.Client {
 	return newEgressGuard(upstream, allowPrivate, extraAllowedHosts).newHTTPClient(timeout)
+}
+
+// NewEgressHTTPClientWithProxy builds an SSRF-hardened HTTP client using an
+// explicit upstreamProxy setting ("" for environment HTTPS_PROXY/HTTP_PROXY/
+// NO_PROXY, "direct"/"none" to bypass proxies, or an http:// or https:// proxy
+// URL).
+func NewEgressHTTPClientWithProxy(upstream *url.URL, allowPrivate bool, extraAllowedHosts []string, upstreamProxy string, timeout time.Duration) (*http.Client, error) {
+	if err := ValidateUpstreamProxy(upstreamProxy); err != nil {
+		return nil, err
+	}
+	g := newEgressGuard(upstream, allowPrivate, extraAllowedHosts)
+	g.upstreamProxy = strings.TrimSpace(upstreamProxy)
+	return g.newHTTPClient(timeout), nil
 }
 
 func newEgressGuard(upstream *url.URL, allowPrivate bool, extraAllowedHosts []string) *egressGuard {
@@ -77,14 +97,29 @@ func newEgressGuard(upstream *url.URL, allowPrivate bool, extraAllowedHosts []st
 }
 
 func (g *egressGuard) newHTTPClient(timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{
+	directDialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 		Control:   g.dialControl,
 	}
+	proxyDialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   g.proxyDialControl,
+	}
 
-	transport := &http.Transport{
-		DialContext:           dialer.DialContext,
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	}
+	if g.testTLSConfig != nil {
+		tlsCfg = g.testTLSConfig.Clone()
+		if tlsCfg.MinVersion == 0 {
+			tlsCfg.MinVersion = tls.VersionTLS12
+		}
+	}
+
+	directTransport := &http.Transport{
+		DialContext:           directDialer.DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   32,
@@ -92,9 +127,39 @@ func (g *egressGuard) newHTTPClient(timeout time.Duration) *http.Client {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 		ResponseHeaderTimeout: timeout,
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
+		TLSClientConfig:       tlsCfg,
+	}
+
+	proxiedTransport := &http.Transport{
+		Proxy: func(r *http.Request) (*url.URL, error) {
+			if u, ok := r.Context().Value(proxyURLCtxKey{}).(*url.URL); ok && u != nil {
+				return u, nil
+			}
+			return nil, fmt.Errorf("%w: proxied transport invoked without validated proxy URL", ErrSSRFBlocked)
 		},
+		DialContext:           proxyDialer.DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		TLSClientConfig:       tlsCfg.Clone(),
+	}
+
+	proxyFn, err := UpstreamProxyFunc(g.upstreamProxy)
+	if err != nil {
+		proxyFn = func(*http.Request) (*url.URL, error) {
+			return nil, err
+		}
+	}
+
+	transport := &egressRoundTripper{
+		guard:     g,
+		proxyFunc: proxyFn,
+		direct:    directTransport,
+		proxied:   proxiedTransport,
 	}
 
 	return &http.Client{

@@ -677,5 +677,50 @@ func setNPMConfigEnvVar(env []string, upperKey, val string) []string {
 	return out
 }
 
+// ensureChildLoopbackNoProxy ensures the wrapped package manager talks directly
+// to Douse's local loopback listener (127.0.0.1) even when corporate
+// HTTP_PROXY/HTTPS_PROXY variables are present in the caller's environment.
+// Existing NO_PROXY entries and upstream proxy variables are preserved so
+// scoped external registries keep working as configured.
+func ensureChildLoopbackNoProxy(env []string) []string {
+	hasProxy := false
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NPM_CONFIG_PROXY", "NPM_CONFIG_HTTPS_PROXY"} {
+		if strings.TrimSpace(envValueCaseInsensitive(env, k)) != "" {
+			hasProxy = true
+			break
+		}
+	}
+	if !hasProxy {
+		return env
+	}
+	existing := strings.TrimSpace(envValueCaseInsensitive(env, "NO_PROXY"))
+	var parts []string
+	has127 := false
+	hasLocalhost := false
+	if existing != "" {
+		for _, item := range strings.Split(existing, ",") {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			parts = append(parts, trimmed)
+			if trimmed == "*" || trimmed == "127.0.0.1" {
+				has127 = true
+			}
+			if trimmed == "*" || strings.EqualFold(trimmed, "localhost") {
+				hasLocalhost = true
+			}
+		}
+	}
+	if !has127 {
+		parts = append(parts, "127.0.0.1")
+	}
+	if !hasLocalhost {
+		parts = append(parts, "localhost")
+	}
+	joined := strings.Join(parts, ",")
+	return setNPMConfigEnvVar(env, "NO_PROXY", joined)
+}
+
 // Compile-time check that limitedBuffer implements io.Writer.
 var _ io.Writer = (*limitedBuffer)(nil)
