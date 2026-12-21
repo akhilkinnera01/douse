@@ -16,8 +16,9 @@ import (
 var errBatchUnsupported = errors.New("osv: querybatch endpoint unsupported")
 
 type lookupResult struct {
-	adv Advisories
-	err error
+	adv       Advisories
+	fromCache bool
+	err       error
 }
 
 // resolveFunc publishes the answer for one release to whoever waits for it.
@@ -348,9 +349,9 @@ func mergeBatchStubs(adv *Advisories, stubs []string) {
 // queryBatches), so an endpoint that does not implement /v1/querybatch still
 // answers every lookup and is tried again later. No results are persisted to
 // disk and errors are never cached.
-func (c *Client) lookupMicroBatched(ctx context.Context, pkg, version string) (Advisories, error) {
+func (c *Client) lookupMicroBatched(ctx context.Context, pkg, version string) (Advisories, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return Advisories{}, err
+		return Advisories{}, false, err
 	}
 	pv := PackageVersion{Package: pkg, Version: version}
 	w := &batchWaiter{
@@ -375,9 +376,9 @@ func (c *Client) lookupMicroBatched(ctx context.Context, pkg, version string) (A
 
 	select {
 	case res := <-w.ch:
-		return res.adv, res.err
+		return res.adv, res.fromCache, res.err
 	case <-ctx.Done():
-		return Advisories{}, ctx.Err()
+		return Advisories{}, false, ctx.Err()
 	}
 }
 
@@ -428,7 +429,7 @@ func (c *Client) runMicroBatchCollector(fullCh chan struct{}) {
 		if cached, ok := c.getCached(key); ok {
 			list := waiters[key]
 			c.cacheHits.Add(int64(len(list)))
-			deliverBatchResult(list, cached, nil)
+			deliverBatchResult(list, cached, true, nil)
 			continue
 		}
 		uncached = append(uncached, pv)
@@ -447,7 +448,7 @@ func (c *Client) runMicroBatchCollector(fullCh chan struct{}) {
 			list := waiters[key]
 			go func(e *inflightLookup, ws []*batchWaiter) {
 				<-e.done
-				deliverBatchResult(ws, e.adv, e.err)
+				deliverBatchResult(ws, e.adv, false, e.err)
 			}(existing, list)
 			continue
 		}
@@ -465,7 +466,7 @@ func (c *Client) runMicroBatchCollector(fullCh chan struct{}) {
 	// straight to /v1/query: one round trip, and no second one to hydrate a
 	// finding.
 	c.fetch(context.Background(), toFetch, microBatchMinSize, microBatchMaxSize, func(pv PackageVersion, adv Advisories, err error) {
-		deliverBatchResult(waiters[pv.Key()], adv, err)
+		deliverBatchResult(waiters[pv.Key()], adv, false, err)
 	})
 }
 
@@ -603,9 +604,9 @@ func (c *Client) runSingles(ctx context.Context, jobs []pendingHydration, worker
 	wg.Wait()
 }
 
-func deliverBatchResult(list []*batchWaiter, adv Advisories, err error) {
+func deliverBatchResult(list []*batchWaiter, adv Advisories, fromCache bool, err error) {
 	for _, w := range list {
-		w.ch <- lookupResult{adv: adv.clone(), err: err}
+		w.ch <- lookupResult{adv: adv.clone(), fromCache: fromCache, err: err}
 	}
 }
 

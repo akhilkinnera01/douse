@@ -274,7 +274,7 @@ type commitHooks struct {
 // OSV then refuses it (store.ErrMalwareOnRecord), and the verdict, already in
 // the audit log, is replaced by the malware quarantine, which is logged after
 // it.
-func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval approvals.Resolution, baselineSource string, baselineOSV model.OSVStatus, cacheHit bool) (model.PolicyDecision, error) {
+func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next model.Fingerprint, prev *model.Fingerprint, approval approvals.Resolution, baselineSource string, baselineOSV model.OSVStatus, cacheHit, osvFromCache bool) (model.PolicyDecision, error) {
 	pkg, version := next.Package, next.Version
 	evalStart := time.Now()
 	decision, kept := s.evaluateTarget(ctx, delta, next, prev, approval.Approval)
@@ -289,10 +289,11 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	unlock := s.lockVersions(pkg, locked...)
 	defer unlock()
 	// Rebuild the marks that decisions.json lists for the requested version
-	// and its baseline, where OSV gave no answer for them and this process
-	// holds none.
+	// and its baseline, where OSV gave no answer for them (or answered clean
+	// from cache) and this process holds none.
+	cachedCleanTarget := !kept && osvFromCache && delta.OSVStatus == model.OSVAnswered && len(delta.MalwareAdvisories) == 0 && delta.MalwareOmitted == 0
 	var unanswered []string
-	if !kept && delta.OSVStatus != model.OSVAnswered {
+	if !kept && (delta.OSVStatus != model.OSVAnswered || cachedCleanTarget) {
 		unanswered = append(unanswered, version)
 	}
 	if !kept && prev != nil && baselineOSV != model.OSVAnswered {
@@ -305,6 +306,16 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 				code: http.StatusInternalServerError,
 				msg:  fmt.Sprintf("durable decisions for %s@%s could not be read (fail-closed)", pkg, version),
 			}
+		}
+	}
+	if cachedCleanTarget && s.hasMalwareMark(pkg, version) {
+		if s.cfg.OSVClient != nil {
+			s.cfg.OSVClient.Invalidate(pkg, version)
+		}
+		s.logger.Warn("a malware advisory was recorded for the version while a cached OSV answer was used; refusing stale cached verdict", "pkg", pkg, "version", version)
+		return model.PolicyDecision{}, &httpStatusError{
+			code: http.StatusServiceUnavailable,
+			msg:  fmt.Sprintf("malware advisory recorded for %s@%s while a cached OSV answer was used; retry the request", pkg, version),
 		}
 	}
 	if !kept && delta.OSVStatus != model.OSVAnswered && s.hasMalwareMark(pkg, version) {
@@ -342,6 +353,9 @@ func (s *Server) decideTarget(ctx context.Context, delta model.DeltaReport, next
 	if errors.Is(err, store.ErrMalwareOnRecord) {
 		s.logger.Warn("a malware advisory was recorded for the version while its verdict was committed; refusing the verdict", "pkg", pkg, "version", version, "decision", decision.Decision)
 		s.markMalwareQuarantined(pkg, version, next.SHA512)
+		if s.cfg.OSVClient != nil {
+			s.cfg.OSVClient.Invalidate(pkg, version)
+		}
 		decision = withApprovalNotes(s.keptMalwareQuarantine(delta, next), approval)
 		auditRetryStart := time.Now()
 		err := s.recordAudit(decision, prev, baselineSource, baselineOSV, cacheHit)
@@ -548,6 +562,9 @@ func (s *Server) markFromRecord(pkg string, versions ...string) error {
 		if rec, ok := recs[version]; ok && rec.HasMalwareAdvisory() {
 			s.logger.Warn("rebuilt a malware mark from the advisory on record in decisions.json", "pkg", pkg, "version", version)
 			s.markMalwareQuarantined(pkg, version, rec.SHA512)
+			if s.cfg.OSVClient != nil {
+				s.cfg.OSVClient.Invalidate(pkg, version)
+			}
 		}
 	}
 	return nil

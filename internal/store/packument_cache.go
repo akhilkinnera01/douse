@@ -81,6 +81,7 @@ type PackumentDiskHeader struct {
 	ContentType    string
 	UpstreamBytes  int64
 	PayloadSize    int64
+	FetchedAt      time.Time
 }
 
 // Field order in both envelopes is intentional: all scalar header fields appear
@@ -94,6 +95,7 @@ type cachedMetaEnvelope struct {
 	ETag           string          `json:"etag"`
 	UpstreamBytes  int64           `json:"upstream_bytes"`
 	PayloadSize    int64           `json:"payload_size"`
+	FetchedAt      time.Time       `json:"fetched_at,omitempty"`
 	Meta           json.RawMessage `json:"meta"`
 }
 
@@ -234,6 +236,7 @@ func (s *Store) PutPackumentMeta(entry CachedPackumentMeta) error {
 		ETag:           entry.ETag,
 		UpstreamBytes:  entry.UpstreamBytes,
 		PayloadSize:    int64(len(metaJSON)),
+		FetchedAt:      entry.FetchedAt,
 		Meta:           json.RawMessage(metaJSON),
 	}
 	raw, err := json.Marshal(env)
@@ -430,9 +433,17 @@ func peekPackumentEnvelopeHeader(path, stopKey string) (PackumentDiskHeader, boo
 			} else {
 				return PackumentDiskHeader{}, false
 			}
+		case "fetched_at":
+			if s, ok := valTok.(string); ok {
+				if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+					hdr.FetchedAt = ts
+				}
+			} else if valTok != nil {
+				return PackumentDiskHeader{}, false
+			}
 		default:
-			// Scalar optional fields (e.g., fetched_at) are already consumed by
-			// dec.Token(); reject unexpected nested containers before stopKey.
+			// Scalar optional fields are already consumed by dec.Token();
+			// reject unexpected nested containers before stopKey.
 			if _, isDelim := valTok.(json.Delim); isDelim {
 				return PackumentDiskHeader{}, false
 			}

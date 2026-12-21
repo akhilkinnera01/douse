@@ -60,6 +60,7 @@ type Options struct {
 	Timeout    time.Duration
 	CacheTTL   time.Duration
 	HTTPClient *http.Client
+	DiskCache  DiskCache
 }
 
 // Advisories lists what OSV knows about one npm package version, split by
@@ -67,16 +68,16 @@ type Options struct {
 // vulnerability.
 type Advisories struct {
 	// Malware holds OpenSSF Malicious Packages IDs (MAL-*).
-	Malware []string
+	Malware []string `json:"malware,omitempty"`
 	// Vulns holds every other advisory, as a CVE ID where the record has one.
-	Vulns []string
+	Vulns []string `json:"vulns,omitempty"`
 	// MalwareOmitted and VulnsOmitted count the advisories of each kind that
 	// are not listed: distinct IDs past the first MaxListedIDs, and records
 	// with no valid OSV ID to list. A record whose ID or alias has the MAL-
 	// prefix counts as malware even when that ID is not valid, so a response
 	// that names a malware advisory is never read as clean.
-	MalwareOmitted int
-	VulnsOmitted   int
+	MalwareOmitted int `json:"malware_omitted,omitempty"`
+	VulnsOmitted   int `json:"vulns_omitted,omitempty"`
 }
 
 func (a Advisories) clone() Advisories {
@@ -101,8 +102,12 @@ type Client struct {
 	httpClient *http.Client
 	now        func() time.Time
 
-	mu    sync.RWMutex
-	cache map[string]cacheEntry
+	mu         sync.RWMutex
+	cache      map[string]cacheEntry
+	diskCache  DiskCache
+	diskLoaded sync.Once
+	dirty      map[string]CachedEntry
+	deleted    map[string]struct{}
 
 	batchRetryAt   atomic.Int64 // UnixNano before which /v1/querybatch is not tried
 	singles        atomic.Int64 // Lookup queries sent on their own and still in flight
@@ -185,6 +190,7 @@ func NewClient(opts Options) *Client {
 		httpClient:  httpClient,
 		now:         time.Now,
 		cache:       make(map[string]cacheEntry),
+		diskCache:   opts.DiskCache,
 		maxSingles:  maxConcurrentSingles,
 		batchWindow: batchWindow,
 		inflight:    make(map[string]*inflightLookup),
@@ -204,36 +210,8 @@ func NewClient(opts Options) *Client {
 // in flight: past that, calls are combined into /v1/querybatch requests (see
 // lookupMicroBatched).
 func (c *Client) Lookup(ctx context.Context, pkg, version string) (Advisories, error) {
-	if c == nil {
-		return Advisories{}, errors.New("osv: nil client")
-	}
-	pkg = strings.TrimSpace(pkg)
-	version = strings.TrimSpace(version)
-	if pkg == "" || version == "" {
-		return Advisories{}, errors.New("osv: package and version are required")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	key := pkg + "@" + version
-	if cached, ok := c.getCached(key); ok {
-		c.cacheHits.Add(1)
-		return cached, nil
-	}
-	if entry := c.getInflight(key); entry != nil {
-		select {
-		case <-entry.done:
-			return entry.adv.clone(), entry.err
-		case <-ctx.Done():
-			return Advisories{}, ctx.Err()
-		}
-	}
-	if !c.reserveSingle() {
-		return c.lookupMicroBatched(ctx, pkg, version)
-	}
-	defer c.singles.Add(-1)
-	return c.lookupSingle(ctx, pkg, version)
+	adv, _, err := c.LookupCached(ctx, pkg, version)
+	return adv, err
 }
 
 // reserveSingle counts a Lookup query about to be sent on its own and reports
@@ -458,6 +436,7 @@ func hasIDPrefix(id, prefix string) bool {
 }
 
 func (c *Client) getCached(key string) (Advisories, bool) {
+	c.ensureDiskLoaded()
 	now := c.now()
 	c.mu.RLock()
 	entry, ok := c.cache[key]
@@ -470,6 +449,9 @@ func (c *Client) getCached(key string) (Advisories, bool) {
 
 func (c *Client) putCached(key string, adv Advisories) {
 	now := c.now()
+	exp := now.Add(c.cacheTTL)
+	cloned := adv.clone()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -485,8 +467,28 @@ func (c *Client) putCached(key string, adv Advisories) {
 	}
 
 	c.cache[key] = cacheEntry{
-		adv:       adv.clone(),
-		expiresAt: now.Add(c.cacheTTL),
+		adv:       cloned,
+		expiresAt: exp,
+	}
+	if c.diskCache != nil {
+		if c.dirty == nil {
+			c.dirty = make(map[string]CachedEntry)
+		}
+		if len(c.dirty) >= maxCacheEntries {
+			for k, entry := range c.dirty {
+				if !now.Before(entry.ExpiresAt) {
+					delete(c.dirty, k)
+				}
+			}
+			if len(c.dirty) >= maxCacheEntries {
+				c.dirty = make(map[string]CachedEntry)
+			}
+		}
+		c.dirty[key] = CachedEntry{
+			Advisories: cloned,
+			ExpiresAt:  exp,
+		}
+		delete(c.deleted, key)
 	}
 }
 

@@ -17,6 +17,7 @@ type RunTelemetry struct {
 
 	PackumentRequests         int64 `json:"packument_requests"`
 	PackumentCacheHits        int64 `json:"packument_cache_hits"`
+	PackumentDiskHits         int64 `json:"packument_disk_hits"`
 	PackumentRevalidated      int64 `json:"packument_revalidated"`
 	PackumentUpstreamFetches  int64 `json:"packument_upstream_fetches"`
 	SecurityPackumentFetches  int64 `json:"security_packument_fetches"`
@@ -57,6 +58,7 @@ type proxyTelemetryCounters struct {
 
 	packumentRequests         atomic.Int64
 	packumentCacheHits        atomic.Int64
+	packumentDiskHits         atomic.Int64
 	packumentRevalidated      atomic.Int64
 	packumentUpstreamFetches  atomic.Int64
 	securityPackumentFetches  atomic.Int64
@@ -107,6 +109,7 @@ func (s *Server) Telemetry() RunTelemetry {
 		StartupSeedStateMs:        nsToMs(t.startupSeedStateNs.Load()),
 		PackumentRequests:         t.packumentRequests.Load(),
 		PackumentCacheHits:        t.packumentCacheHits.Load(),
+		PackumentDiskHits:         t.packumentDiskHits.Load(),
 		PackumentRevalidated:      t.packumentRevalidated.Load(),
 		PackumentUpstreamFetches:  t.packumentUpstreamFetches.Load(),
 		SecurityPackumentFetches:  t.securityPackumentFetches.Load(),

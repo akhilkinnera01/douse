@@ -72,6 +72,12 @@ type Config struct {
 	MaxConcurrentFetches int
 	TarballLimits        tarball.Limits
 	FailMode             FailMode
+	// PackumentDiskTTL enables serving anonymous canonical public disk-cached
+	// packuments without sending conditional If-None-Match requests when their
+	// recorded FetchedAt timestamp is younger than this duration. Zero (the
+	// default) disables the shortcut and always revalidates with If-None-Match
+	// on a fresh proxy process.
+	PackumentDiskTTL time.Duration
 	// Approvals are the project approvals to honor beside the local ledger,
 	// read once from a trusted source such as the repository's default
 	// branch. A local approval that covers a release comes first. Nil means
@@ -201,6 +207,9 @@ type upstreamFetchMeta struct {
 	etag            string
 	notModified     bool
 	fromDiskAbbrev  bool
+	fromDiskFresh   bool
+	diskWasStale    bool
+	diskFetchedAt   time.Time
 	diskETag        string
 	diskContentType string
 }
@@ -515,6 +524,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	s.wg.Wait()
 	s.flushAuditRepeats(true)
+	if s.cfg.OSVClient != nil {
+		if flushErr := s.cfg.OSVClient.Flush(); flushErr != nil {
+			s.logger.Warn("failed to flush persistent OSV cache", "error", flushErr)
+		}
+	}
 	return err
 }
 
@@ -908,7 +922,6 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	} else if isAnonPublicAbbrev {
 		allowDiskAbbrev = true
 	}
-	s.telemetry.packumentUpstreamFetches.Add(1)
 	packFetchStart := time.Now()
 	rawBody, upMeta, releaseMem, err := s.fetchPackumentBudgeted(r.Context(), pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes, allowDiskAbbrev)
 	addElapsedNs(&s.telemetry.packumentFetchNs, packFetchStart)
@@ -918,7 +931,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		return
 	}
 	defer releaseMem()
-	if !upMeta.notModified && len(rawBody) > 0 {
+	if !upMeta.notModified && !upMeta.fromDiskFresh && len(rawBody) > 0 {
 		s.telemetry.packumentUpstreamBytes.Add(int64(len(rawBody)))
 	}
 
@@ -941,7 +954,15 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	upMeta.etag = strings.TrimSpace(upMeta.etag)
 	cacheStatus := "MISS"
 	var persistAbbrevETag string
-	if upMeta.notModified {
+	if upMeta.fromDiskFresh {
+		cacheStatus = "HIT"
+		if upMeta.contentType == "" {
+			upMeta.contentType = upMeta.diskContentType
+		}
+		if upMeta.etag == "" {
+			upMeta.etag = upMeta.diskETag
+		}
+	} else if upMeta.notModified {
 		if !upMeta.fromDiskAbbrev || len(rawBody) == 0 {
 			err := &httpStatusError{code: http.StatusBadGateway, msg: fmt.Sprintf("upstream returned unexpected HTTP 304 for %s", pkg)}
 			s.recordPackumentRefusal(pkg, authScope, err, attemptSeq)
@@ -955,7 +976,8 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		}
 		if upMeta.etag == "" {
 			upMeta.etag = upMeta.diskETag
-		} else if isAnonPublicAbbrev && !sameEntityTag(upMeta.etag, upMeta.diskETag) {
+		}
+		if isAnonPublicAbbrev && (!sameEntityTag(upMeta.etag, upMeta.diskETag) || (s.cfg.PackumentDiskTTL > 0 && upMeta.diskWasStale)) {
 			persistAbbrevETag = upMeta.etag
 		}
 	} else if isAnonPublicAbbrev && upMeta.etag != "" && len(rawBody) > 0 {
@@ -997,7 +1019,7 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 	// full document instead.
 	if meta.hasTimeMap {
 		s.putPackumentCache(s.packCacheKey(pkg, r.Header), meta)
-		if !upMeta.notModified && allowDisk && !isAnonPublicAbbrev && upMeta.etag != "" && meta.name == pkg && rawBodyLen > 0 {
+		if !upMeta.notModified && !upMeta.fromDiskFresh && allowDisk && !isAnonPublicAbbrev && upMeta.etag != "" && meta.name == pkg && rawBodyLen > 0 {
 			_ = s.cfg.Store.PutPackumentMeta(cachedFromPackumentMeta(s.upstreamOrigin, upMeta.etag, rawBodyLen, meta))
 		}
 	}
@@ -1007,11 +1029,17 @@ func (s *Server) handlePackument(w http.ResponseWriter, r *http.Request, pkg str
 		contentType = "application/json"
 	}
 	if r.Method == http.MethodGet {
+		exp := time.Now().Add(s.cfg.PackumentTTL)
+		if upMeta.fromDiskFresh && !upMeta.diskFetchedAt.IsZero() && s.cfg.PackumentDiskTTL > 0 {
+			if diskExp := upMeta.diskFetchedAt.Add(s.cfg.PackumentDiskTTL); diskExp.Before(exp) {
+				exp = diskExp
+			}
+		}
 		s.putPackRespCache(respKey, cachedPackResp{
 			rewritten:      rewritten,
 			contentType:    contentType,
 			etag:           upMeta.etag,
-			expiresAt:      time.Now().Add(s.cfg.PackumentTTL),
+			expiresAt:      exp,
 			decisionEpoch:  curEpoch,
 			upstreamLatest: meta.upstreamLatest,
 			rewroteLatest:  meta.rewroteLatest,
@@ -1040,6 +1068,14 @@ func (s *Server) handleTarball(w http.ResponseWriter, r *http.Request, pkg, file
 	}
 
 	vm, ok := findVersionByTarballFile(meta, file)
+	if !ok && meta.fromDiskFresh {
+		// A newly published release may not yet appear in a fresh disk-cached
+		// packument: revalidate upstream before returning 404.
+		if refreshed, refErr := s.refreshSecurityPackument(r.Context(), pkg, r.Header); refErr == nil {
+			meta = refreshed
+			vm, ok = findVersionByTarballFile(meta, file)
+		}
+	}
 	if !ok {
 		nfErr := &httpStatusError{
 			code: http.StatusNotFound,
