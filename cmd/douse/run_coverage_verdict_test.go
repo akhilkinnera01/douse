@@ -185,11 +185,12 @@ func TestRunCoverageReportsVerdictsOnRecordForNPMFulfilledArtifacts(t *testing.T
 	}
 	expectNPMFulfilled(t, "blocklisted (--fail-on-quarantine=false)", cov, verdictCoverage{fulfilled: 1, refused: 1}, "blocklist")
 
-	// OSV flags the version. A request through Douse refuses it and records
+	// OSV flags the version after the previous run's cache window (simulated
+	// with --osv-cache-ttl 0). A request through Douse refuses it and records
 	// the advisory; npm's copy of the same bytes is then refused on record,
 	// exits 1, and the text summary says so.
 	osvMalware.Store(true)
-	_, _, err = runChild(t, "fetch_and_install", "json")
+	_, _, err = runChild(t, "fetch_and_install", "json", "--osv-cache-ttl", "0")
 	var ec exitCodeError
 	if !errors.As(err, &ec) || ec.code != 1 {
 		t.Fatalf("expected the flagged version to be refused, got %v", err)
