@@ -164,11 +164,11 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `douse: capability-delta security proxy for npm
 
 Usage:
-  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--approvals-ref origin/main] [--approvals douse-approvals.json] [--log-format text|json]
-  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--require-full-coverage=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] [--approvals-ref origin/main] [--approvals douse-approvals.json] -- <cmd> [args...]
+  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--upstream-proxy http://proxy:3128|direct] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--approvals-ref origin/main] [--approvals douse-approvals.json] [--log-format text|json]
+  douse run [--upstream https://registry.npmjs.org] [--upstream-proxy http://proxy:3128|direct] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--require-full-coverage=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] [--approvals-ref origin/main] [--approvals douse-approvals.json] -- <cmd> [args...]
   douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
-  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--osv-include-private=false] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]
+  douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--upstream-proxy http://proxy:3128|direct] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--osv-include-private=false] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]
   douse scan [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode closed|open] [--osv-include-private=false] [--fail-on-cve=false] [--data-dir ~/.douse] [--json|--sarif|--markdown]
   douse explain [--last | <pkg>@<ver> | <review-id>] [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml] [--json] [--data-dir ~/.douse]
   douse doctor [--data-dir ~/.douse] [--osv=true] [--json]
@@ -229,6 +229,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets (for internal enterprise registries)")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
+	upstreamProxy := fs.String("upstream-proxy", "", "outbound HTTP/HTTPS proxy URL for upstream registry and OSV traffic (empty honors HTTPS_PROXY/HTTP_PROXY/NO_PROXY; \"direct\" disables proxying)")
 	publicBaseURL := fs.String("public-base-url", "", "fixed public origin URL (e.g. https://douse.internal) used when rewriting packument tarball URLs")
 	trustProxy := fs.Bool("trust-proxy-headers", false, "trust X-Forwarded-Proto header from reverse proxy")
 	verifyWarmCacheAuth := fs.Bool("verify-warm-cache-auth", false, "verify upstream archive download entitlement on every warm cache hit, even for unauthenticated requests")
@@ -241,6 +242,9 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	}
 	if err := validateQuotaLimits(*maxCacheMB, *maxAuditMB, *maxInFlightMB); err != nil {
 		return err
+	}
+	if err := proxy.ValidateUpstreamProxy(*upstreamProxy); err != nil {
+		return fmt.Errorf("invalid --upstream-proxy: %w", err)
 	}
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 
@@ -285,7 +289,10 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		osvClient = osv.NewClient(osv.Options{BaseURL: validOSVURL})
+		osvClient, err = buildOSVClient(validOSVURL, *upstreamProxy)
+		if err != nil {
+			return fmt.Errorf("invalid --upstream-proxy: %w", err)
+		}
 	}
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
 	if err != nil {
@@ -310,6 +317,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 		TarballLimits:                 tarballLimits,
 		AllowPrivateUpstream:          *allowPrivate,
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
+		UpstreamProxy:                 *upstreamProxy,
 		TrustProxyHeaders:             *trustProxy,
 		VerifyWarmCacheAuth:           *verifyWarmCacheAuth,
 		Approvals:                     projectApprovals,
@@ -397,6 +405,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	maxArchiveTokens := fs.Int64("max-archive-tokens", tarball.DefaultMaxArchiveTokens, "maximum lexer tokens summed over the source files of a tarball")
 	allowPrivate := fs.Bool("allow-private-upstream", false, "allow private/RFC1918 upstream registry targets")
 	allowedHosts := fs.String("allowed-tarball-hosts", "", "comma-separated extra allowed tarball CDN hostnames/wildcards")
+	upstreamProxy := fs.String("upstream-proxy", "", "outbound HTTP/HTTPS proxy URL for upstream registry and OSV traffic (empty honors HTTPS_PROXY/HTTP_PROXY/NO_PROXY; \"direct\" disables proxying)")
 	approvalsRef := fs.String("approvals-ref", "", "git revision whose project approvals file douse honors, such as origin/main (off when empty)")
 	approvalsFile := fs.String("approvals", "", approvalsFileFlagUsage)
 	logFormat := fs.String("log-format", "text", "structured log format (text|json)")
@@ -409,6 +418,9 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	}
 	if err := validateQuotaLimits(*maxCacheMB, *maxAuditMB, *maxInFlightMB); err != nil {
 		return operationalExitError(err)
+	}
+	if err := proxy.ValidateUpstreamProxy(*upstreamProxy); err != nil {
+		return operationalExitError(fmt.Errorf("invalid --upstream-proxy: %w", err))
 	}
 	applyMemoryLimit(fs, *maxMemoryMB, stderr)
 	if len(cmdArgs) == 0 {
@@ -503,6 +515,25 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	if proxy.IsCanonicalPublicNPMRegistry(effectiveUpstream) {
 		effectiveUpstream = "https://registry.npmjs.org"
 	}
+	effectiveRegistryProxy, err := resolveRunUpstreamProxy(*upstreamProxy, callerEnv, runPlan.proxyCfg, effectiveUpstream)
+	if err != nil {
+		return rejectConfig(err)
+	}
+	var effectiveOSVProxy string
+	if *enableOSV {
+		effectiveOSVProxy, err = resolveRunUpstreamProxy(*upstreamProxy, callerEnv, runPlan.proxyCfg, validOSVURL)
+		if err != nil {
+			return rejectConfig(err)
+		}
+	}
+	if strings.TrimSpace(*upstreamProxy) == "" && !hasEnvProxy(callerEnv) &&
+		runPlan.proxyCfg.redacted && runPlan.proxyCfg.httpProxy == "" && runPlan.proxyCfg.httpsProxy == "" {
+		if jsonLogs {
+			logger.Warn("npm redacted authenticated .npmrc proxy", "event", "npmrc_proxy_redacted")
+		} else {
+			fmt.Fprintf(safeStderr, "[douse] warning: npm redacted an authenticated proxy setting from .npmrc; pass --upstream-proxy or set HTTPS_PROXY so Douse can route upstream fetches through your corporate proxy\n")
+		}
+	}
 
 	startupStart := time.Now()
 	auditSink, err := buildAuditSink(*auditWebhook, *auditWebhookSecretEnv, *auditWebhookTokenEnv, *auditWebhookAllowPrivate, logger)
@@ -528,7 +559,10 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	var osvClient *osv.Client
 	if *enableOSV {
-		osvClient = osv.NewClient(osv.Options{BaseURL: validOSVURL})
+		osvClient, err = buildOSVClient(validOSVURL, effectiveOSVProxy)
+		if err != nil {
+			return rejectConfig(fmt.Errorf("invalid --upstream-proxy: %w", err))
+		}
 	}
 	engine, err := buildPolicyEngine(fs, *profile, *policyPath, osvClient)
 	if err != nil {
@@ -566,6 +600,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		TarballLimits:                 tarballLimits,
 		AllowPrivateUpstream:          *allowPrivate,
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
+		UpstreamProxy:                 effectiveRegistryProxy,
 		Approvals:                     projectApprovals,
 		TrackRunSummary:               true,
 		SlowCheckAfter:                runSlowCheckAfter,
@@ -600,6 +635,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	cmd.Stdout = stdout
 	cmd.Stderr = safeStderr
 	env := setNPMConfigEnvVar(runEnv, "NPM_CONFIG_REGISTRY", proxyURL)
+	env = ensureChildLoopbackNoProxy(env, runPlan.proxyCfg)
 	if runPlan.isNPM && !hasEnvVarCaseInsensitive(callerEnv, "NPM_CONFIG_UPDATE_NOTIFIER") {
 		// Suppress npm's background update-notifier fetch (GET /npm) inside the
 		// ephemeral wrapper unless explicitly configured; otherwise npm can exit
@@ -1574,6 +1610,18 @@ func runClearMalwareMark(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "Cleared the malware mark of %s@%s (was %s) and recorded it in the audit log.\n", pkg, ver, was)
 	fmt.Fprintln(stdout, "Restart douse: a running proxy keeps refusing the version until then. An OSV answer that still lists an advisory marks it again.")
 	return nil
+}
+
+func buildOSVClient(baseURL, upstreamProxy string) (*osv.Client, error) {
+	opts := osv.Options{BaseURL: baseURL}
+	if strings.TrimSpace(upstreamProxy) != "" {
+		proxyFn, err := proxy.UpstreamProxyFunc(upstreamProxy)
+		if err != nil {
+			return nil, err
+		}
+		opts.ProxyFunc = proxyFn
+	}
+	return osv.NewClient(opts), nil
 }
 
 func buildPolicyEngine(fs *flag.FlagSet, profileName, policyPath string, osvClient *osv.Client) (*policy.Engine, error) {

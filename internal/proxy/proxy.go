@@ -110,6 +110,12 @@ type Config struct {
 	TrustProxyHeaders             bool
 	AllowPrivateUpstream          bool
 	AllowedTarballHosts           []string
+	// UpstreamProxy optionally overrides outbound HTTP/HTTPS proxy selection
+	// for upstream registry and tarball traffic: "" honors HTTPS_PROXY,
+	// HTTP_PROXY, and NO_PROXY from the environment; "direct" or "none"
+	// disables proxying; an http:// or https:// URL routes upstream requests
+	// through that proxy while preserving SSRF allowlist and metadata guards.
+	UpstreamProxy string
 	// VerifyWarmCacheAuth forces an upstream archive download entitlement check
 	// (HEAD, with GET Range: bytes=0-0 fallback) on every warm CAS cache hit,
 	// even for unauthenticated callers and artifacts originally cached without
@@ -379,6 +385,19 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 
 	guard := newEgressGuard(parsedUpstream, cfg.AllowPrivateUpstream, cfg.AllowedTarballHosts)
+	guard.setSelfListenAddr(cfg.ListenAddr)
+	if strings.TrimSpace(cfg.UpstreamProxy) != "" {
+		u, err := parseUpstreamProxySetting(cfg.UpstreamProxy)
+		if err != nil {
+			return nil, fmt.Errorf("proxy: invalid UpstreamProxy: %w", err)
+		}
+		if u != nil {
+			if err := guard.validateProxyURL(u); err != nil {
+				return nil, fmt.Errorf("proxy: invalid UpstreamProxy: %w", err)
+			}
+		}
+		guard.upstreamProxy = strings.TrimSpace(cfg.UpstreamProxy)
+	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		httpClient = guard.newHTTPClient(cfg.UpstreamTimeout)
