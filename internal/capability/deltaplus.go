@@ -388,31 +388,49 @@ func (s *fileScan) isLiteralCharCodeCall(idx int) bool {
 	return true
 }
 
+type charCodeClass uint8
+
+const (
+	charCodePlain charCodeClass = iota
+	charCodeDynamic
+	charCodeDeferredPkg
+	charCodeDeferredFileBase64
+	charCodeDeferredFileUTF16
+)
+
 // classifyDynamicCharCodeUse classifies a String.fromCharCode or
 // String.fromCodePoint call as:
-//   - dynamic=true: obfuscated/array-decoder usage (`.apply`/`.call`, callback
-//     passing, non-base64 spread, arithmetic/XOR cipher, `.map`/`.reduce`).
-//   - deferredPercentHex=true: matched only the narrow local RFC 5987
+//   - charCodeDynamic: obfuscated/array-decoder usage (`.apply`/`.call`,
+//     callback passing, non-base64 spread, arithmetic/XOR cipher, `.map`/`.reduce`).
+//   - charCodeDeferredPkg: matched only the narrow local RFC 5987
 //     percent-escape hex-byte helper pattern; callers still promote this to
 //     DYNAMIC_REFLECTION|OBFUSCATION if the file or package holds dynamic
 //     require, eval/exec, percent-obfuscated literals, or sensitive caps.
-//
-// Plain scalar parser calls like `String.fromCharCode(code)` in UTF-8, glob, or
-// HTTP header decoders return (false, false).
-func (s *fileScan) classifyDynamicCharCodeUse(idx int) (dynamic bool, deferredPercentHex bool) {
+//   - charCodeDeferredFileBase64: matched the narrow byte-spread-to-btoa
+//     encoder pattern; callers still promote this to
+//     DYNAMIC_REFLECTION|OBFUSCATION if the same file holds eval/exec,
+//     dynamic require, reflection, or shadows/reassigns btoa.
+//   - charCodeDeferredFileUTF16: matched the narrow UTF-16 surrogate-pair
+//     polyfill pattern; callers still promote this to
+//     DYNAMIC_REFLECTION|OBFUSCATION if the same file holds eval/exec,
+//     dynamic require, or reflection.
+//   - charCodePlain: plain scalar parser calls like `String.fromCharCode(code)`
+//     in UTF-8, glob, or HTTP header decoders.
+func (s *fileScan) classifyDynamicCharCodeUse(idx int) charCodeClass {
 	tokens := s.tokens
 	// Case 1: `.apply(` or `.call(` chained onto `fromCharCode`.
 	if idx+3 < len(tokens) && tokens[idx+1].Value == "." &&
 		(tokens[idx+2].Value == "apply" || tokens[idx+2].Value == "call") &&
 		tokens[idx+3].Value == "(" {
-		return true, false
+		return charCodeDynamic
 	}
 	// Case 2: passed as callback value without immediate `(` (e.g. `.map(String.fromCharCode)`).
 	if idx+1 < len(tokens) && (tokens[idx+1].Value == ")" || tokens[idx+1].Value == ",") {
 		if idx >= 2 && tokens[idx-1].Value == "." && tokens[idx-2].Value == "String" {
-			return true, false
+			return charCodeDynamic
 		}
 	}
+	cls := charCodePlain
 	// Case 3: called with spread, arithmetic/XOR cipher expression, or inside `.map(...)`.
 	if idx+1 < len(tokens) && tokens[idx+1].Value == "(" {
 		args, closeParen := s.splitCallArgs(idx + 1)
@@ -424,23 +442,27 @@ func (s *fileScan) classifyDynamicCharCodeUse(idx int) (dynamic bool, deferredPe
 				// Spread argument: `String.fromCharCode(...bytes)`
 				if arg.tokens[0].Value == "..." {
 					if len(args) == 1 && s.isBenignBase64ByteSpread(idx, closeParen, arg.tokens) {
+						cls = charCodeDeferredFileBase64
 						continue
 					}
-					return true, false
+					return charCodeDynamic
 				}
 				// Arithmetic or bitwise cipher expression: `c ^ k`, `n - 1`, `b + 3`
 				if len(arg.tokens) >= 3 {
 					if s.isUTF16SurrogateCharCodeArg(idx, arg.tokens) {
+						if cls == charCodePlain {
+							cls = charCodeDeferredFileUTF16
+						}
 						continue
 					}
 					if s.isSafePercentEscapeHexCharCodeArg(idx, arg.tokens) {
-						deferredPercentHex = true
+						cls = charCodeDeferredPkg
 						continue
 					}
 					s.spend(len(arg.tokens))
 					for _, t := range arg.tokens {
 						if t.Kind == lexer.TokenPunct && (t.Value == "^" || t.Value == "-" || t.Value == "+" || t.Value == "|" || t.Value == "&" || t.Value == ">>" || t.Value == "<<" || t.Value == ">>>") {
-							return true, false
+							return charCodeDynamic
 						}
 					}
 				}
@@ -454,7 +476,7 @@ func (s *fileScan) classifyDynamicCharCodeUse(idx int) (dynamic bool, deferredPe
 				if tokens[j].Kind == lexer.TokenIdent && (tokens[j].Value == "map" || tokens[j].Value == "reduce") &&
 					j > 0 && tokens[j-1].Value == "." &&
 					j+1 < len(tokens) && tokens[j+1].Value == "(" {
-					return true, false
+					return charCodeDynamic
 				}
 				if tokens[j].Value == ";" || tokens[j].Value == "}" {
 					break
@@ -462,7 +484,104 @@ func (s *fileScan) classifyDynamicCharCodeUse(idx int) (dynamic bool, deferredPe
 			}
 		}
 	}
-	return false, deferredPercentHex
+	return cls
+}
+
+// isBareEvalAlias reports whether the `eval` token at idx is aliased or
+// bound as a value (`const fn = eval`, `fn = (0, eval)`, `eval.call(...)`,
+// `eval.apply(...)`, `eval.bind(...)`).
+func isBareEvalAlias(tokens []lexer.Token, idx int) bool {
+	if idx < 0 || idx >= len(tokens) || isMemberPropName(tokens, idx) {
+		return false
+	}
+	// eval.call(...) / eval.apply(...) / eval.bind(...)
+	if idx+2 < len(tokens) && tokens[idx+1].Value == "." &&
+		(tokens[idx+2].Value == "call" || tokens[idx+2].Value == "apply" || tokens[idx+2].Value == "bind") {
+		return true
+	}
+	if idx+1 < len(tokens) && (tokens[idx+1].Value == "." || tokens[idx+1].Value == "?." || tokens[idx+1].Value == ":") {
+		return false
+	}
+	if idx > 0 && tokens[idx-1].Kind == lexer.TokenPunct && tokens[idx-1].Value == "=" {
+		return true
+	}
+	if idx >= 4 && tokens[idx-1].Value == "," && idx+1 < len(tokens) && tokens[idx+1].Value == ")" &&
+		tokens[idx-3].Value == "(" && tokens[idx-4].Value == "=" {
+		return true
+	}
+	return false
+}
+
+// isIdentShadowedOrAssigned reports whether the identifier at idx is declared,
+// destructured, imported, bound as a function parameter, or assigned/overwritten
+// (including property assignment like `globalThis.btoa = ...`).
+func isIdentShadowedOrAssigned(tokens []lexer.Token, idx int) bool {
+	if idx < 0 || idx >= len(tokens) {
+		return false
+	}
+	// Direct or property assignment: `btoa = ...`, `globalThis.btoa = ...`, `(btoa = ...)`
+	if idx+1 < len(tokens) && tokens[idx+1].Kind == lexer.TokenPunct && tokens[idx+1].Value == "=" {
+		return true
+	}
+	if isMemberPropName(tokens, idx) {
+		return false
+	}
+	// Declaration or import alias: `const/let/var/function/class/import btoa`, `as btoa`
+	if idx > 0 {
+		prev := tokens[idx-1]
+		if prev.Kind == lexer.TokenKeyword {
+			switch prev.Value {
+			case "const", "let", "var", "function", "class", "import":
+				return true
+			}
+		}
+		if prev.Kind == lexer.TokenIdent && prev.Value == "as" {
+			return true
+		}
+	}
+	// Single-parameter arrow function: `btoa => ...`
+	if idx+1 < len(tokens) && tokens[idx+1].Value == "=>" {
+		return true
+	}
+	// Parameter list `(btoa)` / `(a, btoa)` followed by `=>` or `{`.
+	if idx > 0 && (tokens[idx-1].Value == "(" || tokens[idx-1].Value == ",") &&
+		idx+1 < len(tokens) && (tokens[idx+1].Value == ")" || tokens[idx+1].Value == ",") {
+		limit := idx + 32
+		if limit > len(tokens) {
+			limit = len(tokens)
+		}
+		for j := idx + 1; j < limit; j++ {
+			v := tokens[j].Value
+			if v == ";" || v == "{" || v == "}" || v == "(" {
+				break
+			}
+			if v == ")" {
+				if j+1 < len(tokens) && (tokens[j+1].Value == "=>" || tokens[j+1].Value == "{") {
+					return true
+				}
+				break
+			}
+		}
+	}
+	// Destructuring declaration: `const { btoa } = ...`, `const { f: btoa } = ...`, `const [btoa] = ...`
+	if idx > 0 && (tokens[idx-1].Value == "{" || tokens[idx-1].Value == "[" || tokens[idx-1].Value == "," || tokens[idx-1].Value == ":") &&
+		(idx+1 >= len(tokens) || tokens[idx+1].Value != ":") {
+		start := idx - 16
+		if start < 0 {
+			start = 0
+		}
+		for j := idx - 1; j >= start; j-- {
+			v := tokens[j].Value
+			if v == ";" || v == "}" || v == "]" {
+				break
+			}
+			if (v == "{" || v == "[") && j > 0 && tokens[j-1].Kind == lexer.TokenKeyword &&
+				(tokens[j-1].Value == "const" || tokens[j-1].Value == "let" || tokens[j-1].Value == "var") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isBenignBase64ByteSpread reports whether a single-argument spread call to
