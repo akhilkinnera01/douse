@@ -19,6 +19,11 @@ func TestWarmCacheCLIFlagsValidationAndClearMalwareInvalidatesOSVCache(t *testin
 	}
 	out.Reset()
 	errBuf.Reset()
+	if err := run([]string{"run", "--osv-cache-ttl", "25h", "--", "echo", "hi"}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--osv-cache-ttl") {
+		t.Fatalf("expected --osv-cache-ttl upper-bound error, got %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
 	if err := run([]string{"run", "--packument-disk-ttl", "-1s", "--", "echo", "hi"}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--packument-disk-ttl") {
 		t.Fatalf("expected --packument-disk-ttl validation error, got %v", err)
 	}
@@ -26,6 +31,11 @@ func TestWarmCacheCLIFlagsValidationAndClearMalwareInvalidatesOSVCache(t *testin
 	errBuf.Reset()
 	if err := run([]string{"start", "--osv-cache-ttl", "-5s"}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--osv-cache-ttl") {
 		t.Fatalf("expected start --osv-cache-ttl validation error, got %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"start", "--osv-cache-ttl", "25h"}, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--osv-cache-ttl") {
+		t.Fatalf("expected start --osv-cache-ttl upper-bound error, got %v", err)
 	}
 	out.Reset()
 	errBuf.Reset()
@@ -56,10 +66,12 @@ func TestWarmCacheCLIFlagsValidationAndClearMalwareInvalidatesOSVCache(t *testin
 	if err := st.MergeOSVCache(osv.DefaultBaseURL, map[string]osv.CachedEntry{
 		"bad-pkg@1.2.3": {
 			Advisories: osv.Advisories{Malware: []string{"MAL-2026-0001"}},
+			FetchedAt:  now,
 			ExpiresAt:  now.Add(10 * time.Minute),
 		},
 		"other-pkg@1.0.0": {
 			Advisories: osv.Advisories{},
+			FetchedAt:  now,
 			ExpiresAt:  now.Add(10 * time.Minute),
 		},
 	}, nil, 4096, now); err != nil {

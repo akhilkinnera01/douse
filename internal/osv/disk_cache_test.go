@@ -26,7 +26,7 @@ func (m *memDiskCache) LoadOSVCache(endpoint string) (map[string]CachedEntry, er
 	src := m.data[endpoint]
 	out := make(map[string]CachedEntry, len(src))
 	for k, v := range src {
-		out[k] = CachedEntry{Advisories: v.Advisories.clone(), ExpiresAt: v.ExpiresAt}
+		out[k] = CachedEntry{Advisories: v.Advisories.clone(), FetchedAt: v.FetchedAt, ExpiresAt: v.ExpiresAt}
 	}
 	return out, nil
 }
@@ -49,7 +49,7 @@ func (m *memDiskCache) MergeOSVCache(endpoint string, updates map[string]CachedE
 	}
 	for k, v := range updates {
 		if now.Before(v.ExpiresAt) {
-			dst[k] = CachedEntry{Advisories: v.Advisories.clone(), ExpiresAt: v.ExpiresAt}
+			dst[k] = CachedEntry{Advisories: v.Advisories.clone(), FetchedAt: v.FetchedAt, ExpiresAt: v.ExpiresAt}
 		}
 	}
 	return nil
@@ -155,7 +155,7 @@ func TestDiskCacheWarmHitFreshAndInvalidate(t *testing.T) {
 	}
 }
 
-func TestDiskCacheClampsFutureTTLAndSanitizesIDs(t *testing.T) {
+func TestDiskCacheRejectsTamperedTimestampsAndSanitizesIDs(t *testing.T) {
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -166,15 +166,39 @@ func TestDiskCacheClampsFutureTTLAndSanitizesIDs(t *testing.T) {
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	disk := newMemDiskCache()
 	disk.data[srv.URL] = map[string]CachedEntry{
-		"tampered@1.0.0": {
+		// Valid timestamps with malformed IDs: served from disk, IDs sanitized.
+		"sanitized@1.0.0": {
 			Advisories: Advisories{
 				Malware:        []string{"MAL-2026-1", "bad\nid", "MAL-2026-1"},
 				Vulns:          []string{"CVE-2026-1", "bad space"},
 				MalwareOmitted: -5,
 				VulnsOmitted:   -3,
 			},
-			// Far-future expiration (year 2099) must be clamped to now + CacheTTL.
-			ExpiresAt: now.Add(365 * 24 * time.Hour),
+			FetchedAt: now.Add(-1 * time.Minute),
+			ExpiresAt: now.Add(4 * time.Minute),
+		},
+		// Far-future expiration (year 2099): MUST be rejected and purged, NEVER clamped.
+		"far-future@1.0.0": {
+			Advisories: Advisories{},
+			FetchedAt:  now.Add(-1 * time.Minute),
+			ExpiresAt:  now.Add(365 * 24 * time.Hour),
+		},
+		// Future-dated FetchedAt: MUST be rejected and purged.
+		"future-fetch@1.0.0": {
+			Advisories: Advisories{},
+			FetchedAt:  now.Add(2 * time.Minute),
+			ExpiresAt:  now.Add(4 * time.Minute),
+		},
+		// Missing FetchedAt (zero time): MUST be rejected and purged.
+		"missing-fetch@1.0.0": {
+			Advisories: Advisories{},
+			ExpiresAt:  now.Add(4 * time.Minute),
+		},
+		// Expiration exceeding FetchedAt + CacheTTL: MUST be rejected and purged.
+		"over-ttl@1.0.0": {
+			Advisories: Advisories{},
+			FetchedAt:  now.Add(-2 * time.Minute),
+			ExpiresAt:  now.Add(4 * time.Minute), // 6m > 5m CacheTTL
 		},
 	}
 
@@ -182,7 +206,8 @@ func TestDiskCacheClampsFutureTTLAndSanitizesIDs(t *testing.T) {
 	c := NewClient(Options{BaseURL: srv.URL, CacheTTL: 5 * time.Minute, DiskCache: disk})
 	c.now = func() time.Time { return cur }
 
-	adv, fromCache, err := c.LookupCached(context.Background(), "tampered", "1.0.0")
+	// 1. Valid entry hits disk cache and sanitizes IDs.
+	adv, fromCache, err := c.LookupCached(context.Background(), "sanitized", "1.0.0")
 	if err != nil || !fromCache {
 		t.Fatalf("expected sanitized disk hit, got fromCache=%v err=%v", fromCache, err)
 	}
@@ -193,10 +218,67 @@ func TestDiskCacheClampsFutureTTLAndSanitizesIDs(t *testing.T) {
 		t.Fatalf("malformed vuln IDs not sanitized cleanly: %+v", adv)
 	}
 
-	// Advancing past 5m CacheTTL must expire the clamped entry and hit HTTP.
-	cur = now.Add(6 * time.Minute)
-	_, fromCacheAfter, err := c.LookupCached(context.Background(), "tampered", "1.0.0")
-	if err != nil || fromCacheAfter || hits.Load() != 1 {
-		t.Fatalf("future-dated disk entry was not clamped to CacheTTL: fromCache=%v hits=%d err=%v", fromCacheAfter, hits.Load(), err)
+	// 2. Flush purges every tampered entry from disk before any lookup for them.
+	if err := c.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	loadedAfterFlush, err := disk.LoadOSVCache(srv.URL)
+	if err != nil {
+		t.Fatalf("LoadOSVCache: %v", err)
+	}
+	for _, bad := range []string{"far-future@1.0.0", "future-fetch@1.0.0", "missing-fetch@1.0.0", "over-ttl@1.0.0"} {
+		if _, exists := loadedAfterFlush[bad]; exists {
+			t.Fatalf("tampered entry %s must be purged from disk on Flush", bad)
+		}
+	}
+
+	// 3. Even before Flush on a fresh client, tampered entries MUST miss disk
+	//    cache immediately and query live HTTP (never clamped to CacheTTL).
+	disk2 := newMemDiskCache()
+	disk2.data[srv.URL] = map[string]CachedEntry{
+		"far-future@1.0.0": {
+			Advisories: Advisories{},
+			FetchedAt:  now.Add(-1 * time.Minute),
+			ExpiresAt:  now.Add(365 * 24 * time.Hour),
+		},
+		"future-fetch@1.0.0": {
+			Advisories: Advisories{},
+			FetchedAt:  now.Add(2 * time.Minute),
+			ExpiresAt:  now.Add(4 * time.Minute),
+		},
+		"missing-fetch@1.0.0": {
+			Advisories: Advisories{},
+			ExpiresAt:  now.Add(4 * time.Minute),
+		},
+	}
+	c2 := NewClient(Options{BaseURL: srv.URL, CacheTTL: 5 * time.Minute, DiskCache: disk2})
+	c2.now = func() time.Time { return cur }
+
+	for _, pkg := range []string{"far-future", "future-fetch", "missing-fetch"} {
+		_, fromDisk, err := c2.LookupCached(context.Background(), pkg, "1.0.0")
+		if err != nil || fromDisk {
+			t.Fatalf("tampered %s@1.0.0 must miss disk cache and hit HTTP: fromCache=%v err=%v", pkg, fromDisk, err)
+		}
+	}
+	if hits.Load() != 3 {
+		t.Fatalf("expected 3 live HTTP queries for 3 tampered entries, got %d", hits.Load())
+	}
+
+	// 4. Advancing past sanitized@1.0.0's true ExpiresAt expires it and hits HTTP.
+	cur = now.Add(5 * time.Minute)
+	_, fromCacheAfter, err := c.LookupCached(context.Background(), "sanitized", "1.0.0")
+	if err != nil || fromCacheAfter || hits.Load() != 4 {
+		t.Fatalf("expired valid disk entry must query live HTTP: fromCache=%v hits=%d err=%v", fromCacheAfter, hits.Load(), err)
+	}
+}
+
+func TestOptionsMaxConcurrentSinglesConfiguresLimit(t *testing.T) {
+	cDefault := NewClient(Options{})
+	if cDefault.maxSingles != maxConcurrentSingles {
+		t.Fatalf("default maxSingles = %d, want %d", cDefault.maxSingles, maxConcurrentSingles)
+	}
+	cCustom := NewClient(Options{MaxConcurrentSingles: 4})
+	if cCustom.maxSingles != 4 {
+		t.Fatalf("custom maxSingles = %d, want 4", cCustom.maxSingles)
 	}
 }

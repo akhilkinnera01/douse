@@ -185,12 +185,11 @@ func TestRunCoverageReportsVerdictsOnRecordForNPMFulfilledArtifacts(t *testing.T
 	}
 	expectNPMFulfilled(t, "blocklisted (--fail-on-quarantine=false)", cov, verdictCoverage{fulfilled: 1, refused: 1}, "blocklist")
 
-	// OSV flags the version after the previous run's cache window (simulated
-	// with --osv-cache-ttl 0). A request through Douse refuses it and records
+	// OSV flags the version. A request through Douse refuses it and records
 	// the advisory; npm's copy of the same bytes is then refused on record,
 	// exits 1, and the text summary says so.
 	osvMalware.Store(true)
-	_, _, err = runChild(t, "fetch_and_install", "json", "--osv-cache-ttl", "0")
+	_, _, err = runChild(t, "fetch_and_install", "json")
 	var ec exitCodeError
 	if !errors.As(err, &ec) || ec.code != 1 {
 		t.Fatalf("expected the flagged version to be refused, got %v", err)
@@ -401,9 +400,8 @@ func TestRunCoverageRealNPMExistingTreeVerdicts(t *testing.T) {
 	}
 	expectNPMFulfilled(t, "existing tree, strict profile", cov, verdictCoverage{fulfilled: 1, stale: 1}, "another policy")
 
-	// OSV flags cov-tree after the previous run's cache window. Pass
-	// --osv-cache-ttl 0 so this run queries OSV live rather than reusing the
-	// clean answer persisted milliseconds earlier in the same test.
+	// OSV flags cov-tree. A fresh checkout with an empty npm cache asks
+	// Douse, which refuses the version and records the advisory.
 	osvFlagged.Store(true)
 	checkout := t.TempDir()
 	if err := os.WriteFile(filepath.Join(checkout, "package.json"), []byte(pkgJSON), 0o600); err != nil {
@@ -412,7 +410,7 @@ func TestRunCoverageRealNPMExistingTreeVerdicts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(checkout, "package-lock.json"), lockBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runDouseNPM(t, checkout, []string{"--osv-cache-ttl", "0"}, "ci"); err == nil {
+	if _, err := runDouseNPM(t, checkout, nil, "ci"); err == nil {
 		t.Fatal("a fresh install of a version OSV flags must fail")
 	}
 

@@ -56,11 +56,12 @@ const (
 
 // Options configures an OSV Client.
 type Options struct {
-	BaseURL    string
-	Timeout    time.Duration
-	CacheTTL   time.Duration
-	HTTPClient *http.Client
-	DiskCache  DiskCache
+	BaseURL              string
+	Timeout              time.Duration
+	CacheTTL             time.Duration
+	HTTPClient           *http.Client
+	DiskCache            DiskCache
+	MaxConcurrentSingles int
 }
 
 // Advisories lists what OSV knows about one npm package version, split by
@@ -183,6 +184,11 @@ func NewClient(opts Options) *Client {
 	// A batch waits at most a quarter of the request timeout for company.
 	batchWindow := max(min(microBatchWindow, timeout/4), time.Millisecond)
 
+	maxSingles := int64(maxConcurrentSingles)
+	if opts.MaxConcurrentSingles > 0 {
+		maxSingles = int64(opts.MaxConcurrentSingles)
+	}
+
 	return &Client{
 		baseURL:     baseURL,
 		timeout:     timeout,
@@ -191,7 +197,7 @@ func NewClient(opts Options) *Client {
 		now:         time.Now,
 		cache:       make(map[string]cacheEntry),
 		diskCache:   opts.DiskCache,
-		maxSingles:  maxConcurrentSingles,
+		maxSingles:  maxSingles,
 		batchWindow: batchWindow,
 		inflight:    make(map[string]*inflightLookup),
 	}
@@ -486,6 +492,7 @@ func (c *Client) putCached(key string, adv Advisories) {
 		}
 		c.dirty[key] = CachedEntry{
 			Advisories: cloned,
+			FetchedAt:  now,
 			ExpiresAt:  exp,
 		}
 		delete(c.deleted, key)

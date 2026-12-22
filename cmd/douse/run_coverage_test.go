@@ -424,11 +424,10 @@ func TestRunCoverageTruthfulnessAndStateChanges(t *testing.T) {
 	})
 
 	// 6. OSV advisory state change against warm CAS:
-	//    When OSV later flags clean-cov@1.0.0 as MAL-2026-9999 after the cache
-	//    TTL expires (simulated with --osv-cache-ttl 0), warm CAS MUST
+	//    When OSV later flags clean-cov@1.0.0 as MAL-2026-9999, warm CAS MUST
 	//    quarantine it immediately instead of reusing the prior allow verdict.
 	osvMalware.Store(true)
-	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "", "--osv-cache-ttl", "0")
+	rec, err = runChild(t, t.TempDir(), "fetch_and_install", "clean-cov", "1.0.0", cleanSRI, "")
 	var ec exitCodeError
 	if !errors.As(err, &ec) || ec.code != 1 {
 		t.Fatalf("expected exit code 1 when OSV flags warm CAS artifact, got err=%v summary=%+v", err, rec.Summary)
@@ -585,7 +584,7 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(seedDir, "package.json"), []byte(pkgJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runDouseNPMWithFlags := func(t *testing.T, workDir, npmCache, casDir string, extraFlags []string, npmArgs ...string) (parsedRunSummaryLog, error) {
+	runDouseNPM := func(t *testing.T, workDir, npmCache, casDir string, npmArgs ...string) (parsedRunSummaryLog, error) {
 		t.Helper()
 		t.Chdir(workDir)
 		t.Setenv("npm_config_cache", npmCache)
@@ -595,17 +594,12 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 			"--osv=true",
 			"--osv-url", osvSrv.URL,
 			"--log-format", "json",
+			"--", npm,
 		}
-		args = append(args, extraFlags...)
-		args = append(args, "--", npm)
 		args = append(args, npmArgs...)
 		var out, errBuf bytes.Buffer
 		err := run(args, &out, &errBuf)
 		return parseRunSummaryJSONLog(t, errBuf.String()), err
-	}
-	runDouseNPM := func(t *testing.T, workDir, npmCache, casDir string, npmArgs ...string) (parsedRunSummaryLog, error) {
-		t.Helper()
-		return runDouseNPMWithFlags(t, workDir, npmCache, casDir, nil, npmArgs...)
 	}
 
 	seedRec, err := runDouseNPM(t, seedDir, warmNPMCache, warmCASDir, "install")
@@ -729,8 +723,6 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 
 	// OSV advisory flip: blocks the package whether or not npm cached it
 	// before, since npm cannot take it from its own cache under douse run.
-	// Pass --osv-cache-ttl 0 to simulate querying OSV after the prior run's
-	// cache window expired.
 	osvFlagged.Store(true)
 	for _, mode := range []struct {
 		name     string
@@ -739,7 +731,7 @@ func TestRunCoverageRealNPMCacheMatrix(t *testing.T) {
 		{"cold_npm_warm_cas", t.TempDir()},
 		{"warm_npm_warm_cas", warmNPMCache},
 	} {
-		rec, err = runDouseNPMWithFlags(t, newCheckout(t, canonicalLock), mode.npmCache, warmCASDir, []string{"--osv-cache-ttl", "0"}, "ci")
+		rec, err = runDouseNPM(t, newCheckout(t, canonicalLock), mode.npmCache, warmCASDir, "ci")
 		if err == nil {
 			t.Fatalf("%s: expected OSV malware advisory to block npm ci, got coverage=%+v", mode.name, rec.Coverage)
 		}

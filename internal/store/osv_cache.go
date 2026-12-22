@@ -17,10 +17,27 @@ import (
 )
 
 const (
-	osvCacheDirName       = "osv-cache"
-	osvCacheSchemaVersion = 1
-	maxOSVCacheFileBytes  = 8 << 20 // 8 MiB safety cap on read
+	osvCacheDirName         = "osv-cache"
+	osvCacheSchemaVersion   = 2
+	maxOSVCacheFileBytes    = 8 << 20 // 8 MiB safety cap on read
+	maxPersistedOSVCacheTTL = 24 * time.Hour
 )
+
+func validPersistedOSVEntry(e osv.CachedEntry, now time.Time) bool {
+	if e.FetchedAt.IsZero() || e.ExpiresAt.IsZero() {
+		return false
+	}
+	if e.FetchedAt.After(now) {
+		return false
+	}
+	if !e.ExpiresAt.After(e.FetchedAt) || !now.Before(e.ExpiresAt) {
+		return false
+	}
+	if e.ExpiresAt.Sub(e.FetchedAt) > maxPersistedOSVCacheTTL {
+		return false
+	}
+	return true
+}
 
 type osvCacheFile struct {
 	SchemaVersion int                        `json:"schema_version"`
@@ -123,7 +140,7 @@ func (s *Store) MergeOSVCache(endpoint string, updates map[string]osv.CachedEntr
 	existing, _ := readOSVCacheFile(path, norm)
 	merged := make(map[string]osv.CachedEntry, len(existing)+len(updates))
 	for k, e := range existing {
-		if now.Before(e.ExpiresAt) {
+		if validPersistedOSVEntry(e, now) {
 			merged[k] = e
 		}
 	}
@@ -131,7 +148,7 @@ func (s *Store) MergeOSVCache(endpoint string, updates map[string]osv.CachedEntr
 		delete(merged, k)
 	}
 	for k, e := range updates {
-		if now.Before(e.ExpiresAt) {
+		if validPersistedOSVEntry(e, now) {
 			merged[k] = e
 		}
 	}

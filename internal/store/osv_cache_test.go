@@ -26,15 +26,32 @@ func TestOSVCacheRoundTripScopingAndEviction(t *testing.T) {
 	updates := map[string]osv.CachedEntry{
 		"lodash@4.17.21": {
 			Advisories: osv.Advisories{Vulns: []string{"CVE-2026-0001"}},
+			FetchedAt:  now,
 			ExpiresAt:  now.Add(10 * time.Minute),
 		},
 		"expired@1.0.0": {
 			Advisories: osv.Advisories{},
+			FetchedAt:  now.Add(-10 * time.Minute),
 			ExpiresAt:  now.Add(-1 * time.Second),
 		},
 		"clean@2.0.0": {
 			Advisories: osv.Advisories{},
+			FetchedAt:  now,
 			ExpiresAt:  now.Add(5 * time.Minute),
+		},
+		"future-fetch@1.0.0": {
+			Advisories: osv.Advisories{},
+			FetchedAt:  now.Add(1 * time.Minute),
+			ExpiresAt:  now.Add(10 * time.Minute),
+		},
+		"over-24h@1.0.0": {
+			Advisories: osv.Advisories{},
+			FetchedAt:  now,
+			ExpiresAt:  now.Add(48 * time.Hour),
+		},
+		"missing-fetch@1.0.0": {
+			Advisories: osv.Advisories{},
+			ExpiresAt:  now.Add(10 * time.Minute),
 		},
 	}
 
@@ -70,6 +87,7 @@ func TestOSVCacheRoundTripScopingAndEviction(t *testing.T) {
 	more := map[string]osv.CachedEntry{
 		"newest@3.0.0": {
 			Advisories: osv.Advisories{},
+			FetchedAt:  now,
 			ExpiresAt:  now.Add(20 * time.Minute),
 		},
 	}
@@ -108,8 +126,17 @@ func TestOSVCacheRoundTripScopingAndEviction(t *testing.T) {
 		t.Fatal("sibling key newest@3.0.0 must remain after DeleteOSVCacheKey")
 	}
 
-	// Corrupt cache file must degrade safely to an empty cache.
+	// Schema v1 cache files without fetched_at must be ignored.
 	cachePath := stA.osvCachePath(normalizeOSVEndpoint("https://api.osv.dev"))
+	if err := os.WriteFile(cachePath, []byte(`{"schema_version":1,"endpoint":"https://api.osv.dev","entries":{"legacy@1.0.0":{"advisories":{},"expires_at":"2099-01-01T00:00:00Z"}}}`), filePerm); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = stB.LoadOSVCache("https://api.osv.dev")
+	if err != nil || len(loaded) != 0 {
+		t.Fatalf("schema v1 cache file returned (%+v, %v), want empty nil", loaded, err)
+	}
+
+	// Corrupt cache file must degrade safely to an empty cache.
 	if err := os.WriteFile(cachePath, []byte("{corrupt-json"), filePerm); err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +164,7 @@ func TestOSVCacheConcurrentMergesPreserveDisjointUpdates(t *testing.T) {
 			err := st.MergeOSVCache("https://api.osv.dev", map[string]osv.CachedEntry{
 				key: {
 					Advisories: osv.Advisories{},
+					FetchedAt:  now,
 					ExpiresAt:  now.Add(10 * time.Minute),
 				},
 			}, nil, 4096, now)

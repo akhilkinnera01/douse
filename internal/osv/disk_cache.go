@@ -10,6 +10,7 @@ import (
 // CachedEntry is a serializable OSV cache record for one npm package version.
 type CachedEntry struct {
 	Advisories Advisories `json:"advisories"`
+	FetchedAt  time.Time  `json:"fetched_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 }
 
@@ -22,9 +23,40 @@ type DiskCache interface {
 	MergeOSVCache(endpoint string, updates map[string]CachedEntry, deletes []string, maxEntries int, now time.Time) error
 }
 
+// validDiskEntry verifies that a persisted OSV record has bounded, non-future
+// fetch and expiration timestamps within maxTTL. Records that fail validation
+// (for example, zero/future FetchedAt or a far-future ExpiresAt written by
+// tampering) are rejected and purged rather than clamped in memory.
+func validDiskEntry(entry CachedEntry, now time.Time, maxTTL time.Duration) bool {
+	if entry.FetchedAt.IsZero() || entry.ExpiresAt.IsZero() {
+		return false
+	}
+	if entry.FetchedAt.After(now) {
+		return false
+	}
+	if !entry.ExpiresAt.After(entry.FetchedAt) {
+		return false
+	}
+	if !now.Before(entry.ExpiresAt) {
+		return false
+	}
+	if maxTTL > 0 {
+		if !now.Before(entry.FetchedAt.Add(maxTTL)) {
+			return false
+		}
+		if entry.ExpiresAt.After(entry.FetchedAt.Add(maxTTL)) {
+			return false
+		}
+		if entry.ExpiresAt.After(now.Add(maxTTL)) {
+			return false
+		}
+	}
+	return true
+}
+
 // ensureDiskLoaded lazily populates the in-memory TTL cache from diskCache
-// once per Client, filtering expired records, clamping loaded expirations to
-// this client's CacheTTL, and sanitizing advisory IDs so corrupt or tampered
+// once per Client, rejecting and scheduling removal of expired, future-dated,
+// or over-TTL records, and sanitizing advisory IDs so corrupt or tampered
 // files cannot inject invalid IDs or extend TTLs past policy bounds.
 func (c *Client) ensureDiskLoaded() {
 	if c == nil || c.diskCache == nil {
@@ -36,16 +68,21 @@ func (c *Client) ensureDiskLoaded() {
 			return
 		}
 		now := c.now()
-		maxExp := now.Add(c.cacheTTL)
 
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		for k, entry := range loaded {
+			if !validDiskEntry(entry, now, c.cacheTTL) {
+				if _, exists := c.cache[k]; !exists {
+					if c.deleted == nil {
+						c.deleted = make(map[string]struct{})
+					}
+					c.deleted[k] = struct{}{}
+				}
+				continue
+			}
 			if len(c.cache) >= maxCacheEntries {
 				break
-			}
-			if !now.Before(entry.ExpiresAt) {
-				continue
 			}
 			if _, exists := c.cache[k]; exists {
 				continue
@@ -53,13 +90,9 @@ func (c *Client) ensureDiskLoaded() {
 			if _, del := c.deleted[k]; del {
 				continue
 			}
-			exp := entry.ExpiresAt
-			if exp.After(maxExp) {
-				exp = maxExp
-			}
 			c.cache[k] = cacheEntry{
 				adv:       sanitizeCachedAdvisories(entry.Advisories),
-				expiresAt: exp,
+				expiresAt: entry.ExpiresAt,
 			}
 		}
 	})

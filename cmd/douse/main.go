@@ -50,7 +50,11 @@ var runSlowCheckAfter = 3 * time.Second
 // defaultPackumentDiskTTL is the freshness window during which `douse run` and
 // `douse start` serve anonymous canonical public disk-cached packuments without
 // sending conditional If-None-Match requests upstream.
-const defaultPackumentDiskTTL = 30 * time.Second
+const (
+	defaultPackumentDiskTTL    = 30 * time.Second
+	maxOSVCacheTTL             = 24 * time.Hour
+	runOSVMaxConcurrentSingles = 4
+)
 
 // runTestHTTPClient optionally overrides the upstream HTTP client inside
 // `douse run` for deterministic in-process Go tests. Always nil in production.
@@ -169,8 +173,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `douse: capability-delta security proxy for npm
 
 Usage:
-  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-cache-ttl 10m] [--osv-fail-mode open|closed] [--packument-disk-ttl 30s] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--approvals-ref origin/main] [--approvals douse-approvals.json] [--log-format text|json]
-  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--require-full-coverage=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-cache-ttl 10m] [--osv-fail-mode open|closed] [--packument-disk-ttl 30s] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] [--approvals-ref origin/main] [--approvals douse-approvals.json] -- <cmd> [args...]
+  douse start [--addr 127.0.0.1:4873] [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-cache-ttl 0] [--osv-fail-mode open|closed] [--packument-disk-ttl 30s] [--fail-mode closed|open] [--require-publish-timestamps=true] [--max-cache-mb 1024] [--max-audit-mb 10] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-concurrent-fetches 32] [--max-inflight-mb 320] [--max-memory-mb 512] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--allow-private-upstream=false] [--allowed-tarball-hosts ""] [--trust-proxy-headers=false] [--approvals-ref origin/main] [--approvals douse-approvals.json] [--log-format text|json]
+  douse run [--upstream https://registry.npmjs.org] [--data-dir ~/.douse] [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--allow-young-platform-binary=false] [--fail-on-quarantine=true] [--require-full-coverage=false] [--osv=true] [--osv-url https://api.osv.dev] [--osv-cache-ttl 0] [--osv-fail-mode open|closed] [--packument-disk-ttl 30s] [--fail-mode closed|open] [--require-publish-timestamps=true] [--audit-webhook https://...] [--audit-webhook-secret-env DOUSE_AUDIT_WEBHOOK_SECRET] [--audit-webhook-token-env DOUSE_AUDIT_WEBHOOK_TOKEN] [--audit-webhook-allow-private=false] [--max-memory-mb 384] [--max-packument-mb 64] [--max-tarball-mb 48] [--max-uncompressed-mb 256] [--max-files 12000] [--max-file-mb 16] [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--ignore-scripts=true] [--approvals-ref origin/main] [--approvals douse-approvals.json] -- <cmd> [args...]
   douse inspect <tarball.tgz> [--max-file-tokens 4000000] [--max-archive-tokens 32000000] [--json|--sarif]
   douse diff <prev.tgz> <new.tgz> [--profile balanced|strict|audit-only] [--audit-only] [--policy policy.json] [--flow-diff off|shadow|warn|enforce] [--json|--sarif]
   douse lockdiff (<base-lockfile> <head-lockfile> | --base <git-ref> [--head <git-ref>] [--lockfile npm-shrinkwrap.json|package-lock.json|pnpm-lock.yaml]) [--offline] [--profile balanced|strict|audit-only] [--audit-only] [--compare-profile strict] [--policy policy.json [--policy-ref <git-ref>] [--policy-sha256 <hex>]] [--flow-diff off|shadow|warn|enforce] [--registry https://registry.npmjs.org] [--osv=true] [--osv-url https://api.osv.dev] [--osv-fail-mode open|closed] [--osv-include-private=false] [--concurrency 8] [--max-inflight-mb 256] [--max-memory-mb 384] [--approvals-ref <git-ref>] [--approvals douse-approvals.json] [--json|--sarif|--markdown]
@@ -207,7 +211,7 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
-	osvCacheTTL := fs.Duration("osv-cache-ttl", osv.DefaultCacheTTL, "persistent OSV advisory cache TTL under --data-dir (0 disables disk OSV cache)")
+	osvCacheTTL := fs.Duration("osv-cache-ttl", 0, "opt-in persistent OSV advisory cache TTL under --data-dir, max 24h (default 0 disables disk OSV cache so every process queries OSV live)")
 	packumentDiskTTL := fs.Duration("packument-disk-ttl", defaultPackumentDiskTTL, "freshness window for reusing disk-cached public packument metadata without upstream revalidation (0 always revalidates with If-None-Match)")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	_ = fs.Bool("audit-only", false, "downgrade capability-delta quarantines to warnings without altering detection rules (blocklist and OSV malware advisories still quarantine)")
@@ -249,8 +253,8 @@ func runStart(args []string, stdout, stderr io.Writer) error {
 	if err := validateQuotaLimits(*maxCacheMB, *maxAuditMB, *maxInFlightMB); err != nil {
 		return err
 	}
-	if *osvCacheTTL < 0 {
-		return errors.New("--osv-cache-ttl must be >= 0")
+	if *osvCacheTTL < 0 || *osvCacheTTL > maxOSVCacheTTL {
+		return fmt.Errorf("--osv-cache-ttl must be between 0 and %s", maxOSVCacheTTL)
 	}
 	if *packumentDiskTTL < 0 {
 		return errors.New("--packument-disk-ttl must be >= 0")
@@ -386,7 +390,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	dataDir := fs.String("data-dir", defaultDataDir, "CAS data directory")
 	enableOSV := fs.Bool("osv", true, "enable OSV advisory lookups (malware quarantine and CVE context)")
 	osvURL := fs.String("osv-url", osv.DefaultBaseURL, "OSV API base URL")
-	osvCacheTTL := fs.Duration("osv-cache-ttl", osv.DefaultCacheTTL, "persistent OSV advisory cache TTL under --data-dir (0 disables disk OSV cache)")
+	osvCacheTTL := fs.Duration("osv-cache-ttl", 0, "opt-in persistent OSV advisory cache TTL under --data-dir, max 24h (default 0 disables disk OSV cache so every process queries OSV live)")
 	packumentDiskTTL := fs.Duration("packument-disk-ttl", defaultPackumentDiskTTL, "freshness window for reusing disk-cached public packument metadata without upstream revalidation (0 always revalidates with If-None-Match)")
 	profile := fs.String("profile", string(policy.ProfileBalanced), "policy guardrail profile (balanced|strict|audit-only)")
 	_ = fs.Bool("audit-only", false, "downgrade capability-delta quarantines to warnings without altering detection rules (blocklist and OSV malware advisories still quarantine)")
@@ -431,8 +435,8 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	if err := validateQuotaLimits(*maxCacheMB, *maxAuditMB, *maxInFlightMB); err != nil {
 		return operationalExitError(err)
 	}
-	if *osvCacheTTL < 0 {
-		return operationalExitError(errors.New("--osv-cache-ttl must be >= 0"))
+	if *osvCacheTTL < 0 || *osvCacheTTL > maxOSVCacheTTL {
+		return operationalExitError(fmt.Errorf("--osv-cache-ttl must be between 0 and %s", maxOSVCacheTTL))
 	}
 	if *packumentDiskTTL < 0 {
 		return operationalExitError(errors.New("--packument-disk-ttl must be >= 0"))
@@ -555,7 +559,10 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	var osvClient *osv.Client
 	if *enableOSV {
-		osvOpts := osv.Options{BaseURL: validOSVURL}
+		osvOpts := osv.Options{
+			BaseURL:              validOSVURL,
+			MaxConcurrentSingles: runOSVMaxConcurrentSingles,
+		}
 		if *osvCacheTTL > 0 {
 			osvOpts.CacheTTL = *osvCacheTTL
 			osvOpts.DiskCache = st
