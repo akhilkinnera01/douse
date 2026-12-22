@@ -404,12 +404,84 @@ func TestBenignBase64ByteArrayHelper_NoFalsePositiveAndAdversarialStillCaught(t 
   return btoa(binary).replace(/a/g, () => eval(binary));
 }`,
 		},
+		{
+			name: "encoder_next_to_eval_same_file",
+			src: `function encodeBase64(bytes) {
+  let binary = "";
+  const chunk = 32768;
+  for (let offset = 0; offset < bytes.length; offset += chunk) binary += String.fromCodePoint(...bytes.subarray(offset, offset + chunk));
+  return btoa(binary);
+}
+export function run(code) { return eval(code); }`,
+		},
+		{
+			name: "inline_btoa_encoder_next_to_new_Function",
+			src: `export const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+export const run = (src) => new Function(src)();`,
+		},
+		{
+			name: "shadowed_btoa_alias_eval",
+			src: `const btoa = eval;
+export const run = (bytes) => btoa(String.fromCharCode(...bytes));`,
+		},
+		{
+			name: "shadowed_btoa_wrapper_function",
+			src: `function btoa(s) { return eval(s); }
+export const run = (bytes) => btoa(String.fromCharCode(...bytes));`,
+		},
+		{
+			name: "shadowed_btoa_parameter",
+			src:  `export const run = (btoa, bytes) => btoa(String.fromCharCode(...bytes));`,
+		},
+		{
+			name: "globalThis_btoa_reassignment",
+			src: `globalThis.btoa = eval;
+export const run = (bytes) => btoa(String.fromCharCode(...bytes));`,
+		},
 	}
 	for _, tc := range adversarialCases {
 		t.Run("adversarial/"+tc.name, func(t *testing.T) {
 			_, caps, _ := capability.AnalyzeSource("evil.js", []byte(tc.src))
 			if !caps.Has(model.CapDynamicReflection | model.CapObfuscation) {
 				t.Fatalf("adversarial case %q must still emit DYNAMIC_REFLECTION|OBFUSCATION, got %s", tc.name, caps)
+			}
+		})
+	}
+
+	// End-to-end policy regression: adding a base64 encoder sitting next to eval
+	// (or shadowing btoa = eval) in the same file MUST quarantine in balanced and strict.
+	for _, tc := range []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "encoder_next_to_eval",
+			src: `function encodeBase64(bytes) { return btoa(String.fromCharCode(...bytes)); }
+module.exports = (x) => eval(x);`,
+		},
+		{
+			name: "btoa_aliased_to_eval",
+			src: `const btoa = eval;
+module.exports = (bytes) => btoa(String.fromCharCode(...bytes));`,
+		},
+	} {
+		t.Run("policy_quarantine/"+tc.name, func(t *testing.T) {
+			baseFP := capability.BuildFingerprint("demo-pkg", "1.0.0", "sha-base", nil, false, map[string][]byte{
+				"index.js": []byte(`module.exports = () => 1;`),
+			}, nil)
+			evilFP := capability.BuildFingerprint("demo-pkg", "1.0.1", "sha-evil", nil, false, map[string][]byte{
+				"index.js": []byte(tc.src),
+			}, nil)
+			d := capability.ComputeDelta(&baseFP, evilFP)
+			for _, prof := range []policy.Profile{policy.ProfileBalanced, policy.ProfileStrict} {
+				opts, err := policy.OptionsForProfile(prof)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dec := policy.NewEngine(opts).Evaluate(d, evilFP, &baseFP, nil, nil)
+				if dec.Decision != model.DecisionQuarantine {
+					t.Fatalf("profile=%s case=%s: got %s (%s), want QUARANTINE", prof, tc.name, dec.Decision, dec.Reason)
+				}
 			}
 		})
 	}
@@ -465,6 +537,14 @@ func TestUTF16SurrogatePairPolyfill_NoFalsePositiveAndAdversarialStillCaught(t *
 		{
 			name: "surrogate_without_shift_or_div",
 			src:  `function dec(cp) { if (cp <= 0xFFFF) return ""; return String.fromCharCode((cp - 0x10000) + 0xD800); }`,
+		},
+		{
+			name: "surrogate_next_to_eval_same_file",
+			src: `function toUTF16(cp) {
+  if (cp < 0x10000) return String.fromCharCode(cp);
+  return String.fromCharCode(((cp - 0x10000) >> 10) + 0xD800, ((cp - 0x10000) & 0x3FF) + 0xDC00);
+}
+export function run(x) { return eval(x); }`,
 		},
 	}
 	for _, tc := range adversarialCases {

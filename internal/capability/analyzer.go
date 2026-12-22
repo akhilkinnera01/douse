@@ -35,7 +35,7 @@ var fileScratchPool = sync.Pool{
 // AnalyzerVersion is incremented whenever static capability detection rules
 // change so cached fingerprints produced by older analyzer revisions are
 // automatically invalidated and re-analyzed.
-const AnalyzerVersion = 26
+const AnalyzerVersion = 27
 
 const (
 	maxSnippetLen      = 160
@@ -478,7 +478,10 @@ func (s *fileScan) analyze(
 	hasEvalOrExecInFile := hasStaticCodeExec
 	hasDynamicRootSubscript := false
 	hasPercentObfuscatedLit := false
+	hasShadowedBtoa := false
 	var stringDataCandidates []stringDataCandidate
+	var fileBase64Candidates []stringDataCandidate
+	var fileUTF16Candidates []stringDataCandidate
 	charCodeCalls := 0
 	literalCharCodeCalls := 0
 	charCodeFirstLine := 0
@@ -615,10 +618,18 @@ func (s *fileScan) analyze(
 			}
 
 		case "eval":
-			// Bare eval(...) or indirect (0, eval)(...).
+			// Bare eval(...), indirect (0, eval)(...), or value aliasing (`const fn = eval`).
 			if isBareCall(tokens, i) || isIndirectEval(tokens, i) {
 				hasEvalOrExecInFile = true
 				addEvidence(model.CapCodeExec, tok.Line, "invokes eval()")
+			} else if isBareEvalAlias(tokens, i) {
+				hasEvalOrExecInFile = true
+				addEvidence(model.CapCodeExec, tok.Line, "aliases eval() function")
+			}
+
+		case "btoa":
+			if isIdentShadowedOrAssigned(tokens, i) {
+				hasShadowedBtoa = true
 			}
 
 		case "Function":
@@ -662,14 +673,37 @@ func (s *fileScan) analyze(
 			}
 			if s.isCharCodeFlood(i) {
 				addEvidence(model.CapObfuscation, tok.Line, fmt.Sprintf("constructs string via String.%s() numeric sequence", tok.Value))
-			} else if dyn, deferred := s.classifyDynamicCharCodeUse(i); dyn && !s.isProvenStringDataUse(i) {
-				addEvidence(model.CapDynamicReflection|model.CapObfuscation, tok.Line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", tok.Value))
-			} else if dyn || deferred {
-				stringDataCandidates = append(stringDataCandidates, stringDataCandidate{
-					file:   filename,
-					line:   tok.Line,
-					method: tok.Value,
-				})
+			} else {
+				switch s.classifyDynamicCharCodeUse(i) {
+				case charCodeDynamic:
+					if s.isProvenStringDataUse(i) {
+						stringDataCandidates = append(stringDataCandidates, stringDataCandidate{
+							file:   filename,
+							line:   tok.Line,
+							method: tok.Value,
+						})
+					} else {
+						addEvidence(model.CapDynamicReflection|model.CapObfuscation, tok.Line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", tok.Value))
+					}
+				case charCodeDeferredPkg:
+					stringDataCandidates = append(stringDataCandidates, stringDataCandidate{
+						file:   filename,
+						line:   tok.Line,
+						method: tok.Value,
+					})
+				case charCodeDeferredFileBase64:
+					fileBase64Candidates = append(fileBase64Candidates, stringDataCandidate{
+						file:   filename,
+						line:   tok.Line,
+						method: tok.Value,
+					})
+				case charCodeDeferredFileUTF16:
+					fileUTF16Candidates = append(fileUTF16Candidates, stringDataCandidate{
+						file:   filename,
+						line:   tok.Line,
+						method: tok.Value,
+					})
+				}
 			}
 
 		case "atob", "Buffer":
@@ -751,6 +785,19 @@ func (s *fileScan) analyze(
 			}
 		} else {
 			deferredStringData = stringDataCandidates
+		}
+	}
+	const unsafeFileCharCodeCaps = model.CapCodeExec | model.CapDynamicReflection | model.CapDownloadExec
+	fileHasExecOrReflection := hasDynamicRequire || hasEvalOrExecInFile || hasDynamicRootSubscript ||
+		hasPercentObfuscatedLit || caps.HasAny(unsafeFileCharCodeCaps)
+	if len(fileBase64Candidates) > 0 && (fileHasExecOrReflection || hasShadowedBtoa) {
+		for _, cand := range fileBase64Candidates {
+			addEvidence(model.CapDynamicReflection|model.CapObfuscation, cand.line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", cand.method))
+		}
+	}
+	if len(fileUTF16Candidates) > 0 && fileHasExecOrReflection {
+		for _, cand := range fileUTF16Candidates {
+			addEvidence(model.CapDynamicReflection|model.CapObfuscation, cand.line, fmt.Sprintf("dynamic/callback String.%s() runtime string construction", cand.method))
 		}
 	}
 
