@@ -8,6 +8,7 @@ This kit is for piloting Douse on existing npm projects and their GitHub Actions
 
 | File | What it is for |
 |---|---|
+| [RUN_SHEET.md](RUN_SHEET.md) | Step-by-step `v1.2.2` operator run sheet: candidate shortlist criteria, apples-to-apples `npm` vs. Douse commands, `#161` first-use quarantine accounting, and approval handoff |
 | [PROTOCOL.md](PROTOCOL.md) | How to run a pilot: project selection, consent, the npm baseline, introducing and removing Douse, triage and approval handoff, CI, what counts as disruption, reporting |
 | [CI_CHECKLIST.md](CI_CHECKLIST.md) | GitHub Actions checklist (setup, caching the data directory, approvals, credential routing for scoped registries) and an example workflow |
 | [templates/participant-information.md](templates/participant-information.md) | Information and consent sheet for maintainers |
@@ -46,6 +47,6 @@ It prints its URL and serves `@pilot-fixture/greeting` in three versions (1.0.0,
 
 `go test ./scripts/pilot` checks the redaction (including the refusal to write a record with a surviving secret), the lockfile comparison, the residue scan, the stub registry, option validation, and complete measurements through `douse run` and `douse start` with the stub registry. The measurements build Douse from the checkout and need node, npm and git; `go test -short` skips them.
 
-## `v1.2.0` capabilities the kit accounts for
+## `v1.2.2` capabilities the kit accounts for
 
-The kit was drafted before `v1.2.0` merged and covers the capabilities now shipped in `v1.2.0`: project approvals (`#91`, `douse-approvals.json`), verified install/uninstall scripts (`#92`), repeat-install coverage reporting (`#93`), pnpm lockfile review (`#94`), and per-run empty npm caches (`fix/run-npx-cache`). See section 15 of [PROTOCOL.md](PROTOCOL.md).
+The kit targets **`v1.2.2` (Analyzer 26)** and accounts for all capabilities shipped since `v1.2.0`: project approvals (`#91`, `douse-approvals.json`), verified install/uninstall scripts (`#92`) and npm distribution (`@akhilkinnera/douse@1.2.2` with SLSA provenance), repeat-install coverage reporting (`#93`, `--require-full-coverage`), pnpm lockfile review (`#94`), per-run empty npm caches, `npm-shrinkwrap.json` precedence, fail-closed OSV options (`--osv-fail-mode closed`), private/unknown OSV origin filtering (`--osv-include-private=false`), custom `--data-dir` approval hints (`#163`), and `douse seed` baseline clarification (`#162`). See section 15 of [PROTOCOL.md](PROTOCOL.md) and [RUN_SHEET.md](RUN_SHEET.md).

@@ -11,7 +11,7 @@ One outcome per project, written by the coordinator from the participant's recor
 | Package manager | npm `<version>` / pnpm `<version>`, Node.js `<version>` |
 | Registries | public only / public plus `<n>` private scopes (`<host-1>`) / private default registry |
 | CI | GitHub Actions, `<n>` jobs install dependencies / none |
-| Douse | `<version>`, binary SHA-256 `<first 12 hex digits>`, plus branches: none / #91 / #92 / #93 / #94 / `fix/run-npx-cache` |
+| Douse | `<version>` (e.g. `v1.2.2`, Analyzer 26), binary SHA-256 `<first 12 hex digits>` |
 | How Douse was introduced | shadow mode first / evaluate and triage / with seeded baselines (section 8 of the protocol) |
 | Pilot period | weeks `<n>` to `<n>` of `<year>` |
 
@@ -29,6 +29,7 @@ One outcome per project, written by the coordinator from the participant's recor
 | Fresh clone without Douse installs the change (`add-ci`) | n/a | yes / no | |
 | Clean working tree after each install | yes / no | yes / no | |
 | Triage events | n/a | `<n>` blocks, `<n>` refusals, `<n>` warnings | |
+| First-use quarantines on long-used packages (#161) | n/a | `<n>` / `<total lockfile packages>` (`<pct>%`) | breakdown below |
 | Median decision time per event | n/a | | |
 | Approval handoff to contributor B | n/a | succeeded / failed, total `<time>` | how the decision reached B |
 | CI job duration (install step) | | | `<n>` runs each |
@@ -47,6 +48,18 @@ One outcome per project, written by the coordinator from the participant's recor
 | D6 CI changes beyond the recipe, or a secret handled in a new place | yes / no | | | |
 | D7 Residue after removal that affects installs | yes / no | | | |
 | D8 Contributor B needed help outside the repository and Douse's output | yes / no | | | |
+
+## First-use quarantines on long-used packages (#161)
+
+Summarize every cold first-use block (`balanced`, empty data directory) on packages the project had already been using before the pilot:
+
+| Package and version | Predecessor baseline | Rule and `file:line` | Resolution (`project-approval`, `false-positive`, `upgrade`, `real-finding`) | Decision time | Defect issue |
+|---|---|---|---|---|---|
+| | | | | | |
+
+- **First-use quarantine rate:** `<n>` / `<total packages>` (`<pct>%`)
+- **Confirmed false positives on first use:** `<n>`
+- **Median time to resolve one first-use block:** `<minutes>`
 
 ## CI and credentials
 
