@@ -515,6 +515,25 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	if proxy.IsCanonicalPublicNPMRegistry(effectiveUpstream) {
 		effectiveUpstream = "https://registry.npmjs.org"
 	}
+	effectiveRegistryProxy, err := resolveRunUpstreamProxy(*upstreamProxy, callerEnv, runPlan.proxyCfg, effectiveUpstream)
+	if err != nil {
+		return rejectConfig(err)
+	}
+	var effectiveOSVProxy string
+	if *enableOSV {
+		effectiveOSVProxy, err = resolveRunUpstreamProxy(*upstreamProxy, callerEnv, runPlan.proxyCfg, validOSVURL)
+		if err != nil {
+			return rejectConfig(err)
+		}
+	}
+	if strings.TrimSpace(*upstreamProxy) == "" && !hasEnvProxy(callerEnv) &&
+		runPlan.proxyCfg.redacted && runPlan.proxyCfg.httpProxy == "" && runPlan.proxyCfg.httpsProxy == "" {
+		if jsonLogs {
+			logger.Warn("npm redacted authenticated .npmrc proxy", "event", "npmrc_proxy_redacted")
+		} else {
+			fmt.Fprintf(safeStderr, "[douse] warning: npm redacted an authenticated proxy setting from .npmrc; pass --upstream-proxy or set HTTPS_PROXY so Douse can route upstream fetches through your corporate proxy\n")
+		}
+	}
 
 	startupStart := time.Now()
 	auditSink, err := buildAuditSink(*auditWebhook, *auditWebhookSecretEnv, *auditWebhookTokenEnv, *auditWebhookAllowPrivate, logger)
@@ -540,7 +559,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 
 	var osvClient *osv.Client
 	if *enableOSV {
-		osvClient, err = buildOSVClient(validOSVURL, *upstreamProxy)
+		osvClient, err = buildOSVClient(validOSVURL, effectiveOSVProxy)
 		if err != nil {
 			return rejectConfig(fmt.Errorf("invalid --upstream-proxy: %w", err))
 		}
@@ -581,7 +600,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 		TarballLimits:                 tarballLimits,
 		AllowPrivateUpstream:          *allowPrivate,
 		AllowedTarballHosts:           splitCSV(*allowedHosts),
-		UpstreamProxy:                 *upstreamProxy,
+		UpstreamProxy:                 effectiveRegistryProxy,
 		Approvals:                     projectApprovals,
 		TrackRunSummary:               true,
 		SlowCheckAfter:                runSlowCheckAfter,
@@ -616,7 +635,7 @@ func runRun(args []string, stdout, stderr io.Writer) error {
 	cmd.Stdout = stdout
 	cmd.Stderr = safeStderr
 	env := setNPMConfigEnvVar(runEnv, "NPM_CONFIG_REGISTRY", proxyURL)
-	env = ensureChildLoopbackNoProxy(env)
+	env = ensureChildLoopbackNoProxy(env, runPlan.proxyCfg)
 	if runPlan.isNPM && !hasEnvVarCaseInsensitive(callerEnv, "NPM_CONFIG_UPDATE_NOTIFIER") {
 		// Suppress npm's background update-notifier fetch (GET /npm) inside the
 		// ephemeral wrapper unless explicitly configured; otherwise npm can exit

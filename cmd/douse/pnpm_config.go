@@ -39,6 +39,7 @@ type pnpmProbeResult struct {
 	// the registry douse run gives it.
 	sentinel        string
 	scopeRegistries map[string]string
+	proxyCfg        npmProxyConfig
 }
 
 // pnpmConfigProbeHook allows unit tests to stub pnpm config probes without
@@ -222,6 +223,7 @@ func probeEffectivePnpmConfig(ctx context.Context, tool, toolPath, dir string, e
 		listedRegistry:  strings.TrimSpace(listed.Registry),
 		sentinel:        firstLine(sentOut),
 		scopeRegistries: extractNPMScopeRegistries([]byte(listOut)),
+		proxyCfg:        extractNPMProxyConfig([]byte(listOut), false),
 	}, nil
 }
 
@@ -279,6 +281,7 @@ func validateEffectivePnpmRunConfig(ctx context.Context, upstream string, inv pn
 		isPnpm:          true,
 		lockRoot:        ".",
 		scopeRegistries: res.scopeRegistries,
+		proxyCfg:        res.proxyCfg,
 	}, nil
 }
 
@@ -288,6 +291,9 @@ func setPnpmRunEnv(env []string, proxyURL string, ignoreScripts bool) []string {
 	env = setNPMConfigEnvVar(env, pnpmRegistryEnv, proxyURL)
 	if ignoreScripts {
 		env = setNPMConfigEnvVar(env, pnpmIgnoreScriptsEnv, "true")
+	}
+	if noProxy := strings.TrimSpace(envValueCaseInsensitive(env, "NO_PROXY")); noProxy != "" {
+		env = setNPMConfigEnvVar(env, "PNPM_CONFIG_NOPROXY", noProxy)
 	}
 	return env
 }

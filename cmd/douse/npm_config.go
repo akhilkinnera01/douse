@@ -64,12 +64,38 @@ type npmInvocation struct {
 	ambiguousErr error
 }
 
+type npmProxyConfig struct {
+	httpProxy  string
+	httpsProxy string
+	noProxy    []string
+	redacted   bool // npm omitted proxy/https-proxy keys from config JSON (for example, credentials)
+}
+
+func (c npmProxyConfig) active() bool {
+	return c.httpProxy != "" || c.httpsProxy != "" || c.redacted
+}
+
+func (c npmProxyConfig) effectiveForScheme(scheme string) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "https":
+		if c.httpsProxy != "" {
+			return c.httpsProxy
+		}
+		return c.httpProxy
+	case "http":
+		return c.httpProxy
+	default:
+		return ""
+	}
+}
+
 type npmRunPlan struct {
 	isNPM           bool
 	isPnpm          bool
 	isGlobal        bool
 	lockRoot        string
 	scopeRegistries map[string]string
+	proxyCfg        npmProxyConfig
 	logsDirSet      bool // npm's logs-dir is set by a flag, the environment or a config file
 }
 
@@ -87,6 +113,7 @@ type npmProbeResult struct {
 	sentinel        npmEffectiveConfig
 	prefix          string
 	scopeRegistries map[string]string
+	proxyCfg        npmProxyConfig
 }
 
 // npmConfigProbeHook allows unit tests to stub npm config/prefix probes
@@ -366,6 +393,7 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeAr
 		return npmProbeResult{}, fmt.Errorf("parse effective npm configuration JSON: %w", err)
 	}
 	scopeRegs := extractNPMScopeRegistries([]byte(cfgOut))
+	proxyCfg := extractNPMProxyConfig([]byte(cfgOut), true)
 
 	if sentErr != nil {
 		detail := redactDiagnosticText(strings.TrimSpace(sentErrOut))
@@ -380,7 +408,7 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeAr
 	}
 
 	if eff.Global {
-		return npmProbeResult{effective: eff, sentinel: sent, scopeRegistries: scopeRegs}, nil
+		return npmProbeResult{effective: eff, sentinel: sent, scopeRegistries: scopeRegs, proxyCfg: proxyCfg}, nil
 	}
 	if prefixErr != nil {
 		detail := redactDiagnosticText(strings.TrimSpace(prefixErrOut))
@@ -396,7 +424,7 @@ func probeEffectiveNPMConfig(ctx context.Context, tool, toolPath string, probeAr
 	if prefix == "" {
 		return npmProbeResult{}, errors.New("resolve effective npm project prefix: empty prefix returned")
 	}
-	return npmProbeResult{effective: eff, sentinel: sent, prefix: prefix, scopeRegistries: scopeRegs}, nil
+	return npmProbeResult{effective: eff, sentinel: sent, prefix: prefix, scopeRegistries: scopeRegs, proxyCfg: proxyCfg}, nil
 }
 
 func extractNPMScopeRegistries(cfgJSON []byte) map[string]string {
@@ -428,6 +456,47 @@ func extractNPMScopeRegistries(cfgJSON []byte) map[string]string {
 		out[scope] = val
 	}
 	return out
+}
+
+func extractNPMProxyConfig(cfgJSON []byte, detectRedacted bool) npmProxyConfig {
+	var raw map[string]any
+	if err := json.Unmarshal(cfgJSON, &raw); err != nil || len(raw) == 0 {
+		return npmProxyConfig{}
+	}
+	var cfg npmProxyConfig
+	if v, ok := raw["proxy"].(string); ok {
+		cfg.httpProxy = strings.TrimSpace(v)
+	}
+	if v, ok := raw["https-proxy"].(string); ok {
+		cfg.httpsProxy = strings.TrimSpace(v)
+	}
+	appendNoProxy := func(rawVal string) {
+		for _, item := range strings.Split(rawVal, ",") {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				cfg.noProxy = append(cfg.noProxy, trimmed)
+			}
+		}
+	}
+	switch v := raw["noproxy"].(type) {
+	case string:
+		appendNoProxy(v)
+	case []any:
+		for _, elem := range v {
+			if s, ok := elem.(string); ok {
+				appendNoProxy(s)
+			}
+		}
+	}
+	if detectRedacted {
+		if _, hasNPMVer := raw["npm-version"]; hasNPMVer {
+			_, hasProxy := raw["proxy"]
+			_, hasHTTPSProxy := raw["https-proxy"]
+			if !hasProxy || !hasHTTPSProxy {
+				cfg.redacted = true
+			}
+		}
+	}
+	return cfg
 }
 
 func sameCanonicalRegistryOrigin(got, want string) bool {
@@ -540,6 +609,7 @@ func validateEffectiveNPMRunConfigOpts(ctx context.Context, upstream string, cmd
 		isGlobal:        res.effective.Global,
 		lockRoot:        res.prefix,
 		scopeRegistries: res.scopeRegistries,
+		proxyCfg:        res.proxyCfg,
 		logsDirSet:      strings.TrimSpace(res.effective.LogsDir) != "",
 	}, nil
 }
@@ -677,32 +747,87 @@ func setNPMConfigEnvVar(env []string, upperKey, val string) []string {
 	return out
 }
 
-// ensureChildLoopbackNoProxy ensures the wrapped package manager talks directly
-// to Douse's local loopback listener (127.0.0.1) even when corporate
-// HTTP_PROXY/HTTPS_PROXY variables are present in the caller's environment.
-// Existing NO_PROXY entries and upstream proxy variables are preserved so
-// scoped external registries keep working as configured.
-func ensureChildLoopbackNoProxy(env []string) []string {
-	hasProxy := false
-	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NPM_CONFIG_PROXY", "NPM_CONFIG_HTTPS_PROXY"} {
+func hasEnvProxy(env []string) bool {
+	for _, k := range []string{
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"ALL_PROXY",
+		"NPM_CONFIG_PROXY",
+		"NPM_CONFIG_HTTPS_PROXY",
+		"PNPM_CONFIG_PROXY",
+		"PNPM_CONFIG_HTTPS_PROXY",
+	} {
 		if strings.TrimSpace(envValueCaseInsensitive(env, k)) != "" {
-			hasProxy = true
-			break
+			return true
 		}
 	}
-	if !hasProxy {
+	return false
+}
+
+func resolveRunUpstreamProxy(explicitProxy string, callerEnv []string, cfg npmProxyConfig, targetRaw string) (string, error) {
+	trimmedExplicit := strings.TrimSpace(explicitProxy)
+	if trimmedExplicit != "" {
+		return trimmedExplicit, nil
+	}
+	if strings.TrimSpace(targetRaw) == "" {
+		return "", nil
+	}
+	targetURL, err := url.Parse(strings.TrimSpace(targetRaw))
+	if err != nil || targetURL.Scheme == "" {
+		return "", nil
+	}
+	scheme := strings.ToLower(targetURL.Scheme)
+	if scheme == "https" && strings.TrimSpace(envValueCaseInsensitive(callerEnv, "HTTPS_PROXY")) != "" {
+		return "", nil
+	}
+	if scheme == "http" && strings.TrimSpace(envValueCaseInsensitive(callerEnv, "HTTP_PROXY")) != "" {
+		return "", nil
+	}
+	npmVal := cfg.effectiveForScheme(scheme)
+	if npmVal == "" {
+		return "", nil
+	}
+	var noProxyParts []string
+	if v := strings.TrimSpace(envValueCaseInsensitive(callerEnv, "NO_PROXY")); v != "" {
+		noProxyParts = append(noProxyParts, v)
+	}
+	if v := strings.TrimSpace(envValueCaseInsensitive(callerEnv, "NPM_CONFIG_NOPROXY")); v != "" {
+		noProxyParts = append(noProxyParts, v)
+	}
+	noProxyParts = append(noProxyParts, cfg.noProxy...)
+	if proxy.MatchesNoProxy(targetURL, strings.Join(noProxyParts, ",")) {
+		return "direct", nil
+	}
+	if err := proxy.ValidateUpstreamProxy(npmVal); err != nil {
+		return "", fmt.Errorf("invalid .npmrc proxy configuration: %w", err)
+	}
+	return npmVal, nil
+}
+
+// ensureChildLoopbackNoProxy ensures the wrapped package manager talks directly
+// to Douse's local loopback listener (127.0.0.1) even when corporate proxies
+// are configured in the environment or only in .npmrc. Existing NO_PROXY and
+// .npmrc noproxy entries are preserved so scoped external registries keep
+// working as configured.
+func ensureChildLoopbackNoProxy(env []string, npmProxy npmProxyConfig) []string {
+	if !npmProxy.active() && !hasEnvProxy(env) {
 		return env
 	}
-	existing := strings.TrimSpace(envValueCaseInsensitive(env, "NO_PROXY"))
 	var parts []string
+	seen := make(map[string]struct{})
 	has127 := false
 	hasLocalhost := false
-	if existing != "" {
-		for _, item := range strings.Split(existing, ",") {
+	addCSV := func(raw string) {
+		for _, item := range strings.Split(raw, ",") {
 			trimmed := strings.TrimSpace(item)
 			if trimmed == "" {
 				continue
 			}
+			key := strings.ToLower(trimmed)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
 			parts = append(parts, trimmed)
 			if trimmed == "*" || trimmed == "127.0.0.1" {
 				has127 = true
@@ -712,6 +837,11 @@ func ensureChildLoopbackNoProxy(env []string) []string {
 			}
 		}
 	}
+	addCSV(envValueCaseInsensitive(env, "NO_PROXY"))
+	addCSV(envValueCaseInsensitive(env, "NPM_CONFIG_NOPROXY"))
+	for _, entry := range npmProxy.noProxy {
+		addCSV(entry)
+	}
 	if !has127 {
 		parts = append(parts, "127.0.0.1")
 	}
@@ -719,7 +849,9 @@ func ensureChildLoopbackNoProxy(env []string) []string {
 		parts = append(parts, "localhost")
 	}
 	joined := strings.Join(parts, ",")
-	return setNPMConfigEnvVar(env, "NO_PROXY", joined)
+	env = setNPMConfigEnvVar(env, "NO_PROXY", joined)
+	env = setNPMConfigEnvVar(env, "NPM_CONFIG_NOPROXY", joined)
+	return env
 }
 
 // Compile-time check that limitedBuffer implements io.Writer.

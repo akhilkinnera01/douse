@@ -390,3 +390,47 @@ func TestProxyServerExplicitHTTPProxy(t *testing.T) {
 		t.Fatalf("expected packument + tarball to route through explicit forward proxy, forwarded=%d", forwarded.Load())
 	}
 }
+
+func TestEgressClientBlocksDisallowedHostThroughProxy(t *testing.T) {
+	originSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "secret")
+	}))
+	defer originSrv.Close()
+
+	originURL, err := url.Parse(originSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyBase, connectCount, _ := startTestConnectProxy(t, originURL.Host)
+
+	upstream, err := url.Parse("https://registry.npmjs.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewEgressHTTPClientWithProxy(upstream, false, nil, proxyBase, 5*time.Second)
+	if err != nil {
+		t.Fatalf("NewEgressHTTPClientWithProxy failed: %v", err)
+	}
+
+	// Internal or arbitrary non-allowlisted hostnames (e.g. from an untrusted
+	// lockfile resolved URL passed to lockdiff) MUST be blocked before opening
+	// a CONNECT tunnel through the corporate proxy.
+	for _, target := range []string{
+		"https://internal.corp.local/secret",
+		"https://metadata.google.internal/computeMetadata/v1/",
+		"https://evil.attacker.example/pkg.tgz",
+	} {
+		resp, err := client.Get(target)
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Fatalf("expected %s to be blocked by egress host allowlist", target)
+		}
+		if !errors.Is(err, ErrSSRFBlocked) {
+			t.Fatalf("GET %s error = %v, want ErrSSRFBlocked", target, err)
+		}
+	}
+	if connectCount.Load() != 0 {
+		t.Fatalf("blocked non-allowlisted targets must never open a proxy CONNECT tunnel, got %d", connectCount.Load())
+	}
+}

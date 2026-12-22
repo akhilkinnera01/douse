@@ -163,6 +163,12 @@ func proxyFromEnv(req *http.Request) (*url.URL, error) {
 	return parseAndValidateProxyURL(raw)
 }
 
+// MatchesNoProxy reports whether target should bypass an upstream HTTP proxy
+// under the comma-separated noProxy list (in addition to loopback targets).
+func MatchesNoProxy(target *url.URL, noProxy string) bool {
+	return matchesNoProxy(target, noProxy)
+}
+
 func matchesNoProxy(target *url.URL, noProxy string) bool {
 	if target == nil {
 		return false
@@ -371,7 +377,7 @@ type egressRoundTripper struct {
 }
 
 func (rt *egressRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := rt.guard.validateURL(req.URL, false); err != nil {
+	if err := rt.guard.validateURL(req.URL, true); err != nil {
 		return nil, err
 	}
 	proxyURL, err := rt.proxyFunc(req)
