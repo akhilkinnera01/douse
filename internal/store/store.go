@@ -137,6 +137,7 @@ type Store struct {
 	decisionMu sync.RWMutex
 	auditMu    sync.RWMutex
 	packDiskMu sync.RWMutex
+	osvCacheMu sync.RWMutex
 
 	cacheSizeKnown bool
 	cacheBytes     int64

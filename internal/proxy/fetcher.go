@@ -43,6 +43,9 @@ func (s *Server) sweepLoop() {
 		case <-ticker.C:
 			s.sweepExpiredPackuments()
 			s.flushAuditRepeats(false)
+			if s.cfg.OSVClient != nil {
+				_ = s.cfg.OSVClient.Flush()
+			}
 		}
 	}
 }
@@ -262,7 +265,7 @@ func (s *Server) tryServeFromCAS(
 	// startTargetLookup and baselineMalware use: a client that hangs up must
 	// not cut that lookup short and change what is recorded. The cold path
 	// calls the engine on a detached context already.
-	decision, err := s.decideTarget(context.WithoutCancel(ctx), delta, fpCopy, prevFP, approval, baselineSource, baselineOSV, true)
+	decision, err := s.decideTarget(context.WithoutCancel(ctx), delta, fpCopy, prevFP, approval, baselineSource, baselineOSV, true, advRes.fromCache)
 	if err != nil {
 		return tarballEvalResult{}, false, err
 	}
@@ -671,7 +674,7 @@ func (s *Server) fetchAndEvaluateTarball(
 		}
 	}
 
-	decision, err := s.decideTarget(ctx, delta, fp, prevFP, approval, baselineSource, baselineOSV, false)
+	decision, err := s.decideTarget(ctx, delta, fp, prevFP, approval, baselineSource, baselineOSV, false, advRes.fromCache)
 	if err != nil {
 		return tarballEvalResult{}, err
 	}
@@ -992,6 +995,41 @@ func cachedFromPackumentMeta(origin, etag string, upstreamBytes int64, meta *pac
 	}
 }
 
+func (s *Server) diskPackumentFresh(fetchedAt time.Time) bool {
+	if s.cfg.PackumentDiskTTL <= 0 || fetchedAt.IsZero() {
+		return false
+	}
+	now := time.Now()
+	if fetchedAt.After(now) {
+		return false
+	}
+	return now.Sub(fetchedAt) < s.cfg.PackumentDiskTTL
+}
+
+func (s *Server) refreshSecurityPackument(ctx context.Context, pkg string, reqHeaders http.Header) (*packumentMeta, error) {
+	cacheKey := s.packCacheKey(pkg, reqHeaders)
+	val, err, _ := s.sf.Do("packument-refresh:"+cacheKey, func() (any, error) {
+		sfCtx, cancel := detachContextWithTimeout(ctx, s.cfg.UpstreamTimeout)
+		defer cancel()
+
+		upstreamURL := s.cfg.UpstreamURL + "/" + pkg
+		headers := s.cloneFullPackumentHeaders(reqHeaders)
+		allowDisk := s.canUseDiskPackumentCache(reqHeaders)
+
+		meta, err := s.fetchSecurityPackumentStreamOpts(sfCtx, pkg, upstreamURL, headers, s.cfg.MaxPackumentBytes, allowDisk, false)
+		if err != nil {
+			return nil, err
+		}
+		meta.fullDocument = true
+		s.putPackumentCache(cacheKey, meta)
+		return meta, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return val.(*packumentMeta), nil
+}
+
 func (s *Server) getOrFetchPackument(ctx context.Context, pkg string, reqHeaders http.Header) (*packumentMeta, error) {
 	cacheKey := s.packCacheKey(pkg, reqHeaders)
 	if meta, ok := s.getSecurityPackumentCache(cacheKey); ok {
@@ -1092,9 +1130,15 @@ func (s *Server) putPackumentCache(pkg string, meta *packumentMeta) {
 	if s.cfg.MaxPackCacheBytes > 0 && entryBytes > s.cfg.MaxPackCacheBytes {
 		return
 	}
+	exp := now.Add(s.cfg.PackumentTTL)
+	if meta.fromDiskFresh && !meta.diskFetchedAt.IsZero() && s.cfg.PackumentDiskTTL > 0 {
+		if diskExp := meta.diskFetchedAt.Add(s.cfg.PackumentDiskTTL); diskExp.Before(exp) {
+			exp = diskExp
+		}
+	}
 	s.packCache[pkg] = cachedPackument{
 		meta:        meta,
-		expiresAt:   now.Add(s.cfg.PackumentTTL),
+		expiresAt:   exp,
 		approxBytes: entryBytes,
 	}
 	s.packCacheBytes += entryBytes
@@ -1199,6 +1243,17 @@ func (s *Server) fetchSecurityPackumentStream(
 	maxBytes int64,
 	allowDisk bool,
 ) (*packumentMeta, error) {
+	return s.fetchSecurityPackumentStreamOpts(ctx, pkg, targetURL, inHeaders, maxBytes, allowDisk, allowDisk)
+}
+
+func (s *Server) fetchSecurityPackumentStreamOpts(
+	ctx context.Context,
+	pkg, targetURL string,
+	inHeaders http.Header,
+	maxBytes int64,
+	allowDisk bool,
+	allowFreshDisk bool,
+) (*packumentMeta, error) {
 	parsedTarget, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil {
 		return nil, &httpStatusError{
@@ -1235,6 +1290,39 @@ func (s *Server) fetchSecurityPackumentStream(
 			diskHdr = hdr
 			hadDiskMeta = true
 		}
+	}
+	if hadDiskMeta && allowFreshDisk && s.diskPackumentFresh(diskHdr.FetchedAt) {
+		readCap := rawCap
+		if diskHdr.PayloadSize > rawCap {
+			rs := heldRelease
+			heldRelease = nil
+			combinedRelease, escErr := s.escalateToLargePackumentBudget(ctx, pkg, rs)
+			if escErr != nil {
+				return nil, escErr
+			}
+			heldRelease = combinedRelease
+			if maxBytes > 0 {
+				readCap = max(maxBytes*2, int64(4096))
+			} else {
+				readCap = 0
+			}
+		}
+		diskEntry, diskErr := s.cfg.Store.GetPackumentMeta(s.upstreamOrigin, pkg, maxBytes, readCap)
+		var meta *packumentMeta
+		if diskErr == nil {
+			meta, diskErr = packumentMetaFromCached(diskEntry)
+		}
+		if diskErr != nil {
+			if heldRelease != nil {
+				heldRelease()
+				heldRelease = nil
+			}
+			return s.fetchSecurityPackumentStreamOpts(ctx, pkg, targetURL, inHeaders, maxBytes, false, false)
+		}
+		meta.fromDiskFresh = true
+		meta.diskFetchedAt = diskHdr.FetchedAt
+		s.telemetry.packumentDiskHits.Add(1)
+		return meta, nil
 	}
 
 	releaseSlot, err := s.acquireFetchSlot(ctx)
@@ -1324,14 +1412,19 @@ func (s *Server) fetchSecurityPackumentStream(
 				heldRelease()
 				heldRelease = nil
 			}
-			return s.fetchSecurityPackumentStream(ctx, pkg, targetURL, inHeaders, maxBytes, false)
+			return s.fetchSecurityPackumentStreamOpts(ctx, pkg, targetURL, inHeaders, maxBytes, false, false)
 		}
 		s.telemetry.packumentRevalidated.Add(1)
-		// Store a new tag only when it names another representation: the
-		// registry answers a weak tag with its strong form, which is the same.
-		if respETag := strings.TrimSpace(resp.Header.Get("ETag")); allowDisk && respETag != "" && !sameEntityTag(respETag, diskEntry.ETag) {
+		// Store a new tag when it names another representation, or refresh
+		// FetchedAt when PackumentDiskTTL is active and the entry had expired.
+		respETag := strings.TrimSpace(resp.Header.Get("ETag"))
+		etagChanged := respETag != "" && !sameEntityTag(respETag, diskEntry.ETag)
+		needsRefresh := s.cfg.PackumentDiskTTL > 0 && !s.diskPackumentFresh(diskHdr.FetchedAt)
+		if allowDisk && (etagChanged || needsRefresh) {
 			updated := *diskEntry
-			updated.ETag = respETag
+			if etagChanged {
+				updated.ETag = respETag
+			}
 			updated.FetchedAt = time.Now().UTC()
 			_ = s.cfg.Store.PutPackumentMeta(updated)
 		}
@@ -1440,6 +1533,41 @@ func (s *Server) fetchPackumentBudgeted(
 			hadDiskAbbrev = true
 		}
 	}
+	if hadDiskAbbrev && s.diskPackumentFresh(diskHdr.FetchedAt) {
+		readCap := rawCap
+		if maxBytes > 0 && (readCap <= 0 || maxBytes < readCap) {
+			readCap = maxBytes
+		}
+		if diskHdr.PayloadSize > rawCap {
+			rs := heldRelease
+			heldRelease = nil
+			combinedRelease, escErr := s.escalateToLargePackumentBudget(ctx, pkg, rs)
+			if escErr != nil {
+				return nil, upstreamFetchMeta{}, nil, escErr
+			}
+			heldRelease = combinedRelease
+			readCap = maxBytes
+		}
+		et, ct, body, ok := s.cfg.Store.GetPackumentAbbrev(s.upstreamOrigin, pkg, readCap)
+		if !ok {
+			if heldRelease != nil {
+				heldRelease()
+				heldRelease = nil
+			}
+			return s.fetchPackumentBudgeted(ctx, pkg, targetURL, inHeaders, maxBytes, false)
+		}
+		s.telemetry.packumentDiskHits.Add(1)
+		success = true
+		return body, upstreamFetchMeta{
+			contentType:     ct,
+			etag:            et,
+			fromDiskAbbrev:  true,
+			fromDiskFresh:   true,
+			diskFetchedAt:   diskHdr.FetchedAt,
+			diskETag:        et,
+			diskContentType: ct,
+		}, heldRelease, nil
+	}
 
 	releaseSlot, err := s.acquireFetchSlot(ctx)
 	if err != nil {
@@ -1477,6 +1605,7 @@ func (s *Server) fetchPackumentBudgeted(
 		req.Header.Set("User-Agent", "douse-proxy/0.10")
 	}
 
+	s.telemetry.packumentUpstreamFetches.Add(1)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return nil, upstreamFetchMeta{}, nil, &httpStatusError{
@@ -1533,6 +1662,7 @@ func (s *Server) fetchPackumentBudgeted(
 			etag:            respETag,
 			notModified:     true,
 			fromDiskAbbrev:  true,
+			diskWasStale:    !s.diskPackumentFresh(diskHdr.FetchedAt),
 			diskETag:        et,
 			diskContentType: ct,
 		}, heldRelease, nil

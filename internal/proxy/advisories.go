@@ -15,15 +15,19 @@ import (
 // targetAdvisories is OSV's answer, or the lack of one, for the exact
 // package version being evaluated.
 type targetAdvisories struct {
-	status model.OSVStatus
-	adv    osv.Advisories
-	err    error
+	status    model.OSVStatus
+	adv       osv.Advisories
+	fromCache bool
+	err       error
 }
 
 // startTargetLookup asks OSV about pkg@version in the background so the
 // lookup overlaps the download and baseline work; receive from the channel
 // once to get the answer. The channel is buffered, so returning early never
 // strands the goroutine, and the OSV client's own timeout bounds it.
+// Versions that hold a malware mark in memory or in decisions.json bypass the
+// OSV cache and query OSV live so a stale cached clean entry can never clear a
+// recorded malware mark.
 func (s *Server) startTargetLookup(ctx context.Context, pkg, version string) <-chan targetAdvisories {
 	ch := make(chan targetAdvisories, 1)
 	if s.cfg.OSVClient == nil {
@@ -31,15 +35,25 @@ func (s *Server) startTargetLookup(ctx context.Context, pkg, version string) <-c
 		return ch
 	}
 	s.telemetry.osvTargetLookups.Add(1)
+	forceFresh := s.hasMalwareMark(pkg, version) || s.hasRecordedMalware(pkg, version)
 	// A client that hangs up must not turn into "OSV unavailable".
 	ctx = context.WithoutCancel(ctx)
 	go func() {
-		adv, err := s.cfg.OSVClient.Lookup(ctx, pkg, version)
+		var (
+			adv       osv.Advisories
+			fromCache bool
+			err       error
+		)
+		if forceFresh {
+			adv, err = s.cfg.OSVClient.LookupFresh(ctx, pkg, version)
+		} else {
+			adv, fromCache, err = s.cfg.OSVClient.LookupCached(ctx, pkg, version)
+		}
 		if err != nil {
 			ch <- targetAdvisories{status: model.OSVUnavailable, adv: adv, err: err}
 			return
 		}
-		ch <- targetAdvisories{status: model.OSVAnswered, adv: adv}
+		ch <- targetAdvisories{status: model.OSVAnswered, adv: adv, fromCache: fromCache}
 	}()
 	return ch
 }
@@ -75,7 +89,15 @@ func (s *Server) baselineMalware(ctx context.Context, pkg, version string) (stri
 	}
 	s.telemetry.osvBaselineLookups.Add(1)
 	osvBaseStart := time.Now()
-	malID, _, err := s.cfg.OSVClient.HasMalwareAdvisory(context.WithoutCancel(ctx), pkg, version)
+	var (
+		malID string
+		err   error
+	)
+	if s.hasMalwareMark(pkg, version) || s.hasRecordedMalware(pkg, version) {
+		malID, _, err = s.cfg.OSVClient.HasMalwareAdvisoryFresh(context.WithoutCancel(ctx), pkg, version)
+	} else {
+		malID, _, err = s.cfg.OSVClient.HasMalwareAdvisory(context.WithoutCancel(ctx), pkg, version)
+	}
 	addElapsedNs(&s.telemetry.osvBaselineWaitNs, osvBaseStart)
 	if err != nil {
 		s.metrics.osvLookupErrors.Add(1)
@@ -259,4 +281,14 @@ func (s *Server) recordedMalware(pkg, version string) (ids []string, omitted int
 		return nil, 0
 	}
 	return rec.MalwareAdvisories, rec.MalwareOmitted
+}
+
+// hasRecordedMalware reports whether decisions.json currently lists a malware
+// advisory for pkg@version (using the store's stat-validated in-memory cache).
+func (s *Server) hasRecordedMalware(pkg, version string) bool {
+	if s.cfg.Store == nil {
+		return false
+	}
+	rec, err := s.cfg.Store.GetDecision(pkg, version)
+	return err == nil && rec != nil && rec.HasMalwareAdvisory()
 }

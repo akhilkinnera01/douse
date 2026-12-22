@@ -32,6 +32,8 @@ type packumentMeta struct {
 	upstreamLatest string
 	rewroteLatest  bool
 	fetchedAt      time.Time
+	fromDiskFresh  bool
+	diskFetchedAt  time.Time
 	// manifestBytes counts the bytes of the distinct manifests its versions
 	// share (see versionMeta.manifest).
 	manifestBytes int64
