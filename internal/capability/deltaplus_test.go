@@ -431,7 +431,7 @@ export const run = (bytes) => btoa(String.fromCharCode(...bytes));`,
 		},
 		{
 			name: "shadowed_btoa_parameter",
-			src: `export const run = (btoa, bytes) => btoa(String.fromCharCode(...bytes));`,
+			src:  `export const run = (btoa, bytes) => btoa(String.fromCharCode(...bytes));`,
 		},
 		{
 			name: "globalThis_btoa_reassignment",
